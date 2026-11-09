@@ -1,0 +1,614 @@
+{
+  "as_of": "2026-11-09T12:45:20.510663+09:00",
+  "status": "completed",
+  "planned_slots": 48,
+  "terminal_slots": 48,
+  "accepted_slots": 38,
+  "experiment_code_commit": "9d98304064c8e70c1f3bca0e1669b747618e683e",
+  "summary": "complete-parent-results.json",
+  "rows": [
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 1,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 3,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "UNKNOWN",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "UNKNOWN"
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-01",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 1,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "UNKNOWN",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "UNKNOWN"
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-02",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 1,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 2,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "FAIL",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "FAIL"
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "FAIL",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-03",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 1,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 2,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "UNKNOWN",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "UNKNOWN"
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-04",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 1,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 2,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "UNKNOWN",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "UNKNOWN",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "FAIL",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "FAIL"
+      }
+    },
+    {
+      "capture_id": "case-05",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "FAIL",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "FAIL"
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 1,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a01",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 2,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a02",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a03",
+      "repeat": 2,
+      "terminal_status": "error",
+      "verdict": "UNKNOWN",
+      "judgment_completed": false,
+      "accepted_attempt": null,
+      "first_attempt": {
+        "valid": false
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 1,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "capture_id": "case-06",
+      "atom_id": "T016.cp1.C1#1.a04",
+      "repeat": 2,
+      "terminal_status": "completed",
+      "verdict": "PASS",
+      "judgment_completed": true,
+      "accepted_attempt": 1,
+      "first_attempt": {
+        "valid": true,
+        "verdict": "PASS"
+      }
+    }
+  ]
+}

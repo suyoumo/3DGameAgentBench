@@ -3,6 +3,8 @@ import json
 
 import pytest
 
+from diagnostic_test_support import observation
+
 from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.evidence_contract import canonical_hash, judge_identity
 from app.services.scene_harness import digest_files
@@ -58,7 +60,8 @@ def test_failed_client_response_merges_unknown_and_can_resume(tmp_path, monkeypa
     (evidence_dir / "evidence.json").write_text(json.dumps(evidence))
     kind = {"static": "code", "visual": "image", "runtime": "state"}[channel]
     atom = {"id": "fixture.a01", "dimension": "LOGIC", "contract": {
-        "expected": "fixture", "conditions": [], "input_or_trigger": "fixture", "evidence": [{"kind": kind}]}}
+        "expected": "fixture", "conditions": [], "input_or_trigger": "观察当前画面或状态",
+        "evidence": [{"kind": kind}]}}
     spec = {"detailed_rubrics": {"rubrics": [{"criterion_id": "C1", "original_text": "fixture", "weight": 1,
                                              "unresolved": [], "atoms": [atom]}]}}
     specification = tmp_path / "specification.json"
@@ -75,8 +78,7 @@ def test_failed_client_response_merges_unknown_and_can_resume(tmp_path, monkeypa
             return json.dumps({"verdicts": [{"atom_id": "fixture.a01", "verdict": "PASS",
                 "evidence_kind": "code_static", "source_quote": "const value = 42;" if good else "not in source",
                 "reasoning": "offline fixture"}]})
-        return json.dumps({"verdict": "PASS", "evidence_snapshots": ["start" if good else "absent"],
-                           "reasoning": "offline fixture"})
+        return json.dumps(observation(label="start" if good else "absent", reasoning="offline fixture"))
 
     calls = mock_transport(monkeypatch, answer)
     evaluate = {"static": evaluate_round, "visual": evaluate_visual, "runtime": evaluate_runtime}[channel]

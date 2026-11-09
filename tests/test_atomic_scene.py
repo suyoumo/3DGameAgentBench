@@ -76,6 +76,14 @@ def verdict(spec):
         for row in atomic_cases(spec)]}]}
 
 
+def failure_evidence(spec, index=0):
+    return {"basis": "observed_counterexample",
+            "contract_quote": atomic_cases(spec)[index]["atom"]["contract"]["expected"],
+            "observed_violation": "The observed outcome contradicts the specified property.",
+            "preconditions": "The supplied native action and observations establish the tested branch.",
+            "why_not_pending": "An actual contrary result is present, rather than merely no result yet."}
+
+
 @pytest.mark.parametrize("defect", ["missing_case", "unknown_atom", "duplicate", "wrong_parent"])
 def test_plan_must_bind_exact_frozen_cases(defect):
     spec = specification(cases=["standing", "moving"])
@@ -106,6 +114,8 @@ def test_shared_scene_has_independent_atom_results_and_preserves_metadata(status
     for check, status in zip(raw['scenarios'][0]['checks'], statuses, strict=True):
         check.update(status=status, reasoning=f'Observed child result: {status}',
                      unknown_reason='Insufficient observation coverage' if status == 'UNKNOWN' else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec, statuses.index(status))
     result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
     assert result["scene_status"] == parent_status
     assert result['passed'] is (parent_status == 'PASS')
@@ -135,7 +145,7 @@ def test_visual_state_only_cannot_pass_and_explicit_unknown_needs_a_reason():
     spec = specification(visual=True)
     raw = verdict(spec)
     raw["scenarios"][0]["checks"][1]["evidence_refs"] = [{"kind": "state", "event_index": 1}]
-    with pytest.raises(InvalidAttempt, match="VISUAL requires rendered"):
+    with pytest.raises(InvalidAttempt, match="Image/video obligations require rendered"):
         aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
     raw["scenarios"][0]["checks"][1]["status"] = "UNKNOWN"
     with pytest.raises(InvalidAttempt, match="unknown_reason"):
@@ -338,7 +348,7 @@ def test_navigation_image_does_not_relax_unrelated_state_video_evidence(basis):
     check = raw["scenarios"][0]["checks"][0]
     check["evidence_refs"].append({"kind": "state", "event_index": 1})
     check["temporal_evidence"]["basis"] = basis
-    with pytest.raises(InvalidAttempt, match="Video contract requires"):
+    with pytest.raises(InvalidAttempt, match="Image/video obligations require rendered evidence|Video contract requires"):
         aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
 
 
@@ -380,6 +390,7 @@ def test_unresolved_requirement_is_preserved_and_fail_still_dominates():
     assert result["diagnostics"][-1]["unknown_reason"] == "unresolved_specification"
     assert result["diagnostics"][-1]["source_quote"] == "displays it"
     raw["scenarios"][0]["checks"][0]["status"] = "FAIL"
+    raw["scenarios"][0]["checks"][0]["failure_evidence"] = failure_evidence(spec)
     result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
     assert result["scene_status"] == "FAIL"
 
@@ -435,6 +446,26 @@ def test_original_source_can_prove_one_missing_behavior_without_failing_other_ch
     assert result["diagnostics"][1]["evidence_refs"] == []
 
 
+@pytest.mark.parametrize("nested_proof", [False, True])
+def test_misplaced_source_failure_route_has_actionable_feedback_without_auto_acceptance(tmp_path, nested_proof):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    check = judgment["scenarios"][0]["checks"][0]
+    check["failure_evidence"] = {"basis": check.pop("failure_basis")}
+    if nested_proof:
+        check["failure_evidence"]["missing_feature_evidence"] = check.pop("missing_feature_evidence")
+    before = copy.deepcopy(judgment)
+    with pytest.raises(InvalidAttempt, match=r"check\.failure_basis.*check\.missing_feature_evidence"):
+        aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
+    assert judgment == before
+
+
+def test_correct_source_failure_route_keeps_existing_acceptance_with_redundant_nested_label(tmp_path):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    check = judgment["scenarios"][0]["checks"][0]
+    check["failure_evidence"] = {"basis": "source_proven_missing"}
+    assert aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)[0]["scene_status"] == "FAIL"
+
+
 def test_absent_visual_target_can_fail_from_verified_source_without_inventing_images(tmp_path):
     spec, plan, judgment, runtime = missing_feature_case(tmp_path)
     first, second = judgment["scenarios"][0]["checks"]
@@ -478,12 +509,12 @@ def test_missing_hint_does_not_authorize_unproved_fail(tmp_path):
     check = judgment["scenarios"][0]["checks"][0]
     del check["failure_basis"], check["missing_feature_evidence"]
     check["evidence_refs"] = []
-    with pytest.raises(InvalidAttempt, match="No evidence"):
+    with pytest.raises(InvalidAttempt, match="failure_evidence"):
         aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
 
 
 @pytest.mark.parametrize("prerequisite_status", ["FAIL", "UNKNOWN"])
-def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status):
+def test_atomic_dependencies_quarantine_scores_without_overwriting_cases(prerequisite_status):
     spec = specification(cases=["normal", "dependent"])
     raw = candidate(spec)
     first = raw["scenarios"][0]
@@ -495,13 +526,16 @@ def test_atomic_dependencies_propagate_without_losing_cases(prerequisite_status)
     checks = judgment["scenarios"][0]["checks"]
     checks[0].update(status=prerequisite_status,
                      unknown_reason="unreachable_target" if prerequisite_status == "UNKNOWN" else None)
+    if prerequisite_status == "FAIL":
+        checks[0]["failure_evidence"] = failure_evidence(spec)
     judgment["scenarios"] = [{"id": "shot", "checks": checks[:1]},
                              {"id": "dependent", "checks": checks[1:]}]
     runtime = records()
     runtime.append({**copy.deepcopy(runtime[0]), "id": "dependent"})
     result = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)[0]
     assert result["scene_status"] == prerequisite_status
-    assert [part["status"] for part in result["diagnostics"]] == [prerequisite_status] * 2
+    assert [part["status"] for part in result["diagnostics"]] == [prerequisite_status, "PASS"]
+    assert result["diagnostics"][1]["score_status"] == "UNKNOWN"
     assert len(result["atoms"][0]["cases"]) == 2
 
 
@@ -522,6 +556,8 @@ def test_case_prerequisite_ignores_unrelated_unknown_in_shared_scene(prerequisit
     checks = judgment["scenarios"][0]["checks"]
     checks[0].update(status=prerequisite_status,
                      unknown_reason="insufficient_evidence" if prerequisite_status == "UNKNOWN" else None)
+    if prerequisite_status == "FAIL":
+        checks[0]["failure_evidence"] = failure_evidence(spec)
     checks[1].update(status="UNKNOWN", unknown_reason="audio_unavailable")
     judgment["scenarios"] = [{"id": "shot", "checks": checks[:2]},
                              {"id": "dependent", "checks": checks[2:]}]
@@ -529,7 +565,8 @@ def test_case_prerequisite_ignores_unrelated_unknown_in_shared_scene(prerequisit
     runtime.append({**copy.deepcopy(runtime[0]), "id": "dependent"})
     result = aggregate_atomic(plan, judgment, criteria(spec), spec, runtime)[0]
     downstream = result["diagnostics"][2]
-    assert downstream["status"] == prerequisite_status
+    assert downstream["status"] == "PASS"
+    assert downstream["score_status"] == ("PASS" if prerequisite_status == "PASS" else "UNKNOWN")
     assert downstream["observed_status"] == "PASS"
     assert downstream["prerequisite_cases"] == [{**reference, "status": prerequisite_status}]
     assert downstream["prerequisite_scenarios"] == []
@@ -566,11 +603,12 @@ def test_case_prerequisites_require_distinct_cases_in_earlier_scenes(defect):
 @pytest.mark.parametrize('earlier_status', ['FAIL', 'UNKNOWN'])
 @pytest.mark.parametrize('own_status', ['PASS', 'FAIL', 'UNKNOWN'])
 @pytest.mark.parametrize('dependency', ['case', 'scenario'])
-def test_advisory_cases_keep_their_own_evidence_judgment(earlier_status, own_status, dependency):
+@pytest.mark.parametrize('assurance_mode', ['independent_review', 'advisory_audit'])
+def test_all_modes_keep_their_own_evidence_judgment(earlier_status, own_status, dependency, assurance_mode):
     # Reaching Game Over and observing a reset value need not prove the earlier
     # exact transition-time contract. Conversely, missing own evidence stays unknown.
     spec = specification(cases=['exact transition timing', 'reset value'])
-    spec['assurance_mode'] = 'advisory_audit'
+    spec['assurance_mode'] = assurance_mode
     raw = candidate(spec)
     first = raw['scenarios'][0]
     second = copy.deepcopy(first)
@@ -585,12 +623,15 @@ def test_advisory_cases_keep_their_own_evidence_judgment(earlier_status, own_sta
     checks = judgment['scenarios'][0]['checks']
     for check, status in zip(checks, [earlier_status, own_status]):
         check.update(status=status, unknown_reason='insufficient_evidence' if status == 'UNKNOWN' else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec)
     judgment['scenarios'] = [{'id': 'shot', 'checks': checks[:1]}, {'id': 'reset', 'checks': checks[1:]}]
     runtime = records()
     runtime.append({**copy.deepcopy(runtime[0]), 'id': 'reset'})
     rows = aggregate_atomic(Plan.model_validate(raw), judgment, criteria(spec), spec, runtime)
     observed = rows[0]['diagnostics'][1]
     assert observed['status'] == own_status
+    assert observed['score_status'] == 'UNKNOWN'
     assert observed['dependency_policy'] == 'own_evidence'
     assert observed['prerequisite_cases'] or observed['prerequisite_scenarios']
 
@@ -678,7 +719,7 @@ def test_frozen_specification_is_supplied_to_all_stages_and_all_retries(tmp_path
         rubric_specification=spec))
     assert results[0]["passed"] and proof["attempt"] == 2
     assert proof["rubric_specification_sha256"] == specification_hash(original)
-    assert [name for name, _ in seen] == ["build", "review", "build", "review", "judgment"]
+    assert [name for name, _ in seen] == ["build", "review", "build", "review", "judgment", "judgment"]
     assert all(value == original for _, value in seen)
 
 
@@ -792,3 +833,114 @@ def test_browser_samples_real_state_during_hold_without_inventing_frames(tmp_pat
     assert row["samples"][-1]["state"]["count"] > row["samples"][0]["state"]["count"]
     assert row["events"][-1]["state"]["down"] is False
     assert all("screenshot" not in sample for sample in row["samples"])
+
+
+def temporal_context_case():
+    spec = specification()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["template"]["temporal_mode"] = "sequence"
+    atom["contract"]["evidence"].append({
+        "kind": "image", "requirement": "Original rendering in the observation window",
+        "temporal_role": "context"})
+    plan = candidate(spec)
+    plan["scenarios"][0]["actions"].append({"kind": "wait", "ms": 100})
+    runtime = records()
+    runtime[0]["events"][1]["state"] = {"count": 0}
+    runtime[0]["events"].append({"stage": "action", "t_ms": 200,
+        "state": {"count": 1}, "screenshot": "screenshots/later.png"})
+    raw = verdict(spec)
+    check = raw["scenarios"][0]["checks"][0]
+    check["evidence_refs"] = [{"kind": "state", "event_index": 1},
+        {"kind": "state", "event_index": 2}, {"kind": "image", "event_index": 2}]
+    check["temporal_evidence"] = {"basis": "sampled_state",
+        "reasoning": "The two timed native state observations show the count change; the image supplies context."}
+    return spec, Plan.model_validate(plan), runtime, raw
+
+
+@pytest.mark.parametrize("role", [None, "proof", "context"])
+def test_only_explicit_context_image_allows_sampled_state_temporal_proof(role):
+    spec, plan, runtime, raw = temporal_context_case()
+    entry = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"][1]
+    if role is None:
+        entry.pop("temporal_role")
+    else:
+        entry["temporal_role"] = role
+    if role == "context":
+        result = aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]
+        assert result["scene_status"] == "PASS"
+        assert result["diagnostics"][0]["temporal_evidence"]["basis"] == "sampled_state"
+    else:
+        with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+            aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_context_image_remains_mandatory_and_state_samples_remain_required():
+    spec, plan, runtime, raw = temporal_context_case()
+    refs = raw["scenarios"][0]["checks"][0]["evidence_refs"]
+    image = refs.pop()
+    with pytest.raises(InvalidAttempt, match="Image/video obligations require rendered"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+    refs.append(image)
+    refs.pop(0)
+    with pytest.raises(InvalidAttempt, match="two distinct timed actual state"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+@pytest.mark.parametrize("common_role,branch_roles,selected", [
+    ("context", ["proof", "context"], 0),
+    ("proof", ["context", "context"], 1),
+    ("context", ["proof", "context"], 1),
+])
+def test_temporal_roles_cannot_drop_common_proof_or_import_unselected_branch(common_role, branch_roles, selected):
+    spec, plan, runtime, raw = temporal_context_case()
+    contract = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]
+    contract["evidence"][1]["temporal_role"] = common_role
+    contract["evidence_any_of"] = [[{"kind": "image", "requirement": "Rendered requirement",
+                                    "temporal_role": role}] for role in branch_roles]
+    raw["scenarios"][0]["checks"][0]["evidence_route"] = selected
+    if common_role == "context" and branch_roles[selected] == "context":
+        assert aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]["scene_status"] == "PASS"
+    else:
+        with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+            aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_judge_response_cannot_relabel_a_frozen_image_as_temporal_context():
+    spec, plan, runtime, raw = temporal_context_case()
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"][1].pop("temporal_role")
+    check = raw["scenarios"][0]["checks"][0]
+    check["temporal_role"] = "context"
+    check["temporal_evidence"]["image_role"] = "context"
+    with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_video_still_requires_rendered_sequence_with_context_image():
+    spec, plan, runtime, raw = temporal_context_case()
+    contract = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]
+    contract["evidence"].append({"kind": "video", "requirement": "Rendered sequence of the observed change"})
+    check = raw["scenarios"][0]["checks"][0]
+    check["evidence_refs"].append({"kind": "image", "event_index": 1})
+    with pytest.raises(InvalidAttempt, match="requires rendered_sequence"):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+    check["temporal_evidence"]["basis"] = "rendered_sequence"
+    assert aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]["scene_status"] == "PASS"
+
+
+@pytest.mark.parametrize("missing", ["image", "counterexample"])
+def test_context_image_fail_keeps_image_and_counterexample_requirements(missing):
+    spec, plan, runtime, raw = temporal_context_case()
+    check = raw["scenarios"][0]["checks"][0]
+    runtime[0]["events"][2]["state"] = {"count": 2}
+    check.update(status="FAIL", failure_evidence={**failure_evidence(spec),
+        "observed_violation": "The native post-click state reports count=2, contradicting one projectile."})
+    check.pop("temporal_evidence")
+    assert aggregate_atomic(plan, raw, criteria(spec), spec, runtime)[0]["scene_status"] == "FAIL"
+    if missing == "image":
+        check["evidence_refs"] = [ref for ref in check["evidence_refs"] if ref["kind"] != "image"]
+        error = "Image/video obligations require rendered"
+    else:
+        check.pop("failure_evidence")
+        error = "FAIL requires failure_evidence"
+    with pytest.raises(InvalidAttempt, match=error):
+        aggregate_atomic(plan, raw, criteria(spec), spec, runtime)

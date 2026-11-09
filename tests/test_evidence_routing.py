@@ -27,7 +27,8 @@ def test_semantic_label_does_not_supply_missing_capability(dimension, kinds, rou
 
 def test_or_selects_one_supported_branch_but_never_discards_common_and():
     selected = evidence_selection(atom(("code",), (("audio",), ("image",))))
-    assert selected == {"route": "native_visual", "selected_evidence": ["code", "image"], "static_code_required": True}
+    assert selected == {"route": "native_visual", "selected_evidence": ["code", "image"],
+                        "common_evidence": ["code"], "selected_evidence_route": 1, "static_code_required": True}
     assert atom_route(atom(("audio",), (("code",), ("image",)))) == "runtime_unsupported"
     assert atom_route(atom((), (("source",), ("geometry",)))) == "static_source"
 
@@ -50,6 +51,7 @@ def test_reviewed_or_branch_preserves_required_static_companion():
     document = spec(atom(("code",), (("image",), ("state",))))
     plan = plan_specification(document, "s")
     plan["atoms"][0].update(route="runtime_state", static_code_required=False,
+                             selected_evidence_route=1, selected_evidence=["code", "state"],
                              override_reason="state branch is available", reviewed_by="reviewer")
     row = verified_plan_rows(document, plan)["T001.cp1.C1.a1"]
     assert row["static_code_required"] is True
@@ -67,3 +69,24 @@ def test_duplicate_plan_ids_and_unsupported_promotions_are_rejected():
     plan["atoms"].append(copy.deepcopy(plan["atoms"][0]))
     with pytest.raises(ValueError, match="duplicates"):
         verified_plan_rows(spec(atom(("code",))), plan)
+
+
+def test_selected_requirements_keep_common_and_route_roles_for_the_same_kind():
+    from scripts.evidence_routing import selected_evidence_requirements
+
+    value = atom(("state", "image"), (("image",), ("image",)))
+    value["contract"]["evidence"][1]["temporal_role"] = "context"
+    value["contract"]["evidence_any_of"][0][0]["temporal_role"] = "proof"
+    value["contract"]["evidence_any_of"][1][0]["temporal_role"] = "context"
+    assert [row.get("temporal_role") for row in selected_evidence_requirements(value, 0)] == [None, "context", "proof"]
+    assert [row.get("temporal_role") for row in selected_evidence_requirements(value, 1)] == [None, "context", "context"]
+    with pytest.raises(ValueError, match="explicit valid"):
+        selected_evidence_requirements(value)
+
+
+@pytest.mark.parametrize("kind,role", [("state", "context"), ("video", "context"), ("image", "background")])
+def test_unvalidated_evidence_cannot_bypass_temporal_role_validation(kind, role):
+    value = atom((kind,))
+    value["contract"]["evidence"][0]["temporal_role"] = role
+    with pytest.raises(ValueError, match="temporal_role"):
+        evidence_selection(value)

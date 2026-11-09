@@ -1,25 +1,45 @@
 """Route evidence conjunctions and alternatives without using semantic labels as capabilities."""
 from __future__ import annotations
 
+import re
+
 RUNTIME_KINDS = {"state", "image", "hud", "console", "event"}
 UNSUPPORTED_RUNTIME_KINDS = {"geometry", "video", "audio"}
 CODE_KINDS = {"code", "source"}
 KNOWN_KINDS = RUNTIME_KINDS | UNSUPPORTED_RUNTIME_KINDS | CODE_KINDS
 
 
-def _kinds(entries):
+def unresolved_reason(atom):
+    """Only explicit legacy placeholders are isolated; arbitrary kinds still fail validation."""
+    contract = atom.get("contract") or {}
+    if isinstance(contract.get("unresolved_reason"), str) and contract["unresolved_reason"].strip():
+        return contract["unresolved_reason"].strip()
+    if (re.search(r"(?:^|[.:_-])unresolved(?:[-_:]|$)", str(atom.get("id") or ""), re.IGNORECASE)
+            and any(isinstance(entry, dict) and entry.get("kind") == "other"
+                    for entry in contract.get("evidence", []))):
+        return "legacy_unresolved_evidence_placeholder"
+    return None
+
+
+def _kinds(entries, *, unresolved=False):
     if not isinstance(entries, list):
         raise ValueError("evidence must be a list")
     kinds = set()
     for entry in entries:
+        if unresolved and isinstance(entry, dict) and entry.get("kind") == "other":
+            continue
         if not isinstance(entry, dict) or not isinstance(entry.get("kind"), str) or entry["kind"] not in KNOWN_KINDS:
             raise ValueError("unknown or missing evidence kind")
+        role = entry.get("temporal_role")
+        if role is not None and (entry["kind"] != "image" or not isinstance(role, str)
+                                 or role not in {"proof", "context"}):
+            raise ValueError("temporal_role must be proof/context on image evidence only")
         kinds.add(entry["kind"])
     return kinds
 
 
 def common_evidence(atom):
-    return _kinds((atom.get("contract") or {}).get("evidence", []))
+    return _kinds((atom.get("contract") or {}).get("evidence", []), unresolved=bool(unresolved_reason(atom)))
 
 
 def alternative_evidence(atom):
@@ -32,39 +52,71 @@ def alternative_evidence(atom):
     return routes
 
 
-def evidence_selection(atom, preferred_route=None):
-    """Select one complete supported OR branch; common evidence is always ANDed in."""
+_UNSET = object()
+
+
+def selected_obligations(atom, selected_evidence_route=None):
+    """Resolve a frozen branch, retaining every common AND obligation."""
     common, alternatives = common_evidence(atom), alternative_evidence(atom)
-    choices = [common | branch for branch in alternatives] if alternatives else [common]
-    supported = []
-    for required in choices:
-        if not required or required & UNSUPPORTED_RUNTIME_KINDS:
-            continue
+    if alternatives:
+        if type(selected_evidence_route) is not int or not 0 <= selected_evidence_route < len(alternatives):
+            raise ValueError("evidence alternatives require an explicit valid selected_evidence_route")
+        return common | alternatives[selected_evidence_route]
+    if selected_evidence_route is not None:
+        raise ValueError("the evidence contract has no alternative evidence routes")
+    return common
+
+
+def selected_evidence_requirements(atom, selected_evidence_route=None):
+    """Keep each selected requirement, including common/branch roles on the same kind."""
+    required = selected_obligations(atom, selected_evidence_route)
+    contract = atom.get("contract") or {}
+    entries = list(contract.get("evidence", []))
+    if selected_evidence_route is not None:
+        entries.extend(contract["evidence_any_of"][selected_evidence_route])
+    return [entry for entry in entries if entry["kind"] in required]
+
+
+def evidence_selection(atom, preferred_route=None, *, selected_evidence_route=_UNSET):
+    """Select a branch once; explicit branch identities are never silently replaced."""
+    common, alternatives = common_evidence(atom), alternative_evidence(atom)
+    if selected_evidence_route is _UNSET:
+        choices = list(enumerate(alternatives)) if alternatives else [(None, set())]
+    else:
+        required = selected_obligations(atom, selected_evidence_route)
+        choices = [(selected_evidence_route, required - common)]
+    candidates = []
+    for index, branch in choices:
+        required = common | branch
         observed = required - CODE_KINDS
-        route = ("static_source" if not observed else "native_visual"
-                 if observed == {"image"} else "runtime_state")
-        supported.append((route, required))
+        route = ("runtime_unsupported" if not required or required & UNSUPPORTED_RUNTIME_KINDS
+                 or unresolved_reason(atom) else "static_source" if not observed
+                 else "native_visual" if observed == {"image"} else "runtime_state")
+        candidates.append((route, required, index))
+    if preferred_route not in (None, "runtime_unsupported"):
+        candidates = [choice for choice in candidates if choice[0] == preferred_route]
+        if not candidates:
+            raise ValueError("planned route cannot satisfy the complete evidence contract and selected branch")
+    order = {"static_source": 0, "native_visual": 1, "runtime_state": 2, "runtime_unsupported": 3}
+    route, required, index = min(candidates, key=lambda choice: (order[choice[0]], len(choice[1])))
     if preferred_route == "runtime_unsupported":
-        return {"route": preferred_route, "selected_evidence": [], "static_code_required": False}
-    if preferred_route is not None:
-        supported = [choice for choice in supported if choice[0] == preferred_route]
-        if not supported:
-            raise ValueError("planned route cannot satisfy the complete evidence contract")
-    if not supported:
-        return {"route": "runtime_unsupported", "selected_evidence": [], "static_code_required": False}
-    # Deterministic, low-cost selection among genuinely interchangeable evidence branches.
-    order = {"static_source": 0, "native_visual": 1, "runtime_state": 2}
-    route, required = min(supported, key=lambda choice: (order[choice[0]], len(choice[1])))
-    return {"route": route, "selected_evidence": sorted(required),
-            "static_code_required": bool(required & CODE_KINDS)}
+        route = preferred_route
+    return {"route": route, "common_evidence": sorted(common),
+            "selected_evidence_route": index, "selected_evidence": sorted(required),
+            "static_code_required": route != "runtime_unsupported" and bool(required & CODE_KINDS)}
 
 
 def atom_route(atom):
     return evidence_selection(atom)["route"]
 
 
-def needs_static_code(atom):
-    return evidence_selection(atom)["static_code_required"]
+def needs_static_code(atom, selection=None):
+    if selection is None:
+        selection = evidence_selection(atom)
+    else:
+        selection = evidence_selection(atom, selection.get("route"),
+                                       selected_evidence_route=selection.get("selected_evidence_route"))
+    return selection["static_code_required"]
 
 
 def route_counts(spec):

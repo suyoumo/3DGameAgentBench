@@ -67,8 +67,26 @@ class Target(Strict):
 
 
 class Evidence(Strict):
-    kind: Literal["state", "event", "geometry", "image", "video", "source"]
+    kind: Literal["state", "event", "geometry", "image", "video", "audio", "source"]
     requirement: Text
+    temporal_role: Literal["proof", "context"] | None = Field(
+        default=None,
+        description="Image only. A reviewed frozen context role keeps the image mandatory but does not "
+                    "make it prove the temporal relation. Omitted/proof retains the existing rendered-proof "
+                    "requirement. Never infer context from VISUAL/LOGIC or assign it in a judge response.")
+
+    @model_validator(mode="after")
+    def image_temporal_role(self):
+        if self.temporal_role is not None and self.kind != "image":
+            raise ValueError("temporal_role is supported only for image evidence")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if self.temporal_role is None:
+            data.pop("temporal_role", None)
+        return data
 
 
 class Observation(Strict):

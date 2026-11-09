@@ -431,7 +431,9 @@ def test_separate_scores_keep_missing_items_and_cannot_mix_in_hidden_failures(tm
     result = score_tracks(design, [
         {"criterion_id": "P3", "evidence_type": "scene_harness", "passed": True},
         {"criterion_id": "H1", "evidence_type": "scene_harness", "passed": False}], 2)
-    assert result["public"]["score"] == 1 and result["public"]["coverage"] == .5
+    assert result["public"]["score"] is None and result["public"]["coverage"] == .5
+    assert result["public"]["measured_score"] == 1
+    assert result["public"]["score_exact"] is False
     assert result["public"]["not_evaluated"] == ["P4"]
     assert result["public"]["score_bounds"] == {"lower": .5, "upper": 1}
     assert result["hidden"]["score"] == 0 and result["hidden"]["coverage"] == 1

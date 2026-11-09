@@ -1,0 +1,2347 @@
+{
+  "schema": "practical-evaluation-results/v1",
+  "date": "2026-11-08",
+  "branch": "codex/evaluation-protocol-quality",
+  "policy": "practical",
+  "baseline_t003": {
+    "scope": "T003 cp1 C1#1 all four siblings; selected diagnostic regression, not heldout or whole-task READY",
+    "evaluator_code_sha256": "2b2cbc38b7367f6f0d9b47dee41960a60f5982aa76083f93a5c87dd1f3b4ec7d",
+    "report_sha256": "cc1aec721f074fe1a4ab2b611e0332339d147791a912b0265a53c3dd8e8b9481",
+    "planned_slots": 48,
+    "completed_slots": 48,
+    "first_attempt_valid_slots": 35,
+    "first_attempt_repeatability": {
+      "planned_groups": 24,
+      "complete_groups": 15,
+      "stable_groups": 15,
+      "unstable_groups": 0,
+      "stable_unknown_groups": 0,
+      "three_state_agreement": {
+        "numerator": 15,
+        "denominator": 15,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "all_planned_stable": {
+        "numerator": 15,
+        "denominator": 24,
+        "rate": 0.625,
+        "percent": 62.5
+      },
+      "decisive_agreement": {
+        "numerator": 15,
+        "denominator": 15,
+        "rate": 1.0,
+        "percent": 100.0
+      }
+    },
+    "final_repeatability": {
+      "planned_groups": 24,
+      "complete_groups": 24,
+      "stable_groups": 20,
+      "unstable_groups": 4,
+      "stable_unknown_groups": 2,
+      "three_state_agreement": {
+        "numerator": 20,
+        "denominator": 24,
+        "rate": 0.8333333333333334,
+        "percent": 83.33333333333334
+      },
+      "all_planned_stable": {
+        "numerator": 20,
+        "denominator": 24,
+        "rate": 0.8333333333333334,
+        "percent": 83.33333333333334
+      },
+      "decisive_agreement": {
+        "numerator": 18,
+        "denominator": 18,
+        "rate": 1.0,
+        "percent": 100.0
+      }
+    },
+    "first_attempt_reference": {
+      "reviewed_groups": 24,
+      "reference_coverage": {
+        "numerator": 48,
+        "denominator": 48,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_slots": 44,
+      "binary_reference_decision_coverage": {
+        "numerator": 31,
+        "denominator": 44,
+        "rate": 0.7045454545454546,
+        "percent": 70.45454545454545
+      },
+      "binary_accuracy": {
+        "numerator": 31,
+        "denominator": 31,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "true_error_detection": {
+        "numerator": 6,
+        "denominator": 8,
+        "rate": 0.75,
+        "percent": 75.0
+      },
+      "normal_implementation_pass": {
+        "numerator": 25,
+        "denominator": 36,
+        "rate": 0.6944444444444444,
+        "percent": 69.44444444444444
+      },
+      "binary_reference_unknown_slots": 0,
+      "binary_reference_missing_slots": 13,
+      "unknown_reference_slots": 4,
+      "all_reference_matches": {
+        "numerator": 31,
+        "denominator": 48,
+        "rate": 0.6458333333333334,
+        "percent": 64.58333333333334
+      },
+      "false_pass": {
+        "reference": "FAIL",
+        "observed_error": "PASS",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 8,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 6,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 2
+      },
+      "false_fail": {
+        "reference": "PASS",
+        "observed_error": "FAIL",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 36,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 25,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 11
+      }
+    },
+    "final_reference": {
+      "reviewed_groups": 24,
+      "reference_coverage": {
+        "numerator": 48,
+        "denominator": 48,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_slots": 44,
+      "binary_reference_decision_coverage": {
+        "numerator": 36,
+        "denominator": 44,
+        "rate": 0.8181818181818182,
+        "percent": 81.81818181818183
+      },
+      "binary_accuracy": {
+        "numerator": 35,
+        "denominator": 36,
+        "rate": 0.9722222222222222,
+        "percent": 97.22222222222221
+      },
+      "true_error_detection": {
+        "numerator": 6,
+        "denominator": 8,
+        "rate": 0.75,
+        "percent": 75.0
+      },
+      "normal_implementation_pass": {
+        "numerator": 29,
+        "denominator": 36,
+        "rate": 0.8055555555555556,
+        "percent": 80.55555555555556
+      },
+      "binary_reference_unknown_slots": 8,
+      "binary_reference_missing_slots": 0,
+      "unknown_reference_slots": 4,
+      "all_reference_matches": {
+        "numerator": 35,
+        "denominator": 48,
+        "rate": 0.7291666666666666,
+        "percent": 72.91666666666666
+      },
+      "false_pass": {
+        "reference": "FAIL",
+        "observed_error": "PASS",
+        "over_all_reviewed_slots": {
+          "numerator": 1,
+          "denominator": 8,
+          "rate": 0.125,
+          "percent": 12.5
+        },
+        "among_decisive_slots": {
+          "numerator": 1,
+          "denominator": 7,
+          "rate": 0.14285714285714285,
+          "percent": 14.285714285714285
+        },
+        "unknown_slots": 1,
+        "missing_slots": 0
+      },
+      "false_fail": {
+        "reference": "PASS",
+        "observed_error": "FAIL",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 36,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 29,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 7,
+        "missing_slots": 0
+      }
+    },
+    "groups": [
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "UNKNOWN",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": false,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": false,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "UNKNOWN",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": false,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": false,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "UNKNOWN"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "UNKNOWN"
+      }
+    ],
+    "parent_scores": {
+      "candidate": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "UNKNOWN",
+            "score_lower": 0,
+            "score_upper": 1,
+            "score": null,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a01"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 1.0,
+        "score": null,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0.0,
+          "percent": 0.0
+        }
+      },
+      "decreasing_distance": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a01"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "decreasing_timer": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a01"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "positive": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "UNKNOWN",
+            "score_lower": 0,
+            "score_upper": 1,
+            "score": null,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a01"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 1.0,
+        "score": null,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0.0,
+          "percent": 0.0
+        }
+      },
+      "ready_motion": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "UNKNOWN",
+            "score_lower": 0,
+            "score_upper": 1,
+            "score": null,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a01"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 1.0,
+        "score": null,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0.0,
+          "percent": 0.0
+        }
+      },
+      "wrong_start": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a01"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      }
+    },
+    "invocations": 61,
+    "duration_seconds": 2305.0212898750033,
+    "median_call_seconds": 67.720576,
+    "reported_usage_sum": {
+      "prompt_tokens": 980140,
+      "completion_tokens": 425070,
+      "total_tokens": 1405210
+    },
+    "provenance_errors": [],
+    "population_accuracy_certified": false
+  },
+  "practical_t003": {
+    "scope": "T003 cp1 C1#1 all four siblings; selected diagnostic regression, not heldout or whole-task READY",
+    "evaluator_code_sha256": "e739a089d30867469e4743ffc604453483db85b773f0b45abf485878b5e0e5f6",
+    "report_sha256": "2fd8e27a3e4d7bb1971d45d63d78d8ba91f443a7fef41f7e1c8994415eb21f09",
+    "planned_slots": 48,
+    "completed_slots": 48,
+    "first_attempt_valid_slots": 41,
+    "first_attempt_repeatability": {
+      "planned_groups": 24,
+      "complete_groups": 17,
+      "stable_groups": 17,
+      "unstable_groups": 0,
+      "stable_unknown_groups": 1,
+      "three_state_agreement": {
+        "numerator": 17,
+        "denominator": 17,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "all_planned_stable": {
+        "numerator": 17,
+        "denominator": 24,
+        "rate": 0.7083333333333334,
+        "percent": 70.83333333333334
+      },
+      "decisive_agreement": {
+        "numerator": 16,
+        "denominator": 16,
+        "rate": 1.0,
+        "percent": 100.0
+      }
+    },
+    "final_repeatability": {
+      "planned_groups": 24,
+      "complete_groups": 24,
+      "stable_groups": 24,
+      "unstable_groups": 0,
+      "stable_unknown_groups": 2,
+      "three_state_agreement": {
+        "numerator": 24,
+        "denominator": 24,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "all_planned_stable": {
+        "numerator": 24,
+        "denominator": 24,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "decisive_agreement": {
+        "numerator": 22,
+        "denominator": 22,
+        "rate": 1.0,
+        "percent": 100.0
+      }
+    },
+    "first_attempt_reference": {
+      "reviewed_groups": 24,
+      "reference_coverage": {
+        "numerator": 48,
+        "denominator": 48,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_slots": 44,
+      "binary_reference_decision_coverage": {
+        "numerator": 38,
+        "denominator": 44,
+        "rate": 0.8636363636363636,
+        "percent": 86.36363636363636
+      },
+      "binary_accuracy": {
+        "numerator": 38,
+        "denominator": 38,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "true_error_detection": {
+        "numerator": 6,
+        "denominator": 8,
+        "rate": 0.75,
+        "percent": 75.0
+      },
+      "normal_implementation_pass": {
+        "numerator": 32,
+        "denominator": 36,
+        "rate": 0.8888888888888888,
+        "percent": 88.88888888888889
+      },
+      "binary_reference_unknown_slots": 0,
+      "binary_reference_missing_slots": 6,
+      "unknown_reference_slots": 4,
+      "all_reference_matches": {
+        "numerator": 41,
+        "denominator": 48,
+        "rate": 0.8541666666666666,
+        "percent": 85.41666666666666
+      },
+      "false_pass": {
+        "reference": "FAIL",
+        "observed_error": "PASS",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 8,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 6,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 2
+      },
+      "false_fail": {
+        "reference": "PASS",
+        "observed_error": "FAIL",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 36,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 32,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 4
+      }
+    },
+    "final_reference": {
+      "reviewed_groups": 24,
+      "reference_coverage": {
+        "numerator": 48,
+        "denominator": 48,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_slots": 44,
+      "binary_reference_decision_coverage": {
+        "numerator": 44,
+        "denominator": 44,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_accuracy": {
+        "numerator": 44,
+        "denominator": 44,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "true_error_detection": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "normal_implementation_pass": {
+        "numerator": 36,
+        "denominator": 36,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_unknown_slots": 0,
+      "binary_reference_missing_slots": 0,
+      "unknown_reference_slots": 4,
+      "all_reference_matches": {
+        "numerator": 48,
+        "denominator": 48,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "false_pass": {
+        "reference": "FAIL",
+        "observed_error": "PASS",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 8,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 8,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 0
+      },
+      "false_fail": {
+        "reference": "PASS",
+        "observed_error": "FAIL",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 36,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 36,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 0
+      }
+    },
+    "groups": [
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_distance",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "decreasing_timer",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "positive",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "ready_motion",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a02",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a03",
+        "verdicts": [
+          "UNKNOWN",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "UNKNOWN"
+      },
+      {
+        "variant": "wrong_start",
+        "case_id": "default",
+        "atom_id": "T003.cp1.C1#1.a04",
+        "verdicts": [
+          "UNKNOWN",
+          "UNKNOWN"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "UNKNOWN",
+        "reviewed_expected": "UNKNOWN"
+      }
+    ],
+    "parent_scores": {
+      "candidate": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "PASS",
+            "score_lower": 1,
+            "score_upper": 1,
+            "score": 1,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": []
+          }
+        ],
+        "score_lower": 1.0,
+        "score_upper": 1.0,
+        "score": 1.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "decreasing_distance": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": []
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "decreasing_timer": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": []
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "positive": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "PASS",
+            "score_lower": 1,
+            "score_upper": 1,
+            "score": 1,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": []
+          }
+        ],
+        "score_lower": 1.0,
+        "score_upper": 1.0,
+        "score": 1.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "ready_motion": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": []
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      },
+      "wrong_start": {
+        "parents": [
+          {
+            "parent_id": "C1#1",
+            "weight": 1,
+            "atom_ids": [
+              "T003.cp1.C1#1.a01",
+              "T003.cp1.C1#1.a02",
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ],
+            "verdict": "FAIL",
+            "score_lower": 0,
+            "score_upper": 0,
+            "score": 0,
+            "judgment_completed": true,
+            "completion": {
+              "numerator": 8,
+              "denominator": 8,
+              "rate": 1.0,
+              "percent": 100.0
+            },
+            "unknown_atom_ids": [
+              "T003.cp1.C1#1.a03",
+              "T003.cp1.C1#1.a04"
+            ]
+          }
+        ],
+        "score_lower": 0.0,
+        "score_upper": 0.0,
+        "score": 0.0,
+        "judgment_completed": true,
+        "parent_decision_coverage": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1.0,
+          "percent": 100.0
+        }
+      }
+    },
+    "invocations": 55,
+    "duration_seconds": 2825.280076749994,
+    "median_call_seconds": 95.44735,
+    "reported_usage_sum": {
+      "prompt_tokens": 908013,
+      "completion_tokens": 341123,
+      "total_tokens": 1249136
+    },
+    "provenance_errors": [],
+    "population_accuracy_certified": false
+  },
+  "practical_t016_visual": {
+    "scope": "T016 cp1 two original Ready visual atoms; not full parent, checkpoint or task",
+    "evaluator_code_sha256": "e739a089d30867469e4743ffc604453483db85b773f0b45abf485878b5e0e5f6",
+    "report_sha256": "47f3d91e68afb75e183d83276520e56345f3c5687476372026d6badf642d71dc",
+    "planned_slots": 8,
+    "completed_slots": 8,
+    "first_attempt_valid_slots": 8,
+    "first_attempt_repeatability": {
+      "planned_groups": 4,
+      "complete_groups": 4,
+      "stable_groups": 4,
+      "unstable_groups": 0,
+      "stable_unknown_groups": 0,
+      "three_state_agreement": {
+        "numerator": 4,
+        "denominator": 4,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "all_planned_stable": {
+        "numerator": 4,
+        "denominator": 4,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "decisive_agreement": {
+        "numerator": 4,
+        "denominator": 4,
+        "rate": 1.0,
+        "percent": 100.0
+      }
+    },
+    "final_repeatability": {
+      "planned_groups": 4,
+      "complete_groups": 4,
+      "stable_groups": 4,
+      "unstable_groups": 0,
+      "stable_unknown_groups": 0,
+      "three_state_agreement": {
+        "numerator": 4,
+        "denominator": 4,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "all_planned_stable": {
+        "numerator": 4,
+        "denominator": 4,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "decisive_agreement": {
+        "numerator": 4,
+        "denominator": 4,
+        "rate": 1.0,
+        "percent": 100.0
+      }
+    },
+    "first_attempt_reference": {
+      "reviewed_groups": 4,
+      "reference_coverage": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_slots": 8,
+      "binary_reference_decision_coverage": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_accuracy": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "true_error_detection": {
+        "numerator": 2,
+        "denominator": 2,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "normal_implementation_pass": {
+        "numerator": 6,
+        "denominator": 6,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_unknown_slots": 0,
+      "binary_reference_missing_slots": 0,
+      "unknown_reference_slots": 0,
+      "all_reference_matches": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "false_pass": {
+        "reference": "FAIL",
+        "observed_error": "PASS",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 2,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 2,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 0
+      },
+      "false_fail": {
+        "reference": "PASS",
+        "observed_error": "FAIL",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 6,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 6,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 0
+      }
+    },
+    "final_reference": {
+      "reviewed_groups": 4,
+      "reference_coverage": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_slots": 8,
+      "binary_reference_decision_coverage": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_accuracy": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "true_error_detection": {
+        "numerator": 2,
+        "denominator": 2,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "normal_implementation_pass": {
+        "numerator": 6,
+        "denominator": 6,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "binary_reference_unknown_slots": 0,
+      "binary_reference_missing_slots": 0,
+      "unknown_reference_slots": 0,
+      "all_reference_matches": {
+        "numerator": 8,
+        "denominator": 8,
+        "rate": 1.0,
+        "percent": 100.0
+      },
+      "false_pass": {
+        "reference": "FAIL",
+        "observed_error": "PASS",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 2,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 2,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 0
+      },
+      "false_fail": {
+        "reference": "PASS",
+        "observed_error": "FAIL",
+        "over_all_reviewed_slots": {
+          "numerator": 0,
+          "denominator": 6,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "among_decisive_slots": {
+          "numerator": 0,
+          "denominator": 6,
+          "rate": 0.0,
+          "percent": 0.0
+        },
+        "unknown_slots": 0,
+        "missing_slots": 0
+      }
+    },
+    "groups": [
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T016.cp1.C1#1.a01",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "candidate",
+        "case_id": "default",
+        "atom_id": "T016.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      },
+      {
+        "variant": "no_visible_title",
+        "case_id": "default",
+        "atom_id": "T016.cp1.C1#1.a01",
+        "verdicts": [
+          "FAIL",
+          "FAIL"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "FAIL",
+        "reviewed_expected": "FAIL"
+      },
+      {
+        "variant": "no_visible_title",
+        "case_id": "default",
+        "atom_id": "T016.cp1.C1#1.a02",
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "judgment_completed": true,
+        "stable": true,
+        "verdict": "PASS",
+        "reviewed_expected": "PASS"
+      }
+    ],
+    "parent_scores": {},
+    "invocations": 8,
+    "duration_seconds": 128.3839134170048,
+    "median_call_seconds": 27.975762500000002,
+    "reported_usage_sum": {
+      "prompt_tokens": 58348,
+      "completion_tokens": 24532,
+      "total_tokens": 82880
+    },
+    "provenance_errors": [],
+    "population_accuracy_certified": false
+  },
+  "t003_variant_readiness": {
+    "candidate": {
+      "scope_status": "READY",
+      "result_status": "COMPLETED",
+      "task_status": "REVIEW_REQUIRED",
+      "usable_signal": true,
+      "formal_ranking": false,
+      "original_checkpoint_parent_count": 8,
+      "checkpoint_score_lower": 0.125,
+      "checkpoint_score_upper": 1.0,
+      "checkpoint_score_scope_complete": false,
+      "scoped_parent_scores": [
+        {
+          "criterion_id": "C1#1",
+          "weight": 1.0,
+          "verdict": "PASS",
+          "judgments_completed": true,
+          "missing_decomposition": false,
+          "missing_atom_ids": [],
+          "score_lower": 1,
+          "score_upper": 1
+        }
+      ],
+      "cases": [
+        {
+          "atom_id": "T003.cp1.C1#1.a01",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a02",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a03",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a04",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        }
+      ],
+      "score_exclusions": [],
+      "report_sha256": "1b90b6c4b64ce93ca4a05df959b0e80485f6a23c087774b735f0487115457e6b"
+    },
+    "positive": {
+      "scope_status": "READY",
+      "result_status": "COMPLETED",
+      "task_status": "REVIEW_REQUIRED",
+      "usable_signal": true,
+      "formal_ranking": false,
+      "original_checkpoint_parent_count": 8,
+      "checkpoint_score_lower": 0.125,
+      "checkpoint_score_upper": 1.0,
+      "checkpoint_score_scope_complete": false,
+      "scoped_parent_scores": [
+        {
+          "criterion_id": "C1#1",
+          "weight": 1.0,
+          "verdict": "PASS",
+          "judgments_completed": true,
+          "missing_decomposition": false,
+          "missing_atom_ids": [],
+          "score_lower": 1,
+          "score_upper": 1
+        }
+      ],
+      "cases": [
+        {
+          "atom_id": "T003.cp1.C1#1.a01",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a02",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a03",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a04",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        }
+      ],
+      "score_exclusions": [],
+      "report_sha256": "896ad8dc85984c38bc93867f599bdf804105b0ae9da75b28c6a4d4c99509a307"
+    },
+    "ready_motion": {
+      "scope_status": "READY",
+      "result_status": "COMPLETED",
+      "task_status": "REVIEW_REQUIRED",
+      "usable_signal": true,
+      "formal_ranking": false,
+      "original_checkpoint_parent_count": 8,
+      "checkpoint_score_lower": 0.0,
+      "checkpoint_score_upper": 0.875,
+      "checkpoint_score_scope_complete": false,
+      "scoped_parent_scores": [
+        {
+          "criterion_id": "C1#1",
+          "weight": 1.0,
+          "verdict": "FAIL",
+          "judgments_completed": true,
+          "missing_decomposition": false,
+          "missing_atom_ids": [],
+          "score_lower": 0,
+          "score_upper": 0
+        }
+      ],
+      "cases": [
+        {
+          "atom_id": "T003.cp1.C1#1.a01",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "FAIL",
+          "repeats": 2,
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a02",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a03",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a04",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        }
+      ],
+      "score_exclusions": [],
+      "report_sha256": "ac368a235fad5e8d3087d54745af04cc56caebfe0e95b23d49aad115c785cc51"
+    },
+    "wrong_start": {
+      "scope_status": "READY",
+      "result_status": "COMPLETED",
+      "task_status": "REVIEW_REQUIRED",
+      "usable_signal": true,
+      "formal_ranking": false,
+      "original_checkpoint_parent_count": 8,
+      "checkpoint_score_lower": 0.0,
+      "checkpoint_score_upper": 0.875,
+      "checkpoint_score_scope_complete": false,
+      "scoped_parent_scores": [
+        {
+          "criterion_id": "C1#1",
+          "weight": 1.0,
+          "verdict": "FAIL",
+          "judgments_completed": true,
+          "missing_decomposition": false,
+          "missing_atom_ids": [],
+          "score_lower": 0,
+          "score_upper": 0
+        }
+      ],
+      "cases": [
+        {
+          "atom_id": "T003.cp1.C1#1.a01",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a02",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "FAIL",
+          "repeats": 2,
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a03",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "UNKNOWN",
+          "repeats": 2,
+          "verdicts": [
+            "UNKNOWN",
+            "UNKNOWN"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": "Required phase=running was never observed in any native state capture on the same page; phase transitioned from ready directly to gameover after the Enter input, so the precondition for judging elapsed_time increase is absent."
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a04",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "UNKNOWN",
+          "repeats": 2,
+          "verdicts": [
+            "UNKNOWN",
+            "UNKNOWN"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": "Required phase=running was never observed; all post-Enter native state samples show phase=gameover with distance=0, so the contract precondition for judging distance increase within a running segment is unmet."
+        }
+      ],
+      "score_exclusions": [],
+      "report_sha256": "e0961f39da37f278296777809e79828612c25cd5f36afa4766a2ddcf381f230d"
+    },
+    "decreasing_timer": {
+      "scope_status": "READY",
+      "result_status": "COMPLETED",
+      "task_status": "REVIEW_REQUIRED",
+      "usable_signal": true,
+      "formal_ranking": false,
+      "original_checkpoint_parent_count": 8,
+      "checkpoint_score_lower": 0.0,
+      "checkpoint_score_upper": 0.875,
+      "checkpoint_score_scope_complete": false,
+      "scoped_parent_scores": [
+        {
+          "criterion_id": "C1#1",
+          "weight": 1.0,
+          "verdict": "FAIL",
+          "judgments_completed": true,
+          "missing_decomposition": false,
+          "missing_atom_ids": [],
+          "score_lower": 0,
+          "score_upper": 0
+        }
+      ],
+      "cases": [
+        {
+          "atom_id": "T003.cp1.C1#1.a01",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a02",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a03",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "FAIL",
+          "repeats": 2,
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a04",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        }
+      ],
+      "score_exclusions": [],
+      "report_sha256": "c473e41ce29c3b963451a7368f53cd00b918304b33165824cdffb7739235fd03"
+    },
+    "decreasing_distance": {
+      "scope_status": "READY",
+      "result_status": "COMPLETED",
+      "task_status": "REVIEW_REQUIRED",
+      "usable_signal": true,
+      "formal_ranking": false,
+      "original_checkpoint_parent_count": 8,
+      "checkpoint_score_lower": 0.0,
+      "checkpoint_score_upper": 0.875,
+      "checkpoint_score_scope_complete": false,
+      "scoped_parent_scores": [
+        {
+          "criterion_id": "C1#1",
+          "weight": 1.0,
+          "verdict": "FAIL",
+          "judgments_completed": true,
+          "missing_decomposition": false,
+          "missing_atom_ids": [],
+          "score_lower": 0,
+          "score_upper": 0
+        }
+      ],
+      "cases": [
+        {
+          "atom_id": "T003.cp1.C1#1.a01",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a02",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a03",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "PASS",
+          "repeats": 2,
+          "verdicts": [
+            "PASS",
+            "PASS"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        },
+        {
+          "atom_id": "T003.cp1.C1#1.a04",
+          "case_id": "default",
+          "judgment_completed": true,
+          "verdict": "FAIL",
+          "repeats": 2,
+          "verdicts": [
+            "FAIL",
+            "FAIL"
+          ],
+          "prerequisites": [],
+          "stable": true,
+          "unknown_reason": null
+        }
+      ],
+      "score_exclusions": [],
+      "report_sha256": "8edc75ae7d830e34412b0b22ec278a41922f41efb5bc8d7b8be0c364a6808d4a"
+    }
+  },
+  "tests": {
+    "command": ".venv/bin/python -m pytest -q tests",
+    "passed": 2537,
+    "subtests_passed": 31,
+    "warnings": 2,
+    "all_repository_packages_tested": false
+  },
+  "routing_repair_t016": {
+    "checkpoints": 6,
+    "original_parents": 59,
+    "diagnostic_parents_including_extensions": 67,
+    "atoms": 289,
+    "removed_overbroad_geometry_declarations": 50,
+    "routes_after": {
+      "runtime_state": 233,
+      "native_visual": 50,
+      "runtime_unsupported": 6
+    },
+    "all_repaired_atoms_online_validated": false
+  },
+  "interpretation": [
+    "Quality reports and representative controls are advisory, not universal release prerequisites.",
+    "Independent complete UNKNOWN is distinct from missing or failed calls; stable FAIL may settle parent AND at zero after all siblings are processed.",
+    "T003 covers one original parent with four siblings, six development variants and two repeats each; T016 covers two selected visual atoms.",
+    "The T003 baseline and revision change the prompt, the applicable-running contract and fresh captures; this is an end-to-end development comparison, not a single-variable causal ablation.",
+    "Baseline wrong_start a03/a04 retain four FAIL replies with prerequisite ambiguity; they are not four proven false failures.",
+    "No whole T003/T016/T108 task or population-level accuracy is certified by these pilots.",
+    "T108 has historical runtime validation; it received no new online calls in this batch."
+  ]
+}

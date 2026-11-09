@@ -72,9 +72,9 @@
                     <fieldset id="folder-scoring-modes">
                         <legend>评分模式</legend>
                         <label for="folder-legacy-mode"><input id="folder-legacy-mode" name="folder-scoring-mode" type="radio" value="legacy" checked> legacy：旧版普通 Judge（仅历史对照）</label>
-                        <label for="folder-scene-harness"><input id="folder-scene-harness" name="folder-scoring-mode" type="radio" value="scene_harness"> scene_harness：冻结场景取证与原子评分（正式路线，需要 Codex judge）</label>
+                        <label for="folder-scene-harness"><input id="folder-scene-harness" name="folder-scoring-mode" type="radio" value="scene_harness"> scene_harness：冻结场景取证与单次诊断评分（尚未验证重复一致性）</label>
                     </fieldset>
-                    <p class="section-desc">新正式评测使用 scene_harness；checkpoint_judge 已废弃。插件起点通过带完整 case policies 的原子插件配置接入，不在此简易表单中提供。</p>
+                    <p class="section-desc">此表单完成一次有效诊断，格式修复不算独立重复。正式准出需完成独立两判并核验归档；单次结果不进入正式排名。checkpoint_judge 已废弃。</p>
                 </div>
                 <div class="form-group">
                     <label for="folder-progress-harness">进度控制模型（Harness）</label>

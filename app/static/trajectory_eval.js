@@ -3,11 +3,22 @@ let selectedTrajectory = null;
 const trajectoryStatus = document.getElementById('trajectory-status');
 const trajectoryReport = document.getElementById('trajectory-report');
 const trajectoryPercent = value => value == null ? 'N/A' : `${(100 * value).toFixed(1)}%`;
-const trajectoryState = value => ({queued: '排队中', pending: '准备中', judging: '评测中', completed: '已结束', unmeasurable: '不可测', failed: '失败', cancelled: '已取消'}[value] || value);
+const trajectoryState = value => ({queued: '排队中', pending: '准备中', judging: '评测中', completed: '已结束', unmeasurable: '不可测', failed: '失败', cancelled: '已取消', missing: '缺少本轮结果'}[value] || value);
 const trajectoryCount = count => count.total === 0 ? 'N/A（无项目）' :
     count.evaluated === 0 ? `N/A（${count.total} 项未评判）` :
     `${trajectoryPercent(count.rate)} · ${count.passed}/${count.evaluated}` +
     (count.evaluated < count.total ? `（${count.total - count.evaluated} 项未评判）` : '');
+const trajectoryTrackScore = score => {
+    if (!score) return 'N/A（缺少评分范围）';
+    if (score.applicable === false || score.applicable_rounds === 0) return 'N/A（无适用项）';
+    if (score.score_exact && score.score != null) return trajectoryPercent(score.score);
+    if (score.score_lower != null && score.score_upper != null) {
+        return `${trajectoryPercent(score.score_lower)}–${trajectoryPercent(score.score_upper)}（${score.processing_completed === false ? '评分未完成' : '非精确分数'}）`;
+    }
+    return 'N/A（未完成）';
+};
+const trajectoryTrackCells = scores => ['public', 'hidden', 'combined'].map(
+    track => `<td>${trajectoryTrackScore(scores?.[track])}</td>`).join('');
 let trajectoryVersion = 0;
 
 async function showTrajectory(id) {
@@ -57,13 +68,17 @@ async function loadTrajectory(cachedData) {
         if (version !== trajectoryVersion) return;
         document.getElementById('trajectory-title').textContent = data.title;
         if (data.scoring_protocol === 'rubric_cp_v1') {
-            trajectoryStatus.textContent = `${data.integrity_error ? '输入或评分规格已变更，报告不可用于完整题目计分' : data.complete ? '全部 CP 已有分数' : data.finished ? '评测已结束，部分 CP 无有效分数' : '评测进行中，点击刷新查看更新'}。Judge：${data.judge_harness}。`;
-            const rows = data.rounds.map(row => `<tr><th scope="row">cp${row.round}</th><td>${esc(trajectoryState(row.status))}</td>
-                <td>${trajectoryPercent(row.score)}</td><td>${row.counts.passed}</td><td>${row.counts.failed}</td><td>${row.counts.unknown}</td>
-                <td>${trajectoryPercent(row.coverage)}</td><td>${row.task_id ? `<button type="button" data-round-task="${esc(row.task_id)}">查看 cp${row.round} 详情</button>` : '等待创建'}</td></tr>`).join('');
-            trajectoryReport.innerHTML = `<p>题目总分：${trajectoryPercent(data.trajectory)}；最终 CP：${trajectoryPercent(data.final)}。</p>
-                <div class="trajectory-table"><table><caption>每轮原始评分点与证据</caption><thead><tr><th>轮次</th><th>状态</th><th>分数</th><th>PASS</th><th>FAIL</th><th>UNKNOWN</th><th>覆盖率</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>
-                <p class="trajectory-explanation">只评当轮原始评分表。CP 内按原评分点权重计分；UNKNOWN 不进入已判定分母，并计入覆盖率。题目总分为各 CP 等权平均；任一 CP 缺失或无分时不发布完整总分。</p>`;
+            trajectoryStatus.textContent = `${data.integrity_error ? '输入或评分规格已变更，报告不可用于完整题目计分' : data.complete ? '已声明范围的全部 CP 已有精确分数' : data.finished ? '评测已结束，部分 CP 缺少精确分数或末轮声明' : '评测进行中，点击刷新查看更新'}。Judge：${data.judge_harness}。`;
+            const rows = data.rounds.map(row => `<tr><th scope="row">cp${row.checkpoint ?? row.round}</th><td>${esc(trajectoryState(row.status))}</td>
+                ${trajectoryTrackCells(row.score_tracks)}<td>${row.counts.passed}</td><td>${row.counts.failed}</td><td>${row.counts.unknown}</td>
+                <td>${trajectoryPercent(row.coverage)}</td><td>${row.task_id ? `<button type="button" data-round-task="${esc(row.task_id)}">查看 cp${row.round} 详情</button>` : '尚未采集'}</td></tr>`).join('');
+            const finalLabel = data.final_checkpoint_declared ? `末轮 CP${data.final_checkpoint}` : '末轮未声明';
+            trajectoryReport.innerHTML = `<div class="trajectory-table"><table><caption>按原始父评分点计分</caption><thead><tr><th>范围</th><th>Public</th><th>Hidden</th><th>Public + Hidden</th></tr></thead><tbody>
+                <tr><th scope="row">全轨迹（适用轮次等权）</th>${trajectoryTrackCells(data.trajectory_scores)}</tr>
+                <tr><th scope="row">${esc(finalLabel)}</th>${trajectoryTrackCells(data.final_scores)}</tr></tbody></table></div>
+                <div class="trajectory-table"><table><caption>每轮原始评分点与证据</caption><thead><tr><th>轮次</th><th>状态</th><th>Public</th><th>Hidden</th><th>Public + Hidden</th><th>PASS</th><th>FAIL</th><th>UNKNOWN</th><th>父项覆盖率</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>
+                <p class="trajectory-explanation">各轨道保留全部原始父项权重。UNKNOWN 保留在分母中，显示分数区间；已判部分通过率仅作诊断。父项因一个子项 FAIL 判零后，仍需完成其余子项评分。Hidden 只在冻结规格声明的轮次适用；未适用不记零分，也不回填旧轮次。末轮必须明确声明，不取最后已有结果。</p>
+                <p class="trajectory-explanation">当前页面为评分诊断；三种统计视图不会把单次判分升级为重复验证或正式排名。</p>`;
             trajectoryReport.querySelectorAll('[data-round-task]').forEach(button => button.addEventListener('click', () => showResults(button.dataset.roundTask)));
             return;
         }

@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.plan_evaluation import classify_claim
+from scripts.evidence_routing import unresolved_reason
 
 
 def import_atom(atom):
@@ -17,13 +18,18 @@ def import_atom(atom):
              "contract": {"expected": expected}}
     dimension = "VISUAL" if classify_claim(probe) == "visual_appearance" else "LOGIC"
     source_quote = atom.get("source_quote") or ""
-    return {"id": atom["atom_id"], "dimension": dimension, "category": None,
+    imported = {"id": atom["atom_id"], "dimension": dimension, "category": None,
             "template": {"observable": atom.get("check") or atom.get("text") or ""},
             "contract": {"expected": expected, "conditions": [atom.get("when") or ""],
                          "input_or_trigger": atom.get("do") or "", "evidence": evidence,
                          "observation": {"sampling": "Use the atom do/when/check fields and actual evidence."},
                          "tolerance": {"basis": atom.get("tolerance") or "题面未规定额外容差"}},
             "source_refs": [{"kind": "dataset_atom", "quote": source_quote}] if source_quote else []}
+    reason = unresolved_reason(imported)
+    if reason:
+        imported["contract"].update(unresolved_reason=reason, legacy_evidence=evidence,
+                                    evidence=[entry for entry in evidence if entry["kind"] != "other"])
+    return imported
 
 
 def import_round(decomposition, checkpoint):
@@ -33,7 +39,7 @@ def import_round(decomposition, checkpoint):
         for parent in round_row.get(group, []):
             rubrics.append({"criterion_id": parent["parent_id"],
                             "original_text": parent.get("parent_text") or parent.get("parent_name") or "",
-                            "weight": parent.get("weight", 1), "unresolved": [],
+                            "weight": parent.get("weight", 1), "unresolved": parent.get("unresolved", []),
                             "origin": parent.get("origin", "original"),
                             "atoms": [import_atom(atom) for atom in parent.get("atoms", [])]})
     return {"module": "legacy-decomposition", "version": "legacy-decomposition-import/v1",

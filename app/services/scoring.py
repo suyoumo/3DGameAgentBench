@@ -22,6 +22,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from app.services.score_statistics import criterion_tracks, score_tracks
+from app.services.rubric_specification import effective_weight
+
 # Terminal ModelRun.status values.
 STATUS_COMPLETED = "completed"
 STATUS_FAILED = "failed"          # generation failed (model's problem)
@@ -72,9 +75,10 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
     ("auth", r"not logged in|please run\s*/login|unauthorized|invalid api ?key|authentication failed"
              r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
              r"|http 401|未登录|请先登录"),
-    ("quota", r"rate ?limit(ed|ing|s)?\b|quota exceeded|insufficient balance|out of credits"
-              r"|too many requests|429 (too many|error)|http 429|额度(不足|用尽)|配额(不足|超限)"
-              r"|credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
+    ("quota", r"quota exceeded|insufficient balance|out of credits|insufficient[_ ]quota"
+              r"|exceeded your (?:current )?quota|额度(不足|用尽)|配额(不足|超限)"),
+    ("rate_limit", r"rate[ _-]?limit(ed|ing|s)?(?:\b|_)|too many requests|429 (too many|error)|http 429"),
+    ("quota", r"credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
     ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
                     r"|first payload timeout|idle timeout waiting for SSE"),
     ("service", r"custom model service error|service error|internal server error|500 internal"
@@ -112,11 +116,20 @@ def detect_infra_failure(text: str | None) -> tuple[str, str] | None:
 class ScoreOutcome:
     score: float | None
     passed: int
-    judged: int                 # criteria with a real judgment (score denominator)
+    judged: int                 # criteria with a decisive verdict, separate from completion
     declared: int               # criteria the suite asked about
     duplicates_dropped: int = 0
     unknown_ids_dropped: int = 0
     not_evaluated: list[str] = field(default_factory=list)
+    measured_score: float | None = None
+    score_lower: float | None = None
+    score_upper: float | None = None
+    score_exact: bool | None = None
+    evaluation_completed: bool | None = None
+    missing_case_ids: list[str] = field(default_factory=list)
+    required_cases: int | None = None
+    completed_cases: int | None = None
+    score_tracks: dict | None = None
 
     @property
     def coverage(self) -> float:
@@ -124,7 +137,7 @@ class ScoreOutcome:
 
     def as_metrics(self) -> dict:
         """Compact record of how the score was derived, stored on the run."""
-        return {
+        metrics = {
             "score": self.score,
             "passed": self.passed,
             "judged": self.judged,
@@ -134,6 +147,19 @@ class ScoreOutcome:
             "unknown_ids_dropped": self.unknown_ids_dropped,
             "not_evaluated": self.not_evaluated,
         }
+        if self.evaluation_completed is not None:
+            metrics.update(
+                score_scope="original_parent_rubrics", measured_score=self.measured_score,
+                score_lower=self.score_lower, score_upper=self.score_upper,
+                score_exact=self.score_exact, evaluation_completed=self.evaluation_completed,
+                missing_case_ids=self.missing_case_ids,
+                coverage_basis="decisive_original_parents",
+                required_cases=self.required_cases, completed_cases=self.completed_cases,
+                judgment_coverage=(self.completed_cases / self.required_cases if self.required_cases else None),
+            )
+        if self.score_tracks is not None:
+            metrics["score_tracks"] = self.score_tracks
+        return metrics
 
 
 def dedupe_results(criteria: list[dict], results: list[dict]) -> tuple[list[dict], int, int]:
@@ -164,7 +190,8 @@ def dedupe_results(criteria: list[dict], results: list[dict]) -> tuple[list[dict
     return ordered, duplicates, unknown
 
 
-def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, list[dict]]:
+def score_run(criteria: list[dict], results: list[dict], *,
+              rubric_specification=None) -> tuple[ScoreOutcome, list[dict]]:
     """Compute the score for one run. Raises JudgeUnmeasurable if it cannot be scored.
 
     Returns (outcome, rows_to_store) where rows_to_store is deduped.
@@ -172,6 +199,16 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
     declared = len([c for c in (criteria or []) if c.get("id")])
     if not declared:
         raise JudgeUnmeasurable("no_criteria", "run has no declared criteria")
+    originals = ((rubric_specification or {}).get("input") or {}).get("rubrics")
+    if originals is not None:
+        try:
+            expected = {row["id"]: effective_weight(row.get("weight")) for row in originals}
+            supplied = {row["id"]: effective_weight(row.get("weight")) for row in criteria}
+            if (len(expected) != len(originals) or len(supplied) != len(criteria)
+                    or supplied != expected):
+                raise ValueError("criteria must preserve every frozen original parent and weight")
+        except (ValueError, TypeError, KeyError) as error:
+            raise JudgeUnmeasurable("invalid_scoring_scope", str(error)) from error
 
     rows, duplicates, unknown = dedupe_results(criteria, results)
 
@@ -193,10 +230,63 @@ def score_run(criteria: list[dict], results: list[dict]) -> tuple[ScoreOutcome, 
             raise JudgeUnmeasurable("partial_verdict", "Scene evaluation must cover every original rubric exactly once")
         evaluator = "checkpoint_judge" if checkpoint_mode else "scene_harness"
         measured = [r for r in rows if r["evidence_type"] == evaluator]
-        weights = {c["id"]: float(c.get("weight", 1)) for c in criteria}
-        import math
-        if any(not math.isfinite(w) or w <= 0 for w in weights.values()):
-            raise JudgeUnmeasurable("invalid_weights", "Rubric weights must be finite and positive")
+        try:
+            weights = {c["id"]: effective_weight(c.get("weight")) for c in criteria}
+        except (TypeError, ValueError) as error:
+            raise JudgeUnmeasurable("invalid_weights", str(error)) from error
+        if scene_mode and not checkpoint_mode:
+            # A settled parent FAIL does not prove that every sibling was judged.
+            # Valid UNKNOWN judgments may finish processing, but never shrink the
+            # original rubric denominator or become invented model failures.
+            missing_cases = list(dict.fromkeys(
+                cid for row in rows for cid in (
+                    list(row.get("missing_case_ids", [])) +
+                    [part.get("id") or f"{part.get('atom_id')}/{part.get('case_id', 'default')}"
+                     for part in row.get("diagnostics", [])
+                     if part.get("atom_id") and part.get("judgment_completed") is False])))
+            def row_completed(row):
+                if "required_case_count" in row or "completed_case_count" in row:
+                    required, completed = row.get("required_case_count"), row.get("completed_case_count")
+                    if not (type(required) is int and type(completed) is int and required > 0
+                            and completed == required):
+                        return False
+                return (row.get("evidence_type") != "spec_unavailable"
+                        and not row.get("unresolved_requirement_count")
+                        and not any(part.get("unknown_reason") == "unresolved_specification"
+                                    for part in row.get("diagnostics", []))
+                        and row.get("judgments_completed") is not False
+                        and not row.get("missing_case_ids")
+                        and not any(part.get("atom_id") and part.get("judgment_completed") is False
+                                    for part in row.get("diagnostics", []))
+                        and (row.get("evidence_type") == evaluator or row.get("judgments_completed") is True))
+
+            case_counts = all("required_case_count" in row and "completed_case_count" in row for row in rows)
+            try:
+                tracks = criterion_tracks(criteria, rubric_specification)
+                statistics = score_tracks([{
+                    "criterion_id": row["criterion_id"], "weight": weights[row["criterion_id"]],
+                    "rubric_track": tracks[row["criterion_id"]],
+                    "verdict": ("PASS" if row["passed"] else "FAIL") if row["evidence_type"] == evaluator else "UNKNOWN",
+                    "processing_completed": row_completed(row),
+                    "judgments_completed": row_completed(row),
+                } for row in rows])
+            except ValueError as error:
+                raise JudgeUnmeasurable("invalid_scoring_scope", str(error)) from error
+            combined = statistics["combined"]
+            return ScoreOutcome(
+                score=combined["score"], passed=sum(r["passed"] for r in measured),
+                judged=len(measured), declared=declared,
+                not_evaluated=[r["criterion_id"] for r in rows if r["evidence_type"] != evaluator],
+                measured_score=combined["measured_score"],
+                score_lower=combined["score_lower"], score_upper=combined["score_upper"],
+                score_exact=combined["score_exact"],
+                evaluation_completed=combined["processing_completed"], missing_case_ids=missing_cases,
+                required_cases=sum(row["required_case_count"] for row in rows) if case_counts else None,
+                completed_cases=sum(row["completed_case_count"] for row in rows) if case_counts else None,
+                score_tracks=statistics,
+            ), rows
+        # Historical checkpoint archives keep their documented measured-only
+        # score. New frozen evaluations cannot select that legacy evaluator.
         total = sum(weights[r["criterion_id"]] for r in measured)
         earned = sum(weights[r["criterion_id"]] for r in measured if r["passed"])
         return ScoreOutcome(score=earned / total if total else None,

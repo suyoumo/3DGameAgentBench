@@ -124,7 +124,11 @@ def channel_quality(root, plans, channel):
         return None
     result = {"atoms": 0, "stable": 0, "flips": [], "expected_judgments": 0,
               "successful_judgments": 0, "fully_judged_atoms": 0, "stable_judged_atoms": 0,
-              "definitive_repeat_atoms": 0, "stable_definitive_atoms": 0, "judge_models": Counter()}
+              "definitive_repeat_atoms": 0, "stable_definitive_atoms": 0, "judge_models": Counter(),
+              "first_attempt_recorded_judgments": 0, "first_attempt_valid_judgments": 0,
+              "first_attempt_fully_judged_atoms": 0, "first_attempt_stable_atoms": 0,
+              "repair_assisted_repeats": 0, "repair_assisted_atoms": 0,
+              "provenance_statuses": Counter(), "planned_atoms": 0}
     repeat_counts = {}
     for path in sorted(Path(root).glob("*/cp*/result.json")):
         if (path.parent / "run-identity.json").exists():
@@ -132,6 +136,14 @@ def channel_quality(root, plans, channel):
             row = read_channel(path)
         else:
             row = json.loads(path.read_text())
+            row["provenance_status"] = "legacy_unverified"
+            # Historical summary flags alone cannot certify independent provider observations.
+            for atom in row.get("atoms", []):
+                atom.update(judgments_completed=False, completed_repeats=0,
+                            first_attempt_recorded_repeats=0, first_attempt_valid_repeats=0,
+                            first_attempt_judgments_completed=False, first_attempt_all_state_agreement=False,
+                            repair_assisted_repeats=0)
+        result["provenance_statuses"].update([row.get("provenance_status", "unverified")])
         result["judge_models"].update(row.get("judge_models_used") or ([row["judge_model"]] if row.get("judge_model") else []))
         task = row.get("task") or path.parent.parent.name
         checkpoint = row.get("checkpoint", int(path.parent.name.removeprefix("cp")))
@@ -154,6 +166,12 @@ def channel_quality(root, plans, channel):
             result["stable_judged_atoms"] += stable
             result["definitive_repeat_atoms"] += definitive
             result["stable_definitive_atoms"] += definitive and stable
+            result["first_attempt_recorded_judgments"] += atom.get("first_attempt_recorded_repeats", 0)
+            result["first_attempt_valid_judgments"] += atom.get("first_attempt_valid_repeats", 0)
+            result["first_attempt_fully_judged_atoms"] += bool(atom.get("first_attempt_judgments_completed"))
+            result["first_attempt_stable_atoms"] += bool(atom.get("first_attempt_all_state_agreement"))
+            result["repair_assisted_repeats"] += atom.get("repair_assisted_repeats", 0)
+            result["repair_assisted_atoms"] += atom.get("repair_assisted_repeats", 0) > 0
             if complete and not stable:
                 result["flips"].append({"atom_id": atom["atom_id"], "verdicts": atom["verdicts"]})
     for key, plan in plans.items():
@@ -161,12 +179,20 @@ def channel_quality(root, plans, channel):
             needed = (atom.get("route") == "static_source" or atom.get("static_code_required")) if channel == "static" else atom.get("route") == ("native_visual" if channel == "visual" else "runtime_state")
             if needed:
                 result["expected_judgments"] += repeat_counts.get(key, 2)
+                result["planned_atoms"] += 1
     completed = result["fully_judged_atoms"]
     definitive = result["definitive_repeat_atoms"]
     result["stability"] = result["stable_judged_atoms"] / completed if completed else None
     result["definitive_stability"] = result["stable_definitive_atoms"] / definitive if definitive else None
     result["fallback_atoms"] = result["atoms"] - completed
     result["missing_judgments"] = result["expected_judgments"] - result["successful_judgments"]
+    result["final_stability"] = result["stability"]
+    expected = result["expected_judgments"]
+    first_complete = result["first_attempt_fully_judged_atoms"]
+    result["first_attempt_validity_rate"] = (result["first_attempt_valid_judgments"] / expected
+        if expected and result["first_attempt_recorded_judgments"] == expected else None)
+    result["first_attempt_stability"] = result["first_attempt_stable_atoms"] / first_complete if first_complete else None
+    result["first_attempt_pair_completion_rate"] = first_complete / result["planned_atoms"] if result["planned_atoms"] else None
     return result
 
 

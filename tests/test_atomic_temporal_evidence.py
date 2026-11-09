@@ -34,7 +34,7 @@ def test_legacy_visual_video_contract_still_needs_judged_rendered_frames():
     atom['contract']['evidence'] = [{'kind': 'video', 'requirement': 'Actual rendered process'}]
     # A legacy contract may name video, but a filename is not judged evidence.
     runtime[0]['video'] = 'archived-only.webm'
-    with pytest.raises(InvalidAttempt, match='VISUAL requires rendered evidence'):
+    with pytest.raises(InvalidAttempt, match='Image/video obligations require rendered evidence'):
         evaluate(spec, raw, runtime)
     raw['scenarios'][0]['checks'][0]['evidence_refs'] = [
         {'kind': 'image', 'event_index': index} for index in (0, 1)]
@@ -78,7 +78,7 @@ def test_sampled_state_route_cannot_pass_without_distinct_actual_state_observati
         spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']['evidence'] = [
             {'kind': 'image', 'requirement': 'rendered position'}]
         check['evidence_refs'] = [{'kind': 'image', 'event_index': i} for i in (0, 1)]
-    with pytest.raises(InvalidAttempt, match='sampled_state'):
+    with pytest.raises(InvalidAttempt, match='rendered_sequence' if defect == 'images_only' else 'sampled_state'):
         evaluate(spec, raw, runtime)
 
 
@@ -138,6 +138,7 @@ def test_actual_counterexample_does_not_require_full_temporal_coverage():
     spec, raw, runtime = temporal_case('rendered_sequence')
     check = raw['scenarios'][0]['checks'][0]
     check.update(status='FAIL', reasoning='The actual state contains two projectiles, violating count one.')
+    check["failure_evidence"] = fixtures["failure_evidence"](spec)
     runtime[0]['events'][1]['state']['count'] = 2
     assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'FAIL'
 

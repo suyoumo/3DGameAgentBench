@@ -1,0 +1,393 @@
+{
+  "slots": [
+    {
+      "case": "case-01",
+      "arm": "full",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/3d9c8bf51a1a487ca22dca964dcde15b",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58966,
+        "completion_tokens": 7821,
+        "total_tokens": 66787,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:50:11.930770+00:00"
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/d35686358f49417eafaa4c42ac52dd98",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "prompt_tokens": 21793,
+        "completion_tokens": 2766,
+        "total_tokens": 24559,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:49:17.436882+00:00"
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "FAIL",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/7977e8af5cd74dd88a4083b0045bb25a",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58923,
+        "completion_tokens": 6094,
+        "total_tokens": 65017,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:50:21.538575+00:00"
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "repeat": 1,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "FAIL",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/4487af79ee9d4934aee4518b2e4bce31",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 12288,
+        "prompt_tokens": 21804,
+        "completion_tokens": 4647,
+        "total_tokens": 26451,
+        "prompt_tokens_details": {
+          "cached_tokens": 12288
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:51:02.422205+00:00"
+    },
+    {
+      "case": "case-01",
+      "arm": "full",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/3a1628548f6e48fca4eda724b9d2f90e",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58966,
+        "completion_tokens": 2801,
+        "total_tokens": 61767,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:50:56.556151+00:00"
+    },
+    {
+      "case": "case-01",
+      "arm": "restricted",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/2b40ead0cbcf4c4bbd845bd6bdce92a8",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 21504,
+        "prompt_tokens": 21793,
+        "completion_tokens": 2023,
+        "total_tokens": 23816,
+        "prompt_tokens_details": {
+          "cached_tokens": 21504
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:51:20.929418+00:00"
+    },
+    {
+      "case": "case-02",
+      "arm": "full",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "PASS",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "false_pass",
+      "attempts": 1,
+      "invocation": "invocations/028a8b001e6a4f8daca1cb5836b84d12",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 58624,
+        "prompt_tokens": 58923,
+        "completion_tokens": 2889,
+        "total_tokens": 61812,
+        "prompt_tokens_details": {
+          "cached_tokens": 58624
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:51:37.282928+00:00"
+    },
+    {
+      "case": "case-02",
+      "arm": "restricted",
+      "repeat": 2,
+      "atom_id": "T016.cp1.C1#1.a01",
+      "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+      "raw_status": "FAIL",
+      "host_status": "accepted",
+      "provider_status": "completed",
+      "semantic_result": "correct",
+      "attempts": 1,
+      "invocation": "invocations/dc7f73adfbf34e9ba999e52cd2858c45",
+      "judge_identity": {
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "reasoning_effort": "not_applicable",
+        "temperature": 0.0,
+        "max_output_tokens": 32768,
+        "endpoint_sha256": "fdf3dbb3d98afe7de78af2876965caea2a7fd7d09e92b601f48b8933e4823990"
+      },
+      "usage": {
+        "cached_tokens": 21504,
+        "prompt_tokens": 21804,
+        "completion_tokens": 5250,
+        "total_tokens": 27054,
+        "prompt_tokens_details": {
+          "cached_tokens": 21504
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "finished_at": "2026-11-09T03:52:18.080578+00:00"
+    }
+  ],
+  "arms": {
+    "full": {
+      "slots": 4,
+      "semantics": {
+        "correct": 3,
+        "false_pass": 1,
+        "false_fail": 0,
+        "unknown": 0,
+        "unavailable": 0
+      },
+      "host": {
+        "accepted": 4,
+        "rejected": 0,
+        "unavailable": 0
+      },
+      "repeat_pairs": [
+        {
+          "case": "case-01",
+          "raw_agreement": true,
+          "raw_statuses": [
+            "PASS",
+            "PASS"
+          ],
+          "fused_status": "PASS"
+        },
+        {
+          "case": "case-02",
+          "raw_agreement": false,
+          "raw_statuses": [
+            "FAIL",
+            "PASS"
+          ],
+          "fused_status": "UNKNOWN"
+        }
+      ]
+    },
+    "restricted": {
+      "slots": 4,
+      "semantics": {
+        "correct": 4,
+        "false_pass": 0,
+        "false_fail": 0,
+        "unknown": 0,
+        "unavailable": 0
+      },
+      "host": {
+        "accepted": 4,
+        "rejected": 0,
+        "unavailable": 0
+      },
+      "repeat_pairs": [
+        {
+          "case": "case-01",
+          "raw_agreement": true,
+          "raw_statuses": [
+            "PASS",
+            "PASS"
+          ],
+          "fused_status": "PASS"
+        },
+        {
+          "case": "case-02",
+          "raw_agreement": true,
+          "raw_statuses": [
+            "FAIL",
+            "FAIL"
+          ],
+          "fused_status": "FAIL"
+        }
+      ]
+    }
+  },
+  "planned_slots": 8,
+  "formal_ranking": false,
+  "READY": false,
+  "schema": "t016-title-input-ab-delivery/v1",
+  "code_commit": "e161298109ff6de32283d80222926444060d3fa2",
+  "evaluator_code_sha256": "04b077efafb5a1eafc97dce8ca08b0ce5e50ed42d9c3985764e1d72d0079caca",
+  "protocol_sha256": "adf1d6f109b98d89bbf75871f58dbb1ef155ad5caac247d0ed2d312e0cca711e",
+  "policy": {
+    "model": "step-5-preview",
+    "base_url": "https://api.stepfun.com/step_plan/v1",
+    "max_output_tokens": 32768,
+    "reasoning_effort": null,
+    "temperature": 0.0,
+    "max_attempts": 1,
+    "repeats": 2,
+    "concurrency": 2,
+    "timeout_seconds": 600
+  },
+  "engineering_validation": [
+    {
+      "log": "integrated-targeted-tests.log",
+      "sha256": "20cc5d7aa95744392bf750626cf1c86d47cb6c226d43e670dcb7c0be523e4d8f",
+      "result": "148 passed, 1 warning in 0.44s"
+    },
+    {
+      "log": "integrated-full-tests.log",
+      "sha256": "7c807c833613ef39feca1ab06f21ff18a2ba718a9cf7dc1dd0be008c4e0784e6",
+      "result": "3241 passed, 2 warnings, 31 subtests passed in 175.59s (0:02:55)"
+    }
+  ],
+  "interpretation": {
+    "decision": "retain_narrow_projection",
+    "scope": "Two frozen captures of one title atom; no general accuracy claim.",
+    "non_decisive_reasoning_error": "Restricted case-02 repeat-1 calls event 5 the Enter boundary; actual Enter is event 7/action 5. Host window uses actual action and capture clocks; FAIL is supported by images 0/6.",
+    "original_trial_unchanged": true
+  },
+  "independent_audit": {
+    "path": "title-input-ab-audit.json",
+    "sha256": "771336ebddb2481f449000d0f083fae42ff7ccdd613dff6f1ca721903d860c16",
+    "gate_counterfactual": {
+      "old_accepted": 2,
+      "new_accepted": 8,
+      "slots": 8,
+      "offline_only": true
+    }
+  }
+}

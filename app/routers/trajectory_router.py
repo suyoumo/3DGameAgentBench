@@ -9,7 +9,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _task_to_response
-from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, summarize
+from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, summarize, invalidate_rubric_summary
 
 router = APIRouter(prefix="/api/trajectories", tags=["trajectories"])
 
@@ -47,9 +47,9 @@ async def report(report_id: str, db: AsyncSession = Depends(get_db)):
             if response.runs:
                 run = await db.get(ModelRun, response.runs[0].id)
                 item["recovery"] = (run.metrics_json or {}).get("verdict_recovery")
-    summary = summarize(data["rounds"])
+    summary = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"))
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL and integrity_error:
-        summary.update(complete=False, trajectory=None, integrity_error=integrity_error)
+        invalidate_rubric_summary(summary, integrity_error)
     return {"id": report_id, "title": data["title"], "notes": data.get("notes", []),
             "judge_harness": data["judge_harness"], "record_video": data["record_video"],
             **summary}

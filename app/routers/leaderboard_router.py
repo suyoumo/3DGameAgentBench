@@ -203,7 +203,8 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             func.sum(case((JudgeResult.passed.is_(True), 1), else_=0)),
             func.count(),
         )
-        .where(JudgeResult.evidence_type != EVIDENCE_NOT_EVALUATED)
+        .where(JudgeResult.evidence_type.not_in(
+            [EVIDENCE_NOT_EVALUATED, "undiscover", "spec_unavailable"]))
         .group_by(JudgeResult.run_id)
     )).all()
     for run_id, passed_count, judged_count in rows:
@@ -232,6 +233,8 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             "failed_count": 0,
             "cancelled_count": 0,
             "unjudged_count": 0,
+            "repeat_unverified_count": 0,
+            "diagnostic_count": 0,
             "suite_ids": set(),
             "visual_floor": defaultdict(int),
         })
@@ -266,6 +269,27 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             continue
         if run.status != STATUS_COMPLETED or run.score is None:
             continue
+        metrics = run.metrics_json or {}
+        if metrics.get("scoring_mode") == "scene_harness" or metrics.get("scene_evidence"):
+            scoring = metrics.get("scoring") or {}
+            if not (scoring.get("score_scope") == "original_parent_rubrics"
+                    and scoring.get("evaluation_completed") is True
+                    and scoring.get("score_exact") is True):
+                # Old measured-only scene scores need recomputation before ranking.
+                # Their stored diagnostics remain available for review.
+                s["unjudged_count"] += 1
+                continue
+            evidence = metrics.get("scene_evidence") or {}
+            if not (scoring.get("repeatability_verified") is True
+                    and evidence.get("repeatability_verified") is True
+                    and type(evidence.get("independent_judgments")) is int
+                    and evidence["independent_judgments"] >= 2):
+                s["repeat_unverified_count"] += 1
+                continue
+            if not (scoring.get("formal_ranking") is True
+                    and evidence.get("formal_ranking") is True):
+                s["diagnostic_count"] += 1
+                continue
 
         key = _item_key(task)
         items_seen.add(key)
@@ -301,6 +325,8 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             "failed_count": s["failed_count"],
             "cancelled_count": s["cancelled_count"],
             "unjudged_count": s["unjudged_count"],
+            "repeat_unverified_count": s["repeat_unverified_count"],
+            "diagnostic_count": s["diagnostic_count"],
             "by_tier": {
                 tier: {"n": len(v), "mean": round(_mean(v), 3)}
                 for tier, v in sorted(tier_scores[hid].items(), key=lambda kv: TIER_ORDER.index(kv[0]))

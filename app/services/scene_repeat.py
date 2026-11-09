@@ -1,0 +1,126 @@
+"""Fuse independently validated scene judgments without combining their evidence."""
+from __future__ import annotations
+
+from copy import deepcopy
+
+from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
+
+
+def _checks(verdict, atomic):
+    if verdict is None:
+        return {}
+    return {
+        (scenario["id"], check["atom_id"], check["case_id"]): check
+        for scenario in verdict["scenarios"] for check in scenario["checks"]
+    } if atomic else {(scenario["id"], None, None): scenario for scenario in verdict["scenarios"]}
+
+
+def _repeat_rows(checks, attempts):
+    rows = []
+    for index, (check, attempt) in enumerate(zip(checks, attempts, strict=True), 1):
+        status = check["status"] if check is not None else "UNKNOWN"
+        status = "UNKNOWN" if status == "UNDISCOVER" else status
+        row = {"repeat_index": index, "verdict": status, "judgment_completed": check is not None,
+               "raw_judgment": deepcopy(check), "accepted_attempt": attempt.get("accepted_attempt")}
+        if "first_valid" in attempt:
+            valid = attempt["first_valid"]
+            if type(valid) is not bool:
+                raise ValueError("first_valid must be a boolean")
+            if valid and (check is None or attempt.get("accepted_attempt") != 1):
+                raise ValueError("a valid first judgment must be the first accepted attempt")
+            row["first_attempt"] = {"valid": valid, **({"verdict": status} if valid else {})}
+        rows.append(row)
+    return rows
+
+
+def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, work=None, *,
+                           blocked_cases=None, attempts=None):
+    """Return results, a host-derived verdict and per-case repeat metrics.
+
+    Each slot is a complete validated verdict or None. Repairs belong to their
+    original slot, and attempts optionally records accepted_attempt and first_valid.
+    Raw judgments remain untouched. This helper does not establish provider
+    identity, independent invocations or permission for formal ranking.
+    """
+    from app.services.atomic_scene import aggregate_atomic
+    from app.services.scene_harness import InvalidAttempt, aggregate
+
+    if len(accepted) != 2:
+        raise ValueError("scene consensus requires exactly two independent slots")
+    if attempts is None:
+        attempts = [{}, {}]
+    if len(attempts) != 2 or any(not isinstance(attempt, dict) for attempt in attempts):
+        raise ValueError("attempts must describe both independent slots")
+    atomic = specification is not None
+
+    def aggregate_verdict(verdict):
+        return (aggregate_atomic(plan, verdict, criteria, specification, runtime, work,
+                                 blocked_cases=blocked_cases)
+                if atomic else aggregate(plan, verdict, criteria))
+
+    valid = [verdict for verdict in accepted if verdict is not None]
+    if not valid:
+        raise InvalidAttempt("neither independent scene judgment completed")
+    for verdict in valid:
+        aggregate_verdict(verdict)
+    indexed = [_checks(verdict, atomic) for verdict in accepted]
+    merged = deepcopy(valid[0])
+    merged["host_fusion"] = {"policy": "two_independent_judgments", "expected_repeats": 2}
+    metrics, records = {}, {}
+    for scenario in merged["scenarios"]:
+        targets = scenario["checks"] if atomic else [scenario]
+        for position, check in enumerate(targets):
+            key = (scenario["id"], check["atom_id"], check["case_id"]) if atomic else (scenario["id"], None, None)
+            raw = [checks.get(key) for checks in indexed]
+            rows = _repeat_rows(raw, attempts)
+            summary = summarize_repeats(rows, expected_repeats=2)
+            metrics[key], records[key] = summary, rows
+            if not summary["all_state_agreement"]:
+                reason = "missing_judgment" if not summary["judgments_completed"] else "repeat_disagreement"
+                replacement = {
+                    "status": "UNKNOWN" if atomic else "UNDISCOVER",
+                    "unknown_reason": reason,
+                    "reasoning": ("Independent judgment is missing; the retained judgment cannot establish consensus."
+                                  if reason == "missing_judgment" else
+                                  "Independent judgments disagree: " + ", ".join(summary["verdicts"]) + "."),
+                    "evidence_refs": [],
+                }
+                if atomic:
+                    targets[position] = {"atom_id": key[1], "case_id": key[2], **replacement}
+                else:
+                    scenario.update(replacement)
+            if not atomic:
+                # Dependency score states are host-derived from the fused predecessors.
+                scenario.pop("score_status", None)
+                scenario.pop("dependency_policy", None)
+    results = aggregate_verdict(merged)
+    case_summaries = []
+    for parent in results:
+        for diagnostic in parent["diagnostics"]:
+            key = ((diagnostic.get("scenario_id"), diagnostic.get("atom_id"), diagnostic.get("case_id"))
+                   if atomic else (diagnostic["id"], None, None))
+            if key not in metrics:
+                continue
+            summary = metrics[key]
+            diagnostic["judgment_completed"] = summary["judgments_completed"]
+            diagnostic["repeat_judgments"] = records[key]
+            diagnostic["repeat_summary"] = summary
+            case_summaries.append({
+                "criterion_id": parent["criterion_id"], "scenario_id": key[0],
+                "atom_id": key[1], "case_id": key[2], **summary})
+        required = [part for part in parent["diagnostics"] if not atomic or part.get("atom_id") is not None]
+        incomplete = [part.get("id") for part in required if not part.get("judgment_completed")]
+        parent.update(
+            required_case_count=len(required), completed_case_count=len(required) - len(incomplete),
+            missing_case_ids=incomplete, judgments_completed=(
+                bool(required) and not incomplete and not parent.get("unresolved_requirement_count")))
+    repeat_summary = {
+        # Compatibility keys from summarize_atoms (atom_count, *_atoms, etc.)
+        # count executed atom/case pairs here, not distinct rubric atoms. In the
+        # legacy path they count scenarios; "unit" declares that denominator.
+        **summarize_atoms(case_summaries),
+        "unit": "atom_case" if atomic else "scenario",
+        "independent_judgments": len(valid) if plan.scenarios else 0,
+        "cases": case_summaries,
+    }
+    return results, merged, repeat_summary

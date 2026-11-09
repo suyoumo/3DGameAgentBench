@@ -20,6 +20,8 @@ def source_case(tmp_path):
     spec = fixtures['specification']()
     atom = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]
     atom['contract']['evidence'] = [{'kind': 'source', 'requirement': 'Original ordinary script tag'}]
+    atom['contract']['expected'] = 'Original source imports the ordinary script tag'
+    atom['template']['observable'] = 'source script import'
     raw = fixtures['verdict'](spec)
     ref = {'kind': 'source', 'path': 'index.html', 'sha256': hashlib.sha256(text.encode()).hexdigest(),
            'quote': text}
@@ -54,7 +56,12 @@ def test_fabricated_or_unprovided_source_reference_is_rejected(tmp_path, defect)
         (tmp_path / 'source/unreferenced.html').write_text('unprovided code')
         ref.update(path='unreferenced.html', quote='unprovided code',
                    sha256=hashlib.sha256(b'unprovided code').hexdigest())
-    with pytest.raises(InvalidAttempt, match='supplied original source'):
+    message = {
+        'hash': 'sha256 differs', 'quote': 'quote is not an exact contiguous excerpt',
+        'outside': 'path was not supplied', 'generated': 'path was not supplied',
+        'omitted': 'path was not supplied',
+    }[defect]
+    with pytest.raises(InvalidAttempt, match=message):
         evaluate(spec, raw, tmp_path)
 
 
@@ -64,7 +71,8 @@ def test_source_does_not_replace_behavior_or_visual_measurement(tmp_path, defect
     atom = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]
     if defect == 'not_authorized': atom['contract']['evidence'] = [{'kind': 'state', 'requirement': 'count'}]
     if defect == 'runtime': atom['contract']['evidence'].append({'kind': 'state', 'requirement': 'actual moving position'})
-    if defect == 'visual': atom['dimension'] = 'VISUAL'
+    if defect == 'visual':
+        atom['contract']['evidence'].append({'kind': 'image', 'requirement': 'Actual rendered appearance'})
     if defect == 'temporal': atom['template']['throughout'] = True
     with pytest.raises(InvalidAttempt, match='unsupported PASS'):
         evaluate(spec, raw, tmp_path)
@@ -120,7 +128,9 @@ def test_joint_basis_cannot_pass_without_bound_original_source_and_timed_runtime
     if defect == 'missing_binding': check['temporal_evidence']['runtime_binding'] = ' '
     if defect == 'prepared_only':
         for event in runtime[0]['events']: event['stage'] = 'prepared'
-    if defect == 'visual': spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['dimension'] = 'VISUAL'
+    if defect == 'visual':
+        spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['contract']['evidence'].append(
+            {'kind': 'image', 'requirement': 'Actual rendered appearance'})
     with pytest.raises(InvalidAttempt, match='unsupported PASS'):
         judge_joint(spec, raw, runtime, tmp_path)
 

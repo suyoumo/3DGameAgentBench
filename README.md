@@ -6,6 +6,8 @@
 
 **评测（rubric → 拆分 → 实机评分 → 挖掘加难）的完整流程、入口命令与文档导航见 [Rubric 评测管线总览](docs/rubric-pipeline-overview-zh.md)。**
 
+当前评估协议分支的评分步骤、父子项完成规则、证据路由与准出要求见 [交互式流程说明](docs/evaluation-protocol-quality/latest-method.html)，复现入口见 [评估协议使用指南](docs/evaluation-protocol-quality/README.md)。局部实验状态与整题准出分开报告。
+
 当前实测发现与逻辑联合取证见[评分点流程 v1.8](docs/rubric-workflow-v1.8-zh.md)，父子生成、反馈修订及 hidden 命令见 [v1.7](docs/rubric-workflow-v1.7-zh.md)，基础证据契约见 [v1.6](docs/rubric-workflow-v1.6-zh.md)；旧批准协议保留在 [v1.5](docs/rubric-workflow-v1.5-zh.md)。
 
 ## 这个项目在评什么

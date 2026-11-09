@@ -253,6 +253,7 @@ def test_frozen_spec_reaches_scene_runner_and_rejudge_with_unknown_coverage(clie
         assert kwargs["harness_id"] == kwargs["progress_harness"] == "codex+gpt-6-astra"
         return ([{"criterion_id": "r1", "passed": False, "evidence_type": "undiscover",
                   "scene_status": "UNKNOWN", "diagnostics": [{"id": "r1.a1", "status": "UNKNOWN"}],
+                  "judgments_completed": True,
                   "judge_reasoning": "Observation window is unresolved"}],
                 {"directory": "accepted", "attempt": 1, "plan_sha256": "a" * 64,
                  "rubric_specification_sha256": specification_hash(kwargs["rubric_specification"])})

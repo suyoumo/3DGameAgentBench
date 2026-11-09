@@ -142,7 +142,8 @@ async def repeat_judgment(source_attempt, destination, *, repeats=3, timeout=150
                 criteria=request['criteria'], rubric_specification=spec,
                 source_hashes=proof['source_sha256'], game_hashes=proof['game_sha256'],
                 harness_id=judge_harness, progress_harness=request['progress_harness'],
-                timeout=timeout, model_call=model_call, number=index, emit=emit, max_judgment_attempts=1)
+                timeout=timeout, model_call=model_call, number=index, emit=emit,
+                max_judgment_attempts=1, independent_repeats=1)
             result_path = work / 'result.json'
             write_json(result_path, {**json.loads(result_path.read_text()), **condition})
             run.update(results=results, metadata={**metadata, **condition})

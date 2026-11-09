@@ -82,7 +82,7 @@ def checkpoint_manifest(tmp_path):
         (tmp_path / f"cp{checkpoint}.json").write_text(json.dumps([
             {"id": f"r{checkpoint}", "description": f"Requirement {checkpoint}", "human_score": .5}
         ]), encoding="utf-8")
-    manifest = {"scoring_protocol": "rubric_cp_v1", "title": "Prepared game", "root": str(root),
+    manifest = {"scoring_protocol": "rubric_cp_v1", "final_checkpoint": 2, "title": "Prepared game", "root": str(root),
                 "rounds": [{"checkpoint": i, "entry": f"cp{i}/index.html",
                             "prompt_file": f"round{i}_prompt.md", "criteria_file": f"cp{i}.json"}
                            for i in (1, 2)]}
@@ -348,7 +348,8 @@ def test_resume_refreshes_repaired_terminal_task_without_reposting(tmp_path, mon
     monkeypatch.setattr(runner, "decompose_rubrics", forbidden)
     asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
     assert requests == ["GET"] and item["task_status"] == "completed"
-    assert data["summary"]["trajectory"] == 1
+    assert data["summary"]["rounds"][0]["score"] == 1
+    assert data["summary"]["trajectory"] is None and data["summary"]["final"] is None
 
 
 @pytest.mark.parametrize("server_fingerprint", [None, "wrong-fingerprint"])
@@ -479,7 +480,9 @@ def test_transient_polling_transport_retry_is_bounded_and_keeps_task(tmp_path, m
     operation = runner.execute(SimpleNamespace(api="http://test", id="test"), data, path)
     if recovers:
         asyncio.run(operation)
-        assert data["summary"]["complete"] and "polling_error" not in data["rounds"][0]
+        assert data["summary"]["rounds"][0]["score"] == 1
+        assert not data["summary"]["complete"] and data["summary"]["final"] is None
+        assert "polling_error" not in data["rounds"][0]
     else:
         with pytest.raises(error_type):
             asyncio.run(operation)
@@ -707,7 +710,7 @@ def scene_plugin_manifest(tmp_path, *, scoring_mode=None, policies=True):
             "prior_epoch_upper": 0, "native_epoch_upper": 1, "history_refs": [],
         }]
     manifest = {
-        "scoring_protocol": "rubric_cp_v1",
+        "scoring_protocol": "rubric_cp_v1", "final_checkpoint": 1,
         "root": str(root), "judge_harness": runner.DEFAULT_RUBRIC_HARNESS,
         "progress_harness": runner.DEFAULT_RUBRIC_HARNESS,
         "decomposition_harness": runner.DEFAULT_RUBRIC_HARNESS,

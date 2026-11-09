@@ -18,13 +18,16 @@ def make_config(tmp_path, channel):
     specification.write_text(json.dumps({"detailed_rubrics": {"rubrics": [
         {"criterion_id": "C1", "original_text": "original requirement", "atoms": [
             {"id": "atom", "dimension": "LOGIC", "contract": {
-                "expected": "source implementation" if channel == "static" else "observed result",
+                "expected": "source implementation" if channel == "static" else "按 Q 后显示数值 42",
+                "input_or_trigger": "检查源码" if channel == "static" else "按 Q",
                 "evidence": [{"kind": kind} for kind in kinds]}}]}]}}))
     evidence = tmp_path / "evidence"
     (evidence / "screenshots").mkdir(parents=True)
     (evidence / "screenshots/T016-native_03_action.png").write_bytes(b"image")
     (evidence / "evidence.json").write_text(json.dumps({
-        "snapshots": [{"label": "T016-native-03", "path": "T016-native_03_action.png", "state": {}}],
+        "inputs": [{"kind": "press", "key": "Q"}],
+        "snapshots": [{"label": "T016-native-03", "path": "T016-native_03_action.png",
+                       "state": {"value": 42}, "after_input_index": 0}],
         "source_file_hashes": digest_files(source), "evidence_sha256": "e" * 64}))
     return {"task": "T016", "checkpoint": 1, "model": "game-model", "source": str(source),
             "specification": str(specification), "evidence_dir": str(evidence),
@@ -35,8 +38,11 @@ def response(channel, valid):
     if channel == "static":
         return {"verdicts": [{"atom_id": "atom", "verdict": "PASS", "evidence_kind": "code_static",
                               "source_quote": "const value = 42;" if valid else "not supplied"}]}
-    return {"verdict": "PASS", "evidence_snapshots": ["T016-native-03" if valid else "T016-native-03_action.png"],
-            "reasoning": "observed"}
+    label = "T016-native-03" if valid else "T016-native-03_action.png"
+    return {"verdict": "PASS", "evidence_snapshots": [label], "reasoning": "observed",
+            "coverage": {"trigger": "observed", "branch": "observed", "window": "not_required",
+                         "witness": "observed_fact", "input_indices": [0],
+                         "snapshot_labels": [label], "missing": []}}
 
 
 @pytest.mark.parametrize("channel,evaluate", [("visual", evaluate_visual), ("runtime", evaluate_runtime)])
@@ -48,8 +54,12 @@ def test_first_prompt_explicitly_lists_scoped_snapshot_labels(tmp_path, channel,
         payload = json.loads(prompt.split("\n\n", 1)[1])
         assert payload["allowed_evidence_snapshot_labels"] == ["T016-native-03"]
         assert payload["allowed_evidence_snapshot_labels"] == [row["label"] for row in payload["evidence"]["snapshots"]]
-        assert payload["allowed_evidence_snapshot_labels"] != [row["path"] for row in payload["evidence"]["snapshots"]]
+        assert payload["allowed_evidence_snapshot_labels"] != [path.name for path in images]
+        assert all("path" not in row for row in payload["evidence"]["snapshots"])
+        assert [row["image_index"] for row in payload["evidence"]["snapshots"]] == [0]
         assert "never paths, filenames, or invented labels" in prompt
+        assert payload["required_native_inputs"] == [{"kind": "press", "key": "Q"}]
+        assert payload["evidence"]["inputs"] == payload["required_native_inputs"]
         calls.append(name)
         return response(channel, True)
 
@@ -69,6 +79,9 @@ def test_every_repair_attempt_retains_its_transport_logs(tmp_path, channel, eval
         counts[work] += 1
         attempt = counts[work]
         names.append(name)
+        if attempt > 1:
+            expected_error = "source quote differs" if channel == "static" else "unknown snapshot"
+            assert expected_error in prompt
         # Emulate the transport file naming contract; each attempted request must survive.
         for suffix in ["-process.json", "-api-response.json", "-raw-response.txt"]:
             (work / (name + suffix)).write_text(json.dumps({"attempt": attempt}))

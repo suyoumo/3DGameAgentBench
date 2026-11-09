@@ -1,0 +1,113 @@
+{
+  "schema": "repeatability-baseline-summary/v1",
+  "baseline_id": "integration-pilot-20261108-step5-32k",
+  "product_model": "opus5.5",
+  "judge_model": "step-5-preview",
+  "scope": {
+    "tasks": [
+      "T016",
+      "T108"
+    ],
+    "variants": [
+      "candidate",
+      "negative"
+    ],
+    "independent_task_count": 2,
+    "formal_ranking": false
+  },
+  "provenance_certification": "legacy_unverified",
+  "assessment": "Read-only retrospective accounting; not a population accuracy or repeatability certification.",
+  "provider_policy": {
+    "reasoning_effort": "low",
+    "max_output_tokens": 32768,
+    "timeout_seconds": 600
+  },
+  "counts": {
+    "planned_pairs": 18,
+    "planned_slots": 36,
+    "api_calls": 40,
+    "first_attempt_valid_slots": 32,
+    "first_attempt_complete_pairs": 15,
+    "final_complete_pairs": 18,
+    "final_agreeing_pairs": 18,
+    "repair_calls": 4
+  },
+  "channels": {
+    "runtime": {
+      "planned_pairs": 10,
+      "planned_slots": 20,
+      "api_calls": 20,
+      "first_attempt_valid_slots": 20,
+      "first_attempt_complete_pairs": 10,
+      "final_complete_pairs": 10,
+      "final_agreeing_pairs": 10,
+      "repair_calls": 0
+    },
+    "static": {
+      "planned_pairs": 6,
+      "planned_slots": 12,
+      "api_calls": 16,
+      "first_attempt_valid_slots": 8,
+      "first_attempt_complete_pairs": 3,
+      "final_complete_pairs": 6,
+      "final_agreeing_pairs": 6,
+      "repair_calls": 4
+    },
+    "visual": {
+      "planned_pairs": 2,
+      "planned_slots": 4,
+      "api_calls": 4,
+      "first_attempt_valid_slots": 4,
+      "first_attempt_complete_pairs": 2,
+      "final_complete_pairs": 2,
+      "final_agreeing_pairs": 2,
+      "repair_calls": 0
+    }
+  },
+  "rates": {
+    "first_attempt_validity": {
+      "numerator": 32,
+      "denominator": 36,
+      "value": 0.8888888888888888
+    },
+    "first_attempt_pair_completion": {
+      "numerator": 15,
+      "denominator": 18,
+      "value": 0.8333333333333334
+    },
+    "first_attempt_conditional_agreement": {
+      "numerator": 15,
+      "denominator": 15,
+      "value": 1.0
+    },
+    "final_pair_completion": {
+      "numerator": 18,
+      "denominator": 18,
+      "value": 1.0
+    },
+    "final_conditional_agreement": {
+      "numerator": 18,
+      "denominator": 18,
+      "value": 1.0
+    }
+  },
+  "first_attempt_invalid_reason_counts": {
+    "source_quote_not_exact": 4
+  },
+  "repair_affected_pairs": 3,
+  "archived_response_count": 40,
+  "unique_provider_response_ids": 40,
+  "source_artifact_inventory_sha256": "ed253fc9e317f3d507a01ffef67d583ae5d3abb161670051181807cd4649db95",
+  "definitions": {
+    "pair": "One atom x product variant x evidence channel, with two planned independent judgment slots.",
+    "first_attempt_valid": "Initial response accepted by the host before any repair; valid UNKNOWN counts as valid, failed validation does not.",
+    "final_complete": "Both slots accepted under the bounded repair policy; does not imply identical actual prompts.",
+    "api_calls": "Includes all initial and repair attempts; excludes the separate T003 formal experiment.",
+    "legacy_unverified": "Original archive predates accepted-attempt provenance schema; this summary does not fabricate or upgrade that schema."
+  },
+  "limitations": [
+    "The 18 pairs are correlated within two selected tasks; no held-out population confidence claim.",
+    "Three static pairs required repair, so final agreement is not raw fixed-prompt agreement.",
+    "Formal T003 adds 3 pairs and 6 calls, kept separate from these denominators."
+  ]
+}

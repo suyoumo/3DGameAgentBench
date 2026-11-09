@@ -64,6 +64,7 @@ def test_native_scene_contract_records_real_identity_and_hashes(tmp_path):
 def test_source_and_mixed_evidence_modes(tmp_path, refs, method, mode):
     row = result()
     row["diagnostics"][0]["evidence_refs"] = refs
+    row["diagnostics"][0]["contract"]["evidence"] = [{"kind": ref["kind"]} for ref in refs]
     contract, _ = attach(tmp_path, row)
     assert contract["evidence_method"] == method
     assert contract["evaluation_mode"] == mode
@@ -115,6 +116,17 @@ def test_valid_unknown_is_accepted_but_not_measured(tmp_path):
     assert outcome.score is None
     assert outcome.judged == 0
     assert outcome.declared == 1
+
+
+def test_unexecuted_case_is_diagnostic_and_not_completed(tmp_path):
+    row = result("UNKNOWN")
+    row["diagnostics"][0].update(judgment_completed=False, scenario_id=None,
+                                 unknown_reason="unplannable_adapter_route")
+    contract, metadata = attach(tmp_path, row)
+    assert contract["execution_status"] == "not_executed"
+    assert contract["admission_status"] == "diagnostic"
+    assert metadata["execution_status"] == "partial"
+    assert metadata["admission_status"] == "diagnostic"
 
 
 def test_real_scene_capture_publishes_complete_atomic_contract(tmp_path):

@@ -262,6 +262,8 @@ def test_judgment_capacity_recovery_requires_complete_capture_and_never_reexecut
                                               recovery_from=old, model_call=model))
     assert results[0]["scene_status"] == "PASS"
     assert meta["recovered_from"] == str(old)
+    assert meta["independent_judgments"] == meta["judgment_attempts"] == 2
+    assert meta["repeatability_verified"] is True and meta["formal_ranking"] is False
     recovered = tmp_path / "recovered" / meta["directory"]
     assert (recovered / "recovery-source-judgment-attempts/001/host-request.json").is_file()
     assert (recovered / "judgment-attempts/001/parsed-verdict.json").is_file()
@@ -344,7 +346,7 @@ def test_interrupted_judgment_requires_receipt_and_complete_reviewed_capture(cap
     async def model(work, prompt, name, *args):
         assert name == "judgment" and "judging worker stopped" in prompt
         assert not list(work.glob("judgment*.json"))
-        assert (work / "recovery-source-judgment-files/judgment-001.json").is_file()
+        assert not (work / "recovery-source-judgment-files").exists()
         value = verdict(options["rubric_specification"])
         value["scenarios"][0]["checks"][0]["evidence_refs"][0]["event_index"] = 2
         return value
@@ -432,7 +434,7 @@ def test_recovery_runs_only_existing_atomic_judgment_and_preserves_scoring(captu
     monkeypatch.setattr("app.services.scene_harness.execute_plan", never_execute)
     results, meta = asyncio.run(evaluate_scenes(**options, destination=tmp_path / "new-attempts",
                                                 recovery_from=old, model_call=model))
-    assert calls == ["judgment"]
+    assert calls == ["judgment", "judgment"]
     assert results[0]["scene_status"] == "PASS"
     assert meta["recovered_from"] == str(old)
     work = tmp_path / "new-attempts" / meta["directory"]
@@ -451,7 +453,7 @@ def test_recovery_judge_cannot_modify_saved_evidence(captured, tmp_path):
         value["scenarios"][0]["checks"][0]["evidence_refs"] = []
         return value
     destination = tmp_path / "new-attempts"
-    with pytest.raises(InvalidAttempt, match="frozen attempt evidence changed"):
+    with pytest.raises(InvalidAttempt, match="frozen judgment input changed"):
         asyncio.run(evaluate_scenes(**options, destination=destination, recovery_from=old, model_call=model))
     assert not list(destination.glob("*/result.json"))
     assert len(list(destination.glob("*/invalid.json"))) == 1
@@ -488,13 +490,15 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
         calls.append(name)
         assert name == "judgment"
         assert not [path for path in work.glob("judgment*") if path.is_file()]
-        if call > 1:
+        if call == 2 and correction != "model_failure":
             assert "Missing contract evidence kinds: event" in prompt
             assert '"previous_judgment"' not in prompt and "not a request for PASS" in prompt
             feedback = json.loads(prompt.splitlines()[-1])
             assert feedback['previous_judgment_sha256'] == hashlib.sha256(json.dumps(
                 prior_verdicts[-1], sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-            assert len(prompt) < 20000 and 'retained-verdict-marker-' not in prompt
+            # Schema instructions can grow; the large original verdict must not be echoed.
+            assert len(prompt) < len(json.dumps(prior_verdicts[0])) // 2
+            assert 'retained-verdict-marker-' not in prompt
         value = verdict(options["rubric_specification"])
         check = value["scenarios"][0]["checks"][0]
         check["evidence_refs"] = [{"kind": "state", "event_index": 2}]
@@ -530,9 +534,11 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
     else:
         results, meta = asyncio.run(evaluate)
         assert results[0]["scene_status"] == correction
+        assert meta["independent_judgments"] == 2 and meta["judgment_attempts"] == 3
+        assert meta["repeatability_verified"] is True and meta["score_use"] == "diagnostic"
         work = destination / meta["directory"]
         assert json.loads((work / "judgment.json").read_text())["valid"] is True
-    expected_calls = 3 if correction == "exhausted" else 1 if correction in {"invalid", "model_failure"} else 2
+    expected_calls = 6 if correction in {"exhausted", "model_failure"} else 1 if correction == "invalid" else 3
     assert calls == ["judgment"] * expected_calls
     archives = sorted((work / "judgment-attempts").iterdir())
     assert len(archives) == expected_calls
@@ -541,7 +547,7 @@ def test_atomic_judgment_repairs_only_verdict_and_archives_each_call(captured, t
         assert (archive / "judgment.log").read_text() == f"raw invocation {index}"
         assert json.loads((archive / "judgment-001.json").read_text()) == {"call": index}
         assert (archive / "judgment-002.json").exists() is (index == 1)
-    if expected_calls > 1:
+    if expected_calls > 1 and correction != "model_failure":
         error = json.loads((archives[0] / "validation-error.json").read_text())["error"]
         assert "Missing contract evidence kinds: event" in error
     assert _file_hashes(old) == hashes

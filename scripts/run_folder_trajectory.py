@@ -23,7 +23,8 @@ from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
-from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds, summarize
+from app.services.trajectory_eval import (RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
+                                          invalidate_rubric_summary)
 
 DEFAULT_RUBRIC_HARNESS = "codex+gpt-6-astra"
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -171,9 +172,9 @@ def prepare(spec_path):
             "judge_sha256": digest(REPOSITORY / "app/services/judge.py"),
             "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py")}
     if rubric_mode:
-        names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/atomic_scene.py",
+        names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/scene_repeat.py", "app/services/atomic_scene.py",
                  "app/services/scene_evaluation.py", "app/services/scene_recovery.py", "app/services/rubric_specification.py",
-                 "app/services/scoring.py", "app/services/folder_eval.py",
+                 "app/services/scoring.py", "app/services/score_statistics.py", "app/services/folder_eval.py",
                  "app/routers/folder_eval_router.py", "app/routers/eval_router.py",
                  "app/config.py", "app/models.py", "app/schemas.py"]
         names += [p.relative_to(REPOSITORY).as_posix() for p in
@@ -283,7 +284,7 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
     keys = ["input_hashes", "source_hashes", "judge_harness", "judge_timeout", "record_video",
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode"]
+        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
     if prepared.get("checkpoint_bindings") or previous.get("checkpoint_bindings"):
@@ -295,7 +296,7 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
                 continue
             raise ValueError(f"Resume fingerprint mismatch: {key}")
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        immutable = ("scoring_protocol", "round", "checkpoint", "entry", "prompt", "criteria", "decomposition_request")
+        immutable = ("scoring_protocol", "round", "checkpoint", "entry", "prompt", "criteria", "decomposition_request", "final_checkpoint")
         old_rounds = [{key: item.get(key) for key in immutable} for item in previous["rounds"]]
         new_rounds = [{key: item.get(key) for key in immutable} for item in prepared["rounds"]]
         if old_rounds != new_rounds:
@@ -441,7 +442,7 @@ async def execute(args, data, path):
         await asyncio.gather(*(run(item) for item in data["rounds"]))
         local_summary = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
         if local_summary:
-            data["summary"] = summarize(data["rounds"])
+            data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"))
         else:
             report = await client.get(f"/api/trajectories/{args.id}")
             report.raise_for_status()
@@ -454,7 +455,7 @@ async def execute(args, data, path):
             except (OSError, ValueError):
                 data["source_unchanged"] = False
             if not data["source_unchanged"]:
-                data["summary"].update(complete=False, trajectory=None, integrity_error="source_changed")
+                invalidate_rubric_summary(data["summary"], "source_changed")
                 save(path, data)
                 raise RuntimeError("Game sources changed during evaluation; report provenance is invalid. "
                                    "Restore the original sources before resuming, or use a new report ID.")

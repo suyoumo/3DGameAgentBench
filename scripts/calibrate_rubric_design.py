@@ -47,6 +47,14 @@ async def calibrate(design_file, checkpoint, ids, source, entry, output, *,
                                         timeout=timeout, max_attempts=max_attempts)
         if specification["publication"] != "full":
             raise ValueError("selected pilot parents were not all published; no native score issued")
+        membership = {r["id"]: name for name in ("public", "hidden")
+                      for r in design[f"{name}_rubrics"] if r["checkpoint"] == checkpoint}
+        specification = {**specification,
+            "parent_tracks": {r["id"]: membership[r["id"]] for r in request["rubrics"]},
+            "parent_tracks_design_sha256": design["design_sha256"]}
+        # Retain the decomposition artifact; this scoring view additionally binds
+        # public/hidden membership before any new evidence or judgments are taken.
+        write_json(output / "scoring-specification.json", specification)
         criteria = [{"id": r["id"], "description": r["text"], "weight": r["weight"]} for r in request["rubrics"]]
         results, evidence = await evaluate(source=source, entry=entry, criteria=criteria,
             prompt=request["task_prompt"], destination=output / "evidence", harness_id=harness,
@@ -56,7 +64,7 @@ async def calibrate(design_file, checkpoint, ids, source, entry, output, *,
             raise ValueError("original entry changed during calibration")
         if code_hashes() != frozen_code:
             raise ValueError("evaluation code changed during calibration; evidence retained, no mixed-version score")
-        selected_score, _ = score_run(criteria, results)
+        selected_score, _ = score_run(criteria, results, rubric_specification=specification)
         artifact = {"status": "CALIBRATION_RESULT", "formal_ranking_ready": False,
             "design_sha256": design["design_sha256"], "checkpoint": checkpoint,
             "evaluation_code_sha256": frozen_code, "entry_sha256": original_sha,

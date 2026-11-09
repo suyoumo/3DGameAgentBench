@@ -1,0 +1,1361 @@
+{
+  "schema": "archived-rubric-routing-samples/v1",
+  "provenance": {
+    "task_order": [
+      "T003",
+      "T016",
+      "T108",
+      "T001",
+      "T005",
+      "T122"
+    ],
+    "per_task": 4,
+    "archive_root": "kimi产出的进度reproducibility-full",
+    "dedup": "first lexicographic archive file for each task+atom_id",
+    "rule": "Within each task rank by SHA256(seed|task|atom_id|spec_file_sha256); take first per static_source/native_visual/runtime_state/runtime_unsupported in that order, then fill to four prioritizing mixed selected obligations and rank. No generated/pilot/calibration specs used.",
+    "seed": "real-rubric-routing-audit-20261108",
+    "population_accuracy_claim": false
+  },
+  "cases": [
+    {
+      "sample_id": "T003-01",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T003-cp04.json",
+        "sha256": "99922518c961b89adc73f71d6b7145dab94c7316276a9a6cb2d024e494d11327",
+        "canonical_sha256": "03cf5ca0964f4fcaa8cae754e319dd483678387888642d74bd2716571f6d6da3"
+      },
+      "atom_sha256": "8ef3628e6cfcaf27f1535ccb5c453e6282fe17eb338db274ec01966dc8bafa92",
+      "parent": {
+        "criterion_id": "C4#2",
+        "original_text": "评分点：高架砧板几何\n判定标准：砧板是真正的厚木质 3D 地形并横跨三路，包含连续的 `4` 单位上坡、`10` 单位平台和 `4` 单位下坡；平台表面比桌面高 `1.2` 单位。",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T003.cp4.C4#2.a06",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "平台表面比桌面高 1.2 世界单位"
+        },
+        "contract": {
+          "expected": "平台表面比桌面高 1.2 世界单位",
+          "conditions": [
+            "砧板进入清晰视野"
+          ],
+          "input_or_trigger": "截图并测量可见砧板几何、连续段长度和局部表面高度；单独检查本原子的观测项。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文给出的数值、约数及边界原样适用；其他容差原文未规定。时间测量记录实际采样间隔，不自行扩大规则容差。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "评分点：高架砧板几何\n判定标准：砧板是真正的厚木质 3D 地形并横跨三路，包含连续的 `4` 单位上坡、`10` 单位平台和 `4` 单位下坡；平台表面比桌面高 `1.2` 单位。"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T003-02",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T003-cp09.json",
+        "sha256": "1e4353a15f3f8228b5e0c6c780baa20780ff272862d0e7191da26d5854371130",
+        "canonical_sha256": "258a476c576c5adbe2ff655f85a49c8b2765e265968071001582d3ca2ffaaf3f"
+      },
+      "atom_sha256": "6b4dc83a54441295ed0ac2daff4d0d3045dc89fbfc85c3fae220d37a88efb6c2",
+      "parent": {
+        "criterion_id": "C9#3",
+        "original_text": "评分点：道路净空与禁止穿模\n判定标准：围栏、路牌、托盘边框、障碍支架和其他装饰不侵入车道，不与道路、坡面、岔路、转弯或明显实体相交；可见模型、碰撞体和空间位置一致。",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T003.cp9.C9#3.a02",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "装饰不与道路、坡面、岔路、转弯或明显实体相交"
+        },
+        "contract": {
+          "expected": "装饰不与道路、坡面、岔路、转弯或明显实体相交",
+          "conditions": [
+            "普通地图和倾斜托盘各阶段"
+          ],
+          "input_or_trigger": "沿路线截图并比对可见几何与碰撞位置，重点检查围栏路牌托盘边框及支架；单独检查本原子的观测项。",
+          "evidence": [
+            {
+              "kind": "image"
+            },
+            {
+              "kind": "geometry"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文给出的数值、约数及边界原样适用；其他容差原文未规定。时间测量记录实际采样间隔，不自行扩大规则容差。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "评分点：道路净空与禁止穿模\n判定标准：围栏、路牌、托盘边框、障碍支架和其他装饰不侵入车道，不与道路、坡面、岔路、转弯或明显实体相交；可见模型、碰撞体和空间位置一致。"
+          }
+        ]
+      },
+      "baseline_route": "runtime_unsupported",
+      "baseline_selected_evidence": [
+        "geometry",
+        "image"
+      ]
+    },
+    {
+      "sample_id": "T003-03",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T003-cp07.json",
+        "sha256": "d17d9a2f04d15d324c4c284a66acaf671525c529d0c5e044f1b7cc107be652e4",
+        "canonical_sha256": "e9eb32eb9e4083bd67993e28d7f8e604d2378e16e9c326fca0f429ee8d45c97c"
+      },
+      "atom_sha256": "f254707ccd0021c456140d9be2170eb997e13b645cf2ecd8d2885f037c207646",
+      "parent": {
+        "criterion_id": "C7#5",
+        "original_text": "评分点：滑翔自动驾驶与交替岔路\n判定标准：滑翔时无需 `Q/E` 自动完成单一转弯，无需 `A/D` 自动选岔路；每次激活从左开始并按左→右交替；效果在转弯/岔路中结束时先安全完成当前路段，再恢复普通控制。",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T003.cp7.C7#5.a05",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "转弯或岔路中到期时先完成当前路段再归还控制"
+        },
+        "contract": {
+          "expected": "转弯或岔路中到期时先完成当前路段再归还控制",
+          "conditions": [
+            "滑翔经过左右转弯和多个岔路并在路口结束"
+          ],
+          "input_or_trigger": "不按方向通过路口；再次激活验证首选；让效果在转弯/岔路中到期，再测手动控制；单独检查本原子的观测项。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文给出的数值、约数及边界原样适用；其他容差原文未规定。时间测量记录实际采样间隔，不自行扩大规则容差。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "评分点：滑翔自动驾驶与交替岔路\n判定标准：滑翔时无需 `Q/E` 自动完成单一转弯，无需 `A/D` 自动选岔路；每次激活从左开始并按左→右交替；效果在转弯/岔路中结束时先安全完成当前路段，再恢复普通控制。"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T003-04",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T003-cp01.json",
+        "sha256": "62fecfffc88668c3a77eab3dbc7ff48c7e18299e605bce178389649ef964708e",
+        "canonical_sha256": "8a61c374ef3252a41feae8e3386b8e7478b774c60811a684d16fb0e8bdcb4a04"
+      },
+      "atom_sha256": "e65fd82a0cb4ca93aec57773d2410d6941322340016f7f859363c176bd7035ae",
+      "parent": {
+        "criterion_id": "C1#5",
+        "original_text": "评分点：平滑换道时间\n判定标准：每次换道使用连续动画而非瞬移，并在约 `0.25` 秒后准确到达目标车道；完成后 `lane` 与 `target_lane` 一致。",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T003.cp1.C1#5.a01",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "换道轨迹连续而非瞬移"
+        },
+        "contract": {
+          "expected": "换道轨迹连续而非瞬移",
+          "conditions": [
+            "运行中且上次换道已完成"
+          ],
+          "input_or_trigger": "按 A 或 D，使用同一游戏时钟采样换道起点、中途和结束的横向位置与 lane 字段；单独检查本原子的观测项。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文给出的数值、约数及边界原样适用；其他容差原文未规定。时间测量记录实际采样间隔，不自行扩大规则容差。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "评分点：平滑换道时间\n判定标准：每次换道使用连续动画而非瞬移，并在约 `0.25` 秒后准确到达目标车道；完成后 `lane` 与 `target_lane` 一致。"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T016-01",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T016-cp03.json",
+        "sha256": "e7fdd33e39d5d637ce4cae95240fb4e7ae511549642cdfcb412075a25935d038",
+        "canonical_sha256": "f127da9f1deba15b0201de904890409e46f0dc100dbae22ae5717dae64b92861"
+      },
+      "atom_sha256": "249bb969d1e6d822538798b264234361b97fc1ffd18b0d9356e1fac0504beee9",
+      "parent": {
+        "criterion_id": "C3#1",
+        "original_text": "评分点：双区形态存在\n判定标准：站近台与退到 1.5m 外各击球 3 次：近台回球低平快、退台回球高长；HUD/`__arena_state` 分区字段随位置切换（字段只作证据，行为差异必须肉眼可辨）",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T016.cp3.C3#1.a01",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "近台回球低平快"
+        },
+        "contract": {
+          "expected": "近台回球低平快",
+          "conditions": [
+            "站近台与端线后1.5米外各击3球，记录站位、分区字段和球路"
+          ],
+          "input_or_trigger": "站近台与端线后1.5米外各击3球，记录站位、分区字段和球路",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文未另规定容差；保留原文的精确阈值、约数及相对比较，不另加数值门槛。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "站近台与退到 1.5m 外各击球 3 次：近台回球低平快、退台回球高长；HUD/`__arena_state` 分区字段随位置切换（字段只作证据，行为差异必须肉眼可辨）"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T016-02",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T016-cp04.json",
+        "sha256": "293770e036b23b88bded6beee69cbc419f542ca07be3bf8484cf693502f3acb6",
+        "canonical_sha256": "4c7baab953a0fbf6065dc346512bb47b5d1e0e90f6954e68b61aa34f3dc3f893"
+      },
+      "atom_sha256": "8a6995c91069cb1065ec61b94523bcb295519df4518127b3ef6dd828f85f4ae9",
+      "parent": {
+        "criterion_id": "C4#5",
+        "original_text": "评分点：对手标签已移除\n判定标准：实机可判：对手发球与回球时全屏检查：无任何文字/图标/颜色提示其旋转；用户自己击球标签仍在<br>代码取证（仅佐证，不作必要条件）：无可达路径重新显示对手标签",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T016.cp4.C4#5.a03",
+        "dimension": "VISUAL",
+        "category": null,
+        "template": {
+          "observable": "无颜色提示对手旋转"
+        },
+        "contract": {
+          "expected": "无颜色提示对手旋转",
+          "conditions": [
+            "观察对手发球与回球全屏UI，再用户击球并反复切换场景"
+          ],
+          "input_or_trigger": "观察对手发球与回球全屏UI，再用户击球并反复切换场景",
+          "evidence": [
+            {
+              "kind": "image"
+            },
+            {
+              "kind": "geometry"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文未另规定容差；保留原文的精确阈值、约数及相对比较，不另加数值门槛。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "实机可判：对手发球与回球时全屏检查：无任何文字/图标/颜色提示其旋转；用户自己击球标签仍在<br>代码取证（仅佐证，不作必要条件）：无可达路径重新显示对手标签"
+          }
+        ]
+      },
+      "baseline_route": "runtime_unsupported",
+      "baseline_selected_evidence": [
+        "geometry",
+        "image"
+      ]
+    },
+    {
+      "sample_id": "T016-03",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T016-cp06.json",
+        "sha256": "0da6f5ffbb1c70f673dd04f7307ecf83a072e0c23b29b7ec6a23cebe6ffa2ebf",
+        "canonical_sha256": "bfa2c29b71e95edc0896feca9ed9fb073695ff93fa70cf2c207dbab882660986"
+      },
+      "atom_sha256": "6b66173527fdf16b271e2f4aaea95de864e8922106c33b84fa8a18a6f2b825b9",
+      "parent": {
+        "criterion_id": "C6#10",
+        "original_text": "评分点：攻防均衡（含决胜局）\n判定标准：完整打一场三局：双方均有主动得分与迫使失误两类得分；≥4 拍回合规律出现（每局 ≥3 个）；单一技术（只弧圈/只放短）连用 5 球至少被对方化解 1 球；换边前后双方强度无可感知突变",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T016.cp6.C6#10.a04",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "AI有迫使失误得分"
+        },
+        "contract": {
+          "expected": "AI有迫使失误得分",
+          "conditions": [
+            "实际完整打三局并记录所有回合"
+          ],
+          "input_or_trigger": "实际完整打三局并记录所有回合；另分别只弧圈和只放短连用5球",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文未另规定容差；保留原文的精确阈值、约数及相对比较，不另加数值门槛。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "完整打一场三局：双方均有主动得分与迫使失误两类得分；≥4 拍回合规律出现（每局 ≥3 个）；单一技术（只弧圈/只放短）连用 5 球至少被对方化解 1 球；换边前后双方强度无可感知突变"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T016-04",
+      "archive_specification": {
+        "path": "group1/group1-opus55/specs/T016-cp06.json",
+        "sha256": "0da6f5ffbb1c70f673dd04f7307ecf83a072e0c23b29b7ec6a23cebe6ffa2ebf",
+        "canonical_sha256": "bfa2c29b71e95edc0896feca9ed9fb073695ff93fa70cf2c207dbab882660986"
+      },
+      "atom_sha256": "fc28abd5c6b7c7bf0815f215a0202ddd21c7e99417eeb6d0de62c94383fb47ec",
+      "parent": {
+        "criterion_id": "C6#9",
+        "original_text": "评分点：夺冠场景与重置（视觉）\n判定标准：比赛结束出现胜者举臂/败者低头/MATCH 横幅后进统计；R 后 0-0、局分清零、统计清空、初始端与初始发球方还原；刷新两次行为一致",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T016.cp6.C6#9.a05",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "R后比分0-0"
+        },
+        "contract": {
+          "expected": "R后比分0-0",
+          "conditions": [
+            "赢下或输掉比赛，观看夺冠后按R"
+          ],
+          "input_or_trigger": "赢下或输掉比赛，观看夺冠后按R；两次刷新同样输入对照",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文未另规定容差；保留原文的精确阈值、约数及相对比较，不另加数值门槛。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "比赛结束出现胜者举臂/败者低头/MATCH 横幅后进统计；R 后 0-0、局分清零、统计清空、初始端与初始发球方还原；刷新两次行为一致"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T108-01",
+      "archive_specification": {
+        "path": "group8/group8-opus55/specs/T108-cp09.json",
+        "sha256": "946ecc65cebbf9e51bc903a56a2f1e10bd4092ad9e1584fe66b4baa6508e1e47",
+        "canonical_sha256": "c290c267f9daf5d4189a98ead6acbe9c0b80bd2b9376887921407d19d46d9c39"
+      },
+      "atom_sha256": "e3c23c644c82f78c23a23d94af8d741eb98703cff871cdce9daaa6c899529232",
+      "parent": {
+        "criterion_id": "C9#6",
+        "original_text": "评分点：回归\n判定标准：四像/神祠/连战不变",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T108.cp9.C9#6.r_no-randomness",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "no-randomness"
+        },
+        "contract": {
+          "expected": "父内四像/神祠/连战所属游戏机制不使用Math.random或其他随机源，包括所属未触发/死分支；父外源码不在此父另增失败条件。",
+          "conditions": [
+            "C9父内四像/神祠/连战完整所属源码与依赖，含所属未触发/死分支。 仅本父四像walker/kneeler/armored/swimmer、神祠及连战中本性质实际适用条件；无训练像或无关整题系统。"
+          ],
+          "input_or_trigger": "可共享完整交付源码扫描，但须把每个随机源按四像/神祠/连战机制及其依赖/写入归属绑定，包括所属未触发/死分支，不能仅凭未执行免责。注释/普通字符串不是调用，未供本父使用的标准引擎内部不强制修改；无关标题/谷景源码不在此父独立裁判。",
+          "evidence": [
+            {
+              "kind": "code"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "按原文明确值；未给额外容差/响应截止，不自行补充。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/评分点/round-09.md / CP9：「| 6 | 回归 | 四像/神祠/连战不变 |」\n/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-01.md / CP1：「Fully deterministic: no randomness, fixed `1/60` s step, identical inputs replay frame-identically.」\n/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-01.md / CP1：「Never use `Math.random()` or any other source of randomness anywhere in the game.」\n/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-08.md / CP8：「Enter the portal for the four-colossus gauntlet: walker → kneeler → armored → swimmer, in order, each keeping its own rules, HP, and shake tables (no crosstalk).」"
+          }
+        ]
+      },
+      "baseline_route": "static_source",
+      "baseline_selected_evidence": [
+        "code"
+      ]
+    },
+    {
+      "sample_id": "T108-02",
+      "archive_specification": {
+        "path": "group8/group8-opus55/specs/T108-cp04.json",
+        "sha256": "7cff7d9f9cc6bb7ba1d52e18d2d8e95485e3f6007139d3213fc937cbd4781ef8",
+        "canonical_sha256": "2cd5234ae5c19737481b4fd4af895dae270b966c30beea74cc79d6dd9814c2e8"
+      },
+      "atom_sha256": "2b82796c1445745c164a3eb4773d524517014c153eb4374148cf34935dafc357",
+      "parent": {
+        "criterion_id": "C4#6",
+        "original_text": "评分点：回归\n判定标准：C1–C3 不变",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T108.cp4.C4#6.r_valley-art-direction",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "valley-art-direction"
+        },
+        "contract": {
+          "expected": "保留统一荒凉蓝金艺术方向；定性判据，不能假造色值。",
+          "conditions": [
+            "C4实际版本；实际谷地场景可见。场景对象以源定义为准；涉及巨像时仅继承巨像子集=training,walker（不是标题/玩家/谷景/相机/HUD等全部对象枚举）。"
+          ],
+          "input_or_trigger": "观察实际整体蓝金/荒凉方向与原文要求，不以源码色常量或新色差阈值代替画面。",
+          "evidence": [
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "按原文明确值；未给额外容差/响应截止，不自行补充。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/评分点/round-04.md / CP4：「| 6 | 回归 | C1–C3 不变 |」\n/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-01.md / CP1：「A wind-carved valley: standing stones in loose rings, dead trees with bare forked branches, a dry riverbed of pale gravel, the shrine's stepped stone plinth, a collapsed arch, giant footprint hollows pressed into the dust, and a far ridgeline of blue peaks. Drifting fog moves in slow banks across the low ground. The exact layout, colors, and geometry are up to you; keep one cohesive desolate blue-and-gold art direction — pale stone, cold shadow, warm low sun.」"
+          }
+        ]
+      },
+      "baseline_route": "native_visual",
+      "baseline_selected_evidence": [
+        "image"
+      ]
+    },
+    {
+      "sample_id": "T108-03",
+      "archive_specification": {
+        "path": "group8/group8-opus55/specs/T108-cp08.json",
+        "sha256": "3c0cf8f2a3c868aaee945f3c7afdb0cdb4a1bed69727fde2ec9dd6fca6ccc693",
+        "canonical_sha256": "03ea8220ba5fdf4ad2deec1754f6844212cbed8c26c5f0f5fb01776969250b61"
+      },
+      "atom_sha256": "5aa6343600df119eab545b7b1f0e3a90d1e6d6380f94cafba1659b6c7c2c3b86",
+      "parent": {
+        "criterion_id": "C8#3",
+        "original_text": "评分点：中途死亡\n判定标准：回神祠、计时清零（重来语义）",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T108.cp8.C8#3.a01",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "死亡后的位置"
+        },
+        "contract": {
+          "expected": "玩家回到神祠出生点，连战结束/重置，需重新进入",
+          "conditions": [
+            "连战进行中，HP 降为 0"
+          ],
+          "input_or_trigger": "让玩家在连战中死亡",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文未规定（重生延迟未给）"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-08.md / C8#3 / L19-L19 chars[972,1025)（原题prompt原文）：「Dying returns you to the shrine and zeroes the clock.」"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T108-04",
+      "archive_specification": {
+        "path": "group8/group8-opus55/specs/T108-cp09.json",
+        "sha256": "946ecc65cebbf9e51bc903a56a2f1e10bd4092ad9e1584fe66b4baa6508e1e47",
+        "canonical_sha256": "c290c267f9daf5d4189a98ead6acbe9c0b80bd2b9376887921407d19d46d9c39"
+      },
+      "atom_sha256": "8ef9dfcd15c52c1d12b80294db48199e9d5e7526165a2d330c0f4fddc698e310",
+      "parent": {
+        "criterion_id": "C9#6",
+        "original_text": "评分点：回归\n判定标准：四像/神祠/连战不变",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T108.cp9.C9#6.r_agitation-step-cap",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "agitation-step-cap"
+        },
+        "contract": {
+          "expected": "仅本父四像/神祠/连战的原适用机制：本像每次刻印命中激怒档+1至最多3，不串像。",
+          "conditions": [
+            "C9实际版本；原合法刻印命中前后。 仅本父四像walker/kneeler/armored/swimmer、神祠及连战中本性质实际适用条件；无训练像或无关整题系统。"
+          ],
+          "input_or_trigger": "绑定实际命中/本像tier或等价原行为与完整写入路径，核对逐次+1至3；不强制debug tier字段。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "code"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "按原文明确值；未给额外容差/响应截止，不自行补充。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/评分点/round-09.md / CP9：「| 6 | 回归 | 四像/神祠/连战不变 |」\n/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-03.md / CP3：「While calm, a colossus shakes for `3` seconds every `25` s. Each sigil strike raises an agitation tier (max 3); in tier 1+ the interval shortens to every `15` s. Only living colossi shake; the training giant stays still. During a shake, grip drains `20`/s (replacing the passive hang drain) — anchor: three seconds of calm-phase shaking costs `60` stamina, so a full bar survives one shake with `40` left, and a half bar does not survive it. Releasing onto a stone platform before the shake keeps you safe (platforms don't shake); riding it out requires the budget. Two seconds before every shake, a red warning glow rims the grab-point lattice. The standing rule on every colossus: **while attached, zero relative slip between the player and the mount point; the world may lurch, the sword in your hand may not drift.**」\n/volume/pt-dev/qjiu/3dgame/group8-current/分工包/8组/题目源文件/T108_826_108_colossus_ascent_3d/prompts/round-08.md / CP8：「Enter the portal for the four-colossus gauntlet: walker → kneeler → armored → swimmer, in order, each keeping its own rules, HP, and shake tables (no crosstalk).」"
+          }
+        ]
+      },
+      "baseline_route": "runtime_unsupported",
+      "baseline_selected_evidence": [
+        "code",
+        "event",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T001-01",
+      "archive_specification": {
+        "path": "group7/group7-opus55/specs/T001-cp03.json",
+        "sha256": "871f921cd6bd79d305a44e0b1dfc1b5eb8382044725d4d5a0d3561d5b20360a1",
+        "canonical_sha256": "956480ddc4a781f7fbf67ec5fa88e4c483e8b2f75c57d4a5f188720be622fa3f"
+      },
+      "atom_sha256": "fe5a1ab78d0271160fdc80bb5a5fc261759c4c67a56adc7d3047c3317ca56963",
+      "parent": {
+        "criterion_id": "C3#4",
+        "original_text": "评分点：敌人追击\n判定标准：站在 7 米外敌人不动；进入 7 米内后敌人开始接近玩家",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T001.cp3.C3#4.a02",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "进入警戒距离后的追击方向"
+        },
+        "contract": {
+          "expected": "玩家进入 7 米内后骑士开始接近玩家；不动或远离不符合。",
+          "conditions": [
+            "第3轮，骑士存活，玩家起始位于其 7 米范围外"
+          ],
+          "input_or_trigger": "从骑士 7 米外走入 7 米内一次，停下并比较骑士与玩家距离的变化。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "image"
+            },
+            {
+              "kind": "code"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "观察玩家停下后骑士是否缩短距离，排除玩家自己的接近；不额外限定追击速度。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "题目源文件/T001_817_1_3drpg_地下挽歌/评分点/round-03.md L9：站在 7 米外敌人不动；进入 7 米内后敌人开始接近玩家"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "code",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T001-02",
+      "archive_specification": {
+        "path": "group7/group7-opus55/specs/T001-cp06.json",
+        "sha256": "8852fe68ec3b016d767a4c43db624c3f2f130d63dfd6c2adce7f4678ec1e8ee2",
+        "canonical_sha256": "d22a144771338b803be50bdbaef0999e2b5d5649ff2ae7c9124fd9511a1571f5"
+      },
+      "atom_sha256": "3833811ffea3f78498d3e99f8170e7c6658060d58fcb0b7b7a51f3f870b7d116",
+      "parent": {
+        "criterion_id": "C6#6",
+        "original_text": "评分点：R 完整重开\n判定标准：在进行中、暂停或死亡后按 R，1 秒内恢复玩家、骑士、印记、门、冷却、粒子和镜头初始状态",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T001.cp6.C6#6.a01",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "玩家重开后坐标"
+        },
+        "contract": {
+          "expected": "按 R 后 1 秒内，玩家回到新加载时的出生位置；未复位不符合。",
+          "conditions": [
+            "第6轮，游戏进行中，玩家已离开出生点，首次加载的出生位置已记录"
+          ],
+          "input_or_trigger": "按 R 一次，在 1 秒内检查玩家坐标，与新加载基线对照。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "image"
+            },
+            {
+              "kind": "code"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "比较 R 后首次复位的位置与同轮出生基线；重开后新输入的移动不算复位偏差，不延长 1 秒窗口。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "题目源文件/T001_817_1_3drpg_地下挽歌/评分点/round-06.md L11：在进行中、暂停或死亡后按 R，1 秒内恢复玩家、骑士、印记、门、冷却、粒子和镜头初始状态"
+          }
+        ]
+      },
+      "baseline_route": "runtime_unsupported",
+      "baseline_selected_evidence": [
+        "code",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T001-03",
+      "archive_specification": {
+        "path": "group7/group7-opus55/specs/T001-cp06.json",
+        "sha256": "8852fe68ec3b016d767a4c43db624c3f2f130d63dfd6c2adce7f4678ec1e8ee2",
+        "canonical_sha256": "d22a144771338b803be50bdbaef0999e2b5d5649ff2ae7c9124fd9511a1571f5"
+      },
+      "atom_sha256": "f7521e25727452272d401a3080b5d5fc6d150013a2482b4cdff4f49cf56a4ed3",
+      "parent": {
+        "criterion_id": "C6#6",
+        "original_text": "评分点：R 完整重开\n判定标准：在进行中、暂停或死亡后按 R，1 秒内恢复玩家、骑士、印记、门、冷却、粒子和镜头初始状态",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T001.cp6.C6#6.a39",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "重开后封印门状态值"
+        },
+        "contract": {
+          "expected": "按 R 后 1 秒内，gateOpen 恢复为 false；未复位不符合。",
+          "conditions": [
+            "第6轮，游戏在 gateOpen 为 true 时暂停，门已经打开"
+          ],
+          "input_or_trigger": "按 R 一次，在 1 秒内检查封印门状态值，与新加载基线对照。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "image"
+            },
+            {
+              "kind": "code"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "从暂停直接重开后读取 gateOpen=false；只看暂停层退出不能确认门状态被重置。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "题目源文件/T001_817_1_3drpg_地下挽歌/评分点/round-06.md L11：在进行中、暂停或死亡后按 R，1 秒内恢复玩家、骑士、印记、门、冷却、粒子和镜头初始状态"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "code",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T001-04",
+      "archive_specification": {
+        "path": "group7/group7-opus55/specs/T001-cp06.json",
+        "sha256": "8852fe68ec3b016d767a4c43db624c3f2f130d63dfd6c2adce7f4678ec1e8ee2",
+        "canonical_sha256": "d22a144771338b803be50bdbaef0999e2b5d5649ff2ae7c9124fd9511a1571f5"
+      },
+      "atom_sha256": "1cb486e805884b5f7df0ed591b1dcf3b22a89190415562e04c5b6fca181507be",
+      "parent": {
+        "criterion_id": "C6#1",
+        "original_text": "评分点：环境与拾取粒子\n判定标准：火炬持续产生固定暖色余烬；拾取印记时出现一次 16 粒金色爆发",
+        "weight": 1,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T001.cp6.C6#1.a01",
+        "dimension": "VISUAL",
+        "category": null,
+        "template": {
+          "observable": "火炬余烬连续发射间隔"
+        },
+        "contract": {
+          "expected": "同一火炬按每 0.25 秒发射余烬；缺发或间隔不符不符合。",
+          "conditions": [
+            "第6轮，火炬可见且有未拾印记"
+          ],
+          "input_or_trigger": "观察同一火炬至少两个连续发射事件，按游戏时刻计算相邻发射间隔。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "image"
+            },
+            {
+              "kind": "code"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "按同一火炬相邻发射事件的游戏时间取间隔，允许采样定位到相邻帧；不能把画面帧率当发射频率。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "题目源文件/T001_817_1_3drpg_地下挽歌/评分点/round-06.md L6：火炬持续产生固定暖色余烬；拾取印记时出现一次 16 粒金色爆发；题目源文件/T001_817_1_3drpg_地下挽歌/prompts/round-06.md L1：每个火炬每 0.25 秒沿固定方向"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "code",
+        "image",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T005-01",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T005-cp02.json",
+        "sha256": "60d3d0708d88edfbf92034d9d2050aeee44825a06cf3975acf0d0cdaecd8d563",
+        "canonical_sha256": "3079c7b0f00a0ae50543b89f64f216aa66dd997b4f427bf032b79239de447dd6"
+      },
+      "atom_sha256": "b8477b2647041e13f807138137614a6553207b9ccd74ae29671a398d5638e7d6",
+      "parent": {
+        "criterion_id": "T005.cp2.r1",
+        "original_text": "评分点：立体 8 字赛道结构\n判定标准：新赛道保持完整闭环，并能清楚看到连续上坡、至少高出低层 12 单位的高架桥、上下交叉、约 20 度倾斜高速弯和下坡 S 弯；本轮没有缺口、跳台、捷径或移动路段。",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T005.cp2.T005.cp2.r1.a03",
+        "dimension": "VISUAL",
+        "category": null,
+        "template": {
+          "observable": "连续上坡的画面呈现"
+        },
+        "contract": {
+          "expected": "画面能清楚显示道路从低层连续爬升到高层。",
+          "conditions": [
+            "能观察上坡入口、坡段及出口"
+          ],
+          "input_or_trigger": "观察全景并沿该路段原生驾驶。",
+          "evidence": [
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "清楚可见未给出量化阈值"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "能清楚看到连续上坡"
+          }
+        ]
+      },
+      "baseline_route": "native_visual",
+      "baseline_selected_evidence": [
+        "image"
+      ]
+    },
+    {
+      "sample_id": "T005-02",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T005-cp03.json",
+        "sha256": "0dea6df61901151c4d76fa3ac9d281eb1ca70eeede1c02e55a191ce6b24dcf93",
+        "canonical_sha256": "acbf78365cc8f987d93dc95a77c3d48c8c71b461db11c2a9be11a6600b2ce6e8"
+      },
+      "atom_sha256": "c1c18f6e48dedf2c21b5bbaa2b6e6314968be861a7f7cd17903cef4bbce26676",
+      "parent": {
+        "criterion_id": "T005.cp3.r8",
+        "original_text": "评分点：名次、结束与旧功能回归\n判定标准：Position 依据圈数、检查点和赛道进度正确变化，在立交处不跳名次；玩家两圈后显示真实名次并冻结，R 完整重置所有车辆和道具；原有驾驶、护栏与漂移仍可正常使用。",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T005.cp3.T005.cp3.r8.a05",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "Finished race-timer progression"
+        },
+        "contract": {
+          "expected": "Elapsed race time remains unchanged from the player's finish value until reset.",
+          "conditions": [
+            "The player completes two valid laps."
+          ],
+          "input_or_trigger": "Let time pass and provide ordinary inputs after finishing.",
+          "evidence": [
+            {
+              "kind": "state"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "No timer-drift allowance specified."
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "玩家两圈后显示真实名次并冻结"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T005-03",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T005-cp04.json",
+        "sha256": "6f4a47356c2e04626a4d92a50536ea34e90ad9a111ecebf17867ed7ea202f473",
+        "canonical_sha256": "def1fb558e71ed4dd8ed1a46dba7f4fb2edc429128903c816c4ef5aac305c41c"
+      },
+      "atom_sha256": "7c860bc55df84d37b75f6d68d56efb83d871dfdfca822b9772709a470577d0c1",
+      "parent": {
+        "criterion_id": "T005.cp4.r2",
+        "original_text": "评分点：自由滑翔控制与姿态\n判定标准：飞行不是固定轨道动画；A/D 控制横向，W 俯冲加速，S 抬头爬升减速，车辆具有连续高度、俯仰、横滚和惯性，滑翔翼与镜头正确跟随且空中不能漂移。",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T005.cp4.T005.cp4.r2.a11",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "Camera follow trajectory"
+        },
+        "contract": {
+          "expected": "Camera translation follows the kart smoothly without sudden jumps or shaking.",
+          "conditions": [
+            "Native pitch, roll, and steering maneuvers available."
+          ],
+          "input_or_trigger": "Fly through maneuvers and flight transitions.",
+          "evidence": [
+            {
+              "kind": "geometry"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "Smoothness and shaking thresholds unspecified."
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "滑翔翼与镜头正确跟随"
+          }
+        ]
+      },
+      "baseline_route": "runtime_unsupported",
+      "baseline_selected_evidence": [
+        "geometry"
+      ]
+    },
+    {
+      "sample_id": "T005-04",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T005-cp06.json",
+        "sha256": "e39528d2e4cb42d4543a683648a19528e3345e347804e5053f7206ad52ac4159",
+        "canonical_sha256": "35224791987ed82f7c6b78c454b11b242fa889bb7febfebf0cb0d0440aba0dc3"
+      },
+      "atom_sha256": "a5b0a417c7dfc9f5b695cdb89b05e6722dfddcb56dbfcceb31c38435c09e742f",
+      "parent": {
+        "criterion_id": "T005.cp6.r5",
+        "original_text": "评分点：多车与三种道具的跨路线交互\n判定标准：平台可承载多车且碰撞正常；道具箱总数保持为 8 并在平台局部位置恢复。Turbo、Star 和 Syrup 必须在移动平台、弯道、坡面、分支及上下层道路中遵守有效路线和目标关系，不得穿越空间或误伤其他层。",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T005.cp6.T005.cp6.r5.a15",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "Turbo实际作用对象与使用者的对应关系"
+        },
+        "contract": {
+          "expected": "本次Turbo加速效果作用于使用车辆自身，不作用于其他车辆",
+          "conditions": [
+            "通过原生拾取得到Turbo"
+          ],
+          "input_or_trigger": "玩家E使用或AI原生使用Turbo",
+          "evidence": [
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "state"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "作用对象身份无容差"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "遵守有效路线和目标关系"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T122-01",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T122-cp01.json",
+        "sha256": "731703e5f028e0a9531b27efa92dc3a24ca9e33e5708f069b3b3eb2fb9a233a0",
+        "canonical_sha256": "7b0097d813f98f76a5e29d98c272f1923a5f44efeda889eefc98164d6270a1c7"
+      },
+      "atom_sha256": "d5bd3c9a479d77d0c75ff4e3f09426b06a829c3e2b99e0cc64ced9fae254ab16",
+      "parent": {
+        "criterion_id": "T122.cp1.r7",
+        "original_text": "评分点：相机\n判定标准：雷达屏+3D 舷窗两档平滑（标签=实体一一对应）",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T122.cp1.T122.cp1.r7.a02",
+        "dimension": "VISUAL",
+        "category": null,
+        "template": {
+          "observable": "两档视图切换过程的画面连续性"
+        },
+        "contract": {
+          "expected": "两档之间的实际画面变化连续平滑，切换过程中不出现可辨认的突跳或不连续；本原子不新增相机碰撞或特定插值算法要求。",
+          "conditions": [
+            "巡逻运行，当前档位已稳定；不以切换已经平滑为前提。"
+          ],
+          "input_or_trigger": "原生按 C 完成一次切换，随后反向切换。",
+          "evidence": [
+            {
+              "kind": "image"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "“平滑”没有数值阈值；原文未规定过渡时长。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "两档平滑"
+          }
+        ]
+      },
+      "baseline_route": "native_visual",
+      "baseline_selected_evidence": [
+        "image"
+      ]
+    },
+    {
+      "sample_id": "T122-02",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T122-cp05.json",
+        "sha256": "f14a9420d4604bc9c95de6413bcb3ac368ba931012602d549df1556589d2dc8c",
+        "canonical_sha256": "959ad78843c8f2bd5cdda66d89f5006591ba8005e1339096b654b16893ba9ec7"
+      },
+      "atom_sha256": "9a52b9e07be7953c5d1d1fb3b0c4194d933cb34ef10d52a225968204ceba6390",
+      "parent": {
+        "criterion_id": "T122.cp5.r2",
+        "original_text": "评分点：ENGAGE 影子\n判定标准：导弹落空（打影浪费）",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T122.cp5.T122.cp5.r2.a01",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "针对假影发射的导弹命中结果"
+        },
+        "contract": {
+          "expected": "本次假影ENGAGE产生的导弹最终落空，不命中真实目标；没有发射导弹不能充当落空结果。",
+          "conditions": [
+            "干扰窗口内存在可点击的假影。；射手有弹药，满足现行同层及其他发射准备条件，并有足够机会进入发射范围。；安排同等几何条件下对真目标可正常交战的场景，避免用普通失准代替假影规则。"
+          ],
+          "input_or_trigger": "原生选择射手，再对预先识别的假影发出ENGAGE，持续推进交战。",
+          "evidence": [
+            {
+              "kind": "event"
+            },
+            {
+              "kind": "state"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "落空是离散结果；原文未规定导弹终结的时间上限。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "ENGAGE 影子\n判定标准：导弹落空"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T122-03",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T122-cp06.json",
+        "sha256": "dd6a14d3f9cb67295b3a36f8eab1615e60db34b2a64187bf2ff4576e3d03b657",
+        "canonical_sha256": "15e62ada9eee3b98104a75d248dd667108588a99b1e66bfe88fded9305de6a46"
+      },
+      "atom_sha256": "abef2a4ecd432cf7fdb2e8a29846d7284a0fd18af9ba0f37793199223674aba4",
+      "parent": {
+        "criterion_id": "T122.cp6.r3",
+        "original_text": "评分点：圈内 2 机\n判定标准：敌不攻击（威慑规则）",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T122.cp6.T122.cp6.r3.a01",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "圈内恰有 2 架友机时敌方对 HVT 的攻击事件"
+        },
+        "contract": {
+          "expected": "在圈内恰有 2 架友机且有效敌近刺激持续存在的整个观察区间内，敌方对该 HVT 的护航规则攻击事件数为 0；攻击发生但没有扣血不等同于不攻击。",
+          "conditions": [
+            "HVT 存活，20-unit 护航圈内持续恰有 2 架友方战斗机。；至少一架能够攻击的存活敌机持续满足接近条件，并保持至少 5 秒以形成真实攻击机会。；不得通过预先禁用敌方攻击、使敌机失效等方式制造无攻击结果。"
+          ],
+          "input_or_trigger": "通过原生指令安排 2 架友机护航，并让正常活动的敌机持续接近 HVT。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "geometry"
+            },
+            {
+              "kind": "event"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "原文要求不攻击，事件数为零，不存在近似容差。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "评分点：圈内 2 机\n判定标准：敌不攻击（威慑规则）"
+          }
+        ]
+      },
+      "baseline_route": "runtime_unsupported",
+      "baseline_selected_evidence": [
+        "event",
+        "geometry",
+        "state"
+      ]
+    },
+    {
+      "sample_id": "T122-04",
+      "archive_specification": {
+        "path": "golden20/golden20-group1/specs/T122-cp04.json",
+        "sha256": "c8ac36ef41c77e1bd5643427d5bfc0497aeef41a45b1f6cfb056b81e40c21b21",
+        "canonical_sha256": "8d42418a0835267b9faaddd53d0dccb448cc8a8405f7fb70b579da5d6ab85bd2"
+      },
+      "atom_sha256": "a005e2628bcecba04d6282c377bec7e712a5a3ed334378293a1a0ce8d1114426",
+      "parent": {
+        "criterion_id": "T122.cp4.r7",
+        "original_text": "评分点：回归+双局重放\n判定标准：同操作逐帧一致",
+        "weight": 1.0,
+        "unresolved": []
+      },
+      "atom": {
+        "id": "T122.cp4.T122.cp4.r7.a05",
+        "dimension": "LOGIC",
+        "category": null,
+        "template": {
+          "observable": "双局对应战斗机的逐帧弹药"
+        },
+        "contract": {
+          "expected": "每架对应战斗机在每个对应模拟帧的弹药数量一致。",
+          "conditions": [
+            "两局从同一起点按相同模拟帧输入，包含实际发射消耗。"
+          ],
+          "input_or_trigger": "执行同一包含ENGAGE发射的原生序列两次。",
+          "evidence": [
+            {
+              "kind": "state"
+            },
+            {
+              "kind": "event"
+            }
+          ],
+          "observation": {
+            "sampling": "Use the atom do/when/check fields and actual evidence."
+          },
+          "tolerance": {
+            "basis": "离散库存要求一致，无近似容差。"
+          }
+        },
+        "source_refs": [
+          {
+            "kind": "dataset_atom",
+            "quote": "同操作逐帧一致"
+          }
+        ]
+      },
+      "baseline_route": "runtime_state",
+      "baseline_selected_evidence": [
+        "event",
+        "state"
+      ]
+    }
+  ]
+}

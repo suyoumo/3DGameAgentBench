@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -27,14 +28,18 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
-from app.services.scene_payload import compact_judgment_material, scope_judgment_material
+from app.services.scene_payload import (
+    compact_judgment_material, judgment_image_material, project_single_image_material, scope_judgment_material)
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
+from app.services.evaluation_record import record_scene_evaluation
+from app.services.input_timing import InputDuration
+from app.services.action_timing import ActionResponse
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
     FRAME_STATE_PREFLIGHT_JS, FRAME_STATE_PREFLIGHT_SHA256, permanently_unavailable_root,
@@ -102,11 +107,34 @@ class AtomicCheck(StrictModel):
     navigation_deadline_ms: float | None = Field(
         default=None, gt=0, allow_inf_nan=False,
         description="Only for a navigation-triggered contract: its original deadline in ms, never an invented tolerance.")
+    observe_before_action: int | None = Field(
+        default=None, ge=0, strict=True,
+        description="Reviewed pre-input window: state/images must be captured wholly before this native input action. Only valid on an unprepared original page; event refs may identify the boundary itself.")
+    required_phase: str | None = Field(
+        default=None, min_length=1, strict=True,
+        description="Native state.phase prerequisite on the unprepared original page. PASS/FAIL must cite a state observation in this phase; otherwise UNKNOWN, independently of other atom verdicts.")
+    input_duration: InputDuration | None = Field(
+        default=None,
+        description="Reviewed short-hold prerequisite from the original contract. Validate actual dispatch bounds, never requested action.ms; quote and maximum must match the original input condition.")
+    action_response: ActionResponse | None = Field(
+        default=None,
+        description="Reviewed state-response deadline after a specific native input edge. Uses actual state reads; a late first success cannot prove a timeout. Pending snapshot proof additionally requires reviewed monotonicity and freshness source bindings.")
+
+    @model_serializer(mode="wrap")
+    def omit_absent_timing(self, handler):
+        result = handler(self)
+        if self.input_duration is None:
+            result.pop("input_duration", None)
+        if self.action_response is None:
+            result.pop("action_response", None)
+        return result
 
     @model_validator(mode="after")
     def navigation_deadline(self):
         if self.navigation_deadline_ms is not None and self.trigger_phase != "navigation":
             raise ValueError("navigation_deadline_ms requires trigger_phase=navigation")
+        if self.action_response is not None and self.trigger_phase != "action":
+            raise ValueError("action_response requires trigger_phase=action")
         return self
 
 
@@ -147,6 +175,27 @@ class Scenario(StrictModel):
             validate_frame_paths(self.frame_state_paths)
             if self.sample_interval_ms:
                 raise ValueError("frame_state_paths and sample_interval_ms are alternative observation modes")
+        for check in self.atomic_checks:
+            response = check.action_response
+            if response is not None and (
+                    self.prepare_js != "null" or response.action_index >= len(self.actions)
+                    or self.actions[response.action_index].kind not in {
+                        "press", "hold", "click", "key_down", "key_up", "mouse_down", "mouse_up", "wheel"}
+                    or any(action.kind == "reload" for action in self.actions)
+                    or any(action.kind != "wait" for action in self.actions[response.action_index + 1:])):
+                raise ValueError("action_response requires an unprepared original page, native input, then waits only")
+            duration = check.input_duration
+            if duration is not None and (
+                    duration.action_index >= len(self.actions)
+                    or self.actions[duration.action_index].kind != "hold"):
+                raise ValueError("input_duration requires a native hold action")
+            if check.required_phase is not None and self.prepare_js != "null":
+                raise ValueError("required_phase requires an unprepared original page")
+            index = check.observe_before_action
+            if index is not None and (self.prepare_js != "null" or index >= len(self.actions)
+                    or self.actions[index].kind not in {"press", "hold", "click", "mouse_down", "mouse_up", "wheel"}
+                    or any(action.kind != "wait" for action in self.actions[:index])):
+                raise ValueError("observe_before_action requires a fresh unprepared page, waits, then a native input")
         return self
 
 
@@ -397,6 +446,10 @@ def _engine_library_references():
             references[hashlib.sha256(reference.read_bytes()).hexdigest()] = relative
     # Exact upstream bytes were independently verified; filenames never confer trust.
     references.update({
+        '61ba0df005b05991361d040d8ff670e1aadfd0ce7aeebd1fdb0725957a8957de':
+            'https://github.com/mrdoob/three.js/blob/r180/build/three.core.min.js',
+        'e2b5ee6bccd38fd6d8a2428546b83c5f2426d84b152ef82be8055556e3b40eb6':
+            'https://github.com/mrdoob/three.js/blob/r180/build/three.module.min.js',
         '170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa':
             'https://github.com/mrdoob/three.js/blob/r160/build/three.min.js',
         '3718df126d69c125362a03340913204470d8c50238605150e57f808840fb7759':
@@ -466,6 +519,27 @@ def project_source_for_model(sources):
     sources, engines = project_verified_three_r147(sources)
     sources, payloads = project_embedded_base64(sources)
     return sources, {"verified_engine_prefixes": engines, "embedded_base64_payloads": payloads}
+
+
+def project_source_for_judge(sources):
+    """Number only unchanged source; projected files have no original line mapping."""
+    projected, projections = project_source_for_model(sources)
+    line_counts = {}
+    for path, text in sources.items():
+        if projected[path] != text:
+            continue
+        lines = text.splitlines(keepends=True)
+        line_counts[path] = len(lines)
+        projected[path] = "".join(f"{number}|{line}" for number, line in enumerate(lines, 1))
+    return projected, projections, {
+        "encoding": "original_lines_v1",
+        "line_counts": line_counts,
+        "notice": "Only listed files use one-based N| prefixes, which are display labels, not source. "
+                  "Cite inclusive line_start/line_end with the original source_file_sha256; the host "
+                  "reads the exact original lines. Other files were projected and cannot use line references. "
+                  "Legacy quotes must copy original text without display prefixes. Frozen action_response "
+                  "pending_snapshot source references retain their exact reviewed quote shape.",
+    }
 
 
 def source_bundle(source_dir: Path, entry: str):
@@ -586,7 +660,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         source_dir = (work / "source").resolve()
         sources, omitted = source_bundle(source_dir, request["entry"])
         inventory = source_inventory(source_dir, sources, omitted)
-        sources, source_projections = project_source_for_model(sources)
+        if judgment_call:
+            sources, source_projections, line_references = project_source_for_judge(sources)
+            material["source_line_references"] = line_references
+        else:
+            sources, source_projections = project_source_for_model(sources)
         material.update({
                 "driver_contract": {
                     "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
@@ -602,7 +680,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
                     "frame_state_sampling": {"source_sha256": FRAME_STATE_SOURCE_SHA256,
                         "contract": "frame_state_paths selects 1..64 own data paths BELOW window.__arena_state (e.g. phase, playerPosition.x); no arbitrary expression or getters. This mode is mutually exclusive with sample_interval_ms. A fixed host-owned private rAF closure observes selected JSON data during hold/wait only; no game state/API is patched. frame_collections records exact paths, fixed script hash, whole-sample hash, page clocks, visibility, truncation and gaps. Samples use page_clock.now_ms/raf_timestamp_ms for individual timing; their host observation bounds/t_ms enclose retrieval of the WHOLE collection, not individual frame dispatch. This is one observation per scheduled observer rAF callback, not a render-completion barrier, every game callback, every physics substep, screenshot or navigation coverage. Inspect actual interval, errors, gaps and callback ordering before a throughout/render_frame claim; do not infer between-callback behavior. Missing paths/getters/size overflow are evidence limitations, not healthy values. Legacy captures without this opt-in have no such coverage."},
-                    "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately; screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
+                    "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately. State/geometry timing uses capture.observation.host_start/host_end; image timing uses capture.screenshot.host_start/host_end. event.t_ms is the rounded screenshot end, NOT the state-read time or the time a game transition happened. screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A first successful observation bounds completion from above; a late first observation alone does not prove the transition missed a deadline. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
                     "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
                 },
                 "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
@@ -615,14 +693,21 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                               "are replaced by markers in model transport. Other executable source and "
                               "original hashes are unchanged. Payload bytes and rendered appearance are "
                               "not supplied as source text; use real runtime images for visual judgments. "
-                              "Source quotes must occur in this projection."},
+                              "Source quotes must match exact visible original text without N| display prefixes; "
+                              "when supplied, source_line_references defines allowed original line ranges."},
                 "source_files": sources,
                 "source_file_sha256": {name: hashlib.sha256((work / 'source' / name).read_bytes()).hexdigest()
                                        for name in sources}})
     filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
     for filename in filenames:
+        if judgment_call and filename == "schema.json":
+            # This is the builder's Plan schema, not the judgment output shape.
+            # The applicable verdict definition is supplied by the judge prompt.
+            continue
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
+    if judgment_call:
+        material = project_single_image_material(material)
     data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
                  "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
@@ -630,6 +715,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                   "and criteria are context only; their images will be judged in separate batches. "
                   "Do not reject because images of out-of-scope scenarios are absent. The host "
                   "merges all batches and propagates dependencies before publishing any result.\n")
+    base_prompt = prompt
     prompt += data_note
     image_args = []
     if data_images:
@@ -646,8 +732,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
     full_chars = 0
     if name == 'judgment':
-        full_material = compact_judgment_material({**material, 'screenshot_files': [
-            p.relative_to(work).as_posix() for p in sorted((work / 'screenshots').glob('*.png'))]})
+        image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
+        full_material = compact_judgment_material({**material, **image_material})
         full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
     if name == "judgment" and (judgment_image_count > 48 or full_chars > 950_000):
         measured = {}
@@ -659,9 +745,10 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             rows = [row for row in material["runtime.json"] if row["id"] in ids]
             wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
                              if event.get("screenshot")})
-            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, "screenshot_files": wanted}
+            image_material, _ = judgment_image_material(work, [work / path for path in wanted])
+            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
             scoped = compact_judgment_material(scoped)
-            chars = len(prompt + data_note + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
+            chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
             measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
             return chars
 
@@ -684,7 +771,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         async def judge_batch(index, ids):
             async with semaphore:
                 batch_name = f"judgment-{index:03d}"
-                result = await invoke_json(work, prompt, batch_name, harness_id, timeout, scenario_ids=ids)
+                result = await invoke_json(work, base_prompt, batch_name, harness_id, timeout, scenario_ids=ids)
                 merge_judgments([ids], [result])  # Reject invalid scopes immediately.
                 saved_prompt = json.loads((work / f"{batch_name}-request.json").read_text(encoding="utf-8"))["prompt"]
                 return result, saved_prompt
@@ -718,7 +805,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             prompt += batch_note
         if len(images) > 48:
             raise InvalidAttempt("split evaluation: more than 48 judgment images")
-        material["screenshot_files"] = [p.relative_to(work).as_posix() for p in images]
+        image_material, images = judgment_image_material(work, images)
+        material.update(image_material)
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
     if judgment_call:
@@ -730,9 +818,18 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if deepseek_api:
         from app.services.deepseek_judge import invoke_deepseek_json
         images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
+        call = asyncio.create_task(asyncio.to_thread(
+            invoke_deepseek_json, work, prompt, name, model, timeout, images))
         try:
-            return await asyncio.to_thread(
-                invoke_deepseek_json, work, prompt, name, model, timeout, images)
+            return await asyncio.shield(call)
+        except asyncio.CancelledError as error:
+            # Cancelling an asyncio wrapper does not stop its provider thread.
+            # Keep inputs alive and retain its final writes before outer cleanup.
+            try:
+                await finish_cleanup(call)
+            except Exception as worker_error:
+                error.add_note(f"judge worker finished after cancellation: {type(worker_error).__name__}: {worker_error}")
+            raise
         except ValueError as error:
             raise InvalidAttempt(f"{name}: {error}") from error
     # [probe-2026-10-10 GLM-judge bridge] Judgment calls can be served by an external
@@ -1132,7 +1229,9 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         # Older captures predate optional dependencies and cross-parent owners.
         # Only absent defaults are equivalent; retain every recorded binding.
         if isinstance(captured_checks, list) and all(isinstance(c, dict) for c in captured_checks):
-            captured_checks = [{"prerequisites": [], "criterion_id": None, **c} for c in captured_checks]
+            captured_checks = [{"prerequisites": [], "criterion_id": None,
+                                "observe_before_action": None, "required_phase": None,
+                                **c} for c in captured_checks]
         if captured_checks != [c.model_dump() for c in scenario.atomic_checks]:
             raise InvalidAttempt(f"{scenario.id}: captured atom/case bindings changed")
         if row.get("sample_observe_js") != scenario.sample_observe_js:
@@ -1670,35 +1769,34 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
     raw = verdict.get("scenarios", [])
     if not isinstance(raw, list) or len(raw) != len(plan.scenarios):
         raise InvalidAttempt("judge must return every diagnostic scenario")
-    judgments = {s.get("id"): s for s in raw}
+    judgments = {s.get("id"): dict(s) for s in raw}
     if set(judgments) != {s.id for s in plan.scenarios}:
         raise InvalidAttempt("duplicate or unknown scenario verdict")
     for s in plan.scenarios:
         row = judgments[s.id]
         if row.get("status") not in {"PASS", "FAIL", "UNDISCOVER"} or not row.get("reasoning"):
             raise InvalidAttempt(f"invalid verdict: {s.id}")
-        deps = [judgments[d]["status"] for d in s.depends_on]
-        if "FAIL" in deps:
-            row.update(status="FAIL", reasoning="Necessary feature/prerequisite missing or failed. " + row["reasoning"])
-        elif "UNDISCOVER" in deps:
-            row.update(status="UNDISCOVER", reasoning="Prerequisite not discovered by CUA. " + row["reasoning"])
+        deps = [judgments[d].get("score_status", judgments[d]["status"]) for d in s.depends_on]
+        if deps:
+            row.update(score_status="UNDISCOVER" if any(value != "PASS" for value in deps) else row["status"],
+                       dependency_policy="own_evidence")
     results = []
     for criterion in criteria:
         parts = [judgments[s.id] for s in plan.scenarios if s.criterion_id == criterion["id"]]
-        statuses = {p["status"] for p in parts}
+        statuses = {p.get("score_status", p["status"]) for p in parts}
         status = "FAIL" if "FAIL" in statuses else "UNDISCOVER" if "UNDISCOVER" in statuses else "PASS"
         results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
                         "evidence_type": "undiscover" if status == "UNDISCOVER" else "scene_harness",
                         "failure_category": "none" if status == "PASS" else "incomplete",
                         "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
-                        "scene_status": status, "diagnostics": parts})
+                        "scene_status": status, "diagnostics": parts, "judgments_completed": True})
     return results
 
 
 async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specification,
                                source_hashes, game_hashes, harness_id, progress_harness,
                                timeout, model_call, number, emit, max_judgment_attempts=None,
-                               frozen_evaluator_code=None):
+                               frozen_evaluator_code=None, independent_repeats=2):
     """Shared judgment/publication artifacts for new captures and verified recovery."""
     from app.services.atomic_scene import aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
     from app.services.rubric_specification import specification_hash
@@ -1709,6 +1807,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         max_judgment_attempts = default_attempts
     if type(max_judgment_attempts) is not int or not 1 <= max_judgment_attempts <= default_attempts:
         raise ValueError(f"max_judgment_attempts must be an integer in 1..{default_attempts}")
+    if type(independent_repeats) is not int or independent_repeats not in (1, 2):
+        raise ValueError("independent_repeats must be 1 (external repeat driver) or 2")
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
     blocked_cases = []
     if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
@@ -1779,50 +1879,155 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         if digest_files(source) != source_hashes:
             raise InvalidAttempt("original artifact changed during evaluation")
 
-    invocation_prompt = judge_prompt
-    for judgment_number in range(1, max_judgment_attempts + 1):
-        check_integrity()
-        archive = work / "judgment-attempts" / f"{judgment_number:03d}"
-        archive.mkdir(parents=True)
-        if judgment_number > 1:
-            # Previous output is archived. A failed/new batch must never reuse stale output.
+    from app.services.evidence_contract import judge_identity
+    from app.services.scene_repeat import fusion_repeat_judgments
+    accepted, slots = [], []
+    judgment_number, last_error = 0, None
+    # Each slot starts from the same prompt, with no earlier verdict or repair
+    # feedback. Sequential slots preserve invoke_json's existing batch limit.
+    for repeat_index in range(1, independent_repeats + 1) if plan.scenarios else []:
+        invocation_prompt = judge_prompt
+        slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
+        accepted_verdict = None
+        for repair_attempt in range(1, max_judgment_attempts + 1):
+            check_integrity()
+            judgment_number += 1
+            archive = work / "judgment-attempts" / f"{judgment_number:03d}"
+            archive.mkdir(parents=True)
+            slot["attempts"].append(archive.relative_to(work).as_posix())
+            write_json(archive / "host-request.json", {
+                "prompt": invocation_prompt, "repeat_index": repeat_index, "repair_attempt": repair_attempt})
+            await emit("scene_judge", f"Independent judgment {repeat_index}/{independent_repeats}, attempt {repair_attempt}")
+            verdict, call_error = None, None
+            # A fresh cwd contains only input data. No prior responses, logs,
+            # accepted aliases or external-agent verdict files are supplied.
+            with tempfile.TemporaryDirectory(prefix="arena-scene-judge-") as temporary:
+                inputs = Path(temporary).resolve()
+                for directory in ("source", "game", "screenshots"):
+                    if (work / directory).is_dir():
+                        shutil.copytree(work / directory, inputs / directory)
+                for path in protected + [work / "schema.json", work / "discovery.json"]:
+                    if path.is_file() and path.parent == work:
+                        shutil.copy2(path, inputs / path.name)
+                input_hashes = {p.relative_to(inputs).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                                for p in inputs.rglob("*") if p.is_file()}
+                write_json(archive / "input-bindings.json", input_hashes)
+                try:
+                    try:
+                        verdict = await model_call(inputs, invocation_prompt, "judgment", harness_id, timeout)
+                    except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
+                        call_error = error
+                        write_json(archive / "call-error.json", {"type": type(error).__name__, "error": str(error)})
+                finally:
+                    # Keep raw provider invocations as well as all batch aliases.
+                    for path in inputs.glob("judgment*"):
+                        if path.is_file():
+                            shutil.copy2(path, archive / path.name)
+                    if (inputs / "invocations").is_dir():
+                        shutil.copytree(inputs / "invocations", archive / "invocations")
+                    if (any(not (inputs / name).is_file()
+                            or hashlib.sha256((inputs / name).read_bytes()).hexdigest() != digest
+                            for name, digest in input_hashes.items())
+                            or any({p.relative_to(inputs).as_posix() for p in (inputs / directory).rglob("*")
+                                    if p.is_file()} != {name for name in input_hashes if name.startswith(directory + "/")}
+                                   for directory in ("source", "game", "screenshots"))):
+                        raise InvalidAttempt("frozen judgment input changed during invocation")
+                    check_integrity()
+            if call_error is not None:
+                last_error = call_error
+                if isinstance(call_error, JudgeUnmeasurable):
+                    if call_error.kind in {"model_mismatch", "process_cleanup"}:
+                        raise call_error
+                    if not call_error.retryable:
+                        break
+                continue
+            write_json(archive / "parsed-verdict.json", verdict)
+            try:
+                if not isinstance(verdict, dict):
+                    raise InvalidAttempt("judge must return an object")
+                checked = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                            blocked_cases=blocked_cases)
+                           if atomic_mode else aggregate(plan, verdict, criteria))
+            except InvalidAttempt as error:
+                check_integrity()
+                last_error = error
+                write_json(archive / "validation-error.json", {"error": str(error)})
+                # An explicitly invalid adapter requires repair/recapture, not
+                # a synthetic UNKNOWN under a supposedly safe execution.
+                if isinstance(verdict, dict) and verdict.get("valid") is False:
+                    raise
+                invocation_prompt = judge_prompt + (
+                    "\nThe previous judgment failed host validation. Independently review ALL checks and "
+                    "their actual evidence kinds/references against the unchanged contracts and runtime. "
+                    "Return a complete new judgment. Do not preserve earlier statuses by default or invent "
+                    "evidence. You may return UNKNOWN with an explicit reason, FAIL supported by evidence, "
+                    "or valid:false if the attempt is invalid. Validation feedback is not a request for PASS.\n"
+                    + json.dumps({"validation_error": str(error), "previous_judgment_sha256":
+                        hashlib.sha256(json.dumps(verdict, sort_keys=True, ensure_ascii=False,
+                                                  separators=(",", ":")).encode()).hexdigest()}, ensure_ascii=False))
+                continue
+            check_integrity()
+            identity = judge_identity(archive, harness_id)
+            settings = [json.loads(p.read_text()) for p in sorted(archive.glob("judgment*-process.json"))]
+            identity["generation_settings"] = sorted({json.dumps(
+                {key: value.get(key) for key in ("endpoint_sha256", "temperature", "max_output_tokens",
+                                                "reasoning_effort", "actual_model", "model")},
+                sort_keys=True) for value in settings})
+            if slots and any(previous.get("judge_identity", identity) != identity for previous in slots):
+                raise InvalidAttempt("judge identity changed between independent judgments")
+            slot.update(accepted_attempt=repair_attempt, first_valid=repair_attempt == 1,
+                        archive=archive.relative_to(work).as_posix(), judge_identity=identity)
+            request_path = archive / "judgment-request.json"
+            submitted_prompt = (json.loads(request_path.read_text())["prompt"]
+                                if request_path.is_file() else invocation_prompt)
+            slot["prompt_sha256"] = hashlib.sha256(submitted_prompt.encode()).hexdigest()
+            write_json(archive / "host-validation.json", {"valid": True, "results": checked})
+            slot["artifact_sha256"] = {
+                p.relative_to(archive).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(archive.rglob("*")) if p.is_file()}
+            # These are compatibility aliases only; every raw call stays archived.
             for path in work.glob("judgment*"):
                 if path.is_file():
                     path.unlink()
-        write_json(archive / "host-request.json", {"prompt": invocation_prompt})
-        await emit("scene_judge", f"Judgment {judgment_number}: reviewing runtime observations and image sequences")
-        try:
-            verdict = ({"valid": True, "issues": [], "scenarios": []} if atomic_mode and not plan.scenarios else
-                       await model_call(work, invocation_prompt, "judgment", harness_id, timeout))
-        finally:
-            # Preserve raw model output and every batch before the next invocation can overwrite them.
-            for path in work.glob("judgment*"):
-                if path.is_file():
-                    shutil.copy2(path, archive / path.name)
-            check_integrity()
-        write_json(archive / "parsed-verdict.json", verdict)
-        write_json(work / "judgment.json", verdict)
-        try:
-            results = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
-                                        blocked_cases=blocked_cases)
-                       if atomic_mode else aggregate(plan, verdict, criteria))
-        except InvalidAttempt as error:
-            check_integrity()
-            write_json(archive / "validation-error.json", {"error": str(error)})
-            if not atomic_mode or verdict.get("valid") is not True or judgment_number == max_judgment_attempts:
-                raise
-            invocation_prompt = judge_prompt + (
-                "\nThe previous judgment failed host validation. Independently review ALL checks and "
-                "their actual evidence kinds/references against the unchanged contracts and runtime. "
-                "Return a complete new judgment. Do not preserve earlier statuses by default or invent "
-                "evidence. You may return UNKNOWN with an explicit reason, FAIL supported by evidence, "
-                "or valid:false if the attempt is invalid. Validation feedback is not a request for PASS.\n"
-                + json.dumps({"validation_error": str(error), "previous_judgment_sha256":
-                    hashlib.sha256(json.dumps(verdict, sort_keys=True, ensure_ascii=False,
-                                              separators=(",", ":")).encode()).hexdigest()}, ensure_ascii=False))
-            continue
-        check_integrity()
-        break
+            for path in archive.glob("judgment*"):
+                if path.is_file() and path.name != "judgment.json":
+                    shutil.copy2(path, work / path.name)
+            accepted_verdict = verdict
+            break
+        accepted.append(accepted_verdict)
+        slots.append(slot)
+        write_json(work / "repeat-slots.json", {"expected_repeats": independent_repeats, "slots": slots})
+        if isinstance(last_error, JudgeUnmeasurable) and not last_error.retryable:
+            break
+    if plan.scenarios:
+        if not any(value is not None for value in accepted):
+            raise last_error or InvalidAttempt("no independently validated judgment")
+        if independent_repeats == 1:
+            # The dedicated fixed-evidence experiment owns repetition itself.
+            # Do not turn each of its observations into an already-fused pair.
+            verdict, results, repeat_summary = accepted[0], checked, None
+        else:
+            accepted += [None] * (2 - len(accepted))
+            slots += [{"accepted_attempt": None, "first_valid": False}] * (2 - len(slots))
+            results, verdict, repeat_summary = fusion_repeat_judgments(
+                plan, accepted, criteria, rubric_specification, runtime, work,
+                blocked_cases=blocked_cases, attempts=slots)
+    else:
+        verdict = {"valid": True, "issues": [], "scenarios": []}
+        results = aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                   blocked_cases=blocked_cases)
+        from app.services.judge_repeat_metrics import summarize_atoms
+        repeat_summary = summarize_atoms([])
+    write_json(work / "judgment.json", verdict)
+    metadata.update(independent_judgments=sum(value is not None for value in accepted),
+                    judgment_attempts=judgment_number,
+                    repeatability_verified=bool(repeat_summary and repeat_summary["all_state_agreement"]),
+                    repeat_summary=repeat_summary, repeat_slots=slots,
+                    base_judge_prompt_sha256=hashlib.sha256(judge_prompt.encode()).hexdigest(),
+                    score_use="diagnostic", formal_ranking=False)
+    metadata["judgment_archive_sha256"] = {
+        p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted((work / "judgment-attempts").rglob("*")) if p.is_file()}
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
@@ -1833,16 +2038,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
-    await emit("scene_valid", "Validated attempt ready for atomic result publication")
-    invocation = work / "judgment-request.json"
-    judged_prompt = (json.loads(invocation.read_text(encoding="utf-8"))["prompt"]
-                     if invocation.is_file() else invocation_prompt)
+    await emit("scene_valid", "Independent judgments recorded; disagreements remain UNKNOWN and scores remain diagnostic")
+    prompt_identity = json.dumps([slot.get("prompt_sha256") for slot in slots])
     return results, {"directory": work.name, "attempt": number,
                      "progress_harness": progress_harness, "judge_harness": harness_id,
-                     "judge_prompt_hash": hashlib.sha1(judged_prompt.encode("utf-8")).hexdigest()[:12],
+                     "judge_prompt_hash": hashlib.sha1(prompt_identity.encode()).hexdigest()[:12],
                      **metadata}
 
 
+@record_scene_evaluation
 async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], prompt: str,
                           destination: Path, harness_id: str, timeout=900, record_video=True,
                           on_step=None, max_attempts=3, model_call=invoke_json,

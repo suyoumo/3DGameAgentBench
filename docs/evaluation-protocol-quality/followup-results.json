@@ -1,0 +1,427 @@
+{
+  "schema": "evaluation-protocol-followup-public/v1",
+  "date": "2026-11-08",
+  "code_commit": "f7e99f7b",
+  "branch": "codex/evaluation-protocol-quality",
+  "formal_ranking": false,
+  "task_status": "REVIEW_REQUIRED",
+  "accuracy_certified": false,
+  "tests": {
+    "passed": 2371,
+    "subtests_passed": 31,
+    "warnings": 2,
+    "command": ".venv/bin/python -m pytest tests -q"
+  },
+  "v1_stopped": {
+    "completed_provider_calls": 2,
+    "interrupted_in_flight": 2,
+    "accepted": 0,
+    "unstarted_parent_slots": 28,
+    "unstarted_calibration_slots": 12
+  },
+  "v2": {
+    "evaluator_code_sha256": "725d5cec9bd70294676f67919e5b9534bce28d0ece494f6adead9d494a5e90cd",
+    "parent_protocol_sha256": "37cc726f47fc8178921a23ef4d88899d104b6823f228c4fbce927db5556f2d8e",
+    "parent_metrics": {
+      "atom_count": 16,
+      "expected_judgments": 32,
+      "successful_judgments": 29,
+      "missing_judgments": 3,
+      "missing_judgment_rate": 0.09375,
+      "fully_judged_atoms": 13,
+      "stable_atom_count": 11,
+      "stability": 0.8461538461538461,
+      "final_stability": 0.8461538461538461,
+      "all_state_agreement": false,
+      "all_planned_stable_rate": 0.6875,
+      "definitive_repeat_atoms": 8,
+      "definitive_stability": 1.0,
+      "first_attempt_recorded_judgments": 32,
+      "first_attempt_valid_judgments": 13,
+      "first_attempt_validity_rate": 0.40625,
+      "first_attempt_fully_judged_atoms": 5,
+      "first_attempt_stable_atoms": 5,
+      "first_attempt_stability": 1.0,
+      "first_attempt_pair_completion_rate": 0.3125,
+      "repair_assisted_repeats": 16,
+      "repair_assisted_atoms": 11
+    },
+    "actual_call_count": 63,
+    "accepted_receipt_count": 41,
+    "provenance_issues": [],
+    "reference_comparison": {
+      "all_planned_parent_contexts": 16,
+      "frozen_reference_matches": 11,
+      "disputed_reference_contexts": 4,
+      "accuracy_claim_supported": false
+    },
+    "calibration_metrics": {
+      "atom_count": 6,
+      "expected_judgments": 12,
+      "successful_judgments": 12,
+      "missing_judgments": 0,
+      "missing_judgment_rate": 0.0,
+      "fully_judged_atoms": 6,
+      "stable_atom_count": 6,
+      "stability": 1.0,
+      "final_stability": 1.0,
+      "all_state_agreement": true,
+      "all_planned_stable_rate": 1.0,
+      "definitive_repeat_atoms": 6,
+      "definitive_stability": 1.0,
+      "first_attempt_recorded_judgments": 12,
+      "first_attempt_valid_judgments": 12,
+      "first_attempt_validity_rate": 1.0,
+      "first_attempt_fully_judged_atoms": 6,
+      "first_attempt_stable_atoms": 6,
+      "first_attempt_stability": 1.0,
+      "first_attempt_pair_completion_rate": 1.0,
+      "repair_assisted_repeats": 0,
+      "repair_assisted_atoms": 0
+    },
+    "non_disputed_contexts": 12,
+    "non_disputed_final_reference_matches": 11
+  },
+  "v3": {
+    "evaluator_code_sha256": "70d969e45e0cbe661ae69948eb0a98ac23fcd558b6764bdf355876a025082664",
+    "parent_protocol_sha256": "6247d62fa8fbe500c948b405b0e752381145256057253e9836c140487d55b65f",
+    "parent_metrics": {
+      "atom_count": 8,
+      "expected_judgments": 16,
+      "successful_judgments": 15,
+      "missing_judgments": 1,
+      "missing_judgment_rate": 0.0625,
+      "fully_judged_atoms": 7,
+      "stable_atom_count": 7,
+      "stability": 1.0,
+      "final_stability": 1.0,
+      "all_state_agreement": false,
+      "all_planned_stable_rate": 0.875,
+      "definitive_repeat_atoms": 6,
+      "definitive_stability": 1.0,
+      "first_attempt_recorded_judgments": 16,
+      "first_attempt_valid_judgments": 12,
+      "first_attempt_validity_rate": 0.75,
+      "first_attempt_fully_judged_atoms": 6,
+      "first_attempt_stable_atoms": 6,
+      "first_attempt_stability": 1.0,
+      "first_attempt_pair_completion_rate": 0.75,
+      "repair_assisted_repeats": 3,
+      "repair_assisted_atoms": 2
+    },
+    "actual_call_count": 20,
+    "accepted_receipt_count": 15,
+    "provenance_issues": [],
+    "reference_comparison": {
+      "all_planned_parent_contexts": 8,
+      "frozen_reference_matches": 7,
+      "disputed_reference_contexts": 2,
+      "accuracy_claim_supported": false
+    },
+    "non_disputed_contexts": 6,
+    "non_disputed_final_reference_matches": 6
+  },
+  "matched_evidence_comparison": {
+    "variants": [
+      "candidate",
+      "decreasing_timer"
+    ],
+    "all_four_siblings_required": true,
+    "v2": {
+      "atom_count": 8,
+      "expected_judgments": 16,
+      "successful_judgments": 14,
+      "missing_judgments": 2,
+      "missing_judgment_rate": 0.125,
+      "fully_judged_atoms": 6,
+      "stable_atom_count": 6,
+      "stability": 1.0,
+      "final_stability": 1.0,
+      "all_state_agreement": false,
+      "all_planned_stable_rate": 0.75,
+      "definitive_repeat_atoms": 6,
+      "definitive_stability": 1.0,
+      "first_attempt_recorded_judgments": 16,
+      "first_attempt_valid_judgments": 5,
+      "first_attempt_validity_rate": 0.3125,
+      "first_attempt_fully_judged_atoms": 2,
+      "first_attempt_stable_atoms": 2,
+      "first_attempt_stability": 1.0,
+      "first_attempt_pair_completion_rate": 0.25,
+      "repair_assisted_repeats": 9,
+      "repair_assisted_atoms": 6
+    },
+    "v3": {
+      "atom_count": 8,
+      "expected_judgments": 16,
+      "successful_judgments": 15,
+      "missing_judgments": 1,
+      "missing_judgment_rate": 0.0625,
+      "fully_judged_atoms": 7,
+      "stable_atom_count": 7,
+      "stability": 1.0,
+      "final_stability": 1.0,
+      "all_state_agreement": false,
+      "all_planned_stable_rate": 0.875,
+      "definitive_repeat_atoms": 6,
+      "definitive_stability": 1.0,
+      "first_attempt_recorded_judgments": 16,
+      "first_attempt_valid_judgments": 12,
+      "first_attempt_validity_rate": 0.75,
+      "first_attempt_fully_judged_atoms": 6,
+      "first_attempt_stable_atoms": 6,
+      "first_attempt_stability": 1.0,
+      "first_attempt_pair_completion_rate": 0.75,
+      "repair_assisted_repeats": 3,
+      "repair_assisted_atoms": 2
+    },
+    "interventions": [
+      "Reviewed context role on a03/a04 images only",
+      "Native-only compact prompt and legal-reference catalog",
+      "Signed-value direction clarification"
+    ],
+    "new_game_execution": false,
+    "single_change_causal_attribution": false,
+    "performance": {
+      "v2": {
+        "actual_calls": 27,
+        "planned_slots": 16,
+        "initial_prompt_characters_mean": 105775.5,
+        "first_call_seconds_median": 48.46,
+        "first_call_prompt_tokens_mean": 42280.8,
+        "first_call_completion_tokens_mean": 4460.5,
+        "all_calls_wall_span_seconds": 884.47
+      },
+      "v3": {
+        "actual_calls": 20,
+        "planned_slots": 16,
+        "initial_prompt_characters_mean": 25391,
+        "first_call_seconds_median": 53.48,
+        "first_call_prompt_tokens_mean": 12199.8,
+        "first_call_completion_tokens_mean": 5615.4,
+        "all_calls_wall_span_seconds": 613.19
+      },
+      "limits": "Same retained captures, multiple simultaneous protocol/prompt changes; observed comparison only, no isolated causal effect or cross-model benchmark."
+    }
+  },
+  "v3_atoms": [
+    {
+      "variant": "candidate",
+      "atom_id": "T003.cp1.C1#1.a01",
+      "verdicts": [
+        "UNKNOWN",
+        "UNKNOWN"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "UNKNOWN",
+      "observed": "UNKNOWN",
+      "reference_disputed": true
+    },
+    {
+      "variant": "candidate",
+      "atom_id": "T003.cp1.C1#1.a02",
+      "verdicts": [
+        "PASS",
+        "PASS"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "PASS",
+      "observed": "PASS",
+      "reference_disputed": false
+    },
+    {
+      "variant": "candidate",
+      "atom_id": "T003.cp1.C1#1.a03",
+      "verdicts": [
+        "PASS",
+        "PASS"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "PASS",
+      "observed": "PASS",
+      "reference_disputed": false
+    },
+    {
+      "variant": "candidate",
+      "atom_id": "T003.cp1.C1#1.a04",
+      "verdicts": [
+        "PASS",
+        "PASS"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "PASS",
+      "observed": "PASS",
+      "reference_disputed": false
+    },
+    {
+      "variant": "decreasing_timer",
+      "atom_id": "T003.cp1.C1#1.a01",
+      "verdicts": [
+        "UNKNOWN",
+        "UNKNOWN"
+      ],
+      "judgments_completed": false,
+      "all_state_agreement": false,
+      "expected": "UNKNOWN",
+      "observed": "PARTIAL",
+      "reference_disputed": true
+    },
+    {
+      "variant": "decreasing_timer",
+      "atom_id": "T003.cp1.C1#1.a02",
+      "verdicts": [
+        "PASS",
+        "PASS"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "PASS",
+      "observed": "PASS",
+      "reference_disputed": false
+    },
+    {
+      "variant": "decreasing_timer",
+      "atom_id": "T003.cp1.C1#1.a03",
+      "verdicts": [
+        "FAIL",
+        "FAIL"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "reference_disputed": false
+    },
+    {
+      "variant": "decreasing_timer",
+      "atom_id": "T003.cp1.C1#1.a04",
+      "verdicts": [
+        "PASS",
+        "PASS"
+      ],
+      "judgments_completed": true,
+      "all_state_agreement": true,
+      "expected": "PASS",
+      "observed": "PASS",
+      "reference_disputed": false
+    }
+  ],
+  "v3_parents": {
+    "candidate": [
+      {
+        "criterion_id": "C1#1",
+        "weight": 1,
+        "status": "UNKNOWN",
+        "atoms": [
+          [
+            "UNKNOWN",
+            "UNKNOWN"
+          ],
+          [
+            "PASS",
+            "PASS"
+          ],
+          [
+            "PASS",
+            "PASS"
+          ],
+          [
+            "PASS",
+            "PASS"
+          ]
+        ],
+        "required_atom_ids": [
+          "T003.cp1.C1#1.a01",
+          "T003.cp1.C1#1.a02",
+          "T003.cp1.C1#1.a03",
+          "T003.cp1.C1#1.a04"
+        ],
+        "missing_atom_ids": [],
+        "unknown_atom_ids": [
+          "T003.cp1.C1#1.a01"
+        ],
+        "unstable_atom_ids": [],
+        "expected_judgments": 8,
+        "completed_judgments": 8,
+        "judgments_completed": true,
+        "all_atoms_decisive": false,
+        "unresolved_requirement_count": 0
+      }
+    ],
+    "decreasing_timer": [
+      {
+        "criterion_id": "C1#1",
+        "weight": 1,
+        "status": "FAIL",
+        "atoms": [
+          [
+            "UNKNOWN",
+            "UNKNOWN"
+          ],
+          [
+            "PASS",
+            "PASS"
+          ],
+          [
+            "FAIL",
+            "FAIL"
+          ],
+          [
+            "PASS",
+            "PASS"
+          ]
+        ],
+        "required_atom_ids": [
+          "T003.cp1.C1#1.a01",
+          "T003.cp1.C1#1.a02",
+          "T003.cp1.C1#1.a03",
+          "T003.cp1.C1#1.a04"
+        ],
+        "missing_atom_ids": [
+          "T003.cp1.C1#1.a01"
+        ],
+        "unknown_atom_ids": [
+          "T003.cp1.C1#1.a01"
+        ],
+        "unstable_atom_ids": [],
+        "expected_judgments": 8,
+        "completed_judgments": 7,
+        "judgments_completed": false,
+        "all_atoms_decisive": false,
+        "unresolved_requirement_count": 0
+      }
+    ]
+  },
+  "artifacts": {
+    "v2_verified_summary_sha256": "404a9970a284575de2cba22fbb2dbb6a267636a5457c6bfb72946c54d4380ef4",
+    "v2_independent_review_sha256": "f5866588e64c1a3842feebde7f34b51582b9d4ea703ded6aae656ad14670be21",
+    "v3_verified_summary_sha256": "e85e04e9038a31a99a824e0f6ecbae6170e1b30d3a0c4d89edbf18eb1200c823",
+    "v3_reference_review_sha256": "913df0b14e579ab540ff0da6fec6c6efdbb9396eee18961871e54a4a9a2a6028",
+    "v3_independent_review_sha256": "29a4b257b9103a65d18887d4e9e93111d04b958f629af1845825c44a28a6c7fe"
+  },
+  "limits": [
+    "Selected development regressions, not held-out or population accuracy certification.",
+    "a01 reference and rendered observation-window binding remain unresolved.",
+    "Accepted response/provenance validity is not semantic truth.",
+    "V2 accepted post-Enter image support for pre-Enter a01 window remains a recorded error; historical records were not overwritten.",
+    "V3 changes multiple factors together and cannot isolate one change or compare model speed."
+  ],
+  "html_validation": [
+    {
+      "viewport_width": 1360,
+      "horizontal_page_overflow": false,
+      "page_errors": [],
+      "interaction_checks": "passed"
+    },
+    {
+      "viewport_width": 390,
+      "horizontal_page_overflow": false,
+      "page_errors": [],
+      "interaction_checks": "passed"
+    }
+  ]
+}

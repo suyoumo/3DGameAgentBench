@@ -121,3 +121,61 @@ def test_recheck_cannot_erase_original_flip(tmp_path):
     path.write_text(json.dumps(value))
     with pytest.raises(ValueError, match="Original repeats changed"):
         compare_policies(json.loads(config_path.read_text()))
+
+
+def bind_recheck(output):
+    import hashlib
+    from app.services.evidence_contract import canonical_hash
+
+    previous_path = output / "result.json"
+    previous = json.loads(previous_path.read_text())
+    identity = {"provider": {"max_output_tokens": 32768}, "effective_config": {"judge_model": "judge-v1"}}
+    identity["identity_sha256"] = canonical_hash(identity)
+    previous.update(run_identity=identity, run_identity_sha256=identity["identity_sha256"])
+    previous_path.write_text(json.dumps(previous))
+    previous_sha = hashlib.sha256(previous_path.read_bytes()).hexdigest()
+    recheck_path = output / "flip-recheck.json"
+    recheck = json.loads(recheck_path.read_text())
+    identity = {key: value for key, value in identity.items() if key != "identity_sha256"}
+    identity.update(purpose="static-flip-recheck", previous_result_sha256=previous_sha)
+    identity["identity_sha256"] = canonical_hash(identity)
+    recheck.update(previous_result_sha256=previous_sha, run_identity=identity,
+                   run_identity_sha256=identity["identity_sha256"])
+    recheck_path.write_text(json.dumps(recheck))
+
+
+def test_legacy_comparison_is_explicitly_unverified(tmp_path):
+    config, output = make_round(tmp_path)
+    write_recheck(output)
+    report = compare_policies(json.loads(config.read_text()))
+    assert report["binding_status"] == "legacy_unverified"
+    assert report["provenance_status"] == "legacy_unverified"
+    assert report["formal_ranking"] is False
+
+
+def test_bound_comparison_checks_previous_bytes_and_full_identity(tmp_path):
+    config, output = make_round(tmp_path)
+    write_recheck(output)
+    bind_recheck(output)
+    assert compare_policies(json.loads(config.read_text()))["binding_status"] == "identity_bound"
+    previous = output / "result.json"
+    previous.write_text(previous.read_text() + "\n")
+    with pytest.raises(ValueError, match="previous_result_sha256"):
+        compare_policies(json.loads(config.read_text()))
+
+
+def test_recheck_cannot_reuse_different_provider_budget(tmp_path):
+    from app.services.evidence_contract import canonical_hash
+
+    config, output = make_round(tmp_path)
+    write_recheck(output)
+    bind_recheck(output)
+    path = output / "flip-recheck.json"
+    document = json.loads(path.read_text())
+    identity = document["run_identity"]
+    identity["provider"]["max_output_tokens"] = 4096
+    identity["identity_sha256"] = canonical_hash({k: v for k, v in identity.items() if k != "identity_sha256"})
+    document["run_identity_sha256"] = identity["identity_sha256"]
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="full run identity"):
+        compare_policies(json.loads(config.read_text()))

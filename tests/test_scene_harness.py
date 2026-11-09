@@ -192,7 +192,7 @@ def test_large_judgment_supplies_every_image_once(tmp_path, monkeypatch):
         events = []
         for index in range(size):
             filename = f"screenshots/{name}-{index}.png"
-            (tmp_path / filename).write_bytes(b"image")
+            (tmp_path / filename).write_bytes(f"distinct image {name}-{index}".encode())
             events.append({"screenshot": filename})
         runtime.append({"id": name, "events": events})
     (tmp_path / "runtime.json").write_text(json.dumps(runtime))
@@ -702,23 +702,27 @@ def test_parent_weights_and_undiscover_not_fail():
             {"criterion_id": "b", "passed": False, "evidence_type": "scene_harness"},
             {"criterion_id": "c", "passed": False, "evidence_type": "undiscover"}]
     outcome, _ = score_run([{"id": "a", "weight": 3}, {"id": "b"}, {"id": "c"}], rows)
-    assert outcome.score == .75
+    assert outcome.score is None and outcome.measured_score == .75
+    assert (outcome.score_lower, outcome.score_upper) == (.6, .8)
     assert outcome.judged == 2 and outcome.declared == 3
     assert outcome.not_evaluated == ["c"]
     outcome, _ = score_run([{"id": "c"}], rows[2:])
     assert outcome.score is None and outcome.judged == 0
 
 
-def test_missing_prerequisite_propagates_fail_without_changing_weights():
+@pytest.mark.parametrize("own_status", ["PASS", "UNDISCOVER"])
+def test_missing_prerequisite_excludes_score_without_inventing_legacy_fail(own_status):
     raw = candidate()
     raw["scenarios"].append({**raw["scenarios"][0], "id": "child", "depends_on": ["move"]})
     plan = Plan.model_validate(raw)
     verdict = {"valid": True, "scenarios": [
         {"id": "move", "status": "FAIL", "reasoning": "no movement"},
-        {"id": "child", "status": "PASS", "reasoning": "local behavior"}]}
+        {"id": "child", "status": own_status, "reasoning": "local behavior"}]}
     result = aggregate(plan, verdict, [{"id": "C1"}])
     assert result[0]["scene_status"] == "FAIL"
-    assert result[0]["diagnostics"][1]["status"] == "FAIL"
+    assert result[0]["diagnostics"][1]["status"] == own_status
+    assert result[0]["diagnostics"][1]["score_status"] == "UNDISCOVER"
+    assert verdict["scenarios"][1]["status"] == own_status
     with pytest.raises(InvalidAttempt):
         aggregate(plan, {"valid": False}, [{"id": "C1"}])
 
@@ -795,6 +799,8 @@ def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch,
         destination=Path("attempts"), harness_id="mock", model_call=model,
         progress_harness=progress_harness))
     assert results[0]["passed"] and proof["attempt"] == 2
+    assert proof["independent_judgments"] == proof["judgment_attempts"] == 2
+    assert proof["repeatability_verified"] is True and proof["formal_ranking"] is False
     first = next((tmp_path / "attempts").glob("attempt-1-*"))
     assert (first / "invalid.json").is_file() and not (first / "result.json").exists()
     request = json.loads((tmp_path / "attempts" / proof["directory"] / "request.json").read_text())
@@ -803,7 +809,7 @@ def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch,
     assert request["progress_harness"] == proof["progress_harness"] == (progress_harness or "mock")
     assert request["judge_harness"] == proof["judge_harness"] == "mock"
     assert (source / "index.html").read_text() == "original"
-    assert [name for _, name in calls] == ["build", "review", "build", "review", "judgment"]
+    assert [name for _, name in calls] == ["build", "review", "build", "review", "judgment", "judgment"]
 
 
 @pytest.mark.parametrize("filename", ["plan.json", "build.json"])

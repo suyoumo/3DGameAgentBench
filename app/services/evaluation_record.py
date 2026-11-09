@@ -1,0 +1,279 @@
+"""Small resource/evidence index; advisory, never a scoring or release gate."""
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from functools import wraps
+import hashlib
+import json
+import math
+from pathlib import Path
+import time
+from uuid import uuid4
+import warnings
+
+from app.services.judge_provenance import atomic_write_json, verify_invocation
+
+
+def _number(value):
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and value >= 0)
+
+
+def _timestamp(process, iso_key, unix_key):
+    value = process.get(unix_key)
+    if _number(value):
+        return float(value)
+    try:
+        value = datetime.fromisoformat(process[iso_key])
+        return value.timestamp() if value.tzinfo is not None else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _tokens(process):
+    usage = process.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+
+    def count(key):
+        value = usage.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    prompt, completion, total = (count(key) for key in
+                                 ("prompt_tokens", "completion_tokens", "total_tokens"))
+    # Do not add cached/reasoning tokens: these are subsets of provider counts.
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total,
+            "total_source": ("provider" if count("total_tokens") is not None
+                             else "prompt_plus_completion" if total is not None else "unavailable")}
+
+
+def _process_paths(root):
+    # Canonical receipts first. Compatibility aliases and copied receipts are
+    # not additional calls; never sum globbed *-process.json blindly.
+    return (sorted(root.glob("**/invocations/*/process.json"))
+            + sorted(root.rglob("*-process.json")))
+
+
+def _read_calls(root, verify):
+    calls, seen, issues = [], {}, []
+    for path in _process_paths(root):
+        relative = path.relative_to(root).as_posix()
+        try:
+            raw = path.read_bytes()
+            process = json.loads(raw)
+            if not isinstance(process, dict):
+                raise ValueError("process record must be an object")
+        except (OSError, ValueError) as error:
+            issues.append({"path": relative, "error": str(error)})
+            continue
+        canonical = path.name == "process.json" and path.parent.parent.name == "invocations"
+        identity = process.get("invocation_id")
+        # Old CLI receipts have no UUID. Exact file copies can be deduplicated,
+        # but without that identity their provider provenance remains unverified.
+        key = ("api:" + identity if isinstance(identity, str) and identity
+               else "legacy:" + hashlib.sha256(raw).hexdigest())
+        if key in seen:
+            if seen[key] != process:
+                issues.append({"path": relative, "error": "conflicting copies of one invocation"})
+            continue
+        seen[key] = process
+        start = _timestamp(process, "started_at", "started_unix")
+        finish = _timestamp(process, "finished_at", "finished_unix")
+        duration = process.get("duration_seconds")
+        timing_source = "monotonic"
+        if not _number(duration):
+            duration = finish - start if start is not None and finish is not None and finish >= start else None
+            timing_source = "legacy_wall_clock" if duration is not None else "unavailable"
+        evidence = {"process": relative}
+        if canonical:
+            for name in ("request.json", "prompt.txt", "response-wire.bin", "raw-response.txt",
+                         "parsed.json", "host-validation.json", "accepted.json"):
+                if (path.parent / name).is_file():
+                    evidence[name] = (path.parent / name).relative_to(root).as_posix()
+            # Ordinary scenes validate the whole batch in the outer archive.
+            for name in ("host-validation.json", "validation-error.json", "input-bindings.json",
+                         "host-request.json"):
+                outer = path.parent.parent.parent / name
+                if outer.is_file():
+                    evidence["scene_" + name] = outer.relative_to(root).as_posix()
+        else:
+            prefix = path.name.removesuffix("-process.json")
+            for suffix in ("request.json", "raw-response.txt", "api-response.json"):
+                artifact = path.with_name(prefix + "-" + suffix)
+                if artifact.is_file():
+                    evidence[suffix] = artifact.relative_to(root).as_posix()
+            for suffix in (".json", ".log"):
+                artifact = path.with_name(prefix + suffix)
+                if artifact.is_file():
+                    evidence[suffix] = artifact.relative_to(root).as_posix()
+        integrity = "not_checked" if canonical else "legacy_unverified"
+        if canonical and verify:
+            try:
+                verify_invocation(path.parent, require_completed=False)
+                # Failed/truncated calls can still have billed usage. Verify it
+                # against the provider envelope even when no verdict was parsed.
+                if process.get("usage") is not None:
+                    envelope = json.loads((path.parent / "response-wire.bin").read_bytes())
+                    if envelope.get("usage") != process["usage"]:
+                        raise ValueError("provider usage differs from process record")
+                integrity = "verified"
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                integrity = "failed"
+                issues.append({"path": relative, "error": str(error)})
+        host_decision = None
+        for label in ("host-validation.json", "scene_host-validation.json"):
+            if label in evidence:
+                try:
+                    decision = json.loads((root / evidence[label]).read_bytes()).get("valid")
+                    if type(decision) is bool:
+                        host_decision = decision
+                except (OSError, ValueError, AttributeError):
+                    pass
+        if "scene_validation-error.json" in evidence:
+            host_decision = False
+        name = process.get("name") or path.name.removesuffix("-process.json")
+        role = ("judgment" if name.startswith("judgment") else
+                "build" if name.startswith("build") else
+                "review" if name.startswith("review") else "other")
+        calls.append({
+            "call_key": key, "invocation_id": identity, "name": name, "role": role,
+            "requested_model": process.get("model"), "actual_model": process.get("actual_model"),
+            "transport": process.get("transport"), "status": process.get("status", "unknown"),
+            "generation": {k: process.get(k) for k in
+                           ("temperature", "max_output_tokens", "reasoning_effort", "endpoint_sha256")},
+            "usage": _tokens(process if integrity != "failed" else {}),
+            "started_unix": start, "finished_unix": finish,
+            "duration_seconds": duration, "timing_source": timing_source,
+            "evidence": evidence, "integrity": integrity, "host_valid": host_decision,
+        })
+    return calls, issues
+
+
+def _totals(calls):
+    tokens = {}
+    for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        known = [call["usage"][name] for call in calls if call["usage"][name] is not None]
+        tokens[name] = {"known": sum(known) if known or not calls else None,
+                        "reported_calls": len(known), "unavailable_calls": len(calls) - len(known)}
+    timed = [call["duration_seconds"] for call in calls if call["duration_seconds"] is not None]
+    spans = [call for call in calls if call["started_unix"] is not None
+             and call["finished_unix"] is not None and call["finished_unix"] >= call["started_unix"]]
+    return {
+        "calls": len(calls), "statuses": dict(Counter(call["status"] for call in calls)),
+        "requested_models": sorted({call["requested_model"] for call in calls if call["requested_model"]}),
+        "actual_models": sorted({call["actual_model"] for call in calls if call["actual_model"]}),
+        "actual_model_unavailable_calls": sum(not call["actual_model"] for call in calls),
+        "model_mismatch_calls": sum(bool(call["actual_model"])
+                                   and call["actual_model"] != call["requested_model"] for call in calls),
+        "tokens": tokens,
+        "tokens_complete": bool(calls) and all(call["usage"]["total_tokens"] is not None for call in calls),
+        "timing": {
+            "call_seconds_sum": sum(timed) if timed or not calls else None,
+            "duration_unavailable_calls": len(calls) - len(timed),
+            "recorded_call_span_seconds": (max(c["finished_unix"] for c in spans)
+                                           - min(c["started_unix"] for c in spans)) if spans else None,
+            "span_unavailable_calls": len(calls) - len(spans),
+        },
+    }
+
+
+def summarize_evaluation(root, *, verify=False):
+    """Index one output tree. Does not alter receipts, recover usage or judge truth."""
+    root = Path(root).resolve()
+    calls, issues = _read_calls(root, verify)
+    grouped = []
+    for model in sorted({(c["requested_model"] or "", c["actual_model"] or "") for c in calls}):
+        grouped.append({"requested_model": model[0] or None, "actual_model": model[1] or None,
+                        **_totals([c for c in calls
+                                   if (c["requested_model"] or "", c["actual_model"] or "") == model])})
+    return {
+        "schema": "evaluation-record/v1", "advisory_only": True,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "scope": "unique retained calls in the selected directory, including failures and repairs",
+        "all_recorded": _totals(calls), "by_model": grouped, "calls": calls,
+        "by_role": {role: _totals([c for c in calls if c["role"] == role])
+                    for role in sorted({c["role"] for c in calls})},
+        "record_issues": issues, "record_integrity_checked": verify,
+        "accuracy_certified": False,
+        "notes": [
+            "Unavailable usage is unknown, not zero; known totals may understate actual usage.",
+            "Cache-hit and reasoning tokens are subsets, never added to total_tokens.",
+            "Call-seconds sum includes parallel work; call span is not full evaluation wall time.",
+            "Receipt integrity proves which inputs/outputs were retained, not that a verdict is correct.",
+            "status is provider completion; host_valid records structural acceptance, not semantic accuracy.",
+            "Only retained calls can be counted; zero receipts is not proof of zero historical usage.",
+        ],
+    }
+
+
+@contextmanager
+def record_evaluation(root, *, reused_roots=()):
+    """Record incremental resources on success/failure without changing scoring."""
+    root = Path(root).resolve()
+    state = {"status": "failed"}
+    try:
+        before, _ = _read_calls(root, False)
+        before_keys = {call["call_key"] for call in before}
+        for reused in reused_roots:
+            calls, _ = _read_calls(Path(reused).resolve(), False)
+            before_keys.update(call["call_key"] for call in calls)
+    except Exception as error:
+        warnings.warn(f"evaluation resource baseline unavailable: {error}", RuntimeWarning)
+        # Do not pretend an unreadable baseline was empty: that would bill
+        # historical/recovered calls as newly issued. Evaluation can still run.
+        yield state
+        state["status"] = "completed"
+        return
+    started_at, started = datetime.now(timezone.utc).isoformat(), time.monotonic()
+    try:
+        yield state
+        state["status"] = "completed"
+    finally:
+        elapsed = time.monotonic() - started
+        try:
+            report = summarize_evaluation(root)
+            new = [call for call in report["calls"] if call["call_key"] not in before_keys]
+            # A rejected preflight/identity change must not overwrite the prior
+            # run's summary. A failed run that made calls still retains its cost.
+            if state["status"] == "completed" or new:
+                report["this_run"] = {
+                    "started_at": started_at, "finished_at": datetime.now(timezone.utc).isoformat(),
+                    "wall_seconds": elapsed, "status": state["status"],
+                    "new_calls": _totals(new),
+                    "previously_recorded_calls": len(report["calls"]) - len(new),
+                }
+                history = root / "evaluation-records" / (uuid4().hex + ".json")
+                atomic_write_json(history, report, exclusive=True)
+                atomic_write_json(root / "evaluation-record.json", report)
+                state["summary"] = {key: report[key] for key in
+                                    ("schema", "advisory_only", "all_recorded", "this_run", "record_issues")}
+                state["summary"]["report"] = "evaluation-record.json"
+                state["summary"]["history_report"] = history.relative_to(root).as_posix()
+        except Exception as error:
+            # Reporting cannot discard a completed evaluation or mask its error.
+            warnings.warn(f"evaluation resource report unavailable: {type(error).__name__}: {error}",
+                          RuntimeWarning)
+
+
+def record_scene_evaluation(function):
+    @wraps(function)
+    async def evaluate(*args, **kwargs):
+        reused = [kwargs["recovery_from"]] if kwargs.get("recovery_from") else []
+        with record_evaluation(kwargs["destination"], reused_roots=reused) as record:
+            results, metadata = await function(*args, **kwargs)
+        if "summary" in record:
+            metadata["evaluation_record"] = record["summary"]
+            # The parent output summary also covers rejected build/review attempts.
+            path = Path(kwargs["destination"]) / metadata["directory"] / "result.json"
+            try:
+                if path.is_file():
+                    document = json.loads(path.read_text())
+                    document["evaluation_record"] = record["summary"]
+                    atomic_write_json(path, document)
+            except (OSError, ValueError) as error:
+                warnings.warn(f"scene result resource index unavailable: {error}", RuntimeWarning)
+        return results, metadata
+    return evaluate

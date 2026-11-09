@@ -1,5 +1,7 @@
 # 评估质量整合
 
+> 本文保留两分支最初整合时的取舍和验证记录。当前工作分支为 `codex/evaluation-protocol-quality`，默认采用实用准出：质量审核与对照作为改进意见，完整、可信的重复评分与原题范围仍核验。下文“必须完成语义审核和正负对照”的要求仅属于旧严格认证，现须显式使用 `--strict-certification`。当前入口与规则见[使用指南](evaluation-protocol-quality/README.md)和[流程页面](evaluation-protocol-quality/latest-method.html)。
+
 整合分支：`codex/evidence-quality-integration`。基线为 main `d47b29b3ddfe502788f366f991fd5a1ac2d210fa`。
 
 ## 来源与取舍
@@ -49,7 +51,7 @@ JUDGE_USE_CURL=1 .venv/bin/python scripts/judge_quality_pilot.py /path/to/new-pi
 .venv/bin/python scripts/judge_quality_pilot.py /path/to/new-pilot --report-only
 ```
 
-入口沿用每个任务的 `specification.json`、`evaluation-plan.json` 及每个变体的三份通道配置。预检检查输入与身份；报告列出完成、缺评、UNKNOWN、稳定性、准出边界和下一动作。原有判词、过程与耗时记录保留。已有正式 `release-input.json` 时，准出状态重新读取实体证据核验，不能依赖手填的 READY 摘要。
+入口沿用每个任务的 `specification.json`、`evaluation-plan.json` 及每个变体实际需要的通道配置。本轮 `9188403d` 已取消对无关通道配置的要求；纯视觉只需视觉配置，混合义务仍须全部必需通道。预检检查输入与身份；报告列出完成、缺评、UNKNOWN、稳定性、准出边界和下一动作。原有判词、过程与耗时记录保留。已有正式 `release-input.json` 时，准出状态重新读取实体证据核验，不能依赖手填的 READY 摘要。
 
 失败或中断后的续跑也使用此入口。真正重试之前，它把尚无成功缓存的通道输出复制到相邻的 `RUN_ROOT-resume-archives/`，保存原身份及逐文件哈希并验证副本；归档失败则停止调用。成功缓存直接复用，两个离线模式不创建归档。底层 judge 是执行组件，直接调用它们不提供这层恢复归档。最新状态从原始通道重算，旧 `merged.json` 和耗时摘要保留为历史记录。
 

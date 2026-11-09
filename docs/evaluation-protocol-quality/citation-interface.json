@@ -1,0 +1,180 @@
+{
+  "schema": "citation-interface-outcome/v1",
+  "updated_date": "2026-11-09",
+  "code": {
+    "commit": "9d98304064c8e70c1f3bca0e1669b747618e683e",
+    "evaluator_code_sha256": "75299e4a7cf5d44728964a7e984fe5f26d061018a5d072ba28ae0807c1db73cf"
+  },
+  "scope": {
+    "task": "T016",
+    "checkpoint": 5,
+    "parent": "C5#1",
+    "atom": "T016.cp5.C5#1.a04",
+    "distinct_natural_atoms": 1,
+    "source_variants": 2,
+    "capture_reused": true,
+    "remaining_original_siblings": 3,
+    "whole_parent_evaluated": false,
+    "whole_task_evaluated": false,
+    "formal_ranking": false
+  },
+  "model": {
+    "id": "step-5-preview",
+    "max_output_tokens": 32768,
+    "reasoning_effort": "provider_default",
+    "temperature": 0.0
+  },
+  "original_trial": {
+    "status": "finished",
+    "planned_slots": 4,
+    "validated_slots": 3,
+    "calls": 6,
+    "returned_model_answers": 3,
+    "model_answer_validation_rejections": 0,
+    "network_failures": 3,
+    "network_failure_types": [
+      "timeout",
+      "dns_failure",
+      "dns_failure"
+    ],
+    "missing_slots": 1,
+    "cases": [
+      {
+        "case": "t016-tap-native-080",
+        "planned_slots": 2,
+        "validated_slots": 2,
+        "calls": 2,
+        "first_answer_valid_slots": 2,
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "missing_slots": 0
+      },
+      {
+        "case": "t016-tap-early-control-080",
+        "planned_slots": 2,
+        "validated_slots": 1,
+        "calls": 4,
+        "first_answer_valid_slots": 1,
+        "verdicts": [
+          "FAIL",
+          "UNKNOWN"
+        ],
+        "missing_slots": 1
+      }
+    ],
+    "known_usage": {
+      "prompt_tokens": 357061,
+      "completion_tokens": 41655,
+      "total_tokens": 398716
+    },
+    "network_failure_usage": null,
+    "network_failure_billing": "unknown",
+    "ledger": {
+      "path": "t016-fixed-capture/trial-ledger.json",
+      "sha256": "0f2a8f1070d8147f73410f3867c7f2fee7a206bee66786a49f07183078e7b959"
+    }
+  },
+  "separate_network_supplement": {
+    "status": "completed",
+    "planned_slots": 1,
+    "max_attempts": 1,
+    "validated_slots": 1,
+    "calls": 1,
+    "first_answer_valid": true,
+    "verdict": "FAIL",
+    "same_actual_prompt_as_original_accepted_control": true,
+    "same_generation_settings_as_original_accepted_control": true,
+    "original_ledger_unchanged": true,
+    "known_usage": {
+      "prompt_tokens": 119295,
+      "completion_tokens": 13524,
+      "total_tokens": 132819
+    },
+    "terminal": {
+      "path": "network-gap-followup/terminal.json",
+      "sha256": "2e639f9c96dc0be6f2318ceb2f3347144266e03212a21604a4ab34fcf04b1de3"
+    },
+    "protocol": {
+      "path": "network-gap-followup/recovery-protocol.json",
+      "sha256": "4f20cc785515f4b5e55669b1961915bab078bddb1ecf4f0b66d71dd22d1e40a7"
+    }
+  },
+  "known_total_tokens": 531535,
+  "legacy_replay": {
+    "answers": 6,
+    "accepted": 0,
+    "rejected": 6,
+    "inexact_quote": 5,
+    "missing_temporal_evidence": 1,
+    "old_files_unchanged": 195,
+    "new_model_calls": 0,
+    "report": {
+      "path": "final-replay/legacy-six-replay.json",
+      "sha256": "183d08929225ded6463959fabe5e96fbd597984efc2621741a4d58f3aaef7f95"
+    }
+  },
+  "tests": {
+    "command": ".venv/bin/python -m pytest tests -q",
+    "passed": 3139,
+    "subtests_passed": 31,
+    "warnings": 2,
+    "seconds": 174.94,
+    "log_sha256": "a645794ccd23dc658f691ba7ddf7b4240469a45dab077595a2aa008a3c83b04c"
+  },
+  "prior_full_test_failure": {
+    "passed": 3138,
+    "failed": 1,
+    "failure": "test_positive_control_cannot_reuse_a_candidate_judgment[invocation]",
+    "targeted_recheck": "54 passed",
+    "reproduced": false,
+    "note": "Earlier run overlapped a prompt-text edit. No definitive failure cause assigned; stopped editing before final full successful run."
+  },
+  "independent_audit": {
+    "status": "completed_with_nondecisive_reasoning_error",
+    "original_trial_semantic_support": {
+      "supported": 3,
+      "returned_answers": 3
+    },
+    "supplement_label_supported": true,
+    "verified_source_line_references": 40,
+    "reasoning_errors": [
+      {
+        "case": "separate_network_supplement",
+        "claimed": "event6.ball.lastBounceHalf=ai",
+        "observed": "event6=null; event7=ai",
+        "changes_final_label": false,
+        "original_answer_modified": false
+      }
+    ],
+    "reports": [
+      {
+        "path": "new-trial-independent-audit.json",
+        "sha256": "ca23d991d18f503011c13960e55f8b92b673a35fbfd7020a1e02bc8d3fa328b1"
+      },
+      {
+        "path": "new-trial-semantic-review.json",
+        "sha256": "59c42fe617da8cdbe3d17fb3848704138bbe8e8326c5a2226679d05c9d6a2af3"
+      },
+      {
+        "path": "supplement-independent-audit.json",
+        "sha256": "c5b0778b5c13d60635f6e9d8c9d114b06ec3c29e7cf664797988f108cefedd06"
+      }
+    ]
+  },
+  "limitations": [
+    "Known-variant developer-agent references; not external blinded human gold.",
+    "One natural atom and two variants do not estimate general accuracy or repeat consistency.",
+    "No player-ball contact; this does not evaluate return power or all original siblings.",
+    "Original trial stays 3/4; the network supplement does not retroactively rewrite it.",
+    "No monetary cost claim; network-failure usage is unknown."
+  ],
+  "network_timeout_observation": {
+    "configured_seconds": 600,
+    "reported_failure_wall_seconds_approx": 1078.75,
+    "curl_reported_ms": 1078435,
+    "cause": "undetermined",
+    "configured_wall_clock_limit_empirically_verified": false
+  }
+}

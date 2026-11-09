@@ -1,6 +1,139 @@
-"""Losslessly share repeated runtime JSON subtrees in judge transport only."""
+"""Prepare explicit judge transport without changing archived inputs."""
 from collections import Counter
+from copy import deepcopy
+import hashlib
 import json
+
+from scripts.plan_evaluation import TEMPORAL_OBLIGATION
+
+
+def project_single_image_material(material):
+    """Hide implementation cues only for one native, non-temporal image check."""
+    if any(key in material for key in (
+            "evidence_projection", "runtime_value_pool", "runtime_sample_tables")):
+        return material
+    request = material.get("request.json") or {}
+    specification = request.get("rubric_specification") or {}
+    plan = material.get("plan.json") or {}
+    scenarios, runtime = plan.get("scenarios", []), material.get("runtime.json", [])
+    if len(scenarios) != 1 or len(runtime) != 1:
+        return material
+    scenario, row = scenarios[0], runtime[0]
+    checks = scenario.get("atomic_checks", [])
+    if (len(checks) != 1 or row.get("id") != scenario.get("id")
+            or plan.get("insertions") or material.get("interventions.json")
+            or request.get("atomic_plugin") or scenario.get("depends_on")
+            or row.get("depends_on") or scenario.get("missing_reason")
+            or scenario.get("prepare_js") != "null"
+            or any(row.get(key) for key in (
+                "plugin_preparation", "plugin_epoch_allocations", "errors",
+                "error_events", "console_errors", "acquisition_failure"))):
+        return material
+    preparation = row.get("preparation") or {}
+    if preparation.get("validated") is not True or preparation.get("expression") != "null":
+        return material
+    check = checks[0]
+    if check.get("prerequisites") or any(check.get(key) is not None for key in (
+            "navigation_deadline_ms", "input_duration", "action_response")):
+        return material
+    atoms = [atom for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
+             for atom in parent.get("atoms", []) if atom.get("id") == check.get("atom_id")]
+    if len(atoms) != 1:
+        return material
+    atom = atoms[0]
+    template, contract = atom.get("template") or {}, atom.get("contract") or {}
+    evidence = contract.get("evidence") or []
+    if (template.get("throughout") or template.get("temporal_mode") is not None
+            or TEMPORAL_OBLIGATION.search(
+                str(contract.get("expected") or "") + " " + str(template.get("observable") or ""))
+            or not evidence or contract.get("evidence_any_of")
+            or any(entry.get("kind") != "image" or entry.get("temporal_role") == "context"
+                   for entry in evidence)):
+        return material
+    observations = [observation for key in ("events", "samples") for observation in row.get(key, [])]
+    if any(not isinstance(observation, dict)
+           or (observation.get("state") is not None and not isinstance(observation["state"], dict))
+           or observation.get("read_errors") or observation.get("error") for observation in observations):
+        return material
+
+    removed = [key for key in ("source_files", "source_line_references", "source_projections")
+               if key in material]
+    result = deepcopy({key: value for key, value in material.items() if key not in removed})
+    for entry in result.get("source_inventory", {}).get("files", {}).values():
+        if "source_text_supplied" in entry:
+            entry["source_text_supplied"] = False
+    for key in ("events", "samples"):
+        for observation in result["runtime.json"][0].get(key, []):
+            state = observation.get("state")
+            if isinstance(state, dict):
+                observation["state"] = ({"phase": state["phase"]}
+                    if check.get("required_phase") is not None and "phase" in state else {})
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    result["evidence_projection"] = {
+        "schema": "single-image-point-transport/v1",
+        "atom_id": check["atom_id"], "case_id": check.get("case_id"),
+        "input_material_sha256": digest(material),
+        "projected_material_sha256": digest(result),
+        "removed_fields": removed,
+        "notice": (
+            "Explicit model-transport projection for one non-temporal image check. "
+            "The complete specification, task, history, requirement context and plan are unchanged. "
+            "Implementation source text, its line table and source projection text are withheld. "
+            "Source inventory and hashes describe archived files, not supplied implementation text. "
+            "Only actual state.phase is retained when required_phase needs it; missing/null values "
+            "are not supplied or repaired. State cannot establish rendered content. Judge appearance "
+            "only from the attached original images, retaining the frozen contract and observation window. "
+            "All events, samples, actions, indices, clocks and image aliases remain in their original order. "
+            "Do not infer omitted fields or treat projection as PASS evidence. Original files remain archived. "
+            "Material hashes identify this function's input/output before this notice and later lossless "
+            "transport encoding; they do not replace the full archived evidence identity."),
+    }
+    return result
+
+
+def judgment_image_material(work, images):
+    """Attach identical PNG bytes once while retaining every original image path."""
+    unique, seen, aliases = [], {}, {}
+    for image in images:
+        path = image.relative_to(work).as_posix()
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        if digest in seen:
+            aliases[path] = seen[digest]
+        else:
+            seen[digest] = path
+            unique.append(image)
+    material = {"screenshot_files": [image.relative_to(work).as_posix() for image in unique]}
+    if aliases:
+        material.update(screenshot_aliases=aliases, screenshot_alias_notice=(
+            "Attached images correspond to screenshot_files in zero-based order. Each "
+            "screenshot_aliases key is an original captured path whose complete PNG bytes "
+            "are identical to its value's attached image. Resolve either path to that image. "
+            "The observations remain distinct: preserve every runtime event, state, timestamp "
+            "and original evidence_ref index. Identical images do not prove continuous coverage "
+            "or simultaneous state/image capture. Original files remain archived."))
+    return material, unique
+
+
+def _compact_request_text(material):
+    request = material.get("request.json", {})
+    specification = request.get("rubric_specification")
+    source = specification.get("input") if isinstance(specification, dict) else None
+    text = request.get("task_prompt")
+    if (not isinstance(text, str) or not text or not isinstance(source, dict)
+            or source.get("task_prompt") != text or "request_text_aliases" in material):
+        return material
+    result = {**material, "request.json": {key: value for key, value in request.items() if key != "task_prompt"},
+              "request_text_aliases": {"task_prompt": "rubric_specification.input.task_prompt"},
+              "request_text_alias_notice": (
+                  "Within request.json, the omitted task_prompt is exactly identical to "
+                  "rubric_specification.input.task_prompt. Read that complete text as both fields. "
+                  "Only this duplicate is shared; the original request and frozen specification "
+                  "remain archived unchanged. No requirements have been summarized or removed.")}
+    return result if len(json.dumps(result, ensure_ascii=False)) < len(json.dumps(material, ensure_ascii=False)) else material
 
 
 def scope_judgment_material(material, scenario_ids):
@@ -81,7 +214,8 @@ def _compact_runtime_subtrees(material):
 
 
 def compact_judgment_material(material):
-    """Choose a smaller reversible transport; original runtime is never mutated."""
+    """Choose a smaller reversible transport; original request/runtime are never mutated."""
+    material = _compact_request_text(material)
     if not material.get('runtime.json') or any(
             key in material for key in ('runtime_value_pool', 'runtime_sample_tables')):
         return material

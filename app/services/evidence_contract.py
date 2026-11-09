@@ -7,6 +7,8 @@ import json
 import math
 from pathlib import Path
 
+from scripts.evidence_routing import CODE_KINDS, selected_obligations
+
 CONTRACT_VERSION = "evidence-contract/1"
 PROTOCOL_VERSION = "rubric_cp_v1"
 FUNCTIONAL_PROTOCOL_VERSION = "functional-judge/v1"
@@ -14,12 +16,32 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 EVALUATOR_FILES = (
     "app/services/evidence_contract.py",
     "app/services/deepseek_judge.py",
+    "app/services/model_json_envelope.py",
+    "app/services/judge_provenance.py",
+    "app/services/diagnostic_coverage.py",
+    "app/services/failure_evidence.py",
+    "app/services/judge_repeat_metrics.py",
     "app/services/evaluation_identity.py",
+    "app/services/evaluation_record.py",
+    "app/services/requirement_context.py",
     "app/services/atomic_scene.py",
     "app/services/scene_harness.py",
+    "app/services/input_timing.py",
+    "app/services/action_timing.py",
+    "app/services/scene_payload.py",
+    "app/services/scene_advisory.py",
+    "app/services/frame_state_observer.py",
+    "app/services/scene_repeat.py",
+    "app/services/scene_recovery.py",
+    "app/services/scene_model_process.py",
+    "app/services/scene_syntax.py",
+    "authoring_module/arena_authoring/vendor/three/build/three.core.min.js",
+    "authoring_module/arena_authoring/vendor/three/build/three.module.min.js",
     "app/services/scene_evaluation.py",
     "app/services/rubric_specification.py",
+    "app/services/rubric_decomposition/schema.py",
     "app/services/scoring.py",
+    "app/services/score_statistics.py",
     "app/services/folder_eval.py",
     "app/services/rubric_design/direct_calibration.py",
     "app/services/rubric_design/coverage_review.py",
@@ -33,6 +55,8 @@ EVALUATOR_FILES = (
     "scripts/plan_evaluation.py",
     "scripts/import_legacy_decomposition.py",
     "scripts/merge_evidence_scores.py",
+    "scripts/judge_quality_pilot.py",
+    "scripts/protocol_calibration.py",
     "scripts/merge_evaluation_batch.py",
     "scripts/validate_evaluation.py",
     "scripts/audit_evaluation_plans.py",
@@ -53,7 +77,7 @@ METHOD_MODES = {
     "human_review": "human",
 }
 VERDICTS = {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER", "SPEC_UNAVAILABLE"}
-EXECUTION_STATUSES = {"completed", "blocked_adapter", "unmeasurable"}
+EXECUTION_STATUSES = {"completed", "blocked_adapter", "unmeasurable", "not_executed", "partial"}
 ADMISSION_STATUSES = {"accepted", "diagnostic", "rejected"}
 REQUIRED_FIELDS = (
     "contract_version", "protocol_version", "evaluation_mode", "evidence_method",
@@ -132,14 +156,22 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
         if "scenario_id" in ref and (not isinstance(ref["scenario_id"], str) or not ref["scenario_id"].strip()):
             raise ValueError("evidence scenario_id must be nonempty")
         if "path" in ref or "sha256" in ref:
-            if set(ref) - {"kind", "path", "sha256", "quote", "scenario_id"} or not isinstance(ref.get("path"), str) or not ref["path"]:
+            allowed = {"kind", "path", "sha256", "quote", "scenario_id"}
+            if ref.get("kind") == "source":
+                allowed |= {"line_start", "line_end"}
+            if set(ref) - allowed or not isinstance(ref.get("path"), str) or not ref["path"]:
                 raise ValueError("invalid evidence file reference")
             if not _valid_hash(ref.get("sha256")):
                 raise ValueError("evidence file reference requires SHA256")
-            if ref.get("kind") == "source" and (
-                    not {"kind", "path", "sha256", "quote"} <= set(ref)
-                    or not isinstance(ref.get("quote"), str) or not ref["quote"]):
-                raise ValueError("source evidence requires an exact quote")
+            if ref.get("kind") == "source":
+                fields = set(ref) - {"scenario_id"}
+                quoted = (fields == {"kind", "path", "sha256", "quote"}
+                          and isinstance(ref.get("quote"), str) and bool(ref["quote"]))
+                lined = (fields == {"kind", "path", "sha256", "line_start", "line_end"}
+                         and type(ref.get("line_start")) is int and type(ref.get("line_end")) is int
+                         and 1 <= ref["line_start"] <= ref["line_end"])
+                if not quoted and not lined:
+                    raise ValueError("source evidence requires an exact quote or a valid inclusive line range")
             if not ref["path"].strip() or Path(ref["path"]).name in {"", ".", ".."}:
                 raise ValueError("evidence file path is invalid")
             continue
@@ -182,8 +214,8 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
             raise ValueError("accepted human/manual review requires reviewed_by")
     if verdict == "PASS" and contract["evaluation_mode"] == "code":
         required = set(contract.get("required_evidence") or [])
-        if contract.get("dimension") == "VISUAL" or required & {"image", "video", "audio"}:
-            raise ValueError("visual/audio evidence cannot be replaced by code-only PASS")
+        if required - CODE_KINDS:
+            raise ValueError("runtime/visual/audio evidence cannot be replaced by code-only PASS")
 
 
 def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: str,
@@ -211,14 +243,23 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             else:
                 method = "native_scene"
             status = diagnostic["status"]
-            execution_status = "blocked_adapter" if status == "BLOCKED_ADAPTER" else "completed"
-            admission = "rejected" if execution_status == "blocked_adapter" else "accepted"
+            partial_repeat = (diagnostic.get("judgment_completed") is False
+                              and (diagnostic.get("repeat_summary") or {}).get("completed_repeats", 0) > 0)
+            execution_status = ("blocked_adapter" if status == "BLOCKED_ADAPTER" else
+                                "partial" if partial_repeat else
+                                "not_executed" if diagnostic.get("judgment_completed") is False else "completed")
+            admission = ("rejected" if execution_status == "blocked_adapter" else
+                         "accepted" if execution_status == "completed" else "diagnostic")
             mode = METHOD_MODES[method]
             mode_counts[mode] = mode_counts.get(mode, 0) + 1
             contract = diagnostic.get("contract") or {}
-            required = {entry["kind"] for entry in contract.get("evidence", [])}
-            for route in contract.get("evidence_any_of", []) or []:
-                required.update(entry["kind"] for entry in route)
+            branch = diagnostic.get("evidence_route")
+            alternatives = contract.get("evidence_any_of") or []
+            if (alternatives and branch is None and
+                    (status not in {"PASS", "FAIL"} or diagnostic.get("failure_basis") == "source_proven_missing")):
+                required = {entry["kind"] for entry in contract.get("evidence", [])}
+            else:
+                required = selected_obligations({"contract": contract}, branch)
             diagnostic["evidence_contract"] = {
                 "contract_version": CONTRACT_VERSION,
                 "protocol_version": PROTOCOL_VERSION,
@@ -240,6 +281,9 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
                 "reviewed_at": reviewed_at,
                 "dimension": diagnostic.get("dimension"),
                 "required_evidence": sorted(required),
+                "common_evidence": sorted(entry["kind"] for entry in contract.get("evidence", [])),
+                "alternative_evidence": [[entry["kind"] for entry in route] for route in alternatives],
+                "selected_evidence_route": branch,
             }
             validate_evidence_contract(diagnostic["evidence_contract"], expected_protocol=PROTOCOL_VERSION)
     return {
@@ -252,9 +296,11 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
         "evaluator_code_sha256": code_sha256,
         "evaluator_code_hashes": code_hashes,
         "reviewed_at": reviewed_at,
-        "execution_status": "completed",
+        "execution_status": "partial" if any(
+            part["evidence_contract"]["execution_status"] != "completed"
+            for row in results for part in row.get("diagnostics", [])) else "completed",
         "admission_status": "diagnostic" if any(
-            part["evidence_contract"]["admission_status"] == "rejected"
+            part["evidence_contract"]["admission_status"] != "accepted"
             for row in results for part in row.get("diagnostics", [])) else "accepted",
         "evaluation_mode_counts": mode_counts,
     }

@@ -1,0 +1,273 @@
+"""Bind accepted judgments to one retained provider invocation, without trusting aliases."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from app.services.model_json_envelope import parse_model_object
+
+
+def sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def object_sha256(value) -> str:
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False).encode())
+
+
+def atomic_write_bytes(path, raw: bytes, *, exclusive=False) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix="." + path.name + ".", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if exclusive:
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def atomic_write_json(path, value, *, exclusive=False) -> None:
+    atomic_write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode(),
+                       exclusive=exclusive)
+
+
+class InvocationResult(dict):
+    """A normal JSON object plus an out-of-band reference to the exact call that produced it."""
+
+    def __init__(self, value, invocation_path):
+        super().__init__(value)
+        self.invocation_path = str(invocation_path)
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError("judge provenance: " + message)
+
+
+def _invocation_path(work, relative):
+    root = Path(work).resolve() / "invocations"
+    _require(isinstance(relative, str), "missing invocation path")
+    path = (Path(work) / relative).resolve()
+    _require(path.parent == root and path.is_dir(), "invalid invocation path")
+    return path
+
+
+def _read_record(path):
+    value = json.loads(Path(path).read_text(encoding="utf-8"))
+    _require(isinstance(value, dict), "record is not an object")
+    return value
+
+
+def verify_invocation(path, *, require_completed=True):
+    """Reparse the actual wire bytes; separately saved parsed files are never authoritative."""
+    path = Path(path)
+    process = _read_record(path / "process.json")
+    _require(process.get("schema") == "judge-invocation/v1", "unsupported invocation schema")
+    _require(process.get("invocation_id") == path.name, "invocation identity mismatch")
+    request = (path / "request.json").read_bytes()
+    prompt = (path / "prompt.txt").read_bytes()
+    _require(sha256(request) == process.get("request_sha256"), "request hash mismatch")
+    _require(sha256(prompt) == process.get("prompt_sha256"), "prompt hash mismatch")
+    payload = json.loads(request)
+    _require(isinstance(payload, dict), "request is not an object")
+    _require(payload.get("model") == process.get("model"), "request model mismatch")
+    _require(payload.get("temperature") == process.get("temperature") and
+             payload.get("max_tokens") == process.get("max_output_tokens"), "request generation settings mismatch")
+    effort = ("disabled" if payload.get("thinking") == {"type": "disabled"}
+              else payload.get("reasoning_effort", "not_applicable"))
+    _require(effort == process.get("reasoning_effort"), "request reasoning settings mismatch")
+    messages = payload.get("messages", [])
+    _require(isinstance(messages, list) and len(messages) == 2 and isinstance(messages[1], dict)
+             and messages[1].get("role") == "user", "unexpected request messages")
+    content = messages[1].get("content", [])
+    _require(isinstance(content, list) and content and content[0] == {"type": "text", "text": prompt.decode()}, "request prompt mismatch")
+    images = process.get("images", [])
+    _require(isinstance(images, list) and len(content) == 1 + len(images), "request image count mismatch")
+    import base64
+    for index, image in enumerate(images):
+        part = content[index + 1]
+        _require(isinstance(part, dict) and isinstance(image, dict), "invalid request image record")
+        expected_prefix = "data:" + image["mime"] + ";base64,"
+        uri = part.get("image_url", {}).get("url", "")
+        _require(part.get("type") == "image_url" and uri.startswith(expected_prefix), "request image MIME mismatch")
+        _require(sha256(base64.b64decode(uri[len(expected_prefix):], validate=True)) == image.get("sha256"),
+                 "request image hash mismatch")
+    raw = None
+    if process.get("response_sha256"):
+        raw = (path / "response-wire.bin").read_bytes()
+        _require(sha256(raw) == process["response_sha256"], "wire response hash mismatch")
+    result = {"invocation_id": path.name, "process": process, "parsed": None}
+    if process.get("status") != "completed":
+        _require(not require_completed, "invocation did not complete")
+        return result
+    _require(raw is not None, "completed invocation has no wire response")
+    provider = json.loads(raw)
+    _require(isinstance(provider, dict), "provider envelope is not an object")
+    _require(provider == _read_record(path / "api-response.json"), "API envelope mismatch")
+    _require(provider.get("model") == process.get("actual_model") == process.get("model"), "provider model mismatch")
+    _require(provider.get("usage") == process.get("usage"), "provider usage mismatch")
+    choices = provider.get("choices")
+    _require(isinstance(choices, list) and bool(choices) and isinstance(choices[0], dict),
+             "provider envelope has no choice")
+    choice = choices[0]
+    _require(isinstance(choice.get("message"), dict), "provider choice has no message")
+    _require(choice.get("finish_reason") != "length", "truncated provider response")
+    answer = choice["message"]["content"]
+    _require(isinstance(answer, str) and bool(answer.strip()), "empty provider answer")
+    answer_bytes = answer.encode()
+    _require(sha256(answer_bytes) == process.get("answer_sha256"), "provider answer hash mismatch")
+    _require(answer_bytes == (path / "raw-response.txt").read_bytes(), "provider answer file mismatch")
+    parsed, _ = parse_model_object(answer)
+    _require(parsed == _read_record(path / "parsed.json"), "provider/parser mismatch")
+    _require(object_sha256(parsed) == process.get("parsed_sha256"), "parsed hash mismatch")
+    result["parsed"] = parsed
+    validation_path = path / "host-validation.json"
+    if validation_path.exists():
+        validation = _read_record(validation_path)
+        _require(validation.get("invocation_id") == path.name and
+                 validation.get("parsed_sha256") == object_sha256(parsed), "host validation identity mismatch")
+        _require(type(validation.get("valid")) is bool, "host validation lacks a boolean decision")
+        _require(validation.get("normalized_sha256") == object_sha256(validation.get("normalized")),
+                 "host normalized hash mismatch")
+        if validation["valid"]:
+            if "verdicts" in parsed:
+                _check_host_normalized(validation, {"verdicts": parsed["verdicts"]})
+            elif "verdict" in parsed:
+                _check_projection(parsed, {"result": validation.get("normalized")})
+        result["host_validation"] = validation
+    return result
+
+
+def _check_projection(parsed, document):
+    if "atomic_check" in document:
+        _require(parsed == document["atomic_check"], "accepted atomic check differs from provider")
+        diagnostic = document.get("diagnostic")
+        _require(isinstance(diagnostic, dict), "accepted atomic diagnostic missing")
+        for key in ("atom_id", "case_id", "status", "reasoning", "unknown_reason",
+                    "temporal_evidence", "failure_evidence", "failure_basis", "missing_feature_evidence"):
+            _require(diagnostic.get(key) == parsed.get(key), f"accepted atomic {key} differs from provider")
+        refs = [{k: v for k, v in ref.items() if k != "scenario_id"}
+                for ref in diagnostic.get("evidence_refs", [])]
+        _require(refs == parsed.get("evidence_refs", []), "accepted atomic evidence differs from provider")
+        return
+    if "verdicts" in document:
+        _require(parsed.get("verdicts") == document["verdicts"], "accepted static verdicts differ from provider")
+        return
+    if "result" in document:
+        accepted = document["result"]
+        _require(isinstance(accepted, dict), "accepted result is not an object")
+        for key in ("verdict", "evidence_snapshots", "reasoning", "coverage", "failure_evidence"):
+            expected = parsed.get(key)
+            if key == "reasoning":
+                expected = expected or ""
+            if key == "evidence_snapshots":
+                expected = expected or []
+            _require(accepted.get(key) == expected, f"accepted {key} differs from provider")
+        if "atom_id" in parsed:
+            _require(accepted.get("atom_id") == parsed["atom_id"], "accepted atom differs from provider")
+        return
+    _require(parsed == document, "accepted object differs from provider")
+
+
+def record_host_validation(work, response, valid, normalized=None, error=None):
+    """Persist each host decision, including rejected first responses before repair."""
+    relative = getattr(response, "invocation_path", None)
+    if relative is None:
+        return {"status": "unverified", "valid": bool(valid), "normalized": normalized, "error": str(error) if error else None}
+    path = _invocation_path(work, relative)
+    verified = verify_invocation(path)
+    _require(verified["parsed"] == response, "host response differs from provider parser")
+    validation = {"schema": "judge-host-validation/v1", "invocation_id": path.name, "valid": bool(valid),
+                  "parsed_sha256": object_sha256(response), "normalized": normalized,
+                  "normalized_sha256": object_sha256(normalized), "error": str(error) if error else None}
+    atomic_write_json(path / "host-validation.json", validation, exclusive=True)
+    return validation
+
+
+def _check_host_normalized(validation, document):
+    _require(validation and validation.get("valid") is True, "accepted result lacks successful host validation")
+    normalized = validation.get("normalized")
+    if "atomic_check" in document:
+        _require(normalized == document.get("diagnostic"), "accepted atomic diagnostic differs from host validation")
+    elif "result" in document:
+        _require(normalized == document["result"], "accepted result differs from host validation")
+    elif "verdicts" in document:
+        _require(isinstance(normalized, dict), "static host validation is not an atom map")
+        rows = {row["atom_id"]: row for row in document["verdicts"]}
+        _require(set(rows) == set(normalized), "host atom set differs from accepted verdicts")
+        for atom_id, row in rows.items():
+            expected = {key: row.get(key) for key in ("atom_id", "verdict", "evidence_kind", "source_quote")}
+            expected.update(reasoning=row.get("reasoning") or "", judgment_completed=True)
+            _require(normalized[atom_id] == expected, "accepted static result differs from host validation")
+
+
+def _check_input_prompt(work, document, invocation):
+    initial = (Path(work) / "prompt.txt").read_bytes()
+    _require(sha256(initial) == document.get("input_prompt_sha256"), "accepted initial prompt hash mismatch")
+    actual = (invocation / "prompt.txt").read_bytes()
+    _require(actual == initial or actual.startswith(initial + b"\nPrevious response failed host validation: "),
+             "accepted invocation does not use the frozen initial prompt")
+
+
+def bind_accepted(work, name, response, document):
+    """Return a cache document carrying a verifiable receipt, or an explicit diagnostic marker."""
+    document = dict(document)
+    _require("judge_provenance" not in document, "cannot replace an accepted receipt")
+    relative = getattr(response, "invocation_path", None)
+    if relative is None:
+        return document | {"judge_provenance": {"schema": "accepted-judge/v1", "status": "unverified",
+                                               "reason": "model_call returned no provider invocation"}}
+    path = _invocation_path(work, relative)
+    verified = verify_invocation(path)
+    _check_input_prompt(work, document, path)
+    _require(verified["process"].get("name") == name, "accepted attempt name mismatch")
+    _require(verified["parsed"] == response, "returned object differs from provider parser")
+    _check_projection(verified["parsed"], document)
+    _check_host_normalized(verified.get("host_validation"), document)
+    receipt = {"schema": "accepted-judge/v1", "status": "verified", "invocation": relative,
+               "invocation_id": path.name, "accepted_sha256": object_sha256(document),
+               "process_sha256": sha256((path / "process.json").read_bytes()),
+               "host_validation_sha256": sha256((path / "host-validation.json").read_bytes()),
+               "parsed_sha256": object_sha256(verified["parsed"])}
+    atomic_write_json(path / "accepted.json", document, exclusive=True)
+    return document | {"judge_provenance": receipt}
+
+
+def verify_accepted(work, document):
+    receipt = document.get("judge_provenance") or {}
+    _require(receipt.get("schema") == "accepted-judge/v1" and receipt.get("status") == "verified",
+             "accepted judgment lacks verified provider provenance")
+    path = _invocation_path(work, receipt.get("invocation"))
+    _require(path.name == receipt.get("invocation_id"), "accepted invocation identity mismatch")
+    _require(sha256((path / "process.json").read_bytes()) == receipt.get("process_sha256"), "accepted process hash mismatch")
+    accepted = {key: value for key, value in document.items() if key != "judge_provenance"}
+    _require(object_sha256(accepted) == receipt.get("accepted_sha256"), "accepted payload hash mismatch")
+    _require(accepted == _read_record(path / "accepted.json"), "accepted invocation payload mismatch")
+    _check_input_prompt(work, accepted, path)
+    _require(sha256((path / "host-validation.json").read_bytes()) == receipt.get("host_validation_sha256"),
+             "accepted host validation hash mismatch")
+    verified = verify_invocation(path)
+    _check_host_normalized(verified.get("host_validation"), accepted)
+    _require(object_sha256(verified["parsed"]) == receipt.get("parsed_sha256"), "accepted parsed hash mismatch")
+    _check_projection(verified["parsed"], accepted)
+    return verified
+
+
+def read_first_invocation(work):
+    paths = list((Path(work) / "invocations").glob("*/process.json"))
+    if not paths:
+        return None
+    first = min(paths, key=lambda path: (_read_record(path).get("started_at", ""), path.parent.name))
+    return verify_invocation(first.parent, require_completed=False)

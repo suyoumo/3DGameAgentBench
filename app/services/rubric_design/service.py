@@ -8,7 +8,8 @@ import shutil
 
 from app.services.rubric_decomposition.schema import DecompositionRequest
 from app.services.scene_harness import invoke_json, write_json
-from app.services.scoring import ScoreOutcome, score_run
+from app.services.scoring import score_run
+from app.services.score_statistics import score_tracks as parent_score_tracks
 
 from .prompt import HIDDEN_PROMPT, PUBLIC_PROMPT, PUBLIC_REVISION_PROMPT, REVIEW_PROMPT
 from .schema import (DesignRequest, DesignReview, HiddenDraft, PublicDraft, PublicRevision,
@@ -94,7 +95,7 @@ def export_requests(public, hidden, request):
 
 
 def score_tracks(design, results, checkpoint):
-    """Keep supplemental, outcome-informed criteria out of the public score."""
+    """Keep public and hidden separate, and also report their parent-weighted union."""
     by_id = {r["criterion_id"]: r for r in results}
     if len(by_id) != len(results):
         raise ValueError("duplicate scored parent IDs")
@@ -106,22 +107,15 @@ def score_tracks(design, results, checkpoint):
         raise ValueError("result refers to an undeclared design rubric")
     if any(r.get("evidence_type") not in {"scene_harness", "undiscover", "spec_unavailable"} for r in results):
         raise ValueError("track aggregation requires validated native scene results")
-    tracks = {}
-    for name in ["public", "hidden"]:
-        rubrics = [r for r in design[f"{name}_rubrics"] if r["checkpoint"] == checkpoint]
-        criteria = [{"id": r["id"], "description": r["text"], "weight": 1.0} for r in rubrics]
-        if not criteria:
-            tracks[name] = ScoreOutcome(None, 0, 0, 0).as_metrics()
-            tracks[name]["score_bounds"] = {"lower": None, "upper": None}
-            continue
-        rows = [by_id.get(r["id"], {"criterion_id": r["id"], "evidence_type": "spec_unavailable",
-                "passed": False}) for r in rubrics]
-        score, _ = score_run(criteria, rows)
-        tracks[name] = score.as_metrics()
-        tracks[name]["score_bounds"] = {
-            "lower": score.passed / score.declared,
-            "upper": (score.passed + score.declared - score.judged) / score.declared}
-    return tracks
+    criteria = [{"id": r["id"], "description": r["text"], "weight": r.get("weight", 1.0),
+                 "rubric_track": name} for name in ("public", "hidden")
+                for r in design[f"{name}_rubrics"] if r["checkpoint"] == checkpoint]
+    if not criteria:
+        return parent_score_tracks([])
+    rows = [by_id.get(r["id"], {"criterion_id": r["id"], "evidence_type": "spec_unavailable",
+            "passed": False}) for r in criteria]
+    score, _ = score_run(criteria, rows)
+    return score.score_tracks
 
 
 def validate_design_input(design, payload, *, allow_capability_gaps=False):
@@ -335,7 +329,7 @@ async def design_rubrics(request, destination, *, harness_id="codex+gpt-6-astra"
                                        "hidden": review.model_dump(mode="json")},
                 "policy": {"public_input": "prompts and original-rubric audit only; no candidate artifacts",
                     "hidden_evaluation": "final checkpoint only; identical criteria for every candidate",
-                    "weights": "equal within each track; report public and hidden separately",
+                    "weights": "equal original parent weights; report public, hidden and their combined parent-weighted score",
                     "discovery_condition": "same_cohort_exploratory" if request.evidence else "prompt_only",
                     "not_a_held_out_test": bool(request.evidence),
                     "original_scores_modified": False},

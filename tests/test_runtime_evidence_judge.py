@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from diagnostic_test_support import observation
 
 from scripts.evidence_routing import atom_route
 from scripts.runtime_evidence_judge import evaluate_runtime, runtime_atoms
@@ -8,7 +9,7 @@ from scripts.runtime_evidence_judge import evaluate_runtime, runtime_atoms
 
 def atom(atom_id="logic", dimension="LOGIC", kinds=("state", "image", "code")):
     return {"id": atom_id, "dimension": dimension,
-            "contract": {"evidence": [{"kind": kind} for kind in kinds]}}
+            "contract": {"input_or_trigger": "读取当前状态", "evidence": [{"kind": kind} for kind in kinds]}}
 
 
 def spec():
@@ -22,6 +23,26 @@ def test_runtime_route_uses_contract_not_dimension():
     assert atom_route(atom(kinds=("code",))) == "static_source"
     assert atom_route(atom(kinds=("geometry", "state"))) == "runtime_unsupported"
     assert atom_route(atom(dimension="VISUAL", kinds=("image",))) == "native_visual"
+
+
+def test_unmapped_trigger_is_recorded_without_a_paid_retry(tmp_path):
+    evidence = tmp_path / "capture"
+    evidence.mkdir()
+    (evidence / "evidence.json").write_text(json.dumps({"snapshots": [], "source_file_hashes": {}}))
+    document = spec()
+    document["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["input_or_trigger"] = "click the enemy"
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps(document))
+    def forbidden(*args):
+        pytest.fail("unmapped trigger must not invoke the model")
+    result = evaluate_runtime({"task": "T1", "checkpoint": 1, "model": "fixture",
+        "specification": str(specification), "evidence_dir": str(evidence), "output": str(tmp_path / "out")},
+        model_call=forbidden)
+    assert result["missing_judgments"] == 2
+    assert result["stability"] is None
+    skipped = list((tmp_path / "out").rglob("judgment-skip.json"))
+    assert len(skipped) == 2
+    assert all(json.loads(path.read_text())["remote_call_made"] is False for path in skipped)
 
 
 def test_runtime_judge_reuses_existing_state_and_image_evidence(tmp_path):
@@ -39,7 +60,7 @@ def test_runtime_judge_reuses_existing_state_and_image_evidence(tmp_path):
     def model(work, prompt, name, model, timeout, images):
         calls.append(images)
         (work / "judgment-process.json").write_text('{"status":"completed"}')
-        return {"verdict": "PASS", "evidence_snapshots": ["file-title"], "reasoning": "observed"}
+        return observation(label="file-title", reasoning="observed")
 
     config = {"task": "T001", "checkpoint": 1, "model": "opus5.5",
               "specification": str(specification), "evidence_dir": str(evidence_dir),
@@ -60,6 +81,47 @@ def test_runtime_atoms_exclude_code_only_and_unsupported_geometry():
     document["detailed_rubrics"]["rubrics"][0]["atoms"] += [
         atom("code", kinds=("code",)), atom("geometry", kinds=("geometry", "state"))]
     assert [row[1]["id"] for row in runtime_atoms(document)] == ["logic"]
+
+
+@pytest.mark.parametrize("with_images", [False, True])
+def test_runtime_prompt_preserves_native_state_without_local_identity(tmp_path, with_images):
+    evidence_dir = tmp_path / "capture"
+    (evidence_dir / "screenshots").mkdir(parents=True)
+    (evidence_dir / "screenshots/known_failure.jpg").write_bytes(b"image")
+    evidence = {
+        "source": "/private/known_failure", "model": "model-to-score",
+        "source_file_hashes": {}, "evidence_sha256": "e" * 64,
+        "snapshots": [{"label": "observed", "path": "known_failure.jpg",
+                       "state": {"hp": 37, "phase": "playing"}}],
+        "events": [{"kind": "damage", "value": 63}],
+    }
+    raw = json.dumps(evidence)
+    (evidence_dir / "evidence.json").write_text(raw)
+    kinds = ("state", "image") if with_images else ("state",)
+    specification = tmp_path / "spec.json"
+    specification.write_text(json.dumps({"detailed_rubrics": {"rubrics": [
+        {"criterion_id": "C1", "original_text": "health", "atoms": [atom(kinds=kinds)]}]}}))
+    calls = []
+
+    def model(work, prompt, name, model, timeout, images):
+        payload = json.loads(prompt.split("\n\n", 1)[1])
+        visible = payload["evidence"]
+        assert "known_failure" not in prompt and "model-to-score" not in prompt
+        snapshot = visible["snapshots"][0]
+        assert snapshot["state"] == {"hp": 37, "phase": "playing"}
+        assert visible["events"] == [{"kind": "damage", "value": 63}]
+        assert ("image_index" in snapshot) is with_images
+        assert len(images) == int(with_images)
+        calls.append(prompt)
+        return observation(label="observed", reasoning="Observed health is 37")
+
+    result = evaluate_runtime({
+        "task": "T1", "checkpoint": 1, "model": "fixture",
+        "specification": str(specification), "evidence_dir": str(evidence_dir),
+        "output": str(tmp_path / "out"), "workers": 1,
+    }, model_call=model)
+    assert len(calls) == 2 and result["successful_judgments"] == 2
+    assert (evidence_dir / "evidence.json").read_text() == raw
 
 
 def test_runtime_cache_does_not_mix_judge_models(tmp_path):
@@ -101,10 +163,10 @@ def test_runtime_atom_scope_crops_prompt_images_and_cache(tmp_path):
     specification.write_bytes(raw)
     evidence_dir = tmp_path / "evidence"
     (evidence_dir / "screenshots").mkdir(parents=True)
-    labels = ["file-title", "started", "action-01", "action-02", "reset"]
+    labels = ["file-title", "started", "action-01", "action-02", "action-03", "reset"]
     for label in labels:
         (evidence_dir / "screenshots" / f"{label}.jpg").write_bytes(b"image")
-    evidence = {"snapshots": [{"label": label, "path": f"{label}.jpg", "state": {}}
+    evidence = {"snapshots": [{"label": label, "path": f"{label}.jpg", "state": {"hp": 100}}
                               for label in labels],
                 "source_file_hashes": {}, "evidence_sha256": "e" * 64,
                 "new_game_execution": True}
@@ -125,14 +187,14 @@ def test_runtime_atom_scope_crops_prompt_images_and_cache(tmp_path):
         calls.append({"labels": [row["label"] for row in payload["evidence"]["snapshots"]],
                       "images": images})
         (work / "judgment-process.json").write_text('{"status":"completed"}')
-        return {"verdict": "PASS", "evidence_snapshots": ["action-02"], "reasoning": "observed"}
+        return observation(label="action-03", reasoning="observed")
 
     config = {"task": "T001", "checkpoint": 1, "model": "opus5.5",
               "specification": str(specification), "evidence_dir": str(evidence_dir),
               "output": str(output), "action_plan": str(action_plan),
               "scope_evidence_by_atom": True, "repeats": 2, "workers": 1}
     result = evaluate_runtime(config, model_call=model)
-    expected_labels = ["file-title", "started", "action-01", "action-02", "reset"]
+    expected_labels = ["file-title", "started", "action-02", "action-03", "reset"]
     assert calls == [{"labels": expected_labels,
                       "images": [evidence_dir / "screenshots" / f"{label}.jpg"
                                  for label in expected_labels]}] * 2
@@ -152,7 +214,7 @@ def test_runtime_uses_only_the_selected_supported_alternative(tmp_path):
         "snapshots": [], "inputs": [], "source_file_hashes": {}, "evidence_sha256": "legacy"}))
     document = spec()
     document["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"] = {
-        "evidence": [{"kind": "state"}],
+        "input_or_trigger": "读取当前状态", "evidence": [{"kind": "state"}],
         "evidence_any_of": [[{"kind": "event"}], [{"kind": "image"}, {"kind": "audio"}]]}
     specification = tmp_path / "spec.json"
     specification.write_text(json.dumps(document))

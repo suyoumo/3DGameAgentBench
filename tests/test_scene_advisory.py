@@ -107,7 +107,7 @@ def test_bounded_adapter_repair_executes_only_safe_scenes(tmp_path, monkeypatch)
         criteria=fixtures['criteria'](spec), prompt=spec['input']['task_prompt'],
         destination=tmp_path / 'attempts', rubric_specification=spec,
         model_call=model, harness_id='mock', max_attempts=8))
-    assert calls == ['build', 'review', 'build', 'review', 'judgment']
+    assert calls == ['build', 'review', 'build', 'review', 'judgment', 'judgment']
     assert proof['attempt'] == 2 and results[0]['scene_status'] == 'EVALUATION_BLOCKED'
     work = tmp_path / 'attempts' / proof['directory']
     assert json.loads((work / 'blocked-adapter.json').read_text())['cases'][0]['cause'] == 'evaluator_error'

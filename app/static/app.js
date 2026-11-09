@@ -437,7 +437,11 @@ function renderRuns(task) {
     el.dataset.taskCreated = task.created_at;
     el.innerHTML = task.runs.map(run => {
         const sc = run.score===null?'':run.score>=0.7?'score-high':run.score>=0.4?'score-mid':'score-low';
-        const scoreText = run.score!==null?`${Math.round(run.score*100)}%`:'-';
+        const sceneDiagnostic = (run.metrics?.scoring_mode === 'scene_harness' || run.metrics?.scene_evidence)
+            && run.metrics?.scoring?.repeatability_verified !== true;
+        const scoreText = (sceneDiagnostic ? '诊断 ' : '') + (run.score!==null?`${Math.round(run.score*100)}%`:'-');
+        const repeatNote = sceneDiagnostic
+            ? '<div class="run-metrics">尚未验证重复一致性，不参与正式排名。格式修复不算独立重复。</div>' : '';
 
         // Preview or error or live output
         let preview = '';
@@ -537,7 +541,7 @@ function renderRuns(task) {
         return `<div class="run-card" id="run-${run.id}">
             <div class="run-card-header"><h3>${statusDot}${esc(run.display_name)}${elapsedHtml}</h3><span class="score-badge ${sc}">${scoreText}</span></div>
             ${preview}
-            <div class="run-details">${generationSummary}${metrics}${actions}${judgeHtml}${evidenceHtml}${logHtml}${filesHtml}</div>
+            <div class="run-details">${repeatNote}${generationSummary}${metrics}${actions}${judgeHtml}${evidenceHtml}${logHtml}${filesHtml}</div>
         </div>`;
     }).join('');
 
