@@ -1056,7 +1056,7 @@ def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
 
 
 def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None,
-                     *, blocked_cases=None):
+                     *, blocked_cases=None, unjudged_scenarios=()):
     """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics."""
     check_coverage(plan, specification, blocked_cases=blocked_cases)
     if verdict.get("valid") is not True:
@@ -1067,6 +1067,9 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
     judgments = {row.get("id"): row for row in raw if isinstance(row, dict)}
     if len(judgments) != len(raw) or set(judgments) != {s.id for s in plan.scenarios}:
         raise InvalidAttempt("duplicate or unknown atomic scenario verdict")
+    unjudged_scenarios = set(unjudged_scenarios)
+    if not unjudged_scenarios <= set(judgments):
+        raise InvalidAttempt("unknown host-declared unjudged scenario")
     records = {row["id"]: row for row in runtime}
     if len(records) != len(runtime) or set(records) != {s.id for s in plan.scenarios}:
         raise InvalidAttempt("runtime must cover every atomic scenario exactly once")
@@ -1075,10 +1078,17 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
     for scenario in plan.scenarios:
         errors = records[scenario.id].get("errors", [])
         attributions = judgments[scenario.id].get("runtime_errors", [])
-        _validate_error_attributions(scenario.id, errors, attributions, "runtime")
+        console_errors = records[scenario.id].get("console_errors", [])
         console_attributions = judgments[scenario.id].get("console_error_attributions", [])
-        _validate_error_attributions(scenario.id, records[scenario.id].get("console_errors", []),
-                                     console_attributions, "console")
+        unjudged = scenario.id in unjudged_scenarios
+        if unjudged:
+            # The host has no accepted calls for this scene. Keep its errors
+            # unattributed rather than inventing a game/adapter judgment.
+            if attributions != [] or console_attributions != []:
+                raise InvalidAttempt("unjudged scenario cannot claim error attribution")
+        else:
+            _validate_error_attributions(scenario.id, errors, attributions, "runtime")
+            _validate_error_attributions(scenario.id, console_errors, console_attributions, "console")
         checks = judgments[scenario.id].get("checks")
         bindings = {(c.atom_id, c.case_id): c for c in scenario.atomic_checks}
         expected = set(bindings)
@@ -1101,6 +1111,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             ref_data = manifest[key]
             atom = ref_data["atom"]
             refs = deepcopy(raw_check.get("evidence_refs", []))
+            if unjudged and (status != "UNKNOWN" or unknown_reason != "missing_judgment" or refs):
+                raise InvalidAttempt("unjudged scenario requires empty missing_judgment diagnostics")
             try:
                 resolved = _runtime_refs(refs, records[scenario.id], work,
                                          allow_navigation=bindings[key].trigger_phase == "navigation")
@@ -1122,9 +1134,11 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                           "dimension": atom["dimension"], "category": atom["category"],
                           "role": atom["role"], "contract": deepcopy(atom["contract"]),
                           "status": status, "reasoning": reasoning,
-                          "judgment_completed": True,
+                          "judgment_completed": not unjudged,
                           "unknown_reason": unknown_reason if status == "UNKNOWN" else None,
                           "evidence_refs": [{"scenario_id": scenario.id, **ref} for ref in refs]}
+            if unjudged:
+                diagnostic["unattributed_errors"] = {"runtime": deepcopy(errors), "console": deepcopy(console_errors)}
             if dependencies:
                 diagnostic.update(observed_status=observed_status,
                                   dependency_policy='own_evidence',

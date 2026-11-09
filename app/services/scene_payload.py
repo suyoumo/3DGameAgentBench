@@ -7,6 +7,32 @@ import json
 from scripts.plan_evaluation import TEMPORAL_OBLIGATION
 
 
+def scope_atomic_judgment_material(material, scenario_id, atom_id, case_id):
+    """Select one judgment without changing its archived plan or captured observations."""
+    result = deepcopy(scope_judgment_material(material, [scenario_id]))
+    scenarios = result["plan.json"]["scenarios"]
+    selected = [row for row in scenarios if row["id"] == scenario_id]
+    if len(selected) != 1:
+        raise ValueError("single-atom judgment requires one existing scenario")
+    checks = selected[0].get("atomic_checks", [])
+    target = [row for row in checks if (row["atom_id"], row["case_id"]) == (atom_id, case_id)]
+    if len(target) != 1:
+        raise ValueError("single-atom judgment requires one existing atom/case binding")
+    selected[0]["atomic_checks"] = target
+    result["judgment_atomic_scope"] = {
+        "scenario_id": scenario_id, "atom_id": atom_id, "case_id": case_id,
+        "notice": (
+            "Return exactly this one atom/case check in its scenario. Other original "
+            "rubrics, atoms, capture-time atomic_checks and prerequisite definitions are "
+            "context; they have independent judgment calls. No sibling is unplannable "
+            "or waived by this transport projection. The full original specification "
+            "and the selected scenario's complete ordered events, images, samples and "
+            "actions remain unchanged. Use their original indices. The archived plan "
+            "is unchanged; only its requested atomic_checks are projected for this call."),
+    }
+    return result
+
+
 def project_single_image_material(material):
     """Hide implementation cues only for one native, non-temporal image check."""
     if any(key in material for key in (

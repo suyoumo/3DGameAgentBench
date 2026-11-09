@@ -312,7 +312,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     seen_paths, seen_process_paths = set(), set()
     seen_judgments = set() if seen_judgments is None else seen_judgments
     votes = {key: [] for key in expected_cases - dispositions}
-    judge_policies = {}
+    judge_policies, first_checks = {}, {}
     for repeat in repeats:
         raw_path, process_path = repeat["judgment"], repeat["process"]
         raw_file, process_file = (directory / raw_path).resolve(), (directory / process_path).resolve()
@@ -377,14 +377,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             if check["status"] != "UNKNOWN" and check.get("failure_basis") != "source_proven_missing":
                 _require(required <= {ref["kind"] for ref in refs}, f"{key}: required observation absent")
             votes[key].append(check["status"])
-            if len(votes[key]) == 1:
-                # Published evidence must refer to the preserved judgment, not an unrelated screenshot.
-                published = [{k: v for k, v in ref.items() if k != "scenario_id"}
-                             for ref in diagnostic["evidence_refs"]]
-                _require(published == refs, f"{key}: published references differ from original judgment")
-                for field in ("failure_basis", "missing_feature_evidence"):
-                    _require(diagnostic.get(field) == check.get(field),
-                             f"{key}: published {field} differs from original judgment")
+            first_checks.setdefault(key, check)
     consensus, case_results = {}, []
     for key, values in votes.items():
         _require(len(values) >= 2, f"{key}: at least two independent raw judgments required for every selected case")
@@ -393,6 +386,25 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             _require(stable, f"{key}: repeat flip requires UNKNOWN")
         consensus[key] = values[0] if stable else "UNKNOWN"
         _require(consensus[key] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
+        diagnostic = diagnostics[key]
+        if not stable and diagnostic["evidence_refs"] == []:
+            # Production fusion clears single-vote evidence after a verified disagreement.
+            # Every original vote and reference has still passed the checks above.
+            _require(diagnostic.get("unknown_reason") == "repeat_disagreement",
+                     f"{key}: fused disagreement requires repeat_disagreement")
+            for field in ("failure_basis", "missing_feature_evidence"):
+                _require(diagnostic.get(field) is None,
+                         f"{key}: fused disagreement cannot retain {field}")
+        else:
+            # Stable results and legacy fusion retain the first original judgment's evidence.
+            first = first_checks[key]
+            published = [{k: v for k, v in ref.items() if k != "scenario_id"}
+                         for ref in diagnostic["evidence_refs"]]
+            _require(published == (first.get("evidence_refs") or []),
+                     f"{key}: published references differ from original judgment")
+            for field in ("failure_basis", "missing_feature_evidence"):
+                _require(diagnostic.get(field) == first.get(field),
+                         f"{key}: published {field} differs from original judgment")
         case_results.append({"atom_id": key[0], "case_id": key[1],
                              "processing_completed": True, "judgment_completed": True,
                              "verdict": consensus[key], "repeats": len(values), "verdicts": values,
