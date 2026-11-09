@@ -1,0 +1,250 @@
+"""Create a reviewable per-atom evaluation plan before any scoring starts."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.evidence_routing import (CODE_KINDS, RUNTIME_KINDS, UNSUPPORTED_RUNTIME_KINDS,
+                                      alternative_evidence, atom_route, common_evidence,
+                                      needs_static_code, evidence_selection)
+
+SCHEMA = "atom-evaluation-plan/v1"
+NUMERIC = re.compile(r"\d+(?:\.\d+)?")
+UNIVERSAL = re.compile(r"始终|全程|所有|任意|任何|均|每次|always|every|any\b", re.IGNORECASE)
+STATIC_FACT = re.compile(r"单文件|依赖|源码|源文件|变量|常量|字段|函数|接口|导出|导入|事件监听|代码|脚本|"
+                         r"localStorage|package|importmap|source\b|file\b", re.IGNORECASE)
+RUNTIME_BEHAVIOR = re.compile(r"按|移动|命中|伤害|位置|状态|重置|切换|生成|消失|得分|解锁|碰撞|冷却|"
+                              r"计时|速度|方向|坐标|血量|HP|耐久|运行|玩家|敌人", re.IGNORECASE)
+VISUAL_APPEARANCE = re.compile(r"画面|可见|外观|颜色|字体|图标|动画|遮挡|视觉|渲染|残影|浮字|镜头|标题|"
+                               r"显示|HUD|布局|旗|形状|图像|截图", re.IGNORECASE)
+AUDIO_BEHAVIOR = re.compile(r"声音|音效|音频|audio|sound", re.IGNORECASE)
+EXACT_GEOMETRY = re.compile(r"坐标系|坐标|拓扑|邻接|挂点|刻印|local|局部|几何|精确位置", re.IGNORECASE)
+
+
+def classify_claim(atom):
+    contract = atom.get("contract") or {}
+    text = str(contract.get("expected") or "") + " " + str((atom.get("template") or {}).get("observable") or "")
+    temporal = ((atom.get("template") or {}).get("throughout")
+                or (atom.get("template") or {}).get("temporal_mode")
+                or (contract.get("observation") or {}).get("clock"))
+    if AUDIO_BEHAVIOR.search(text):
+        return "audio_behavior"
+    if EXACT_GEOMETRY.search(text):
+        return "exact_geometry"
+    if NUMERIC.search(text) or temporal:
+        return "quantitative_runtime"
+    if VISUAL_APPEARANCE.search(text):
+        return "visual_appearance"
+    if STATIC_FACT.search(text) and not RUNTIME_BEHAVIOR.search(text):
+        return "static_fact"
+    if RUNTIME_BEHAVIOR.search(text):
+        return "runtime_behavior"
+    return "declared_evidence"
+
+
+def atom_plan(parent, atom):
+    contract = atom.get("contract") or {}
+    common = common_evidence(atom)
+    alternatives = alternative_evidence(atom)
+    route = atom_route(atom)
+    errors, warnings, risks = [], [], []
+    if not str(contract.get("expected") or "").strip():
+        errors.append("missing_expected")
+    if not str(contract.get("input_or_trigger") or "").strip():
+        errors.append("missing_input_or_trigger")
+    if not contract.get("conditions"):
+        warnings.append("missing_conditions")
+    if not atom.get("source_refs"):
+        warnings.append("missing_source_refs")
+    if not common and not alternatives:
+        errors.append("missing_evidence_contract")
+    if route == "runtime_unsupported":
+        warnings.append("capability_gap_runtime_channel_not_captured")
+    if parent.get("unresolved"):
+        warnings.append("parent_has_unresolved_requirements")
+    template = atom.get("template") or {}
+    observation = contract.get("observation") or {}
+    if template.get("throughout") or template.get("temporal_mode") or observation.get("clock"):
+        risks.append("temporal_coverage")
+    expected = str(contract.get("expected") or "")
+    if UNIVERSAL.search(expected):
+        risks.append("universal_claim")
+    if re.search(r"至少|全局|整个|全过程|期间|持续", expected):
+        risks.append("window_coverage")
+    if NUMERIC.search(expected) or "geometry" in common:
+        risks.append("quantitative_measurement")
+    if len(common & (RUNTIME_KINDS | CODE_KINDS)) >= 3 and not alternatives:
+        warnings.append("review_minimal_evidence")
+    claim_type = classify_claim(atom)
+    suggested_route = route
+    if claim_type == "exact_geometry" and route != "runtime_unsupported":
+        route = "runtime_unsupported"
+        warnings.append("capability_gap_exact_geometry_requires_measurement")
+    if claim_type == "audio_behavior" and route != "runtime_unsupported":
+        route = "runtime_unsupported"
+        warnings.append("capability_gap_audio_requires_audio_channel")
+    if claim_type == "static_fact" and route != "static_source":
+        warnings.append("static_fact_declares_runtime_evidence")
+    if route == "static_source" and claim_type in {
+            "quantitative_runtime", "runtime_behavior", "visual_appearance", "audio_behavior"}:
+        route = "runtime_unsupported"
+        suggested_route = "runtime_unsupported" if claim_type == "audio_behavior" else "runtime_state"
+        errors.append("claim_requires_runtime_evidence_but_contract_is_code_only")
+    rationale = {
+        "native_visual": "The selected evidence branch requires rendered screenshots.",
+        "static_source": "The contract declares only code/source evidence.",
+        "runtime_state": "The selected evidence branch requires observed state/event evidence.",
+        "runtime_unsupported": "The contract requires evidence outside the available static/native capture channels.",
+    }[route]
+    shared_execution = atom.get("shared_execution_id")
+    grouping_basis = shared_execution or json.dumps(
+        [parent["criterion_id"], contract.get("input_or_trigger") or "",
+         contract.get("conditions") or [], observation], ensure_ascii=False, sort_keys=True)
+    group_eligible = False  # Shared execution does not authorize grouped judgments.
+    group_key = (hashlib.sha256(grouping_basis.encode("utf-8")).hexdigest()[:16]
+                 if group_eligible else atom["id"])
+    grouping = {"eligible": group_eligible, "group_key": group_key,
+                "max_group_size": 1, "shared_execution_key": hashlib.sha256(grouping_basis.encode("utf-8")).hexdigest()[:16],
+                "basis": ("shared_execution_id" if shared_execution else
+                          "same_parent_trigger_window" if group_eligible else "single_atom")}
+    return {"atom_id": atom["id"], "criterion_id": parent["criterion_id"],
+            "dimension": atom.get("dimension"), "claim_type": claim_type,
+            "route": route, "suggested_route": suggested_route, "grouping": grouping,
+            "required_evidence": sorted(common), "alternative_evidence": [sorted(route) for route in alternatives],
+            "static_code_required": needs_static_code(atom),
+            "selected_evidence": evidence_selection(atom)["selected_evidence"], "rationale": rationale,
+            "risks": risks, "warnings": warnings, "errors": errors}
+
+
+def plan_specification(spec, spec_sha256):
+    atoms = [atom_plan(parent, atom) for parent in spec["detailed_rubrics"]["rubrics"]
+             for atom in parent["atoms"]]
+    ids = [atom["atom_id"] for atom in atoms]
+    duplicates = sorted(atom_id for atom_id, count in Counter(ids).items() if count > 1)
+    errors = [{"atom_id": atom["atom_id"], "errors": atom["errors"]} for atom in atoms if atom["errors"]]
+    warnings = [{"atom_id": atom["atom_id"], "warnings": atom["warnings"]} for atom in atoms if atom["warnings"]]
+    task = checkpoint = None
+    if atoms:
+        parts = atoms[0]["atom_id"].split(".")
+        if len(parts) >= 2 and parts[1].startswith("cp"):
+            task, checkpoint = parts[0], int(parts[1][2:])
+    return {"schema": SCHEMA, "spec_sha256": spec_sha256, "task": task, "checkpoint": checkpoint,
+            "formal_ranking": False,
+            "route_counts": dict(Counter(atom["route"] for atom in atoms)), "atom_count": len(atoms),
+            "duplicate_atom_ids": duplicates, "atoms_with_errors": errors,
+            "atoms_with_warnings": warnings, "ready_for_evaluation": not duplicates and not errors and all(row["route"] != "runtime_unsupported" for row in atoms),
+            "grouping_policy": {"default": "single_atom", "optional_max_group_size": 1, "shared_execution_only": True,
+                                "requires_same_route_trigger_window": True,
+                                "temporal_or_quantitative_atoms_stay_single": True},
+            "atoms": atoms}
+
+
+def verified_plan_rows(spec, plan):
+    generated_rows = plan_specification(spec, "")["atoms"]
+    generated = {row["atom_id"]: row for row in generated_rows}
+    supplied_rows = plan.get("atoms", [])
+    supplied = {row["atom_id"]: row for row in supplied_rows}
+    if (len(generated) != len(generated_rows) or len(supplied) != len(supplied_rows)
+            or set(generated) != set(supplied)):
+        raise ValueError("evaluation plan atom IDs differ from the frozen specification or contain duplicates")
+    atoms = {atom["id"]: atom for parent in spec["detailed_rubrics"]["rubrics"] for atom in parent["atoms"]}
+    verified = {}
+    for atom_id, row in supplied.items():
+        route = row.get("route")
+        if route not in {"native_visual", "static_source", "runtime_state", "runtime_unsupported"}:
+            raise ValueError(f"invalid planned route for {atom_id}")
+        original = generated[atom_id]
+        if route != original["route"]:
+            if not (str(row.get("override_reason") or "").strip() and str(row.get("reviewed_by") or "").strip()):
+                raise ValueError(f"route override for {atom_id} requires override_reason and reviewed_by")
+            if original["route"] == "runtime_unsupported":
+                raise ValueError(f"route override cannot bypass unsupported evidence for {atom_id}; repair the specification")
+        selection = evidence_selection(atoms[atom_id], route)
+        # Recompute capability fields; reviewed metadata cannot drop an AND requirement.
+        verified[atom_id] = {**row, **original, **selection}
+    return verified
+
+
+def preserve_reviewed_overrides(plan, output):
+    if not output.exists():
+        return
+    previous = json.loads(output.read_text(encoding="utf-8-sig"))
+    previous_atoms = {row["atom_id"]: row for row in previous.get("atoms", [])}
+    reviewed = {atom_id: row for atom_id, row in previous_atoms.items()
+                if row.get("override_reason") and row.get("reviewed_by")}
+    if previous.get("spec_sha256") != plan.get("spec_sha256"):
+        if reviewed:
+            raise ValueError(f"specification changed; reviewed route overrides in {output} need a fresh review")
+        return
+    preserved = []
+    for row in plan["atoms"]:
+        old = reviewed.get(row["atom_id"])
+        if old and old.get("route") != row["route"]:
+            row.update(route=old["route"], override_reason=old["override_reason"],
+                       reviewed_by=old["reviewed_by"])
+            preserved.append(row["atom_id"])
+    if preserved:
+        plan["preserved_overrides"] = preserved
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--specification", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--spec-root", type=Path, help="Existing frozen specifications to batch-plan")
+    parser.add_argument("--output-root", type=Path, help="Per-round plan output directory")
+    parser.add_argument("--pattern", default="*.json", help="Specification filename pattern under --spec-root")
+    args = parser.parse_args()
+    if args.spec_root or args.output_root:
+        if not (args.spec_root and args.output_root) or args.specification or args.output:
+            parser.error("use either --specification/--output or --spec-root/--output-root")
+        plans = []
+        skipped = []
+        outputs = set()
+        for path in sorted(args.spec_root.rglob(args.pattern)):
+            raw = path.read_bytes()
+            spec = json.loads(raw.decode("utf-8-sig"))
+            if "detailed_rubrics" not in spec:
+                skipped.append(str(path))
+                continue
+            plan = plan_specification(spec, hashlib.sha256(raw).hexdigest())
+            name = (f"{plan['task']}-cp{plan['checkpoint']:02d}"
+                    if plan.get("task") and plan.get("checkpoint") else path.stem)
+            if name in outputs:
+                raise ValueError(f"multiple specifications map to the same plan name: {name}")
+            outputs.add(name)
+            output = args.output_root / f"{name}.plan.json"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            preserve_reviewed_overrides(plan, output)
+            plan["atoms"] = list(verified_plan_rows(spec, plan).values())
+            plan["route_counts"] = dict(Counter(row["route"] for row in plan["atoms"]))
+            plan["ready_for_evaluation"] = plan["ready_for_evaluation"] and not plan["route_counts"].get("runtime_unsupported", 0)
+            output.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            plans.append(plan)
+        print(json.dumps({"plans": len(plans), "atoms": sum(plan["atom_count"] for plan in plans),
+                          "ready": sum(plan["ready_for_evaluation"] for plan in plans),
+                          "skipped_non_specifications": skipped}, ensure_ascii=False))
+        return
+    if not (args.specification and args.output):
+        parser.error("--specification and --output are required")
+    raw = args.specification.read_bytes()
+    spec = json.loads(raw.decode("utf-8-sig"))
+    plan = plan_specification(spec, hashlib.sha256(raw).hexdigest())
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    preserve_reviewed_overrides(plan, args.output)
+    plan["atoms"] = list(verified_plan_rows(spec, plan).values())
+    plan["route_counts"] = dict(Counter(row["route"] for row in plan["atoms"]))
+    plan["ready_for_evaluation"] = plan["ready_for_evaluation"] and not plan["route_counts"].get("runtime_unsupported", 0)
+    args.output.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({key: plan[key] for key in
+                      ("atom_count", "route_counts", "ready_for_evaluation")}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
