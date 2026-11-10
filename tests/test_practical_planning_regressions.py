@@ -36,9 +36,8 @@ def spec(expected="画面显示标题", observable="", kinds=("image",), dimensi
 def test_archived_geometry_appearance_does_not_require_measurement(expected, observable, dimension):
     row = plan_specification(spec(expected, observable, dimension=dimension), "s")["atoms"][0]
     assert row["route"] == "native_visual"
-    assert row["claim_type"] != "exact_geometry"
-    if "连续追踪" in expected:
-        assert "temporal_coverage" in row["risks"]
+    assert row["claim_type"] == "declared_evidence"
+    assert "temporal_coverage" not in row["risks"]
 
 
 @pytest.mark.parametrize("expected", [
@@ -59,9 +58,14 @@ def test_archived_geometry_appearance_does_not_require_measurement(expected, obs
     "不检查贴图仍须保持拓扑，画面可见完整模型",
     "不评估颜色必须测量几何精度，画面可见完整模型",
 ])
-def test_actual_geometry_obligations_stay_quarantined(expected):
-    row = plan_specification(spec(expected), "s")["atoms"][0]
-    assert row["claim_type"] == "exact_geometry"
+def test_geometry_words_do_not_add_an_undeclared_measurement_channel(expected):
+    document = spec(expected)
+    row = plan_specification(document, "s")["atoms"][0]
+    assert row["claim_type"] == "declared_evidence"
+    assert row["route"] == "native_visual"
+    document["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"].append(
+        {"kind": "geometry"})
+    row = plan_specification(document, "s")["atoms"][0]
     assert row["route"] == "runtime_unsupported"
 
 
@@ -73,9 +77,10 @@ def test_actual_geometry_obligations_stay_quarantined(expected):
     ("引导矩形位于照片框中心，其宽度为照片框宽度的 60%，高度为照片框高度的 60%。",
      "引导矩形相对照片框的渲染几何"),
 ])
-def test_unqualified_contact_and_measurement_geometry_remains_conservative(expected, observable):
+def test_contact_and_measurement_text_preserves_declared_image_and_state(expected, observable):
     row = plan_specification(spec(expected, observable, kinds=("image", "state")), "s")["atoms"][0]
-    assert row["route"] == "runtime_unsupported"
+    assert row["route"] == "runtime_state"
+    assert row["selected_evidence"] == ["image", "state"]
 
 
 def test_declared_geometry_evidence_cannot_be_waived_by_appearance_text():
@@ -84,16 +89,18 @@ def test_declared_geometry_evidence_cannot_be_waived_by_appearance_text():
     assert row["selected_evidence"] == ["geometry", "image"]
 
 
-def test_excluded_measurement_in_expected_does_not_hide_observable_obligation():
+def test_observable_wording_cannot_add_an_undeclared_geometry_requirement():
     row = plan_specification(spec("画面可辨读，本原子不重复判定角速度", "物体的几何精度"), "s")["atoms"][0]
-    assert row["route"] == "runtime_unsupported"
+    assert row["route"] == "native_visual"
 
 
 def test_excluded_coordinates_do_not_waive_remaining_state_window():
-    row = plan_specification(spec(
+    document = spec(
         "当前球保持待发状态，直到玩家给出原生发射输入；不能自行发射或提前进入已发射球流程。"
         "本原子不要求球在槽内的坐标绝对不变。",
-        "首次 Enter 后至发射输入之间球的待发状态", kinds=("state",)), "s")["atoms"][0]
+        "首次 Enter 后至发射输入之间球的待发状态", kinds=("state",))
+    document["detailed_rubrics"]["rubrics"][0]["atoms"][0]["template"]["throughout"] = True
+    row = plan_specification(document, "s")["atoms"][0]
     assert row["route"] == "runtime_state"
     assert "temporal_coverage" in row["risks"]
 

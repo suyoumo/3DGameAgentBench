@@ -5,8 +5,6 @@ import hashlib
 import json
 from os.path import commonprefix
 
-from scripts.plan_evaluation import TEMPORAL_OBLIGATION
-
 
 def scope_atomic_judgment_material(material, scenario_id, atom_id, case_id):
     """Select one judgment without changing its archived plan or captured observations."""
@@ -87,9 +85,8 @@ def project_single_image_material(material):
     atom = atoms[0]
     template, contract = atom.get("template") or {}, atom.get("contract") or {}
     evidence = contract.get("evidence") or []
-    if (template.get("throughout") or template.get("temporal_mode") is not None
-            or TEMPORAL_OBLIGATION.search(
-                str(contract.get("expected") or "") + " " + str(template.get("observable") or ""))
+    if (template.get("throughout") is not False or "temporal_mode" not in template
+            or template["temporal_mode"] is not None
             or not evidence or contract.get("evidence_any_of")
             or any(entry.get("kind") != "image" or entry.get("temporal_role") == "context"
                    for entry in evidence)):

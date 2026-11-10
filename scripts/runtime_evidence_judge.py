@@ -17,6 +17,7 @@ from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms
 from app.services.diagnostic_coverage import COVERAGE_PROMPT, required_native_inputs
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.requirement_context import requirement_context_by_atom
+from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE
 from scripts.evidence_routing import atom_route, needs_static_code
 from scripts.native_visual_judge import (evidence_for_judge, resolve_action_plan, scope_evidence_for_atom,
                                          trigger_mapping_for_atom, validate_visual)
@@ -29,7 +30,7 @@ SCHEMA = "runtime-evidence-judge/v1"
 PROMPT = """You are a runtime evidence judge for one frozen game atom. Use only the supplied real browser screenshots, native state snapshots and recorded inputs. Judge observed behavior, not intended implementation. Assess only the runtime obligations in selected_evidence; source-code obligations are checked separately. Unselected evidence_any_of branches are not additional requirements. PASS requires every contract condition and all required runtime evidence to be present in the captures. FAIL requires a concrete observed counterexample inside the required branch. If the required trigger was not executed or the branch was not captured, the verdict is UNKNOWN, never FAIL; a different input is not a counterexample. For at-least-once, global, or throughout claims, an early no-event in a short capture is UNKNOWN unless the complete required window was observed. Otherwise UNKNOWN. Universal claims require coverage of the relevant captured branches; a normal-case screenshot alone is insufficient. evidence_snapshots must contain exact strings from allowed_evidence_snapshot_labels (the snapshot label field), never paths, filenames, or invented labels. PASS/FAIL require at least one label; UNKNOWN may use an empty list. Return exactly one JSON object: {"verdict":"PASS|FAIL|UNKNOWN","evidence_snapshots":[],"reasoning":"specific observed evidence and remaining coverage gaps"}. Keep reasoning under 500 characters. For an input-triggered before/after comparison, retain both the relevant pre-trigger baseline and post-trigger observations in evidence_snapshots and explain their roles. In that case, coverage.snapshot_labels must be a subset containing only decisive observations after the full required input sequence; keep the baseline in evidence_snapshots instead of deleting it. All existing trigger, branch, window, witness and evidence-reference checks still apply. This is diagnostic runtime evidence, not a formal ranking.\n\n"""
 
 
-PROMPT = PROMPT.rstrip() + " " + COVERAGE_PROMPT + "\n\n"
+PROMPT = PROMPT.rstrip() + " " + COVERAGE_PROMPT + CLASSIFICATION_GUIDANCE + "\n\n"
 
 
 def runtime_atoms(spec):

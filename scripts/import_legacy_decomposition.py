@@ -5,18 +5,19 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from typing import get_args
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.plan_evaluation import classify_claim
+from app.services.rubric_semantics import ClaimType
 from scripts.evidence_routing import unresolved_reason
 
 
 def import_atom(atom):
     expected = atom.get("expect") or atom.get("text") or atom.get("check") or ""
     evidence = [{"kind": kind} for kind in atom.get("evidence", [])]
-    probe = {"dimension": "LOGIC", "template": {"observable": atom.get("check") or atom.get("text") or ""},
-             "contract": {"expected": expected}}
-    dimension = "VISUAL" if classify_claim(probe) == "visual_appearance" else "LOGIC"
+    dimension = atom.get("dimension")
+    if dimension not in {"LOGIC", "VISUAL"}:
+        dimension = None
     source_quote = atom.get("source_quote") or ""
     imported = {"id": atom["atom_id"], "dimension": dimension, "category": None,
             "template": {"observable": atom.get("check") or atom.get("text") or ""},
@@ -25,6 +26,9 @@ def import_atom(atom):
                          "observation": {"sampling": "Use the atom do/when/check fields and actual evidence."},
                          "tolerance": {"basis": atom.get("tolerance") or "题面未规定额外容差"}},
             "source_refs": [{"kind": "dataset_atom", "quote": source_quote}] if source_quote else []}
+    claim_type = atom.get("claim_type")
+    if claim_type in get_args(ClaimType):
+        imported["claim_type"] = claim_type
     reason = unresolved_reason(imported)
     if reason:
         imported["contract"].update(unresolved_reason=reason, legacy_evidence=evidence,

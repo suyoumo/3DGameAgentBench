@@ -41,6 +41,7 @@ EVALUATOR_FILES = (
     "authoring_module/arena_authoring/vendor/three/build/three.module.min.js",
     "app/services/scene_evaluation.py",
     "app/services/rubric_specification.py",
+    "app/services/rubric_semantics.py",
     "app/services/rubric_decomposition/schema.py",
     "app/services/scoring.py",
     "app/services/score_statistics.py",

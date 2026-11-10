@@ -1,5 +1,24 @@
 """Versioned instructions for LLM-authored decomposition, not gameplay execution."""
 
+CLAIM_TYPE_RULES = """
+[语义分类]
+新生成的每个原子必须由你理解完整原文、上下文和契约后显式填写 dimension 与 claim_type。
+claim_type 选以下一种，不按关键词、字段名或是否含数字猜测：
+- static_fact：原始交付文件、源码本身的事实或明确实现约束，不声称实际运行结果。
+- runtime_behavior：实际状态、规则、原生输入响应或其他运行行为。
+- visual_appearance：实际渲染内容或外观，包括屏幕上显示的文字。
+- quantitative_runtime：实际运行中的数值、变化量、比例或时间性质。
+- exact_geometry：原要求确实需要精确几何测量；仅提到“坐标”“位置”不成立。
+- audio_behavior：实际声音或播放行为；音频开关的可见标签仍按其渲染内容判断。
+按真正被判断的属性选类型；“不报错”等否定要求仍须理解其条件和运行语义。
+分类不改变原要求或证据能力，不能为了选择可用通道而改分类、放宽 evidence 或删 case。
+独立复核逐项核对 dimension、claim_type 与 expected、conditions、trigger、evidence、
+observation、cases 是否忠实保留原意，包括否定、量词、合法替代和数值/时序语义；
+有实质差异时用现有 issue 协议给出原文与反例，不另造分类批准或评分结果。
+旧冻结、继承或复用原子可以缺 claim_type；缺失不是 static_fact，也不代表源码可证明运行。
+对旧原子仍按完整语义审查，不仅因缺标签阻断或改写旧规格，不给未改动旧原子自动补标签。
+"""
+
 # [probe-2026-10-10] Boundary rules appended VERBATIM to generation, revision and
 # review prompts so both sides apply identical standards (mirrors the
 # EVIDENCE_CAPABILITIES pattern in atomic_scene). Role-specific instructions
@@ -44,7 +63,7 @@ SHARED_BOUNDARY_RULES = """
    不得把“连续截图”“指定张数”“截图不可由录像替代”写成没有原文授权的硬门槛。
    连续性质仍须有足够的实际过程覆盖；无法提供时记录取证缺口，不降为端点通过。
    生成、修订和独立复核共同使用此边界，保留充分截图、录像或其组合的合法替代。
-"""
+""" + CLAIM_TYPE_RULES
 
 LEGACY_AUTHORING_RULES = """
 [历史诊断输入]（仅当 request.json 含 legacy_evidence 时适用）

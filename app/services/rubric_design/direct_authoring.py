@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import Field, model_serializer
 
+from app.services.rubric_decomposition.prompt import CLAIM_TYPE_RULES
 from app.services.rubric_decomposition.schema import (
     VERSION, DecompositionRequest, DetailedRubrics, SemanticReview, Strict, Text,
 )
@@ -301,6 +302,8 @@ _SEMANTIC_SCOPE_GUIDANCE = """
 """
 AUTHOR_PROMPT += _SEMANTIC_SCOPE_GUIDANCE
 REVIEW_PROMPT += _SEMANTIC_SCOPE_GUIDANCE
+AUTHOR_PROMPT += CLAIM_TYPE_RULES
+REVIEW_PROMPT += CLAIM_TYPE_RULES
 AUTHOR_PROMPT += SCOPE_GUIDANCE
 REVIEW_PROMPT += SCOPE_GUIDANCE
 

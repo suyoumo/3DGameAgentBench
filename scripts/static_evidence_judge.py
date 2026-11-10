@@ -18,8 +18,9 @@ from app.services.score_statistics import criterion_tracks, score_tracks
 from app.services.judge_repeat_metrics import summarize_repeats, summarize_atoms, first_attempt_for_atom
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.scene_harness import digest_files, project_source_for_model, source_bundle
+from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE, evidence_semantics_gap
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
-from scripts.evidence_routing import needs_static_code
+from scripts.evidence_routing import evidence_selection, needs_static_code
 from app.services.evaluation_identity import (assert_inputs_unchanged, bind_output, build_identity,
     cache_metadata, cached_response, checked_repeats, exclusive_output, immutable_text, source_identity)
 
@@ -27,6 +28,7 @@ SCHEMA = "static-evidence-judge/v1"
 VERDICTS = {"PASS", "FAIL", "UNKNOWN"}
 EVIDENCE_KINDS = {"code_static", "code_trace", "source_proven_missing", "runtime_only"}
 PROMPT = """You are a diagnostic source judge for frozen game atoms. Use only the supplied original source and frozen atom contracts. Do not infer runtime appearance, sound, exact timing or physical outcomes from source. Assess only the explicit source-code evidence obligations in the contract. Runtime or image obligations are assessed separately and cannot be established here. Semantic VISUAL/LOGIC labels do not authorize an evidence channel. PASS requires complete authorized source evidence. FAIL requires a concrete contradiction or a complete source-proven-missing analysis covering every relevant implementation path. Otherwise UNKNOWN. Return exactly one JSON object: {"verdicts":[{"atom_id":"...","verdict":"PASS|FAIL|UNKNOWN","evidence_kind":"code_static|code_trace|source_proven_missing|runtime_only","source_quote":"exact nonempty source excerpt for PASS/FAIL","complete_path_analysis":"required for source_proven_missing","reasoning":"specific evidence or missing evidence"}]}. Every supplied atom_id must occur exactly once. This is offline diagnostic evidence, not a new game run or formal ranking.\n\n"""
+PROMPT = PROMPT.rstrip() + " " + CLASSIFICATION_GUIDANCE.strip() + "\n\n"
 
 
 def write_json(path, value):
@@ -52,12 +54,20 @@ def validate_judgment(expected, judgment, original_sources, planned=None):
     validated = {}
     static_allowed = {atom["id"]: (planned[atom["id"]]["static_code_required"] if planned is not None
                                       else needs_static_code(atom)) for atom in expected}
+    atom_map = {atom["id"]: atom for atom in expected}
     for row in rows:
         verdict, kind = row.get("verdict"), row.get("evidence_kind")
         if verdict not in VERDICTS or kind not in EVIDENCE_KINDS:
             raise ValueError("invalid verdict or evidence kind")
         if verdict in {"PASS", "FAIL"} and not static_allowed[row["atom_id"]]:
             raise ValueError("decisive source judgment requires an authorized code evidence obligation")
+        if verdict in {"PASS", "FAIL"}:
+            atom = atom_map[row["atom_id"]]
+            selection = planned[atom["id"]] if planned is not None else evidence_selection(atom)
+            gap = evidence_semantics_gap(
+                atom, selection.get("selected_evidence", evidence_selection(atom)["selected_evidence"]))
+            if gap:
+                raise ValueError(gap)
         if kind == "source_proven_missing" and not (row.get("complete_path_analysis") or "").strip():
             raise ValueError("source_proven_missing requires complete_path_analysis")
         quote = row.get("source_quote")

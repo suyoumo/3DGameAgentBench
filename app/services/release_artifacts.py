@@ -294,6 +294,8 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             route = routes[key[0]]
             if status != "UNKNOWN":
                 _require(route["route"] != "runtime_unsupported", f"{key}: unsupported evidence channel")
+                _require(not route.get("semantic_evidence_gap"),
+                         f"{key}: {route.get('semantic_evidence_gap')}")
             required = set(route["selected_evidence"])
             _require(contract.get("dimension") == atom.get("dimension"), f"{key}: dimension differs from specification")
             if key not in dispositions and diagnostic.get("failure_basis") != "source_proven_missing":

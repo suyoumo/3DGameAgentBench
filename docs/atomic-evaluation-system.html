@@ -44,6 +44,7 @@
     <tr><td><code>target / conditions</code></td><td>测哪个对象，在什么前提下测？</td></tr>
     <tr><td><code>input_or_trigger</code></td><td>使用什么原生输入或场景触发？</td></tr>
     <tr><td><code>expected</code></td><td>什么可观察结果算满足，什么算反例？</td></tr>
+    <tr><td><code>dimension / claim_type</code></td><td>由 LLM 作者按完整语义声明、独立复核检查；新原子显式填写，旧原子可以缺 claim_type，缺失不代表静态事实。</td></tr>
     <tr><td><code>evidence / evidence_any_of</code></td><td>共同必需证据是 AND；合法替代路线才是 OR。视觉外观不能用源码替代。</td></tr>
     <tr><td><code>observation / tolerance / cases</code></td><td>观察起止、时钟、采样、容差和必要分支是什么？</td></tr>
     <tr><td><code>source_refs</code></td><td>这个原子来自题面或审核结果的哪一段原文？</td></tr>
@@ -51,14 +52,16 @@
   <p class="small">实现入口：<code>author_atomic_rubrics.py</code>（新拆分）与 <code>import_legacy_decomposition.py</code>（已有拆分转换为诊断输入）。<code>shared_execution_id</code> 只能共享场景/执行，不能共享一个模糊判词。</p>
 
   <h2>3. 视觉与非视觉：按证据划分，而不是只看 LOGIC/VISUAL</h2>
-  <p>原子的 <code>dimension</code> 是语义标签，不能直接决定评估器。实际通道由契约中要求的证据和语义类型共同决定。</p>
+  <p>原子的 <code>dimension</code> 与可选 <code>claim_type</code> 由 LLM 作者理解完整要求后声明，并由现有独立复核检查。实际 <code>route</code> 只按冻结契约的共同证据、选定替代分支及通道能力选择；显式语义与证据不相容时记录缺口，不靠关键词改写通道。</p>
+  <div class="notice"><strong>2026-11-10 分类修复已实现：</strong><code>classify_claim</code> 现为读取显式声明的兼容入口，不再猜自然语言。旧导入只保留明确合法的 dimension／claim_type；缺失保持未声明，不默认静态。正式原子校验与 judge 保留源码不能替代运行、画面或声音的证据边界。24个旧原子已只读重放；8次 Step-5 调用产生16个显式分类新原子，文字／声音／源码对照符合预期，但仍发现模型把证据合同写得过严，不能宣称总体准确率改善。详见<a href="evaluation-protocol-quality/regex-routing-audit-20261110.md">历史审计与当前修复</a>及<a href="evaluation-protocol-quality/pr89-routing-comparison-20261110.md">PR89 对照</a>。</div>
   <table><thead><tr><th>评估通道</th><th>适用评分点</th><th>必要证据</th><th>不能做什么</th></tr></thead><tbody>
     <tr><td><code>static_source</code></td><td>交付格式、依赖、字段绑定、实现约束等纯代码事实</td><td>原始源码与逐字引文</td><td>不能用常量或函数名推断真实运动、画面、声音或精确时序</td></tr>
     <tr><td><code>native_visual</code></td><td>可见外观、HUD、颜色、布局、残影、遮挡、画面构图</td><td>真实渲染截图及相应输入/状态</td><td>没有图像路线的 VISUAL 原子属于规格错误；不能拿对象名代替可见外观</td></tr>
     <tr><td><code>runtime_state</code></td><td>移动、命中、得分、状态切换、AI、冷却、位置、数值变化</td><td>真实运行状态、事件、输入；若声明图像则还需截图</td><td>缺前置、缺分支、短窗口没有覆盖时不能判 PASS 或 FAIL</td></tr>
     <tr><td><code>runtime_unsupported</code></td><td>当前没有采集的 geometry、video、audio 等</td><td>保留能力缺口</td><td>保留 UNKNOWN；不能用源码 PASS 顶替，也不能自动判游戏失败</td></tr>
   </tbody></table>
-  <p class="small">计划还记录 <code>claim_type</code>：static_fact、runtime_behavior、visual_appearance、quantitative_runtime、audio_behavior 或 declared_evidence；并标记时序、全称、窗口和精确测量风险。这样可以发现“语义是视觉，证据却只有代码”的错位。</p>
+  <p class="small">规格中可选的 <code>claim_type</code> 有六类：static_fact、runtime_behavior、visual_appearance、quantitative_runtime、exact_geometry、audio_behavior。新生成与复核提示要求明确分类；旧原子缺值时序列化不补 null，保留原规格身份。计划中的 <code>declared_evidence</code> 只是旧缺声明的兼容占位，并标记 <code>claim_type_source=unspecified</code>，不是第七种作者分类或静态批准。旧 source-only 合同仍由既有 review／judge 结合完整语义判断，不把全部旧题阻断，也不把源码引文当作运行事实。</p>
+  <p class="small">单图传输投影只读取显式 <code>throughout</code>／<code>temporal_mode</code>，不再从句子猜时序；旧字段不完整时保留完整材料。共同 AND、选定 OR、实际图像、输入与窗口、来源引用及哈希校验继续保留。</p>
 
   <h2>4. 评估前冻结逐原子计划</h2>
   <div class="two">
@@ -73,9 +76,11 @@
   "spec_sha256": "..."
 }</pre>
   </div>
-  <p class="small">入口：<code>plan_evaluation.py</code>。动作规划使用 <code>plan_visual_actions.py</code>，只执行评分点明确要求的原生按键；没有明确按键的原子必须保留未覆盖记录，不臆造动作。</p>
+  <p class="small">通道计划入口：<code>plan_evaluation.py</code>。正式场景的动作规划由 <code>scene_harness.evaluate_scenes</code> 根据源码与契约生成结构化 Plan，再独立审查、原生执行；整题 CLI 消费冻结的 Plan。<code>plan_visual_actions.py</code> 是诊断 regex helper，本轮未修改，仍有否定句误解析和全局 12 动作截断，不能作为通用自然语言动作规划入口；其 covered 只表示动作映射，不证明已取得所需证据。本次修复不代表所有 regex 都已移除。</p>
+  <p class="small"><strong>浏览器、录像与回放仍保留：</strong>正式场景使用 Playwright 执行固定动作，<code>evaluate_scenes(record_video=True)</code> 可保存每个场景的视频，API 的 <code>record_video</code> 默认为 true；回放可重新执行哈希校验后的固定 Plan，不调用 LLM、不更新原分数。但 <code>run_full_task_evaluation.py</code> 当前显式关闭录像；原始视频也尚未接入 judge 或自动抽帧判分。仓库另保留 legacy 的 agent＋browser_tool 自主操作路径，新原子评分主链不是边看边决定下一步的 CUA。</p>
 
   <h2>5. 取证与判分</h2>
+  <p class="section-note">以下为三通道诊断工具。正式场景使用 <code>scene_harness</code> 的取证与判分链；整题续跑和准出入口见<a href="evaluation-protocol-quality/latest-method.html">最新流程</a>。两种计划格式与覆盖检查不能直接混用。</p>
   <section class="grid">
     <article class="card blue"><h3>静态源码</h3><p>使用原始 runnable snapshot、逐字引文和完整路径分析。源码打包只省略已核验引擎和字节级重复副本，保留原文件哈希。</p><p class="small">实现：<code>static_evidence_judge.py</code></p></article>
     <article class="card violet"><h3>真实视觉取证</h3><p>Playwright 启动真实 Chromium，执行计划中的 press/hold/wait，保存截图、输入、页面错误和 <code>window.__arena_state</code>。</p><p class="small">实现：<code>native_visual_judge.py</code>。这是确定性场景执行，不是 CUA 自主玩游戏。</p></article>
