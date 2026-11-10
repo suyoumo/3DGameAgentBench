@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
+from app.services.rubric_semantics import ClaimType
+
 VERSION = "2.0.0"
 Text = Annotated[str, Field(min_length=1)]
 
@@ -128,6 +130,10 @@ class AtomicRubric(Strict):
     id: Text
     requirement_id: Text
     dimension: Literal["LOGIC", "VISUAL"]
+    claim_type: ClaimType | None = Field(
+        default=None,
+        description="LLM-declared semantic claim type, independently reviewed against the full contract. "
+                    "New atoms must declare it; omission on a legacy atom is not approval for source-only proof.")
     category: Literal["WORLD", "ENTITY", "UI", "CAMERA", "SPATIAL_RELATION", "MECHANICS"]
     template: Template
     role: Literal["NEW", "FIX", "KEEP"] | None
@@ -136,6 +142,14 @@ class AtomicRubric(Strict):
     shared_execution_id: str | None
     contract: Contract
     open_questions: list[Text]
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        # Do not change the serialized shape or fingerprints of legacy atoms.
+        if self.claim_type is None:
+            data.pop("claim_type", None)
+        return data
 
     @model_validator(mode="after")
     def required_evidence(self):

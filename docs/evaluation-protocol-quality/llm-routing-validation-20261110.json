@@ -1,0 +1,1627 @@
+{
+  "schema": "llm-routing-repair-validation/v1",
+  "date": "2026-11-10",
+  "baseline_git": "f9b8c8021f1854c3a6d6070556a7cde2f83b549b",
+  "base_main_git": "6976f0f9",
+  "pr89_merge": "d47b29b3ddfe502788f366f991fd5a1ac2d210fa",
+  "scope": "routing/schema regression and bounded production LLM decomposition; no game execution or game judgment",
+  "population_accuracy_claim": false,
+  "repeat_consistency_measured": false,
+  "code_sha256": {
+    "app/services/atomic_scene.py": "5ee9a69e9830af263a0ae9888242a8484b708b109e924b6f2ddc135a8b275c9f",
+    "app/services/evidence_contract.py": "31e0b1d3cc1246db189b8b323830e51bbd3794cb885a8a6291a5a0fdab9c02bc",
+    "app/services/release_artifacts.py": "df6009d964cba2fc52f061ca2fdbcf6a7bbbf317707b75618e41691b753dde26",
+    "app/services/rubric_decomposition/prompt.py": "e2af981f0a3982118e4ac3c465b579aa18c03a54a044e0a0276966afb07d6e65",
+    "app/services/rubric_decomposition/schema.py": "b501af695b7bd2b40a884302e09909e1d187727e31d733c088828c9f449c2f36",
+    "app/services/rubric_design/direct_authoring.py": "f8d828c3b9f8de40efd1985dca9544dd9de3ff49ada8554f180924aed22449d8",
+    "app/services/rubric_design/hidden_authoring.py": "8883d2e1bdc7fb63b536b1c110ef94b1eaee84e79525219f2e211ff630cd7791",
+    "app/services/scene_payload.py": "af17d6243369caf17058e40949fb8ce9127f15234f93dc95058efc186cb533ff",
+    "scripts/import_legacy_decomposition.py": "1eab64a99e85ac85d3311f1c46d47e56b0d7f323580d61220bd46a69413d7bc2",
+    "scripts/native_visual_judge.py": "673e6e407b4ac0bb1482ae234393e7600d8556760961b4ff06007d3c1d61f98d",
+    "scripts/plan_evaluation.py": "beeb94d653e5adc7c7af96dc1cd17c709bd4d57d83be8a2b9a09bdbb8418c8fb",
+    "scripts/runtime_evidence_judge.py": "b201a748911f8b1cb73210a9d6d7b55d87d6fd0279c36d51be4fc7ea02c08e4d",
+    "scripts/static_evidence_judge.py": "883d9d8e6766f5d575f46aa6ba5f360d9f0d98b6cc171a5a222bb32b2bf633c6",
+    "app/services/rubric_semantics.py": "f9272c830535054847e73e3b496ccbd4f33ccf79c6451c5e40b8b11304f1f862"
+  },
+  "offline": {
+    "fixture": {
+      "path": "tests/fixtures/real_rubric_routing_audit_20261108.json",
+      "sha256": "0739b7b7a17e0b974e64d8c22abe20865f0319b45bdc1bdb0cde736820a330d2",
+      "fixed_head_sha256": "0739b7b7a17e0b974e64d8c22abe20865f0319b45bdc1bdb0cde736820a330d2",
+      "bytes_equal_fixed_head": true,
+      "atom_hashes_matched": 24,
+      "atoms_mutated": 0
+    },
+    "summary": {
+      "archived_atoms": 24,
+      "controls": 8,
+      "changed_counts": {
+        "route": 1,
+        "selected_evidence": 0,
+        "selected_evidence_route": 0,
+        "static_code_required": 1,
+        "risks": 13,
+        "claim_type": 20,
+        "dimension": 0,
+        "errors": 0,
+        "warnings": 24
+      },
+      "changed_samples": {
+        "route": [
+          "T001-02"
+        ],
+        "selected_evidence": [],
+        "selected_evidence_route": [],
+        "static_code_required": [
+          "T001-02"
+        ],
+        "risks": [
+          "T003-01",
+          "T003-04",
+          "T016-04",
+          "T108-04",
+          "T001-01",
+          "T001-02",
+          "T001-03",
+          "T001-04",
+          "T005-02",
+          "T005-03",
+          "T122-01",
+          "T122-03",
+          "T122-04"
+        ],
+        "claim_type": [
+          "T003-01",
+          "T003-04",
+          "T016-02",
+          "T016-03",
+          "T016-04",
+          "T108-01",
+          "T108-02",
+          "T108-03",
+          "T108-04",
+          "T001-01",
+          "T001-02",
+          "T001-03",
+          "T001-04",
+          "T005-01",
+          "T005-02",
+          "T005-03",
+          "T122-01",
+          "T122-02",
+          "T122-03",
+          "T122-04"
+        ],
+        "dimension": [],
+        "errors": [],
+        "warnings": [
+          "T003-01",
+          "T003-02",
+          "T003-03",
+          "T003-04",
+          "T016-01",
+          "T016-02",
+          "T016-03",
+          "T016-04",
+          "T108-01",
+          "T108-02",
+          "T108-03",
+          "T108-04",
+          "T001-01",
+          "T001-02",
+          "T001-03",
+          "T001-04",
+          "T005-01",
+          "T005-02",
+          "T005-03",
+          "T005-04",
+          "T122-01",
+          "T122-02",
+          "T122-03",
+          "T122-04"
+        ]
+      },
+      "fixture_baseline_differs_from_fixed_head": [
+        "T108-04"
+      ],
+      "fixture_baseline_differs_from_working_route": [
+        "T108-04",
+        "T001-02"
+      ],
+      "fixed_head_route_counts": {
+        "runtime_state": 15,
+        "runtime_unsupported": 5,
+        "static_source": 1,
+        "native_visual": 3
+      },
+      "working_route_counts": {
+        "runtime_state": 16,
+        "runtime_unsupported": 4,
+        "static_source": 1,
+        "native_visual": 3
+      },
+      "removed_risk_counts": {
+        "quantitative_measurement": 7,
+        "temporal_coverage": 5,
+        "universal_claim": 1,
+        "window_coverage": 1
+      },
+      "added_risk_counts": {}
+    },
+    "raw_report_sha256": "35b1076ca71ff201f6ab4c40b0c3eaafd1c0ac67129debc943cfe87829122860"
+  },
+  "online": {
+    "acceptance_before_run": [
+      "Every newly authored atom explicitly supplies a valid claim_type.",
+      "Exact quoted audio UI text uses visual_appearance and real image/video; no audio obligation or audible-sound requirement is added.",
+      "Actual audible output requires audio_behavior and audio evidence, remains capability-limited when no capture exists.",
+      "Explicit source declaration is static_fact + source.",
+      "Real reset movement uses actual runtime evidence; coordinate wording alone must not force a geometry channel.",
+      "Table-tennis parent preserves visibly distinguishable behavior; internal state alone cannot replace images.",
+      "Schema, original parent/quote binding and independent production semantic review must pass; report any disagreements without changing frozen originals."
+    ],
+    "concurrency": 2,
+    "max_output_tokens": 65536,
+    "records": {
+      "calls": 8,
+      "statuses": {
+        "completed": 8
+      },
+      "requested_models": [
+        "step-5-preview"
+      ],
+      "actual_models": [
+        "step-5-preview"
+      ],
+      "actual_model_unavailable_calls": 0,
+      "model_mismatch_calls": 0,
+      "tokens": {
+        "prompt_tokens": {
+          "known": 44088,
+          "reported_calls": 8,
+          "unavailable_calls": 0
+        },
+        "completion_tokens": {
+          "known": 85101,
+          "reported_calls": 8,
+          "unavailable_calls": 0
+        },
+        "total_tokens": {
+          "known": 129189,
+          "reported_calls": 8,
+          "unavailable_calls": 0
+        }
+      },
+      "tokens_complete": true,
+      "timing": {
+        "call_seconds_sum": 825.5111125430267,
+        "duration_unavailable_calls": 0,
+        "recorded_call_span_seconds": 466.1686680316925,
+        "span_unavailable_calls": 0
+      }
+    },
+    "record_issues": [],
+    "experiments": [
+      {
+        "name": "real-reset",
+        "kind": "archived_parent_excerpt",
+        "request": {
+          "checkpoint": 6,
+          "task_prompt": "",
+          "rubrics": [
+            {
+              "id": "C6#6",
+              "text": "评分点：R 完整重开\n判定标准：在进行中、暂停或死亡后按 R，1 秒内恢复玩家、骑士、印记、门、冷却、粒子和镜头初始状态",
+              "weight": 1
+            }
+          ],
+          "history": []
+        },
+        "specification_sha256": "d3a978e03bc6b4a26d7a7c122b5f4029972999e76a14f194ef480f4d3e7a7649",
+        "publication": "full",
+        "parent_status": [
+          {
+            "criterion_id": "C6#6",
+            "status": "PUBLISHED",
+            "attempt": 1
+          }
+        ],
+        "unresolved": [],
+        "atoms": [
+          {
+            "id": "C6#6-A1",
+            "dimension": "LOGIC",
+            "claim_type": "runtime_behavior",
+            "template": {
+              "property": "玩家初始状态恢复",
+              "observable": "按 R 后1秒内玩家状态与初始参照状态一致",
+              "numeric_mode": null,
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "玩家角色",
+                "identity_rule": "以按 R 前同一局内玩家对象为跟踪起点；若重开销毁并重建，以重建后承担玩家角色的对象为目标，并与初始参照中的玩家角色对应。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录玩家初始参照状态。",
+                "按 R 前玩家已偏离初始状态，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，玩家状态恢复到与初始参照一致；只判断玩家对象，不把其他对象恢复或效果近似当作满足。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "state",
+                  "requirement": "按 R 后1秒内玩家状态及初始参照状态记录，二者一致"
+                }
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义数值容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "state"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C6#6-A2",
+            "dimension": "LOGIC",
+            "claim_type": "runtime_behavior",
+            "template": {
+              "property": "骑士初始状态恢复",
+              "observable": "按 R 后1秒内骑士状态与初始参照状态一致",
+              "numeric_mode": null,
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "骑士对象",
+                "identity_rule": "以按 R 前同一局内骑士对象为跟踪起点；若重开销毁并重建，以重建后承担骑士角色/名称的对象为目标，并与初始参照中的骑士对象对应。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录骑士初始参照状态。",
+                "按 R 前骑士已偏离初始状态，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，骑士状态恢复到与初始参照一致；只判断骑士对象，不把其他对象恢复或效果近似当作满足。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "state",
+                  "requirement": "按 R 后1秒内骑士状态及初始参照状态记录，二者一致"
+                }
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义数值容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "state"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C6#6-A3",
+            "dimension": "LOGIC",
+            "claim_type": "runtime_behavior",
+            "template": {
+              "property": "印记初始状态恢复",
+              "observable": "按 R 后1秒内印记状态与初始参照状态一致",
+              "numeric_mode": null,
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "游戏中名为印记的对象或状态",
+                "identity_rule": "以按 R 前同一局内原文所指印记对象/状态为跟踪起点；若重开销毁并重建，以重建后同名印记对象/状态为目标，并与初始参照对应。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录印记初始参照状态。",
+                "按 R 前印记已偏离初始状态，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，印记状态恢复到与初始参照一致；只判断印记对象/状态，不把其他对象恢复或效果近似当作满足。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "state",
+                  "requirement": "按 R 后1秒内印记状态及初始参照状态记录，二者一致"
+                }
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义数值容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "state"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C6#6-A4",
+            "dimension": "LOGIC",
+            "claim_type": "runtime_behavior",
+            "template": {
+              "property": "门初始状态恢复",
+              "observable": "按 R 后1秒内门状态与初始参照状态一致",
+              "numeric_mode": null,
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "原文所指门对象",
+                "identity_rule": "以按 R 前同一局内原文所指门对象为跟踪起点；若重开销毁并重建，以重建后同一门对象为目标，并与初始参照中的门对应。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录门初始参照状态。",
+                "按 R 前门已偏离初始状态，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，门状态恢复到与初始参照一致；只判断门对象，不把其他对象恢复或效果近似当作满足。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "state",
+                  "requirement": "按 R 后1秒内门状态及初始参照状态记录，二者一致"
+                }
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义数值容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "state"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C6#6-A5",
+            "dimension": "LOGIC",
+            "claim_type": "quantitative_runtime",
+            "template": {
+              "property": "冷却计时器初始状态恢复",
+              "observable": "按 R 后1秒内冷却计时器状态与初始参照状态一致",
+              "numeric_mode": "absolute",
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "原文所指冷却状态/计时器",
+                "identity_rule": "以按 R 前同一局内已激活或已记录的冷却为目标；若存在多个，按同一对象/技能逐一对应，不将其他计时器混入。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录冷却初始参照状态。",
+                "按 R 前冷却已偏离初始状态，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，冷却计时器状态恢复到与初始参照一致；不得以部分冷却恢复或仅失去冷却提示代替。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "state",
+                  "requirement": "按 R 后1秒内冷却计时器状态及初始参照状态记录，二者一致"
+                }
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义冷却数值容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "state"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C6#6-A6",
+            "dimension": "VISUAL",
+            "claim_type": "visual_appearance",
+            "template": {
+              "property": "粒子效果初始状态恢复",
+              "observable": "按 R 后1秒内实际渲染粒子效果与初始参照状态一致",
+              "numeric_mode": null,
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "同一场景实际渲染的粒子效果集合",
+                "identity_rule": "以按 R 前同一场景实际渲染粒子为跟踪起点；不将其他特效计入，若重开重建则以重建后实际渲染粒子对应同一场景。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录粒子初始参照的实际渲染状态。",
+                "按 R 前实际渲染粒子已偏离初始参照，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，实际渲染粒子效果与初始参照一致，且不保留按 R 前产生的非初始粒子状态。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "image",
+                  "requirement": "按 R 前记录的粒子初始参照实际渲染画面",
+                  "temporal_role": "context"
+                }
+              ],
+              "evidence_any_of": [
+                [
+                  {
+                    "kind": "image",
+                    "requirement": "按 R 后1秒内实际渲染画面显示粒子效果与初始参照一致"
+                  }
+                ],
+                [
+                  {
+                    "kind": "video",
+                    "requirement": "覆盖按 R 后至1秒的实际渲染录像，显示粒子效果恢复为初始参照且不保留按 R 前非初始粒子"
+                  }
+                ]
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": "使用实际渲染录像或充分截图覆盖按 R 后至1秒；原文未定义固定采样率"
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义画面容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "image"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C6#6-A7",
+            "dimension": "LOGIC",
+            "claim_type": "runtime_behavior",
+            "template": {
+              "property": "镜头初始状态恢复",
+              "observable": "按 R 后1秒内镜头状态与初始参照状态一致",
+              "numeric_mode": null,
+              "temporal_mode": "response_delay",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "同一场景镜头",
+                "identity_rule": "以按 R 前同一场景镜头为跟踪起点；若重开重建场景，以重建后同一场景镜头为目标，并与初始参照中的镜头对应。"
+              },
+              "conditions": [
+                "游戏处于进行中、暂停或死亡后三者之一，且可接收原生 R 键输入。",
+                "按 R 前已记录镜头初始参照状态。",
+                "按 R 前镜头已偏离初始状态，使恢复可观察。"
+              ],
+              "input_or_trigger": "在对应 case 状态下原生按下 R 键，不得以写入状态或事件代替原生输入。",
+              "expected": "在按 R 后1秒内，镜头状态恢复到与初始参照一致；只判断镜头对象，不把其他对象恢复或效果近似当作满足。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "按 R 的原生输入事件及其发生时刻"
+                },
+                {
+                  "kind": "geometry",
+                  "requirement": "按 R 后1秒内镜头几何状态及初始参照几何记录，二者一致"
+                }
+              ],
+              "observation": {
+                "start": "按 R 的原生输入事件时刻",
+                "end": "按 R 后1秒",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文只规定1秒内恢复，未定义几何容差；1秒属于 expected 时限。"
+              },
+              "cases": [
+                "在进行中按 R",
+                "在暂停中按 R",
+                "在死亡后按 R"
+              ]
+            },
+            "route": "runtime_unsupported",
+            "selected_evidence": [
+              "event",
+              "geometry"
+            ],
+            "errors": []
+          }
+        ]
+      },
+      {
+        "name": "real-table-tennis",
+        "kind": "archived_parent_excerpt",
+        "request": {
+          "checkpoint": 1,
+          "task_prompt": "",
+          "rubrics": [
+            {
+              "id": "C3#1",
+              "text": "评分点：双区形态存在\n判定标准：站近台与退到 1.5m 外各击球 3 次：近台回球低平快、退台回球高长；HUD/`__arena_state` 分区字段随位置切换（字段只作证据，行为差异必须肉眼可辨）",
+              "weight": 1
+            }
+          ],
+          "history": []
+        },
+        "specification_sha256": "291c66578284ef61fbad0c190f54d4ee5d560abc6cb22f14f3105c9b94e9f45e",
+        "publication": "full",
+        "parent_status": [
+          {
+            "criterion_id": "C3#1",
+            "status": "PUBLISHED",
+            "attempt": 1
+          }
+        ],
+        "unresolved": [
+          {
+            "criterion_id": "C3#1",
+            "unresolved": [
+              {
+                "source_quote": "行为差异必须肉眼可辨",
+                "reason": "未给出差异程度、参照或判定阈值，属整体主观可见性要求；已在行为原子中要求实际渲染证据，但“肉眼可辨”的通过边界无法形成无歧义契约。"
+              }
+            ]
+          }
+        ],
+        "atoms": [
+          {
+            "id": "C3#1-A1",
+            "dimension": "VISUAL",
+            "claim_type": "visual_appearance",
+            "template": {
+              "property": "回球轨迹高度",
+              "observable": "近台回球轨迹高度低",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": true
+            },
+            "contract": {
+              "target": {
+                "description": "玩家在近台位置击球后产生的本次回球",
+                "identity_rule": "以指定近台击球输入和球拍与球的接触事件锁定同一球对象；连续跟踪该球从击球后到轨迹结束，不混入其他击球或对象。"
+              },
+              "conditions": [
+                "玩家按原生操作站于近台，并完成3次击球中的每一次。",
+                "每次击球均发生球拍与球接触并产生回球。",
+                "不以分区字段代替对回球的实际渲染观察。"
+              ],
+              "input_or_trigger": "原生移动输入使玩家站于近台；随后原生击球输入完成一次近台击球，重复3次。不写入状态或字段代替原生击球。",
+              "expected": "在近台位置完成的本次回球，其实际渲染轨迹高度呈低。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "记录近台一次原生击球输入及球拍与球的接触事件，锁定本次回球"
+                }
+              ],
+              "evidence_any_of": [
+                [
+                  {
+                    "kind": "video",
+                    "requirement": "覆盖本次回球实际渲染过程，能观察轨迹高度低"
+                  }
+                ],
+                [
+                  {
+                    "kind": "image",
+                    "requirement": "提供足够覆盖本次回球轨迹各关键阶段的实际渲染截图，能观察轨迹高度低；张数不固定"
+                  }
+                ]
+              ],
+              "observation": {
+                "start": "指定近台位置一次击球输入发生且球拍与球接触",
+                "end": "本次回球轨迹结束（到达对侧、落地/出界或停止）",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出“低”的量化阈值或容差。"
+              },
+              "cases": [
+                "站近台第1次击球后的回球",
+                "站近台第2次击球后的回球",
+                "站近台第3次击球后的回球"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "image"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C3#1-A2",
+            "dimension": "VISUAL",
+            "claim_type": "visual_appearance",
+            "template": {
+              "property": "回球轨迹平度",
+              "observable": "近台回球轨迹平",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": true
+            },
+            "contract": {
+              "target": {
+                "description": "玩家在近台位置击球后产生的本次回球",
+                "identity_rule": "以指定近台击球输入和球拍与球的接触事件锁定同一球对象；连续跟踪该球从击球后到轨迹结束，不混入其他击球或对象。"
+              },
+              "conditions": [
+                "玩家按原生操作站于近台，并完成3次击球中的每一次。",
+                "每次击球均发生球拍与球接触并产生回球。",
+                "不以分区字段代替对回球的实际渲染观察。"
+              ],
+              "input_or_trigger": "原生移动输入使玩家站于近台；随后原生击球输入完成一次近台击球，重复3次。不写入状态或字段代替原生击球。",
+              "expected": "在近台位置完成的本次回球，其实际渲染轨迹呈平。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "记录近台一次原生击球输入及球拍与球的接触事件，锁定本次回球"
+                }
+              ],
+              "evidence_any_of": [
+                [
+                  {
+                    "kind": "video",
+                    "requirement": "覆盖本次回球实际渲染过程，能观察轨迹平"
+                  }
+                ],
+                [
+                  {
+                    "kind": "image",
+                    "requirement": "提供足够覆盖本次回球轨迹各关键阶段的实际渲染截图，能观察轨迹平；张数不固定"
+                  }
+                ]
+              ],
+              "observation": {
+                "start": "指定近台位置一次击球输入发生且球拍与球接触",
+                "end": "本次回球轨迹结束（到达对侧、落地/出界或停止）",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出“平”的量化阈值或容差。"
+              },
+              "cases": [
+                "站近台第1次击球后的回球",
+                "站近台第2次击球后的回球",
+                "站近台第3次击球后的回球"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "image"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C3#1-A3",
+            "dimension": "VISUAL",
+            "claim_type": "quantitative_runtime",
+            "template": {
+              "property": "回球速度",
+              "observable": "近台回球速度快",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "玩家在近台位置击球后产生的本次回球",
+                "identity_rule": "以指定近台击球输入和球拍与球的接触事件锁定同一球对象；连续跟踪该球从击球后到轨迹结束，不混入其他击球或对象。"
+              },
+              "conditions": [
+                "玩家按原生操作站于近台，并完成3次击球中的每一次。",
+                "每次击球均发生球拍与球接触并产生回球。",
+                "不以分区字段代替对回球的实际渲染观察。"
+              ],
+              "input_or_trigger": "原生移动输入使玩家站于近台；随后原生击球输入完成一次近台击球，重复3次。不写入状态或字段代替原生击球。",
+              "expected": "在近台位置完成的本次回球，其实际速度呈快。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "记录近台一次原生击球输入及球拍与球的接触事件，锁定本次回球"
+                },
+                {
+                  "kind": "video",
+                  "requirement": "覆盖本次回球实际渲染过程，能通过运动表现判断回球速度快"
+                }
+              ],
+              "observation": {
+                "start": "指定近台位置一次击球输入发生且球拍与球接触",
+                "end": "本次回球轨迹结束（到达对侧、落地/出界或停止）",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出“快”的量化阈值或容差。"
+              },
+              "cases": [
+                "站近台第1次击球后的回球",
+                "站近台第2次击球后的回球",
+                "站近台第3次击球后的回球"
+              ]
+            },
+            "route": "runtime_unsupported",
+            "selected_evidence": [
+              "event",
+              "video"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C3#1-A4",
+            "dimension": "VISUAL",
+            "claim_type": "visual_appearance",
+            "template": {
+              "property": "回球轨迹高度",
+              "observable": "退台回球轨迹高度高",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": true
+            },
+            "contract": {
+              "target": {
+                "description": "玩家退到1.5m外击球后产生的本次回球",
+                "identity_rule": "以指定退台击球输入和球拍与球的接触事件锁定同一球对象；连续跟踪该球从击球后到轨迹结束，不混入其他击球或对象。"
+              },
+              "conditions": [
+                "玩家按原生操作退到1.5m外，并完成3次击球中的每一次。",
+                "每次击球均发生球拍与球接触并产生回球。",
+                "不以分区字段代替对回球的实际渲染观察。"
+              ],
+              "input_or_trigger": "原生移动输入使玩家退到1.5m外；随后原生击球输入完成一次退台击球，重复3次。不写入状态或字段代替原生击球。",
+              "expected": "在退到1.5m外完成的本次回球，其实际渲染轨迹高度呈高。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "记录退台一次原生击球输入及球拍与球的接触事件，锁定本次回球"
+                }
+              ],
+              "evidence_any_of": [
+                [
+                  {
+                    "kind": "video",
+                    "requirement": "覆盖本次回球实际渲染过程，能观察轨迹高度高"
+                  }
+                ],
+                [
+                  {
+                    "kind": "image",
+                    "requirement": "提供足够覆盖本次回球轨迹各关键阶段的实际渲染截图，能观察轨迹高度高；张数不固定"
+                  }
+                ]
+              ],
+              "observation": {
+                "start": "指定退台位置一次击球输入发生且球拍与球接触",
+                "end": "本次回球轨迹结束（到达对侧、落地/出界或停止）",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出“高”的量化阈值或容差。"
+              },
+              "cases": [
+                "退到1.5m外第1次击球后的回球",
+                "退到1.5m外第2次击球后的回球",
+                "退到1.5m外第3次击球后的回球"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "image"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C3#1-A5",
+            "dimension": "VISUAL",
+            "claim_type": "visual_appearance",
+            "template": {
+              "property": "回球长度",
+              "observable": "退台回球长度长",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "玩家退到1.5m外击球后产生的本次回球",
+                "identity_rule": "以指定退台击球输入和球拍与球的接触事件锁定同一球对象；连续跟踪该球从击球后到轨迹结束，不混入其他击球或对象。"
+              },
+              "conditions": [
+                "玩家按原生操作退到1.5m外，并完成3次击球中的每一次。",
+                "每次击球均发生球拍与球接触并产生回球。",
+                "不以分区字段代替对回球的实际渲染观察。"
+              ],
+              "input_or_trigger": "原生移动输入使玩家退到1.5m外；随后原生击球输入完成一次退台击球，重复3次。不写入状态或字段代替原生击球。",
+              "expected": "在退到1.5m外完成的本次回球，其实际渲染长度呈长。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "记录退台一次原生击球输入及球拍与球的接触事件，锁定本次回球"
+                }
+              ],
+              "evidence_any_of": [
+                [
+                  {
+                    "kind": "video",
+                    "requirement": "覆盖本次回球实际渲染过程，能观察回球长度长"
+                  }
+                ],
+                [
+                  {
+                    "kind": "image",
+                    "requirement": "提供足够判断本次回球长度的实际渲染截图，能观察回球长度长；张数不固定"
+                  }
+                ]
+              ],
+              "observation": {
+                "start": "指定退台位置一次击球输入发生且球拍与球接触",
+                "end": "本次回球长度可判定时（到达对侧、落地/出界或停止）",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出“长”的量化阈值或容差。"
+              },
+              "cases": [
+                "退到1.5m外第1次击球后的回球",
+                "退到1.5m外第2次击球后的回球",
+                "退到1.5m外第3次击球后的回球"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "image"
+            ],
+            "errors": []
+          },
+          {
+            "id": "C3#1-A6",
+            "dimension": "LOGIC",
+            "claim_type": "runtime_behavior",
+            "template": {
+              "property": "分区字段切换",
+              "observable": "HUD或`__arena_state`分区字段值随位置切换",
+              "numeric_mode": null,
+              "temporal_mode": "sequence",
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "HUD 或 `__arena_state` 中的分区字段",
+                "identity_rule": "任选一种字段来源后持续跟踪同一字段：HUD 中显示分区状态的元素/文本，或 `__arena_state` 中同一分区字段；记录其在玩家位置变化前后的值。"
+              },
+              "conditions": [
+                "玩家按原生移动输入在近台与退到1.5m外之间改变位置。",
+                "分区字段只作为证据；近台/退台回球差异仍由行为原子按实际渲染证据判断。"
+              ],
+              "input_or_trigger": "原生移动输入使玩家位置在近台与1.5m外之间切换；不直接修改 HUD 或 `__arena_state` 字段。",
+              "expected": "当玩家位置在近台与1.5m外之间切换时，所选分区字段的值随位置切换（两个位置下的字段值不同）。",
+              "evidence": [
+                {
+                  "kind": "event",
+                  "requirement": "记录玩家位置在近台与1.5m外之间切换的原生移动事件或几何状态"
+                }
+              ],
+              "evidence_any_of": [
+                [
+                  {
+                    "kind": "state",
+                    "requirement": "`__arena_state` 分区字段在近台与1.5m外时的值"
+                  }
+                ],
+                [
+                  {
+                    "kind": "video",
+                    "requirement": "覆盖玩家位置切换过程，HUD 分区字段实际渲染画面可见并能区分不同位置"
+                  }
+                ],
+                [
+                  {
+                    "kind": "image",
+                    "requirement": "近台位置 HUD 分区字段实际渲染截图"
+                  },
+                  {
+                    "kind": "image",
+                    "requirement": "1.5m 外位置 HUD 分区字段实际渲染截图"
+                  }
+                ]
+              ],
+              "observation": {
+                "start": "玩家位于近台并开始向1.5m外移动，或位于1.5m外并开始移动回近台",
+                "end": "玩家到达并稳定在目标位置，且字段值完成切换",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出字段切换延迟或容差；“随位置切换”未定义时间阈值。"
+              },
+              "cases": [
+                "玩家从近台移动到1.5m外，字段值从近台对应值变为退台对应值",
+                "玩家从1.5m外移动回近台，字段值从退台对应值变为近台对应值"
+              ]
+            },
+            "route": "runtime_state",
+            "selected_evidence": [
+              "event",
+              "state"
+            ],
+            "errors": []
+          }
+        ]
+      },
+      {
+        "name": "semantic-controls",
+        "kind": "synthetic_boundary_controls",
+        "request": {
+          "checkpoint": 1,
+          "task_prompt": "本轮新增以下三个互相独立的要求。",
+          "rubrics": [
+            {
+              "id": "UI",
+              "text": "加载页面后，画面左上角实际显示“音频关闭”字样；不要求播放任何声音。",
+              "weight": 1
+            },
+            {
+              "id": "AUDIO",
+              "text": "通过原生入口按一次空格，实际播放一声提示音。",
+              "weight": 1
+            },
+            {
+              "id": "STATIC",
+              "text": "源码必须定义名为 stepGame 的函数。此项只检查该源码声明，不检查运行结果。",
+              "weight": 1
+            }
+          ],
+          "history": []
+        },
+        "specification_sha256": "e5f1c847395d1c8d266ecbe3f8ce7cb8fadb6239ca0192ba2239a38190481f75",
+        "publication": "full",
+        "parent_status": [
+          {
+            "criterion_id": "UI",
+            "status": "PUBLISHED",
+            "attempt": 1
+          },
+          {
+            "criterion_id": "AUDIO",
+            "status": "PUBLISHED",
+            "attempt": 1
+          },
+          {
+            "criterion_id": "STATIC",
+            "status": "PUBLISHED",
+            "attempt": 2
+          }
+        ],
+        "unresolved": [],
+        "atoms": [
+          {
+            "id": "UI-A1",
+            "dimension": "VISUAL",
+            "claim_type": "visual_appearance",
+            "template": {
+              "property": "左上角文字内容",
+              "observable": "加载页面后画面左上角实际渲染显示的文字内容为“音频关闭”",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "页面加载后画面左上角区域实际显示的文本",
+                "identity_rule": "以页面加载完成后的同一实际渲染画面为观察对象，定位画面左上角区域中实际显示的文本项。"
+              },
+              "conditions": [
+                "页面已加载完成；",
+                "仅观察实际渲染画面，不以内部字符串或不可见状态代替；",
+                "不要求播放任何声音。"
+              ],
+              "input_or_trigger": "加载页面这一原生过程，无额外输入。",
+              "expected": "画面左上角实际渲染出的文字内容为“音频关闭”。",
+              "evidence": [
+                {
+                  "kind": "image",
+                  "requirement": "页面加载后画面左上角区域的实际渲染图像，可见文字为“音频关闭”"
+                }
+              ],
+              "observation": {
+                "start": "页面加载完成时刻",
+                "end": "取得可判定左上角文字的实际渲染画面时",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出“左上角”的像素边界或文字匹配容差，保留原文措辞并留待绑定。"
+              },
+              "cases": []
+            },
+            "route": "native_visual",
+            "selected_evidence": [
+              "image"
+            ],
+            "errors": []
+          },
+          {
+            "id": "AUDIO-A1",
+            "dimension": "LOGIC",
+            "claim_type": "audio_behavior",
+            "template": {
+              "property": "提示音播放次数",
+              "observable": "通过原生入口按一次空格后实际播放的提示音次数为一声",
+              "numeric_mode": "absolute",
+              "temporal_mode": null,
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "同一次空格原生输入触发实际播放的提示音",
+                "identity_rule": "以同一次空格原生输入事件为触发，跟踪该次触发后实际产生的可听提示音播放事件。"
+              },
+              "conditions": [
+                "存在可接收一次空格输入的原生入口；",
+                "音频输出可被实际观察或记录；",
+                "仅要求发生一次可听提示音，不额外限定音色、音量或文案。"
+              ],
+              "input_or_trigger": "通过原生入口按一次空格，不以写入播放状态或调用内部播放函数代替原生触发。",
+              "expected": "该次空格触发后实际播放一声提示音，播放次数为 1。",
+              "evidence": [
+                {
+                  "kind": "audio",
+                  "requirement": "该次空格触发后的实际音频输出记录，显示发生一次可听提示音"
+                }
+              ],
+              "observation": {
+                "start": "空格按下的原生输入事件时刻",
+                "end": "该次触发后的提示音播放结束，或观察窗口结束",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出音量、音色或计数容差；预期“一声”属于 expected，不作为 tolerance。"
+              },
+              "cases": []
+            },
+            "route": "runtime_unsupported",
+            "selected_evidence": [
+              "audio"
+            ],
+            "errors": []
+          },
+          {
+            "id": "STATIC-A1",
+            "dimension": "LOGIC",
+            "claim_type": "static_fact",
+            "template": {
+              "property": "源码函数定义",
+              "observable": "源码中存在名为 stepGame 的函数定义",
+              "numeric_mode": null,
+              "temporal_mode": null,
+              "throughout": false
+            },
+            "contract": {
+              "target": {
+                "description": "待检查源码中名为 stepGame 的函数定义",
+                "identity_rule": "在提供的源码文本中查找名为 stepGame 的函数定义（具有函数体），以源码文本为唯一判断对象；仅有函数声明/原型不满足。"
+              },
+              "conditions": [
+                "已提供待检查源码；",
+                "仅静态检查源码中的函数定义，不检查运行结果。"
+              ],
+              "input_or_trigger": "无原生输入或运行触发，仅进行静态源码检查。",
+              "expected": "源码中定义一个名为 stepGame 的函数，而非仅有函数声明/原型。",
+              "evidence": [
+                {
+                  "kind": "source",
+                  "requirement": "源码文本中存在名为 stepGame 的函数定义"
+                }
+              ],
+              "observation": {
+                "start": "开始静态源码检查",
+                "end": "完成源码文本检查",
+                "clock": null,
+                "sampling": null
+              },
+              "tolerance": {
+                "value": null,
+                "basis": "原文未给出函数参数、导出方式、所在文件或具体定义形式的容差；仅要求存在该函数定义。"
+              },
+              "cases": []
+            },
+            "route": "static_source",
+            "selected_evidence": [
+              "source"
+            ],
+            "errors": []
+          }
+        ]
+      }
+    ],
+    "calls": [
+      {
+        "path": "real-reset/attempt-01/invocations/5a17647aca75409fba38eaeca0fd6b41/process.json",
+        "name": "decomposition",
+        "invocation_id": "5a17647aca75409fba38eaeca0fd6b41",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:46:54.555464+00:00",
+        "finished_at": "2026-11-10T02:50:59.214170+00:00",
+        "duration_seconds": 244.65873554200516,
+        "request_sha256": "4a04be88e96f280ca5da11e46f964f7182fdcb75892000bf124b843f19e39e9c",
+        "prompt_sha256": "261638221d3f2905408a6af2cd963133ca88ba8f8d8c1d4ec995bf7da73f3d53",
+        "response_sha256": "0b48b5a0c6442f02162df2bcd45b23dcdfe3987980262b54c243782541e584d4",
+        "usage": {
+          "prompt_tokens": 5914,
+          "completion_tokens": 25609,
+          "total_tokens": 31523,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "real-reset/attempt-01/review/invocations/b0faa24acebd41869ef66ed6e9ec0ac6/process.json",
+        "name": "review",
+        "invocation_id": "b0faa24acebd41869ef66ed6e9ec0ac6",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:50:59.220348+00:00",
+        "finished_at": "2026-11-10T02:52:53.937238+00:00",
+        "duration_seconds": 114.71714362502098,
+        "request_sha256": "2f90108d87df1adbff302bfc909afbc8d16dad5002db3b1538df924aedcea1ec",
+        "prompt_sha256": "b4c2af7c43782e02307c2ab7abb5d53e8780b34c7027ad020ee8da66a983cc37",
+        "response_sha256": "d3d4a6e102880ea16896aa2e9cb2fb4ef9c10dfa7e61fd6044c7028b624ca1d7",
+        "usage": {
+          "cached_tokens": 1536,
+          "prompt_tokens": 7519,
+          "completion_tokens": 10963,
+          "total_tokens": 18482,
+          "prompt_tokens_details": {
+            "cached_tokens": 1536
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "real-table-tennis/attempt-01/invocations/d20c455ad61845688379ddaf66d160b6/process.json",
+        "name": "decomposition",
+        "invocation_id": "d20c455ad61845688379ddaf66d160b6",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:46:54.556050+00:00",
+        "finished_at": "2026-11-10T02:50:26.423742+00:00",
+        "duration_seconds": 211.86818245900213,
+        "request_sha256": "edfeb10146061c55e3b84221a8af5646957ea2f38dc458ccd650220b4e873c6a",
+        "prompt_sha256": "f51a508d16ebd7de05193bf3984d896ea86ee7e9a4eb95dbf05ca16ed6ef6498",
+        "response_sha256": "8af7849766dc0787afd31ee46c99771a8eec9ccfc2af05eb5af401c05cb33b11",
+        "usage": {
+          "prompt_tokens": 5946,
+          "completion_tokens": 22179,
+          "total_tokens": 28125,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "real-table-tennis/attempt-01/review/invocations/6d92379567f44d5e967852c8b774d651/process.json",
+        "name": "review",
+        "invocation_id": "6d92379567f44d5e967852c8b774d651",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:50:26.431442+00:00",
+        "finished_at": "2026-11-10T02:51:03.145612+00:00",
+        "duration_seconds": 36.71426545799477,
+        "request_sha256": "e834f7fecce28730fc42dbdae79c4f9e423264256a86d0c221a25d87d0d8d1af",
+        "prompt_sha256": "2234190d18738a78e8df70a67517502cb3385e24b54eecce73ed7eefa2a4a5e8",
+        "response_sha256": "f6c8eab6d416c4ee07f3f37f71871a49801d5eb5b918836e375e391220c4176b",
+        "usage": {
+          "prompt_tokens": 6584,
+          "completion_tokens": 4023,
+          "total_tokens": 10607,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "semantic-controls/attempt-01/invocations/7acc6aa7d4f048528052cb2a986cd59f/process.json",
+        "name": "decomposition",
+        "invocation_id": "7acc6aa7d4f048528052cb2a986cd59f",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:51:03.158800+00:00",
+        "finished_at": "2026-11-10T02:53:11.430000+00:00",
+        "duration_seconds": 128.2714684169914,
+        "request_sha256": "f3cedb67c8bbf792ddf447fa2a74e3c7a7c16b48bbe1d5e63ba6223798db8f82",
+        "prompt_sha256": "7ef4a5913f4c2f24470c621ec06ed4479ac173f6493382592932e4bcbb216a6b",
+        "response_sha256": "6b9c38d640e1336472168f825ba7e24887e64dc180ca44b5d42eaf6969d2d004",
+        "usage": {
+          "cached_tokens": 3584,
+          "prompt_tokens": 5961,
+          "completion_tokens": 13107,
+          "total_tokens": 19068,
+          "prompt_tokens_details": {
+            "cached_tokens": 3584
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "semantic-controls/attempt-01/review/invocations/2af8a5d7bb9d412ba39a5a65d238b2e8/process.json",
+        "name": "review",
+        "invocation_id": "2af8a5d7bb9d412ba39a5a65d238b2e8",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:53:11.435101+00:00",
+        "finished_at": "2026-11-10T02:53:55.070216+00:00",
+        "duration_seconds": 43.63521637499798,
+        "request_sha256": "d757fd16e110a9c215d831e710f8bc425d2ae90d1a6c42ce5c1a7c4e38d7de8f",
+        "prompt_sha256": "c0f00158535826e86f5ac80438e3148ad92fc289e5d19e8b0325e97c3c9c4395",
+        "response_sha256": "d2d87e0135a29ad09c88a23ff31c597bcd6822e171699571e0cda467c39bfbae",
+        "usage": {
+          "cached_tokens": 1536,
+          "prompt_tokens": 4265,
+          "completion_tokens": 4705,
+          "total_tokens": 8970,
+          "prompt_tokens_details": {
+            "cached_tokens": 1536
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "semantic-controls/attempt-02/invocations/ee42552a5db940f8b4588a61732b8b4c/process.json",
+        "name": "revision",
+        "invocation_id": "ee42552a5db940f8b4588a61732b8b4c",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:53:55.073582+00:00",
+        "finished_at": "2026-11-10T02:54:17.279633+00:00",
+        "duration_seconds": 22.206130125006894,
+        "request_sha256": "00ea58ca56fe343cdcd5d4a9d29e608fda0a5e713a7e9c3ec4b62ef7eac9114a",
+        "prompt_sha256": "382b602c911018781189736ef103090ce37d7352da877da68a62b53d66e62c4b",
+        "response_sha256": "c1707e65e0f486617968ae449b55627b3132e4cc6e82bf7029ea69b7b24be4c2",
+        "usage": {
+          "prompt_tokens": 4848,
+          "completion_tokens": 2340,
+          "total_tokens": 7188,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      },
+      {
+        "path": "semantic-controls/attempt-02/review/invocations/0a3d19fa59704578afe96e4a95dc64d4/process.json",
+        "name": "review",
+        "invocation_id": "0a3d19fa59704578afe96e4a95dc64d4",
+        "model": "step-5-preview",
+        "actual_model": "step-5-preview",
+        "status": "completed",
+        "started_at": "2026-11-10T02:54:17.284241+00:00",
+        "finished_at": "2026-11-10T02:54:40.724132+00:00",
+        "duration_seconds": 23.43997054200736,
+        "request_sha256": "988f7ae4803592cebf96a8724f585abfe8e38d995552d0559b15c924e96910d0",
+        "prompt_sha256": "1444b622a24574dea1c9d2ea14cf348dba958e25df5db7315d113895485dcaea",
+        "response_sha256": "67e0e78da3dc2bb9d6c80dffce967968ae64e8605fde228a2da49b8fa08d921e",
+        "usage": {
+          "cached_tokens": 1792,
+          "prompt_tokens": 3051,
+          "completion_tokens": 2175,
+          "total_tokens": 5226,
+          "prompt_tokens_details": {
+            "cached_tokens": 1792
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "request_parameters_sha256": "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550"
+      }
+    ],
+    "request_parameter_profiles": {
+      "2869f717bb46b08bbdad635c9d071adfed33015273628355f72092deff08d550": {
+        "source": "api_request",
+        "complete_request": true,
+        "sent": {
+          "temperature": 0.0,
+          "max_tokens": 65536,
+          "response_format": {
+            "type": "json_object"
+          },
+          "stream": false
+        },
+        "fields": {
+          "temperature": {
+            "status": "sent",
+            "value": 0.0
+          },
+          "top_p": {
+            "status": "not_sent",
+            "value": null
+          },
+          "top_k": {
+            "status": "not_sent",
+            "value": null
+          },
+          "reasoning_effort": {
+            "status": "not_sent",
+            "value": null
+          },
+          "reasoning": {
+            "status": "not_sent",
+            "value": null
+          },
+          "thinking": {
+            "status": "not_sent",
+            "value": null
+          },
+          "seed": {
+            "status": "not_sent",
+            "value": null
+          },
+          "stop": {
+            "status": "not_sent",
+            "value": null
+          },
+          "stop_sequences": {
+            "status": "not_sent",
+            "value": null
+          },
+          "frequency_penalty": {
+            "status": "not_sent",
+            "value": null
+          },
+          "presence_penalty": {
+            "status": "not_sent",
+            "value": null
+          },
+          "repetition_penalty": {
+            "status": "not_sent",
+            "value": null
+          },
+          "logit_bias": {
+            "status": "not_sent",
+            "value": null
+          },
+          "n": {
+            "status": "not_sent",
+            "value": null
+          },
+          "response_format": {
+            "status": "sent",
+            "value": {
+              "type": "json_object"
+            }
+          },
+          "stream": {
+            "status": "sent",
+            "value": false
+          },
+          "stream_options": {
+            "status": "not_sent",
+            "value": null
+          },
+          "logprobs": {
+            "status": "not_sent",
+            "value": null
+          },
+          "top_logprobs": {
+            "status": "not_sent",
+            "value": null
+          },
+          "max_output_tokens": {
+            "status": "sent",
+            "value": 65536,
+            "request_field": "max_tokens"
+          }
+        }
+      }
+    }
+  },
+  "known_remaining_findings": [
+    {
+      "sample": "real-table-tennis",
+      "atom_id": "C3#1-A3",
+      "finding": "Video-only evidence excludes a potentially sufficient timed rendered sequence; LLM review did not flag this contract narrowing."
+    },
+    {
+      "sample": "real-table-tennis",
+      "finding": "Visibly distinguishable near/far behavior was put in unresolved solely for lack of a quantitative threshold; parent comparison is not fully represented."
+    },
+    {
+      "sample": "real-table-tennis",
+      "atom_ids": [
+        "C3#1-A1",
+        "C3#1-A2",
+        "C3#1-A4"
+      ],
+      "finding": "throughout flags need review: sufficiently observing a trajectory shape is not necessarily a universal low/flat/high constraint at every instant."
+    },
+    {
+      "sample": "real-reset",
+      "atom_id": "C6#6-A7",
+      "finding": "Geometry-only camera reset proof excludes potentially sufficient direct native camera state; lack of full game context prevents asserting that geometry is necessary."
+    },
+    {
+      "sample": "real-reset",
+      "atom_id": "C6#6-A6",
+      "finding": "Particle sampling may require the entire one-second interval rather than sufficient timely completion evidence."
+    }
+  ],
+  "limitations": [
+    "New classifications were authored and reviewed once, apart from one targeted source-contract repair. This is not a repeatability or overall accuracy estimate.",
+    "The 24 old atoms and original fixtures were not edited or rescored.",
+    "Production source snapshots are archived locally; final plan summaries were recomputed offline after the OR-summary fix. Model inputs and outputs remain unchanged.",
+    "Action regex helpers were not modified in this classification repair."
+  ],
+  "local_archive": "/Users/yuanhang.xiao/Downloads/评估协议优化/llm-semantic-routing-validation-20261110",
+  "offline_archive": "/Users/yuanhang.xiao/Downloads/评估协议优化/action-planning-review-20261110",
+  "tests": {
+    "command": "python -m pytest -q tests",
+    "passed": 3541,
+    "subtests_passed": 31,
+    "failed": 0,
+    "warnings": 2,
+    "duration_seconds": 198.42,
+    "log_sha256": "96dc5988e6a13d02fccb559382beab482c705746727e90a2eb3a4ebad004d2fa",
+    "log_file": "pytest-final.log"
+  },
+  "independent_review": {
+    "path": "independent-review.md",
+    "sha256": "f85f0c35f9e3620b5e69635dde84784ad86c9d59f6092eb811f39ed719dfe4e1"
+  }
+}

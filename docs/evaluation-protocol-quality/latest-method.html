@@ -35,7 +35,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <span class="section-label">01 / ASSESSMENT</span><h2>已经改善了什么，还不能承诺什么</h2>
 <div class="grid">
 <article class="card"><h3>重复一致性</h3><p>固定模型、契约、产物、证据、动作和评估器身份。保留首次结果与修复结果；两次翻转转 UNKNOWN，调用失败不算“稳定 UNKNOWN”。</p><small>普通场景入口也已接通两次独立请求，逐 atom/case 融合；修复不算重复。两判一致仍不会自动把诊断结果放进正式排名。</small></article>
-<article class="card"><h3>视觉／非视觉划分</h3><p>按“什么证据能证明该事实”选通道。共同 AND 不丢失，OR 先冻结路线；还要说明图像是在证明外观，还是只提供现场背景。</p><small>本轮补充原题上下文、模糊触发映射与原生滚轮取证；连续视觉、精确几何、音频仍存在缺口。</small></article>
+<article class="card"><h3>视觉／非视觉划分</h3><p>LLM 作者与独立复核处理完整语义，程序只按冻结证据选通道。共同 AND 不丢失，OR 先冻结路线；图像的证明或背景职责仍须明确。</p><small>已移除分类词面改路由及旧导入猜标签。24个旧原子重放、16个新原子在线分类已完成；LLM 仍可能写出过强证据合同，不能据此宣称普遍准确。</small></article>
 <article class="card"><h3>评分记录完整性</h3><p>逐次保留请求、响应、引用、校验和重试。父项的得分、子项完成度、有效 UNKNOWN、未执行与未决语义分别展示。</p><small>输入去掉变体路径等答案暗示；校验日志时间范围及原始失败理由。字段齐全仍需核对实际画面。</small></article>
 </div>
 <div class="note" id="current-conclusion"><strong>目标：能用、评得准、抓得住真实错误。</strong>题目质量评价与准出分开。冗余、覆盖不足、缺少逐项对照或审核材料，不自动否决题目；实际错判隔离评分影响，原始判词保留。有效 UNKNOWN 可以是完成的一次判断，但全部 UNKNOWN 不能被宣传为“题目已测得可用”。父项已有可靠 FAIL 且兄弟完整时，仍可准确计 0。</div>
@@ -66,17 +66,20 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <p>本轮重新核对原始需求，结论是：<strong>受支持、证据可达的评分点已经能用；任意游戏整题的自动准确评分仍未被证明。</strong>当前最值得保留的是独立重复、证据通道分离和完整原始记录；最需要继续补的是复杂场景取证与真实错误覆盖。</p>
 <div class="scroll"><table><thead><tr><th>你的重点</th><th>已落实到代码</th><th>还不能宣称</th></tr></thead><tbody>
 <tr><td>重复一致性</td><td>三通道工具逐原子两判；普通入口两次新会话、逐 case 融合；翻转为 UNKNOWN</td><td>普通入口仍按场景分批；小样本稳定不代表跨题准确率超过 90%；重判同一截图不等于重新运行游戏</td></tr>
-<tr><td>视觉／非视觉分类</td><td>按证据义务分流；LOGIC标牌仍走图像；采集时钟不再当作时间义务，合法初始截图不再要求先操作</td><td>分类正确不等于看图正确；连续视觉、几何、音频仍有能力缺口</td></tr>
+<tr><td>视觉／非视觉分类</td><td>dimension 与可选六类 claim_type 由 LLM 作者声明、独立复核；route 只按冻结证据。旧缺字段不猜测，单图投影只读显式时序元数据，证据防护保留</td><td>8次 Step-5 调用完成16个新原子分类；仍发现 video-only／geometry 证据声明过强及定性对照遗漏。分类正确不等于看图正确；动作 regex helper 本轮未修</td></tr>
 <tr><td>记录全面性</td><td>原始调用、宿主校验、输入与图像、身份与续跑档案可核对；446 份历史原文件未改</td><td>旧分数文件不能补成不存在的调用链；字段齐全不证明推理正确</td></tr>
 <tr><td>实际能完成</td><td>纯视觉只配置视觉；有效 UNKNOWN 可完成；质量备注与正式准出分开；所有兄弟仍处理</td><td>同通道 DeepSeek→StepFun 自动补缺、整轮余额熔断、逐原子源码裁剪尚未实现</td></tr>
 </tbody></table></div>
 <div class="note"><strong>质量意见用来指导改进，不能成为任意卡题的理由。</strong>有真实信号即可报告其可用范围；全部 UNKNOWN 为 INCONCLUSIVE；缺调用仍未完成。已确认误判隔离该项计分影响，保留原判词。原子子集不输出完整父项分数。</div>
+<div class="note"><strong>2026-11-10 分类修复：</strong>移除自然语言猜测对 route、旧导入标签和单图时序投影的影响，复用现有 LLM author／reviewer。24个旧原子中仅 T001 的误隔离路线改变，原证据及哈希保留。生产拆分实测8次 Step-5 调用、16个新原子，文字／声音／源码对照符合预期，共129,189 tokens、请求跨度466.17秒；同时保留模型证据合同过强和复核漏项，不能把发布成功当准确率。详见<a href="regex-routing-audit-20261110.md">修复、实测与剩余问题</a>、<a href="pr89-routing-comparison-20261110.md">PR89 对照</a>及<a href="llm-routing-validation-20261110.json">机器摘要</a>。</div>
+<p class="muted">该修复最终根目录测试：3,541 passed、31 subtests passed，无失败。工程回归不代替模型语义准确率；动作规划诊断 helper 的限制仍单列。</p>
 <p><a href="requirements-audit.md">逐项需求核对、完成状态与剩余缺口</a> · <a href="citation-interface.md">新引用接口与真实短按复测</a> · <a href="citation-interface.json">可核对的实验数据</a></p>
 </section>
 
 <section id="workflow">
 <span class="section-label">02 / WORKFLOW</span><h2>一次评分怎样走完</h2><div class="note warn"><strong>入口范围：</strong>整题 CLI <code>scripts/run_full_task_evaluation.py</code> 连接冻结清单、原生取证、逐原子／case 两判、槽位恢复、成本统计和正式准出读取器。三通道工具也默认单原子；普通网页入口仍按场景分批，独立两判、输出诊断结果，尚无一键整题正式准出。格式修复不算独立重复。</div>
 <p class="muted">点击任一步查看输入、输出和证据不足时的处理。共享浏览器执行与截图可以节省成本，实际进入 judge 的原子，其判词仍独立产生。</p>
+<div class="note"><strong>2026-11-10 · 过程证据与操作弹性：</strong>整题新采集默认录像，视频随采集文件记录哈希，旧缓存不补录、不重判。本地记录页面新增场景视频、动作和截图入口。原录像播放与固定动作重执行分开；raw video 尚未直接送入 judge。固定动作和条件等待适合可重复场景，自主浏览器操作适合搜索目标与调整视角；legacy 能力保留，正式原子链的自适应采证仍待接入。评分标准固定不等于每一步操作必须预先写死。详见<a href="visual-acquisition-and-replay.md">录像、回放与自主取证</a>。</div>
 <div class="flow" role="group" aria-label="评估流程步骤">
 <button type="button" aria-pressed="true" data-step="0"><span class="stepnum">01</span><b>核对要求与拆分</b><span>先保证测的是题目要求</span></button>
 <button type="button" aria-pressed="false" data-step="1"><span class="stepnum">02</span><b>冻结路由与身份</b><span>明确证据和独立重复单位</span></button>
@@ -145,6 +148,9 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 
 <section id="routing">
 <span class="section-label">05 / EVIDENCE ROUTING</span><h2>视觉与非视觉，按需要证明的事实划分</h2>
+<p><strong>语义由 LLM 判断，通道由证据合同决定。</strong><code>dimension</code> 仍由作者生成；新原子提示还要求填写可选 <code>claim_type</code>：static_fact、runtime_behavior、visual_appearance、quantitative_runtime、exact_geometry、audio_behavior。独立复核检查完整条件、否定、量词与证据职责，不另增分类模型调用。显式语义与证据冲突会记录缺口，不能通过改标签绕开必需证据。</p>
+<p>旧原子缺 claim_type 时不补猜测、不默认 static_fact，序列化也不增加 null 字段；旧导入缺 dimension 时保留未声明。计划的 <code>declared_evidence</code>／<code>claim_type_source=unspecified</code> 仅记录兼容状态。既有 review／judge 仍须理解 source-only 合同，源码不能证明实际运动、画面或声音；缺旧字段本身也不使全部旧题作废。</p>
+<p class="muted">单图投影只依据显式 throughout／temporal_mode，旧时序字段不完整时保留完整材料。AND／OR 义务、真实图像、来源哈希和输入窗口保护保留。<code>plan_visual_actions.py</code> 及诊断输入编译中的动作 regex helper 本轮未修复，其限制另行记录。</p>
 <div class="scroll"><table><thead><tr><th>事实</th><th>通道与证据</th><th>容易犯的错误</th></tr></thead><tbody>
 <tr><td>交付结构、依赖、显式实现约束</td><td>静态源码：文件哈希、精确引文、必要路径分析</td><td>把速度常量当成运行速度；把函数存在当功能生效</td></tr>
 <tr><td>HUD、颜色、可见外观与布局</td><td>视觉：真实浏览器截图，绑定触发和观察范围</td><td>用对象名或状态代替图像；被遮挡就说目标不存在</td></tr>

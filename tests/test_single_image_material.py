@@ -179,7 +179,6 @@ ROW = ("runtime.json", 0)
     (ROW + ("events", 0, "state"), ["unsupported state shape"]),
     (ATOM + ("template", "throughout"), True),
     (ATOM + ("template", "temporal_mode"), "duration"),
-    (ATOM + ("contract", "expected"), "The camera follows smoothly."),
     (CHECK + ("navigation_deadline_ms",), 500),
     (CHECK + ("input_duration",), {"maximum_ms": 500}),
     (CHECK + ("action_response",), {"maximum_ms": 500}),
@@ -201,6 +200,23 @@ def test_other_requests_keep_the_original_complete_material(path, value):
     before = deepcopy(original)
     assert project_single_image_material(original) is original
     assert original == before
+
+
+@pytest.mark.parametrize("missing", ["throughout", "temporal_mode"])
+def test_legacy_missing_temporal_metadata_keeps_full_material(missing):
+    original = material()
+    atom = original["request.json"]["rubric_specification"]["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["template"].pop(missing)
+    assert project_single_image_material(original) is original
+
+
+def test_words_do_not_override_frozen_temporal_metadata_for_projection():
+    original = material()
+    atom = original["request.json"]["rubric_specification"]["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["contract"]["expected"] = 'The title reads "The camera follows smoothly."'
+    assert project_single_image_material(original)["evidence_projection"]["schema"] == "single-image-point-transport/v1"
+    atom["template"]["throughout"] = True
+    assert project_single_image_material(original) is original
 
 
 def test_projection_is_idempotent_and_later_compaction_preserves_projected_observations():

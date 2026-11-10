@@ -4,11 +4,14 @@ from scripts.plan_evaluation import plan_specification
 from scripts.validate_evaluation import validate
 
 
-def complete_spec(expected="实际 HP 减少 10", kinds=("state", "image", "code")):
+def complete_spec(expected="实际 HP 减少 10", kinds=("state", "image", "code"),
+                  claim_type="quantitative_runtime", numeric_mode="delta"):
     return {"detailed_rubrics": {"rubrics": [{
         "criterion_id": "C1#1", "original_text": "命中扣血", "weight": 1, "unresolved": [],
-        "atoms": [{"id": "T001.cp1.C1#1.a01", "dimension": "LOGIC", "source_refs": [{"quote": "命中"}],
-                   "template": {}, "contract": {"expected": expected, "input_or_trigger": "按 J",
+        "atoms": [{"id": "T001.cp1.C1#1.a01", "dimension": "LOGIC", "claim_type": claim_type,
+                   "source_refs": [{"quote": "命中"}],
+                   "template": {"numeric_mode": numeric_mode},
+                   "contract": {"expected": expected, "input_or_trigger": "按 J",
                    "conditions": ["敌人存活"], "evidence": [{"kind": kind} for kind in kinds],
                    "observation": {}}}]}]}}
 
@@ -65,20 +68,22 @@ def test_reference_comparison_groups_by_route_and_claim_type_without_accuracy_cl
     parent = document["detailed_rubrics"]["rubrics"][0]
     base = parent["atoms"][0]
 
-    def atom(suffix, expected, kinds, dimension="LOGIC"):
+    def atom(suffix, expected, kinds, claim_type, dimension="LOGIC"):
         row = json.loads(json.dumps(base))
         row["id"] = f"T001.cp1.C1#1.{suffix}"
         row["dimension"] = dimension
+        row["claim_type"] = claim_type
+        row["template"]["numeric_mode"] = "delta" if claim_type == "quantitative_runtime" else None
         row["contract"]["expected"] = expected
         row["contract"]["evidence"] = [{"kind": kind} for kind in kinds]
         return row
 
     parent["atoms"] = [
-        atom("a01", "实际 HP 减少 10", ("state", "image", "code")),
-        atom("a02", "交付为单文件 index.html", ("code",)),
-        atom("a03", "实际 HP 减少 10", ("geometry",)),
-        atom("a04", "画面显示 HUD", ("image",), "VISUAL"),
-        atom("a05", "画面显示 HUD", ("image",), "VISUAL"),
+        atom("a01", "实际 HP 减少 10", ("state", "image", "code"), "quantitative_runtime"),
+        atom("a02", "交付为单文件 index.html", ("code",), "static_fact"),
+        atom("a03", "实际 HP 减少 10", ("geometry",), "quantitative_runtime"),
+        atom("a04", "画面显示 HUD", ("image",), "visual_appearance", "VISUAL"),
+        atom("a05", "画面显示 HUD", ("image",), "visual_appearance", "VISUAL"),
     ]
     spec_root = tmp_path / "specs"
     spec_root.mkdir()
@@ -175,15 +180,19 @@ def test_plan_regeneration_preserves_reviewed_route_override(tmp_path):
 
 
 def test_claim_type_distinguishes_static_fact_from_runtime_measurement():
-    static = plan_specification(complete_spec(expected="交付为单文件 index.html", kinds=("code",)), "s" * 64)
+    static = plan_specification(complete_spec(expected="交付为单文件 index.html", kinds=("code",),
+                                             claim_type="static_fact", numeric_mode=None), "s" * 64)
     assert static["atoms"][0]["claim_type"] == "static_fact"
     assert static["atoms"][0]["route"] == "static_source"
-    overdeclared = plan_specification(complete_spec(expected="交付为单文件 index.html"), "s" * 64)
-    assert "static_fact_declares_runtime_evidence" in overdeclared["atoms"][0]["warnings"]
+    overdeclared = plan_specification(complete_spec(expected="交付为单文件 index.html",
+                                                   claim_type="static_fact", numeric_mode=None), "s" * 64)
+    assert overdeclared["atoms"][0]["route"] == "runtime_state"
+    assert overdeclared["atoms"][0]["static_code_required"] is True
     runtime = plan_specification(complete_spec(expected="按 J 后 HP 减少 10", kinds=("code",)), "s" * 64)
     assert runtime["atoms"][0]["claim_type"] == "quantitative_runtime"
-    assert runtime["atoms"][0]["route"] == "runtime_unsupported"
-    assert "claim_requires_runtime_evidence_but_contract_is_code_only" in runtime["atoms"][0]["errors"]
+    assert runtime["atoms"][0]["route"] == "static_source"
+    assert "semantic_evidence_mismatch" in runtime["atoms"][0]["errors"]
+    assert runtime["ready_for_evaluation"] is False
 
 
 def test_plan_audit_aggregates_per_task_rubric_readiness(tmp_path):
@@ -199,7 +208,8 @@ def test_plan_audit_aggregates_per_task_rubric_readiness(tmp_path):
 
 
 def test_grouping_is_optional_and_conservative():
-    document = complete_spec(expected="交付为单文件 index.html", kinds=("code",))
+    document = complete_spec(expected="交付为单文件 index.html", kinds=("code",),
+                             claim_type="static_fact", numeric_mode=None)
     parent = document["detailed_rubrics"]["rubrics"][0]
     second = json.loads(json.dumps(parent["atoms"][0]))
     second["id"] = "T001.cp1.C1#1.a02"
@@ -215,14 +225,21 @@ def test_grouping_is_optional_and_conservative():
     assert quantitative["atoms"][0]["grouping"]["max_group_size"] == 1
 
 
-def test_exact_geometry_visual_atom_is_not_sent_to_screenshot_only_judge():
-    document = complete_spec(expected="保留原 local 挂点坐标与邻接拓扑", kinds=("state", "image"))
+def test_exact_geometry_class_does_not_invent_a_separate_evidence_channel():
+    document = complete_spec(expected="保留原 local 挂点坐标与邻接拓扑", kinds=("state", "image"),
+                             claim_type="exact_geometry", numeric_mode=None)
     document["detailed_rubrics"]["rubrics"][0]["atoms"][0]["dimension"] = "VISUAL"
     plan = plan_specification(document, "s" * 64)
     row = plan["atoms"][0]
     assert row["claim_type"] == "exact_geometry"
+    assert row["route"] == "runtime_state"
+    assert row["errors"] == []
+    assert plan["ready_for_evaluation"] is True
+    document["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"].append(
+        {"kind": "geometry"})
+    row = plan_specification(document, "s" * 64)["atoms"][0]
     assert row["route"] == "runtime_unsupported"
-    assert "capability_gap_exact_geometry_requires_measurement" in row["warnings"]
+    assert "semantic_evidence_mismatch" not in row["errors"]
 
 
 def test_channel_integrity_excludes_atoms_routed_away(tmp_path):

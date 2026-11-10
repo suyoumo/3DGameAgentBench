@@ -33,16 +33,19 @@ def test_exact_archived_atoms_retain_obligations_and_other_routes(sample_id):
     assert canonical_hash(row["atom"]) == row["atom_sha256"]
     planned = atom_plan(row["parent"], row["atom"])
     assert planned["selected_evidence"] == row["baseline_selected_evidence"]
-    assert planned["route"] == ("runtime_state" if sample_id == "T108-04" else row["baseline_route"])
-    if sample_id == "T108-04":
+    assert planned["route"] == ("runtime_state" if sample_id in {"T108-04", "T001-02"} else row["baseline_route"])
+    assert planned["claim_type"] == "declared_evidence"
+    if sample_id in {"T108-04", "T001-02"}:
         assert planned["static_code_required"] is True
-        assert planned["claim_type"] != "exact_geometry"
+    assert canonical_hash(row["atom"]) == row["atom_sha256"]
 
 
 @pytest.mark.parametrize("expected", ["刻印的精确位置匹配目标", "刻印相对朝向与挂点一致", "刻印坐标为(1, 2)"])
-def test_actual_sigil_geometry_stays_quarantined(expected):
+def test_sigil_coordinate_words_do_not_override_state_evidence(expected):
     planned = atom_plan({"criterion_id": "C1"}, control(expected=expected, kinds=("state",)))
-    assert planned["route"] == "runtime_unsupported"
+    assert planned["route"] == "runtime_state"
+    measured = atom_plan({"criterion_id": "C1"}, control(expected=expected, kinds=("state", "geometry")))
+    assert measured["route"] == "runtime_unsupported"
 
 
 def test_original_optional_lane_key_is_uncovered_without_a_frozen_branch():
@@ -95,9 +98,13 @@ def test_legitimate_passive_observation_and_endpoint_controls(trigger, expected)
 
 
 @pytest.mark.parametrize("sample_id", ["T003-04", "T005-02", "T005-03", "T122-01", "T122-04"])
-def test_original_continuity_or_each_frame_claims_require_temporal_coverage(sample_id):
+def test_temporal_risk_requires_structured_metadata_without_rewriting_archive(sample_id):
     row = CASES[sample_id]
-    assert "temporal_coverage" in atom_plan(row["parent"], row["atom"])["risks"]
+    assert "temporal_coverage" not in atom_plan(row["parent"], row["atom"])["risks"]
+    annotated = deepcopy(row["atom"])
+    annotated.setdefault("template", {})["throughout"] = True
+    assert "temporal_coverage" in atom_plan(row["parent"], annotated)["risks"]
+    assert canonical_hash(row["atom"]) == row["atom_sha256"]
 
 
 @pytest.mark.parametrize("sample_id", ["T005-01", "T108-02", "T001-03"])
@@ -107,11 +114,12 @@ def test_original_spatial_scene_and_single_endpoint_claims_do_not_gain_continuit
 
 
 @pytest.mark.parametrize("sample_id,kinds", [("T122-01", ["image"]), ("T122-04", ["state"])])
-def test_new_risk_drives_existing_host_gate_without_accepting_sparse_endpoints(sample_id, kinds):
+def test_structured_risk_drives_existing_host_gate_without_accepting_sparse_endpoints(sample_id, kinds):
     # Isolate the coverage gate using an explicit passive acquisition control;
     # the untouched archived trigger is separately checked above/in the fixture.
     atom = deepcopy(CASES[sample_id]["atom"])
     atom["contract"]["input_or_trigger"] = "观察已采集的过程"
+    atom.setdefault("template", {})["throughout"] = True
     planned = atom_plan(CASES[sample_id]["parent"], atom)
     evidence = {"inputs": [], "snapshots": [{"label": "after", "path": "after.jpg", "state": {"ammo": 2}}],
                 "capture_capabilities": {"continuous_visual": False, "continuous_state": False}}

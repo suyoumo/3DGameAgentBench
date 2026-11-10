@@ -11,8 +11,8 @@ from app.services.failure_evidence import counterexample_gap
 from app.services.input_timing import input_duration_contract_gap, input_duration_gap
 from app.services.action_timing import action_response_contract_gap, action_response_gap
 from app.services.scene_harness import InvalidAttempt
-from scripts.evidence_routing import CODE_KINDS, selected_evidence_requirements
-from scripts.plan_evaluation import classify_claim
+from scripts.evidence_routing import CODE_KINDS, evidence_selection, selected_evidence_requirements
+from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE, evidence_semantics_gap
 
 
 EVIDENCE_CAPABILITIES = """
@@ -195,7 +195,7 @@ substitutes for visual/audio evidence, or for missing exact wall-clock onset/com
 times. A nominal simulation-duration formula is not exact screen presentation timing;
 state the clock, update quantization and what the frozen contract actually authorizes.
 Old contracts without source evidence keep their original evidence requirements.
-"""
+""" + CLASSIFICATION_GUIDANCE
 
 
 NATIVE_ROUTE_RULES = """
@@ -860,16 +860,14 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     except ValueError as error:
         return str(error).replace('selected_evidence_route', 'evidence_route')
     required = {'source' if kind in CODE_KINDS else kind for kind in required}
+    semantic_gap = evidence_semantics_gap(atom, required)
+    if semantic_gap:
+        return semantic_gap
     if status == "FAIL":
         gap = counterexample_gap(atom, failure_evidence)
         if gap:
             return gap
     if required == {'source'}:
-        template = atom.get('template') or {}
-        if (template.get('throughout') or template.get('temporal_mode') is not None
-                or classify_claim(atom) in {'runtime_behavior', 'quantitative_runtime',
-                                           'visual_appearance', 'audio_behavior', 'exact_geometry'}):
-            return 'Source-only evidence cannot establish rendered or runtime temporal behavior.'
         return None if source_refs else 'Static source contract requires verified original source references.'
     template = atom["template"]
     rendered_proof_required = any(
@@ -1018,6 +1016,20 @@ def _validate_source_proven_missing(check, resolved, work):
 
 def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
     """Use the same evidence boundary at live aggregation and archived release."""
+    if check["status"] != "UNKNOWN":
+        try:
+            route = check.get("evidence_route")
+            if check.get("failure_basis") == "source_proven_missing" and route is None:
+                # Absence proofs do not consume an observation branch. Keep that
+                # exception, checking metadata against the planner's default branch.
+                route = evidence_selection(atom)["selected_evidence_route"]
+            requirements = selected_evidence_requirements(atom, route)
+        except ValueError as error:
+            gap = str(error).replace("selected_evidence_route", "evidence_route")
+            raise InvalidAttempt(f"unsupported {check['status']}: {gap}") from error
+        gap = evidence_semantics_gap(atom, {entry["kind"] for entry in requirements})
+        if gap:
+            raise InvalidAttempt(f"unsupported {check['status']}: {gap}")
     if check["status"] != "UNKNOWN" and binding.input_duration is not None:
         gap = input_duration_gap(binding.input_duration, atom, resolved, runtime)
         if gap:

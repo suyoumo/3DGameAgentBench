@@ -3,6 +3,8 @@
 Plans and specifications are inputs, not generated approval. Existing game sources
 are copied without edits. A terminal missing slot stays missing; a rerun does not
 silently reset its attempt budget. No model call is made by --capture-only.
+New captures record scene video by default; policy.record_video=false opts out.
+Retained captures are reused as-is, including older captures without video.
 """
 from __future__ import annotations
 
@@ -486,6 +488,9 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                retry_failed=None, extra_attempts=3, previous_driver=None):
     manifest = read(manifest_path)
     policy = manifest["policy"]
+    record_video = policy.get("record_video", True)
+    if type(record_video) is not bool:
+        raise ValueError("policy.record_video must be a boolean")
     output.mkdir(parents=True, exist_ok=True)
     frozen_path = output / "frozen-run.json"
     sources = {str(row["checkpoint"]): files(Path(row["source"])) for row in manifest["checkpoints"]}
@@ -552,16 +557,19 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
             shutil.copytree(item["source"], work / "game")
             write(work / "request.json", {"entry": item.get("entry", "index.html"),
                   "checkpoint": cp, "task_prompt": spec["input"]["task_prompt"], "criteria": criteria,
-                  "rubric_specification": spec, "judge_harness": policy["harness"], "progress_harness": policy["harness"]})
+                  "rubric_specification": spec, "judge_harness": policy["harness"], "progress_harness": policy["harness"],
+                  "record_video": record_video})
             write(work / "plan.json", plan.model_dump(mode="json"))
             write(work / "review.json", read(item["review"]))
             write(work / "interventions.json", [])
         if not (work / "capture-completed.json").exists():
             if (work / "runtime.json").exists():
                 raise ValueError("Incomplete capture retained; correct acquisition in a new frozen run")
-            runtime = await execute_plan(work / "game", item.get("entry", "index.html"), plan, work, record_video=False)
-            validate_captured_runtime(plan, runtime, work)
-            write(work / "capture-completed.json", {"files": files(work), "judge_calls": 0})
+            runtime = await execute_plan(
+                work / "game", item.get("entry", "index.html"), plan, work, record_video=record_video)
+            validate_captured_runtime(plan, runtime, work, record_video=record_video)
+            write(work / "capture-completed.json", {
+                "files": files(work), "judge_calls": 0, "record_video": record_video})
         else:
             for name, digest in read(work / "capture-completed.json")["files"].items():
                 if file_sha256(work / name) != digest:

@@ -28,7 +28,9 @@ from app.services.diagnostic_coverage import COVERAGE_PROMPT, validate_coverage,
 from app.services.evidence_contract import canonical_hash, evaluator_fingerprint
 from app.services.requirement_context import requirement_context_by_atom
 from app.services.scene_harness import digest_files, QuietHandler
+from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE, evidence_semantics_gap
 from scripts.static_evidence_judge import write_json
+from scripts.evidence_routing import evidence_selection
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from app.services.evaluation_identity import (assert_inputs_unchanged, bind_output, build_identity,
     cache_metadata, cached_response, checked_repeats, exclusive_output, evidence_identity, immutable_text, source_identity)
@@ -49,7 +51,7 @@ def json_safe(value):
 PROMPT = """You are a visual game judge for one frozen atom. Use only the attached real browser screenshots and supplied native state/input records. Do not infer unobserved behavior from source, object names or HUD state alone. Assess only the image obligations in selected_evidence; source-code obligations are checked separately. Unselected evidence_any_of branches are not additional requirements. PASS requires the complete contract and visible evidence. FAIL requires an actual visible counterexample inside the required branch. If the required trigger was not executed or the required branch was not captured, the verdict is UNKNOWN, never FAIL; a different input is not a counterexample. For at-least-once, global, or throughout claims, an early no-event in a short capture is UNKNOWN unless the complete required window was observed. Otherwise UNKNOWN, especially when a required branch or interval was not captured. evidence_snapshots must contain exact strings from allowed_evidence_snapshot_labels (the snapshot label field), never paths, filenames, or invented labels. PASS/FAIL require at least one label; UNKNOWN may use an empty list. Return exactly one JSON object: {"verdict":"PASS|FAIL|UNKNOWN","evidence_snapshots":[],"reasoning":"specific visible evidence and coverage gaps"}. Keep reasoning under 500 characters. For an input-triggered before/after comparison, retain both the relevant pre-trigger baseline and post-trigger observations in evidence_snapshots and explain their roles. In that case, coverage.snapshot_labels must be a subset containing only decisive observations after the full required input sequence; keep the baseline in evidence_snapshots instead of deleting it. All existing trigger, branch, window, witness and evidence-reference checks still apply. This is native visual diagnostics, not a full formal trajectory or ranking.\n\n"""
 
 
-PROMPT = PROMPT.rstrip() + " " + COVERAGE_PROMPT + "\n\n"
+PROMPT = PROMPT.rstrip() + " " + COVERAGE_PROMPT + CLASSIFICATION_GUIDANCE + "\n\n"
 
 
 def visual_atoms(spec, planned=None):
@@ -158,6 +160,11 @@ def validate_visual(atom, result, labels, *, evidence=None, planned=None, trigge
     if result["verdict"] in {"PASS", "FAIL"} and not refs:
         raise ValueError("decisive visual verdict requires an image reference")
     plan = planned or {}
+    if result["verdict"] in {"PASS", "FAIL"}:
+        selected = plan.get("selected_evidence") or evidence_selection(atom)["selected_evidence"]
+        gap = evidence_semantics_gap(atom, selected)
+        if gap:
+            raise ValueError(gap)
     validate_coverage(atom, result, evidence, plan.get("selected_evidence", ["image"]),
                       plan.get("risks", []), trigger_mapping=trigger_mapping)
     return {"atom_id": atom["id"], "verdict": result["verdict"],

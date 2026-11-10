@@ -31,7 +31,7 @@ def test_reviewed_title_controls_do_not_gain_temporal_duties_from_capture_clock(
     value["contract"]["observation"]["clock"] = clock
     original = deepcopy(value)
     row = atom_plan(PARENT, value)
-    assert row["claim_type"] == "visual_appearance"
+    assert row["claim_type"] == "declared_evidence"
     assert row["route"] == "native_visual"
     assert row["selected_evidence"] == ["image"]
     assert "temporal_coverage" not in row["risks"]
@@ -44,7 +44,7 @@ def test_reviewed_freeze_and_enter_sequence_retain_real_temporal_duties(index, c
     value = reviewed_atom(index)
     value["contract"]["observation"]["clock"] = clock
     row = atom_plan(PARENT, value)
-    assert row["claim_type"] == "quantitative_runtime"
+    assert row["claim_type"] == "declared_evidence"
     assert row["route"] == "runtime_state"
     assert "temporal_coverage" in row["risks"]
     assert set(row["selected_evidence"]) >= {"state", "event", "image"}
@@ -56,7 +56,7 @@ def test_real_source_only_atom_is_not_quarantined_by_added_acquisition_clock(dim
     value["dimension"] = dimension
     value["contract"]["observation"]["clock"] = "Host timestamp of source inspection"
     row = atom_plan(STATIC["parent"], value)
-    assert row["claim_type"] == "static_fact"
+    assert row["claim_type"] == "declared_evidence"
     assert row["route"] == "static_source"
     assert row["errors"] == []
     assert "temporal_coverage" not in row["risks"]
@@ -73,20 +73,20 @@ def test_real_source_only_atom_is_not_quarantined_by_added_acquisition_clock(dim
 @pytest.mark.parametrize("clock", [None, "Host timestamp"])
 def test_code_only_runtime_facts_do_not_gain_admission_after_clock_fix(expected, clock):
     value = {
-        "id": "regression", "dimension": "LOGIC",
+        "id": "regression", "dimension": "LOGIC", "claim_type": "runtime_behavior",
         "template": {"observable": expected, "temporal_mode": None, "throughout": False},
         "contract": {"expected": expected, "input_or_trigger": "观察原生运行",
                      "conditions": ["已加载"], "evidence": [{"kind": "source"}],
                      "observation": {"clock": clock}},
     }
     row = atom_plan({"criterion_id": "regression"}, value)
-    assert row["route"] == "runtime_unsupported"
-    assert "claim_requires_runtime_evidence_but_contract_is_code_only" in row["errors"]
+    assert row["route"] == "static_source"
+    assert "semantic_evidence_mismatch" in row["errors"]
 
 
 def test_actual_source_constant_remains_a_source_fact_with_capture_clock():
     value = {
-        "id": "regression", "dimension": "LOGIC",
+        "id": "regression", "dimension": "LOGIC", "claim_type": "static_fact",
         "contract": {"expected": "源码定义常量 MAX_HP = 100", "input_or_trigger": "检查源码",
                      "conditions": ["源码已提供"], "evidence": [{"kind": "source"}],
                      "observation": {"clock": "Host timestamp"}},

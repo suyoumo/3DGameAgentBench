@@ -446,6 +446,29 @@ def test_original_source_can_prove_one_missing_behavior_without_failing_other_ch
     assert result["diagnostics"][1]["evidence_refs"] == []
 
 
+@pytest.mark.parametrize("claim_type", ["runtime_behavior", "visual_appearance", "audio_behavior"])
+def test_source_missing_proof_cannot_bypass_explicit_semantic_contract_conflict(tmp_path, claim_type):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["claim_type"] = claim_type
+    atom["contract"]["evidence"] = [{"kind": "source", "requirement": "Original source"}]
+    with pytest.raises(InvalidAttempt, match="Source-only evidence cannot establish"):
+        aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)
+
+
+@pytest.mark.parametrize("alternatives", [False, True])
+def test_source_missing_proof_preserves_valid_declared_runtime_contract(tmp_path, alternatives):
+    spec, plan, judgment, runtime = missing_feature_case(tmp_path)
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom["claim_type"] = "runtime_behavior"
+    if alternatives:
+        atom["contract"]["evidence_any_of"] = [
+            [{"kind": "image", "requirement": "Rendered projectile"}]]
+    result = aggregate_atomic(plan, judgment, criteria(spec), spec, runtime, tmp_path)[0]
+    assert result["diagnostics"][0]["status"] == "FAIL"
+    assert result["diagnostics"][0]["failure_basis"] == "source_proven_missing"
+
+
 @pytest.mark.parametrize("nested_proof", [False, True])
 def test_misplaced_source_failure_route_has_actionable_feedback_without_auto_acceptance(tmp_path, nested_proof):
     spec, plan, judgment, runtime = missing_feature_case(tmp_path)
