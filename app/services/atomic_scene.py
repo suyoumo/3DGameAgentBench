@@ -379,6 +379,8 @@ The latter proves the recorded native driver input and conservative dispatch tim
 NOT an exact DOM-event execution timestamp or a game-internal hit/damage event. Choose the
 event source required by the frozen contract. Image references require events[].screenshot; samples never
 contain images. Include relevant before/after references and actual action evidence.
+For an explicit trigger_phase=navigation point appearance (no temporal/throughout or video
+obligation), a verified original image on that navigation's document needs no preceding input.
 An optional frozen observe_before_action binding restricts state/image proof to complete
 captures before that action's first native input dispatch on the unprepared original page.
 Its boundary event may be cited, but post-input state/images cannot support this preceding
@@ -691,7 +693,7 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
 
 
 def _navigation_upper_bound(resolved, binding, navigation, runtime):
-    """Find deadline-eligible original/wait images without changing their visual meaning."""
+    """Find same-document original/wait images, respecting a deadline when supplied."""
     initial = (navigation or {}).get("page_clock", {})
     def finite_number(value):
         return type(value) in (int, float) and isfinite(value)
@@ -721,7 +723,9 @@ def _navigation_upper_bound(resolved, binding, navigation, runtime):
         if (all(finite_number(clock.get(key)) for clock in (before, after)
                 for key in ("time_origin_ms", "now_ms"))
                 and before["time_origin_ms"] == after["time_origin_ms"] == initial["time_origin_ms"]
-                and 0 <= initial["now_ms"] <= before["now_ms"] <= after["now_ms"] <= binding.navigation_deadline_ms):
+                and 0 <= initial["now_ms"] <= before["now_ms"] <= after["now_ms"]
+                and (binding.navigation_deadline_ms is None
+                     or after["now_ms"] <= binding.navigation_deadline_ms)):
             eligible.append((ref, event))
     return eligible
 
@@ -907,6 +911,11 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
             return ("Navigation deadline completion image must be on the original unprepared page, "
                     "before any input/reload, with capture end no later than the frozen deadline.")
         navigation_images = selected if not template["throughout"] else []
+    # Opening the page is the reviewed trigger for a navigation point appearance.
+    if (rendered_proof_required and binding is not None and binding.trigger_phase == "navigation"
+            and binding.navigation_deadline_ms is None and template["temporal_mode"] is None
+            and not template["throughout"] and "video" not in required):
+        navigation_images = _navigation_upper_bound(resolved, binding, navigation, runtime)
     # A point appearance before input needs no preceding action. Phase/document
     # and complete pre-input capture bounds were verified above; prepared views,
     # temporal coverage and video obligations do not gain this exception.

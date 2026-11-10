@@ -7,7 +7,7 @@ from copy import deepcopy
 
 import pytest
 
-from app.services.atomic_scene import _runtime_refs, validate_atomic_evidence
+from app.services.atomic_scene import _navigation_upper_bound, _runtime_refs, validate_atomic_evidence
 from app.services.scene_harness import InvalidAttempt
 from test_pre_input_window import observations
 
@@ -127,3 +127,104 @@ def test_initial_view_keeps_phase_window_image_and_temporal_requirements(initial
         (work / original["screenshot"]).unlink()
     with pytest.raises(InvalidAttempt, match=message):
         validate(initial_view)
+
+
+@pytest.fixture
+def navigation_view(initial_view):
+    _, binding, runtime, check, _ = initial_view
+    binding.trigger_phase = "navigation"
+    binding.observe_before_action = None
+    binding.required_phase = None
+    runtime["atomic_checks"] = [binding.model_dump()]
+    runtime["navigation"]["page_clock"]["now_ms"] = 10
+    check["evidence_refs"] = [{"kind": "image", "event_index": 0}]
+    return initial_view
+
+
+@pytest.mark.parametrize("status", ["PASS", "FAIL"])
+def test_navigation_point_accepts_original_image_without_phase_or_fixed_input(navigation_view, status):
+    atom, _, runtime, check, _ = navigation_view
+    runtime["actions"] = []
+    runtime["events"] = runtime["events"][:1]
+    check["status"] = status
+    if status == "FAIL":
+        check["failure_evidence"] = {
+            "basis": "observed_counterexample",
+            "contract_quote": atom["contract"]["expected"],
+            "observed_violation": "The title is absent from the initial rendered image.",
+            "preconditions": "This image is from the freshly opened page before preparation.",
+            "why_not_pending": "The frozen obligation concerns this initial presentation.",
+        }
+    before = deepcopy((atom, runtime, check))
+    validate(navigation_view)
+    assert (atom, runtime, check) == before
+
+
+@pytest.mark.parametrize("defect", [
+    "action_trigger", "prepared", "throughout", "temporal", "video", "context_image",
+    "state_only", "missing_clock", "missing_navigation_clock", "different_document",
+    "reversed_clock", "before_navigation", "nonfinite_clock", "deadline", "required_phase",
+])
+def test_navigation_point_preserves_trigger_media_and_document_limits(navigation_view, defect):
+    atom, binding, runtime, check, _ = navigation_view
+    original = runtime["events"][0]
+    capture = original["capture"]["screenshot"]
+    if defect == "action_trigger":
+        binding.trigger_phase = "action"
+    elif defect == "prepared":
+        original["stage"] = "prepared"
+    elif defect == "throughout":
+        atom["template"]["throughout"] = True
+    elif defect == "temporal":
+        atom["template"]["temporal_mode"] = "response_delay"
+    elif defect == "video":
+        atom["contract"]["evidence"][0]["kind"] = "video"
+    elif defect == "context_image":
+        atom["contract"]["evidence"][0]["temporal_role"] = "context"
+    elif defect == "state_only":
+        check["evidence_refs"][0]["kind"] = "state"
+    elif defect == "missing_clock":
+        capture.pop("page_clock_before")
+    elif defect == "missing_navigation_clock":
+        runtime["navigation"].pop("page_clock")
+    elif defect == "different_document":
+        capture["page_clock_after"]["time_origin_ms"] += 1
+    elif defect == "reversed_clock":
+        capture["page_clock_before"]["now_ms"] = 100
+    elif defect == "before_navigation":
+        runtime["navigation"]["page_clock"]["now_ms"] = 100
+    elif defect == "nonfinite_clock":
+        capture["page_clock_after"]["now_ms"] = float("nan")
+    elif defect == "deadline":
+        binding.navigation_deadline_ms = 1000
+    elif defect == "required_phase":
+        binding.required_phase = "ready"
+        runtime["atomic_checks"] = [binding.model_dump()]
+    with pytest.raises(InvalidAttempt, match="unsupported PASS"):
+        validate(navigation_view)
+
+
+@pytest.mark.parametrize("defect", [
+    None, "deadline", "preparation", "plugin", "input", "input_receipt", "different_document",
+])
+def test_navigation_images_without_deadline_keep_wait_only_document_guards(navigation_view, defect):
+    _, binding, runtime, _, _ = navigation_view
+    event = runtime["events"][1]
+    event.update(action_index=0, action=deepcopy(runtime["actions"][0]["action"]))
+    capture = event["capture"]["screenshot"]
+    capture["page_clock_before"]["now_ms"] = 5000
+    capture["page_clock_after"]["now_ms"] = 5010
+    if defect == "deadline":
+        binding.navigation_deadline_ms = 1000
+    elif defect == "preparation":
+        runtime["preparation"]["expression"] = "window.game.reset()"
+    elif defect == "plugin":
+        runtime["plugin_preparation"] = {"invoked": True}
+    elif defect == "input":
+        runtime["actions"][0]["action"] = event["action"] = {"kind": "press", "key": "Enter"}
+    elif defect == "input_receipt":
+        runtime["actions"][0]["input_edges"] = [{"kind": "press"}]
+    elif defect == "different_document":
+        capture["page_clock_after"]["time_origin_ms"] += 1
+    refs = [({"kind": "image", "event_index": 1}, event)]
+    assert _navigation_upper_bound(refs, binding, runtime["navigation"], runtime) == ([] if defect else refs)
