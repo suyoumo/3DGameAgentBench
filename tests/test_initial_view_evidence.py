@@ -4,6 +4,8 @@ The tiny PNG only exercises archived image references. No browser or model runs.
 """
 import base64
 from copy import deepcopy
+import json
+from pathlib import Path
 
 import pytest
 
@@ -127,6 +129,96 @@ def test_initial_view_keeps_phase_window_image_and_temporal_requirements(initial
         (work / original["screenshot"]).unlink()
     with pytest.raises(InvalidAttempt, match=message):
         validate(initial_view)
+
+
+@pytest.fixture
+def t078_ready_throughout(initial_view):
+    _, binding, runtime, check, work = initial_view
+    frozen = json.loads((Path(__file__).parent / "fixtures" /
+                         "t078_ready_throughout_atom_20261110.json").read_text())
+    atom = frozen["atom"]
+    binding.atom_id = atom["id"]
+    binding.case_id = "case-1"
+    binding.criterion_id = frozen["parent_id"]
+    binding.observe_before_action = 2
+    runtime["atomic_checks"] = [binding.model_dump()]
+    second_wait = deepcopy(runtime["actions"][0])
+    second_wait["action_index"] = 1
+    runtime["actions"].insert(1, second_wait)
+    boundary = runtime["actions"][2]
+    boundary["action_index"] = 2
+    for stamp in boundary["input_edges"][0]["host_start"], boundary["input_edges"][0]["host_end"]:
+        stamp["monotonic_ms"] += 100
+        stamp["wall_time_ms"] += 100
+    # Original at 40ms, then two wait captures at 90/120ms, all before Enter at 200ms.
+    for index, event in enumerate(runtime["events"]):
+        event["t_ms"] = event["capture"]["screenshot"]["page_clock_after"]["now_ms"]
+        if index:
+            event.update(action_index=index - 1,
+                         action=deepcopy(runtime["actions"][index - 1]["action"]))
+    check["evidence_refs"] = [
+        {"kind": kind, "event_index": index}
+        for index in range(3) for kind in ("image", "state")
+    ]
+    check["temporal_evidence"] = {
+        "basis": "rendered_sequence",
+        "reasoning": "Original and two wait captures span the Ready observation interval "
+                     "on one document clock, before native Enter; the middle image is internal.",
+    }
+    return atom, binding, runtime, check, work
+
+
+def test_t078_ready_throughout_counts_original_and_two_distinct_wait_images(t078_ready_throughout):
+    atom, binding, runtime, check, _ = t078_ready_throughout
+    before = deepcopy((atom, binding.model_dump(), runtime, check))
+    validate(t078_ready_throughout)
+    assert (atom, binding.model_dump(), runtime, check) == before
+
+
+@pytest.mark.parametrize("defect, message", [
+    ("two_points", "intermediate"),
+    ("duplicate_time", "intermediate"),
+    ("wrong_phase", "Required phase"),
+    ("original_wrong_phase", "intermediate"),
+    ("cross_input", "outside"),
+    ("nonempty_prepare", "unprepared original page"),
+    ("missing_window_binding", "intermediate"),
+    ("missing_phase_binding", "intermediate"),
+    ("missing_input_receipt", "native input receipt"),
+    ("different_document", "original document"),
+])
+def test_t078_ready_throughout_preserves_window_phase_and_distinct_time_guards(
+        t078_ready_throughout, defect, message):
+    _, binding, runtime, check, _ = t078_ready_throughout
+    last = runtime["events"][2]
+    if defect == "two_points":
+        check["evidence_refs"] = [
+            ref for ref in check["evidence_refs"] if ref["event_index"] != 1]
+    elif defect == "duplicate_time":
+        last["t_ms"] = runtime["events"][1]["t_ms"]
+        last["capture"] = deepcopy(runtime["events"][1]["capture"])
+    elif defect == "wrong_phase":
+        for event in runtime["events"]:
+            event["state"]["phase"] = "playing"
+    elif defect == "original_wrong_phase":
+        runtime["events"][0]["state"]["phase"] = "playing"
+    elif defect == "cross_input":
+        last["capture"]["screenshot"]["host_end"]["monotonic_ms"] = (
+            runtime["actions"][2]["input_edges"][0]["host_start"]["monotonic_ms"])
+    elif defect == "nonempty_prepare":
+        runtime["preparation"]["expression"] = "window.game.reset()"
+    elif defect == "missing_window_binding":
+        binding.observe_before_action = None
+        runtime["atomic_checks"] = [binding.model_dump()]
+    elif defect == "missing_phase_binding":
+        binding.required_phase = None
+        runtime["atomic_checks"] = [binding.model_dump()]
+    elif defect == "missing_input_receipt":
+        runtime["actions"][2]["input_edges"] = []
+    elif defect == "different_document":
+        last["capture"]["screenshot"]["page_clock_after"]["time_origin_ms"] += 1
+    with pytest.raises(InvalidAttempt, match=message):
+        validate(t078_ready_throughout)
 
 
 @pytest.fixture

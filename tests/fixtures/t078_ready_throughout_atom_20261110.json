@@ -1,0 +1,98 @@
+{
+  "schema": "real-pre-input-throughout-fixture/v1",
+  "provenance": {
+    "source": "拆分spec/golden20/T078/cp1/detailed_rubrics.json",
+    "source_sha256": "63bbc9ca36148ba844547e11b9dc910c2452308f6720d269b86cad005c588b37",
+    "source_pointer": "/detailed_rubrics/rubrics/0/atoms/4",
+    "description": "Exact existing T078 CP1 Ready-animation throughout atom; offline evidence-admissibility regression only, not a game judgment.",
+    "extraction": "The atom is unchanged. Native observations and the tiny PNG in the test are synthetic timing fixtures.",
+    "atom_sha256": "9dd79f9712b2cc9613a5e6c3d8e544f4b08fc25bdc71bf01a794471530c70091"
+  },
+  "parent_id": "T078.cp1.r1",
+  "atom": {
+    "id": "r1.a5",
+    "requirement_id": "r1.q5",
+    "dimension": "VISUAL",
+    "category": "ENTITY",
+    "template": {
+      "property": "Ready 动画冻结",
+      "observable": "Ready 期间场景和双刀动画的画面变化",
+      "numeric_mode": null,
+      "temporal_mode": null,
+      "throughout": true
+    },
+    "role": "NEW",
+    "role_reason": "首轮完全冻结的 Ready 要求涵盖场景和双刀动画。",
+    "source_refs": [
+      {
+        "kind": "rubric",
+        "checkpoint": 1,
+        "criterion_id": "T078.cp1.r1",
+        "quote": "打开为冻结英文标题页",
+        "purpose": "requirement",
+        "supports": "授权检查 Ready 冻结状态中的动画静止。"
+      },
+      {
+        "kind": "task_prompt",
+        "checkpoint": 1,
+        "criterion_id": null,
+        "quote": "Open in a fully frozen Ready state",
+        "purpose": "definition",
+        "supports": "定义 Ready 为完全冻结，而非仅停止歌曲钟。"
+      },
+      {
+        "kind": "task_prompt",
+        "checkpoint": 1,
+        "criterion_id": null,
+        "quote": "lanterns sway gently, banners ripple, and the blades idle with a subtle breathing bob.",
+        "purpose": "definition",
+        "supports": "定位被 Ready 冻结约束的已定义动画对象。"
+      },
+      {
+        "kind": "task_prompt",
+        "checkpoint": 1,
+        "criterion_id": null,
+        "quote": "Create a polished 3D direction-matching rhythm slash game",
+        "purpose": "role_context",
+        "supports": "支持 NEW 角色。"
+      }
+    ],
+    "shared_execution_id": "ready_start",
+    "contract": {
+      "target": {
+        "description": "Ready 中的双刀及场景动画对象",
+        "identity_rule": "按左刀、右刀以及固定场景位置的灯笼、旗幡持续对应同一对象。"
+      },
+      "conditions": [
+        "初次 Ready 已呈现，未按 Enter；目标动画对象在可观察画面内。"
+      ],
+      "input_or_trigger": "保持 Ready 并连续观察。",
+      "expected": "Ready 期间双刀待机动作及场景次级动画保持冻结，不随实际等待推进。",
+      "evidence": [
+        {
+          "kind": "image",
+          "requirement": "收集多个带时间戳的连续截图，覆盖区间内部并能比较同一动画对象。"
+        }
+      ],
+      "observation": {
+        "start": "Ready 画面建立",
+        "end": "Enter 输入前",
+        "clock": "独立观察时间",
+        "sampling": "连续截图须覆盖区间内部；具体频率待绑定。"
+      },
+      "tolerance": {
+        "value": null,
+        "basis": "未指定画面比较容差。"
+      },
+      "cases": [
+        "左刀和右刀待机动画",
+        "灯笼动画",
+        "旗幡动画",
+        "其他实际存在的场景动画"
+      ]
+    },
+    "open_questions": [
+      "连续截图频率、观察时长和渲染噪声容差待绑定。"
+    ]
+  }
+}

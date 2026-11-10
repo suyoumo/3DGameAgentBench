@@ -66,6 +66,10 @@ Return only JSON matching schema.json. Never return a verdict, repair the game, 
 state, run JavaScript, change clocks, or treat your description as evidence.
 The game continues running while you think. Your screenshot may be old by dispatch.
 Prefer stable views and short complete fragments; this is not real-time frame control.
+Keep a time-sensitive trigger/wait/restore sequence within one fragment when it fits
+the action and duration budgets. Splitting it across model calls adds your thinking
+latency to the game interval. If it cannot fit, report the acquisition limitation;
+do not silently lengthen the test or use pause to replace its required running time.
 A game's own pause/menu key is allowed when relevant, but the host never freezes time.
 No key or mouse button may remain held between decisions. All images and actions are
 retained, including unsuccessful exploration. Stop when further acquisition is not

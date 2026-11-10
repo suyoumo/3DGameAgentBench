@@ -979,7 +979,15 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                 return "source_runtime needs at least two distinct timed actual state/geometry observations."
         if template["throughout"] and basis not in {"native_log", "source_runtime"}:
             observed = images if basis == "rendered_sequence" else states
-            observed = [(ref, event) for ref, event in observed if event.get("stage") != "original"]
+            # The phase and complete pre-input window guards already passed.
+            # The original image must itself belong to the required phase.
+            count_original = (basis == "rendered_sequence" and binding is not None
+                              and binding.observe_before_action is not None
+                              and binding.required_phase is not None)
+            observed = [(ref, event) for ref, event in observed
+                        if event.get("stage") != "original" or (
+                            count_original and isinstance(event.get("state"), dict)
+                            and event["state"].get("phase") == binding.required_phase)]
             # This is only a structural floor, not proof of the contract's full
             # window. State/source references never count as rendered frames.
             if _timed_observation_count(observed, images=basis == "rendered_sequence") < 3:

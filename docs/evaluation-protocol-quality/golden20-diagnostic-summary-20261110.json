@@ -1,0 +1,715 @@
+{
+  "schema": "golden20-adaptive-diagnostic-summary/v1",
+  "generated_at": "2026-11-10T05:38:48.054702+00:00",
+  "dataset_commit": "43b6fa932f84f12b638bdac2289e634cb14243e6",
+  "run_code_commit": "2c1c9ef4",
+  "evidence_directory": "golden20-accuracy-20261110 (local evidence delivery, not checked into this repository)",
+  "whole_task_admission_claim": false,
+  "human_accuracy_ground_truth": false,
+  "existing_standard_scope": {
+    "tasks": 20,
+    "checkpoints": 149,
+    "parent_rows": 1371,
+    "atoms": 8105,
+    "hidden_parents": 0,
+    "first_group_unpublished_parents": 144,
+    "unresolved_placeholder_atoms": 196,
+    "flat_evidence_review_candidates": 3370,
+    "flat_evidence_count_is_unsupported_count": false
+  },
+  "probe_crosswalk": {
+    "probe_atoms": 19,
+    "current_standard_atoms": 17,
+    "directly_copied_contracts": 0,
+    "file": "dataset-probe-rubric-crosswalk.json",
+    "sha256": "69eb4edafc1ad5d8c5040de1ae45bebcb3d41539f3a303e2594b1a893268a761",
+    "can_transfer_verdicts_by_renaming": false
+  },
+  "tasks": [
+    {
+      "task": "T078",
+      "checkpoint": 1,
+      "scope": "diagnostic probe only, not current DataSet atoms or a whole-task score",
+      "atom_count": 7,
+      "completed_slots": 14,
+      "consistent_pairs": 7,
+      "atoms": [
+        {
+          "atom_id": "C1#1.A1",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#1.A2",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#1.A3",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#1.A4",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#1.A5",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 2,
+              "first_attempt": {
+                "valid": false
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#1.A6",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#1.A7",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        }
+      ],
+      "original_invocation_wall_seconds": 473.49071966597694,
+      "calls": 15,
+      "roles": {
+        "judgment": 15
+      },
+      "reported_total_tokens": 522218,
+      "runtime_sha256": "763924fad21d2fc3be2266282bc7cdbf15da6e8b8bc5980f45727a190961d8d6",
+      "probe_input_sha256": "4deaf7cbbc3639c2728861762f4feded6275debe6095dddb89dc83a731badc21",
+      "blind_review": {
+        "file": "review-c-T078-v2-blind.json",
+        "sha256": "606a3ec78ab7057685b2937c64c32c28b673799c03ee6effec7e718e66b50822"
+      }
+    },
+    {
+      "task": "U002",
+      "checkpoint": 1,
+      "scope": "diagnostic probe only, not current DataSet atoms or a whole-task score",
+      "atom_count": 4,
+      "completed_slots": 8,
+      "consistent_pairs": 4,
+      "atoms": [
+        {
+          "atom_id": "C1#2.A1",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#2.A2",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#2.A3",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": false
+        },
+        {
+          "atom_id": "C1#2.A4",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": false
+        }
+      ],
+      "original_invocation_wall_seconds": 414.64279545799945,
+      "calls": 12,
+      "roles": {
+        "acquisition": 4,
+        "judgment": 8
+      },
+      "reported_total_tokens": 391761,
+      "runtime_sha256": "c35d14506ea7a367c05a9f527ddd4e4532d0546354eb4f718bea2c1939a894dc",
+      "probe_input_sha256": "ab992f0270de40994cea394b52a9d1d8c11bd5900205543a0e86f2156804b681",
+      "blind_review": {
+        "file": "review-c-U002-v2-blind.json",
+        "sha256": "9fd9df2d895eefdfb7b16fee2768949e1b3917a4ca0d5f918d6ab7cbc960feac"
+      }
+    },
+    {
+      "task": "T075",
+      "checkpoint": 1,
+      "scope": "diagnostic probe only, not current DataSet atoms or a whole-task score",
+      "atom_count": 6,
+      "completed_slots": 12,
+      "consistent_pairs": 6,
+      "atoms": [
+        {
+          "atom_id": "C1#5.A1",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#5.A2",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": false
+        },
+        {
+          "atom_id": "C1#5.A3",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#5.A4",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#5.A5",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#5.A6",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        }
+      ],
+      "original_invocation_wall_seconds": 511.616245000012,
+      "calls": 16,
+      "roles": {
+        "acquisition": 4,
+        "judgment": 12
+      },
+      "reported_total_tokens": 726505,
+      "runtime_sha256": "61acacfeb11765dbccdf6147e2426be70fdc42dcecb56bd7c7c8df8f4b8a2e17",
+      "probe_input_sha256": "8a961f2e78ba8d32b938a84c81c53a1c0f5ec4c56c7a1bcde4d0ca0b700214f8",
+      "blind_review": {
+        "file": "review-c-T075-v2-blind.json",
+        "sha256": "b80b084eb281569b22b4113fd9b95baa2e0b6cf537e32b833c5513452aa9c239"
+      }
+    },
+    {
+      "task": "T074",
+      "checkpoint": 1,
+      "scope": "diagnostic probe only, not current DataSet atoms or a whole-task score",
+      "atom_count": 2,
+      "completed_slots": 4,
+      "consistent_pairs": 2,
+      "atoms": [
+        {
+          "atom_id": "C1#7.A1",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "blind_review": "PASS",
+          "agrees_with_blind": true
+        },
+        {
+          "atom_id": "C1#7.A2",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "UNKNOWN"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "UNKNOWN",
+              "accepted_attempt": 2,
+              "first_attempt": {
+                "valid": false
+              }
+            }
+          ],
+          "blind_review": "UNKNOWN",
+          "agrees_with_blind": true
+        }
+      ],
+      "original_invocation_wall_seconds": 266.27481783300755,
+      "calls": 8,
+      "roles": {
+        "acquisition": 3,
+        "judgment": 5
+      },
+      "reported_total_tokens": 161668,
+      "runtime_sha256": "f3495870929be087b65c6a58213dc75b6398fef7596be821d0a96c3371d6b95b",
+      "probe_input_sha256": "d76807a979d1053687e1bafcdec50711124f982054655c62d0629fb90d956d57",
+      "blind_review": {
+        "file": "review-c-T074-v2-blind.json",
+        "sha256": "b8a12bac2e5286435b24ed7c3f2e434f01be5bc95ed090c0ee255e6c19cafaea"
+      }
+    }
+  ],
+  "diagnostic_totals": {
+    "completed_slots": 38,
+    "consistent_atom_pairs": 19,
+    "pairs": 19,
+    "atoms_with_blind_review_disagreement": 3,
+    "calls": 51,
+    "reported_total_tokens": 1802152,
+    "first_invocation_wall_seconds_sum": 1666.024577956996
+  },
+  "negative_control": {
+    "task": "U002",
+    "separate_candidate": true,
+    "excluded_from_original_model_scores": true,
+    "change": "HUD speed selection remains 4x, actual tick no longer multiplies dt by selected speed",
+    "votes": {
+      "C1#2.A1": [
+        "PASS",
+        "PASS"
+      ],
+      "C1#2.A2": [
+        "PASS",
+        "PASS"
+      ],
+      "C1#2.A3": [
+        "FAIL",
+        "FAIL"
+      ],
+      "C1#2.A4": [
+        "PASS",
+        "PASS"
+      ]
+    },
+    "blind_review_file": "review-c-U002-candidate-b-blind.json",
+    "blind_review_sha256": "1894980fe4a9e8390c3a871aef1ba142cf7b3ef5b96caca8f59056349a9d134b",
+    "calls": 8,
+    "reported_total_tokens": 347357,
+    "judge_invocation_wall_seconds": 247.7252528340032,
+    "new_actor_calls": 0,
+    "all_siblings_judged": true
+  },
+  "superseded_T078_v1_cost": {
+    "calls": 12,
+    "statuses": {
+      "completed": 10,
+      "failed": 2
+    },
+    "requested_models": [
+      "step-5-preview"
+    ],
+    "actual_models": [
+      "step-5-preview"
+    ],
+    "actual_model_unavailable_calls": 2,
+    "model_mismatch_calls": 0,
+    "tokens": {
+      "prompt_tokens": {
+        "known": 195942,
+        "reported_calls": 10,
+        "unavailable_calls": 2
+      },
+      "completion_tokens": {
+        "known": 34476,
+        "reported_calls": 10,
+        "unavailable_calls": 2
+      },
+      "total_tokens": {
+        "known": 230418,
+        "reported_calls": 10,
+        "unavailable_calls": 2
+      }
+    },
+    "tokens_complete": false,
+    "timing": {
+      "call_seconds_sum": 412.4148375010118,
+      "duration_unavailable_calls": 0,
+      "recorded_call_span_seconds": 316.065869808197,
+      "span_unavailable_calls": 0
+    }
+  },
+  "all_experiment_reported_total_tokens": 2379927,
+  "unknown_usage_calls": 2,
+  "resume": {
+    "completed_slots_reused": 38,
+    "new_model_calls": 0,
+    "new_capture_calls": 0,
+    "proof_files": [
+      {
+        "file": "T078-resume-check.json",
+        "sha256": "d563c187b43dd9c8719e58f9aa1a4b336cd081990af4ac9a6eda56b17d622b69"
+      },
+      {
+        "file": "remaining-resume-check.json",
+        "sha256": "37bb365a51a5cc1ecbfb308a09a06d01fc2bbe1273e9154f48412fedb53d5d07"
+      }
+    ]
+  },
+  "limitations": [
+    "Diagnostic contracts differ from the existing standard; 19 probes do not count as 19 completed standard atoms.",
+    "Repeat agreement includes UNKNOWN and is not accuracy.",
+    "U002 has a 21.56-second C-to-Z gap despite a one-second observation requirement; two atoms remain disputed.",
+    "T075 target diameter comparison remains disputed due to few pixels and reticle occlusion.",
+    "T074 lacks contact-transition observations during actor latency; immediate termination remains UNKNOWN.",
+    "Raw video is retained for replay but is not directly presented to the judge.",
+    "Later host-validation and actor-guidance fixes were not used to relabel these frozen runs.",
+    "Existing standard atom counts include 196 unresolved placeholders; existing decompositions do not imply complete executable contracts.",
+    "U002 source prose permits image/video alternatives, but its common evidence array has not encoded evidence_any_of; current route screening therefore overstates unsupported requirements."
+  ],
+  "source_audits": [
+    {
+      "file": "dataset-rubric-inventory.json",
+      "sha256": "a2cac460d9e9aa266ee555a2536c5d6d788db9545ff2c76ef25f791b0c2fdc51"
+    },
+    {
+      "file": "dataset-rubric-inventory-routing-caveat.json",
+      "sha256": "3569895a853b7a0a73b438724130f700e18b261e0437ca6a3927272b8b1e45e5"
+    },
+    {
+      "file": "dataset-frozen-compatibility.json",
+      "sha256": "57ca59b45f23a43a3a429ee8a3f175b5ff2c9da8f942def520a4e5c71872dd54"
+    }
+  ]
+}
