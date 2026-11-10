@@ -35,6 +35,14 @@ the adapter may not add hooks or per-frame logging. Without such native history,
 cannot recover every intervening update. Source must substantiate this limitation.
 Use supported actions and valid reads to collect useful evidence. In tests/source_evidence,
 identify affected atom/cases and genuine acquisition limits; do not use missing_reason.
+Plans may explicitly select acquisition_mode=adaptive with a frozen adaptive_policy
+for visual exploration. The actor reads actual screenshots/state and chooses bounded
+native input fragments; its descriptions and stopping decisions are NOT scoring evidence.
+The unchanged plan is prospective; runtime.actions is the actual executed trajectory.
+The game continues during actor calls. Recorded decision latency, budget exhaustion or
+an unreached target never establishes a game failure. Judge actual captured evidence.
+Use fixed acquisition for short timing tests bound to predetermined action indices;
+adaptive exploration does not support those index bindings. Neither mode changes the rubric.
 An otherwise valid test may yield UNKNOWN for those limits. Approval does not imply PASS:
 the unchanged full contract is required for PASS, and snapshots do not prove unobserved
 intervals. Incorrect bindings, omitted accessible evidence, malformed reads and generated
@@ -247,7 +255,8 @@ case inside its owner using continuous native movement, camera inputs and waits 
 one preparation step. Do not create evidence-only scenarios with empty atomic_checks,
 duplicate a case, or use depends_on to share observations: evidence references are scoped
 to the current scenario. Individually identifiable targets may share a frame. Keep each
-route within 60 actions and 10,000 ms per hold/wait.
+fixed route within 46 actions and 10,000 ms per hold/wait; adaptive fragments use the
+stricter bounds declared by their schema and frozen policy. Both preserve all captured images.
 For necessary scoring prerequisites, use each atomic_check.prerequisites as a list of
 {"atom_id","case_id"} referencing checks owned by earlier scenarios. Select only the
 specific necessary behavior, and justify necessity in tests/source_evidence. Do not
@@ -370,6 +379,8 @@ The latter proves the recorded native driver input and conservative dispatch tim
 NOT an exact DOM-event execution timestamp or a game-internal hit/damage event. Choose the
 event source required by the frozen contract. Image references require events[].screenshot; samples never
 contain images. Include relevant before/after references and actual action evidence.
+For an explicit trigger_phase=navigation point appearance (no temporal/throughout or video
+obligation), a verified original image on that navigation's document needs no preceding input.
 An optional frozen observe_before_action binding restricts state/image proof to complete
 captures before that action's first native input dispatch on the unprepared original page.
 Its boundary event may be cited, but post-input state/images cannot support this preceding
@@ -682,7 +693,7 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
 
 
 def _navigation_upper_bound(resolved, binding, navigation, runtime):
-    """Find deadline-eligible original/wait images without changing their visual meaning."""
+    """Find same-document original/wait images, respecting a deadline when supplied."""
     initial = (navigation or {}).get("page_clock", {})
     def finite_number(value):
         return type(value) in (int, float) and isfinite(value)
@@ -712,7 +723,9 @@ def _navigation_upper_bound(resolved, binding, navigation, runtime):
         if (all(finite_number(clock.get(key)) for clock in (before, after)
                 for key in ("time_origin_ms", "now_ms"))
                 and before["time_origin_ms"] == after["time_origin_ms"] == initial["time_origin_ms"]
-                and 0 <= initial["now_ms"] <= before["now_ms"] <= after["now_ms"] <= binding.navigation_deadline_ms):
+                and 0 <= initial["now_ms"] <= before["now_ms"] <= after["now_ms"]
+                and (binding.navigation_deadline_ms is None
+                     or after["now_ms"] <= binding.navigation_deadline_ms)):
             eligible.append((ref, event))
     return eligible
 
@@ -898,6 +911,11 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
             return ("Navigation deadline completion image must be on the original unprepared page, "
                     "before any input/reload, with capture end no later than the frozen deadline.")
         navigation_images = selected if not template["throughout"] else []
+    # Opening the page is the reviewed trigger for a navigation point appearance.
+    if (rendered_proof_required and binding is not None and binding.trigger_phase == "navigation"
+            and binding.navigation_deadline_ms is None and template["temporal_mode"] is None
+            and not template["throughout"] and "video" not in required):
+        navigation_images = _navigation_upper_bound(resolved, binding, navigation, runtime)
     # A point appearance before input needs no preceding action. Phase/document
     # and complete pre-input capture bounds were verified above; prepared views,
     # temporal coverage and video obligations do not gain this exception.
@@ -961,7 +979,15 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                 return "source_runtime needs at least two distinct timed actual state/geometry observations."
         if template["throughout"] and basis not in {"native_log", "source_runtime"}:
             observed = images if basis == "rendered_sequence" else states
-            observed = [(ref, event) for ref, event in observed if event.get("stage") != "original"]
+            # The phase and complete pre-input window guards already passed.
+            # The original image must itself belong to the required phase.
+            count_original = (basis == "rendered_sequence" and binding is not None
+                              and binding.observe_before_action is not None
+                              and binding.required_phase is not None)
+            observed = [(ref, event) for ref, event in observed
+                        if event.get("stage") != "original" or (
+                            count_original and isinstance(event.get("state"), dict)
+                            and event["state"].get("phase") == binding.required_phase)]
             # This is only a structural floor, not proof of the contract's full
             # window. State/source references never count as rendered frames.
             if _timed_observation_count(observed, images=basis == "rendered_sequence") < 3:

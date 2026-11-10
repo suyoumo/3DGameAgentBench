@@ -159,6 +159,7 @@ def _read_calls(root, verify):
             host_decision = False
         name = process.get("name") or path.name.removesuffix("-process.json")
         role = ("judgment" if name.startswith("judgment") else
+                "acquisition" if name.startswith("acquire") else
                 "build" if name.startswith("build") else
                 "review" if name.startswith("review") else "other")
         calls.append({

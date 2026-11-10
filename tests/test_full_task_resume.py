@@ -254,6 +254,71 @@ def test_legacy_capture_without_video_is_reused_and_not_upgraded(tmp_path, monke
     assert driver.files(output / "cp1") == before
 
 
+def test_adaptive_acquire_only_archives_calls_and_resumes_without_replaying(tmp_path, monkeypatch):
+    manifest_path, original, _ = prepared_task(tmp_path)
+    work = original / "cp1"
+    (work / "source/index.html").write_text(
+        '<html><body>Native input<script>window.__arena_state={count:0};'
+        'onkeydown=()=>window.__arena_state.count++</script></body></html>')
+    plan = driver.read(work / "plan.json")
+    plan["scenarios"][0].update(
+        acquisition_mode="adaptive", actions=[],
+        adaptive_policy={"harness_id": "deepseek-api+gpt-test", "max_decisions": 2,
+                         "max_actions": 2})
+    driver.write(work / "plan.json", plan)
+    monkeypatch.setenv("JUDGE_API_KEY", "offline-fixture")
+    calls = []
+
+    def reply(url, body, key, timeout):
+        calls.append(json.loads(body))
+        answer = ({"decision": "act", "actions": [{"kind": "press", "key": "j"}]}
+                  if len(calls) == 1 else {"decision": "stop", "reason": "Acquisition complete"})
+        return json.dumps({"model": "gpt-test", "usage": {"total_tokens": 10},
+                           "choices": [{"finish_reason": "stop",
+                                        "message": {"content": json.dumps(answer)}}]}).encode()
+
+    monkeypatch.setattr("app.services.deepseek_judge._curl_response", reply)
+    output = tmp_path / "adaptive"
+    with pytest.raises(ValueError, match="use --acquire-only"):
+        asyncio.run(driver.run(manifest_path, output, capture_only=True))
+    assert calls == [] and not (output / "frozen-run.json").exists()
+    result = asyncio.run(driver.run(manifest_path, output, acquire_only=True))
+    assert result["status"] == "ACQUIRED"
+    work = output / "cp1"
+    assert driver.read(work / "runtime.json")[0]["events"][-1]["state"]["count"] == 1
+    assert len(calls) == 2 and all(
+        any(item.get("type") == "image_url" for item in call["messages"][-1]["content"])
+        for call in calls)
+    record = driver.read(work / "evaluation-record.json")
+    assert record["by_role"]["acquisition"]["calls"] == 2
+    assert "judgment" not in record["by_role"]
+    assert not (work / "slots").exists()
+    before = driver.files(work / "acquisition")
+    from app.services.scene_evidence import replay_plan
+    archived_plan = driver.Plan.model_validate(driver.read(work / "plan.json"))
+    replay = replay_plan(work, archived_plan)
+    assert replay.scenarios[0].acquisition_mode == "fixed"
+    assert [a.kind for a in replay.scenarios[0].actions] == ["press"]
+    assert archived_plan.scenarios[0].acquisition_mode == "adaptive"
+    replay_output = tmp_path / "replay"
+    replay_output.mkdir()
+    replayed = asyncio.run(driver.execute_plan(work / "game", "index.html", replay,
+                                              replay_output, record_video=False))
+    assert replayed[0]["events"][-1]["state"]["count"] == 1
+    assert len(calls) == 2
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("Completed adaptive capture must not be replayed")
+
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    asyncio.run(driver.run(manifest_path, output, acquire_only=True))
+    assert len(calls) == 2 and driver.files(work / "acquisition") == before
+    (work / "acquisition/shot/0001/response.json").write_text('{"changed":true}')
+    with pytest.raises(ValueError, match="Retained capture changed"):
+        asyncio.run(driver.run(manifest_path, output, acquire_only=True))
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize("record_video", ["false", 0, None])
 def test_invalid_video_policy_is_rejected_before_freezing(tmp_path, record_video):
     manifest_path, output, _ = prepared_task(tmp_path)

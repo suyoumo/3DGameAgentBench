@@ -78,13 +78,13 @@
   </div>
   <p class="small">通道计划入口：<code>plan_evaluation.py</code>。正式场景的动作规划由 <code>scene_harness.evaluate_scenes</code> 根据源码与契约生成结构化 Plan，再独立审查、原生执行；整题 CLI 消费冻结的 Plan。<code>plan_visual_actions.py</code> 是诊断 regex helper，本轮未修改，仍有否定句误解析和全局 12 动作截断，不能作为通用自然语言动作规划入口；其 covered 只表示动作映射，不证明已取得所需证据。本次修复不代表所有 regex 都已移除。</p>
   <p class="small"><strong>录像已在整题入口默认开启：</strong><code>evaluate_scenes</code>、API 与 <code>run_full_task_evaluation.py</code> 的新采集均默认保存场景录像；整题清单可用 <code>policy.record_video: false</code> 显式关闭。录像进入采集哈希收据；旧无录像缓存继续复用，不为补视频重判。<code>report_evaluation_record.py --html</code> 可并列查看原录像、动作与截图；场景网页还支持哈希核验后的固定动作重执行，不调用 LLM、不更新原分数。录像播放不等于动作重执行，视频时间轴也不与事件毫秒数假定同步。</p>
-  <p class="small"><strong>取证应允许适应游戏：</strong>正式场景已支持只读条件等待；legacy 保留 agent＋browser_tool 自主操作。对于搜索目标、绕障碍、调整视角等任务，应将自主操作作为正式取证的补充方向，冻结评分标准与预算、保存实际轨迹，再独立两判。该自适应路径尚未接入原子主链；原始视频也尚未直接进入 judge，不能据此把 video-only 契约假称已支持。详见<a href="evaluation-protocol-quality/visual-acquisition-and-replay.md">录像与自主取证说明</a>。</p>
+  <p class="small"><strong>取证可以适应游戏：</strong>场景计划可显式选择 <code>acquisition_mode: adaptive</code>。采证模型读取当前截图及状态，选择有预算限制的原生操作片段；实际轨迹单独归档，不改写事前计划。被选定的截图与状态进入原有独立双判，录像保留供复核，采证模型的自述不作评分依据。精确时序测量仍使用固定短动作；游戏在模型思考时继续运行，未到达目标和预算停止都不能直接判 FAIL。<code>--acquire-only</code> 允许模型采证后暂停判分，<code>--capture-only</code> 保持零模型调用。原始视频尚未直接进入 judge，video-only 契约仍须单独处理。详见<a href="evaluation-protocol-quality/golden20-adaptive-validation.md">20 题验证报告</a>与<a href="evaluation-protocol-quality/visual-acquisition-and-replay.md">录像说明</a>。</p>
 
   <h2>5. 取证与判分</h2>
   <p class="section-note">以下为三通道诊断工具。正式场景使用 <code>scene_harness</code> 的取证与判分链；整题续跑和准出入口见<a href="evaluation-protocol-quality/latest-method.html">最新流程</a>。两种计划格式与覆盖检查不能直接混用。</p>
   <section class="grid">
     <article class="card blue"><h3>静态源码</h3><p>使用原始 runnable snapshot、逐字引文和完整路径分析。源码打包只省略已核验引擎和字节级重复副本，保留原文件哈希。</p><p class="small">实现：<code>static_evidence_judge.py</code></p></article>
-    <article class="card violet"><h3>真实视觉取证</h3><p>Playwright 启动真实 Chromium，执行计划中的 press/hold/wait，保存截图、输入、页面错误和 <code>window.__arena_state</code>。</p><p class="small">实现：<code>native_visual_judge.py</code>。这是确定性场景执行，不是 CUA 自主玩游戏。</p></article>
+    <article class="card violet"><h3>真实视觉取证</h3><p>Playwright 启动真实 Chromium，执行固定动作或采证模型选择的原生输入片段，保存截图、输入、页面错误、原生状态和录像。</p><p class="small">正式场景实现：<code>scene_harness.py</code>；自主取证：<code>scene_adaptive.py</code>。<code>native_visual_judge.py</code> 保留原有固定执行方式。取证方式不改变评分标准。</p></article>
     <article class="card teal"><h3>运行时证据判分</h3><p>LOGIC 原子若要求 state/image/event，使用已有真实截图与状态包判分，不让静态 PASS 顶替运行时事实。</p><p class="small">实现：<code>runtime_evidence_judge.py</code>；可复用已有 evidence，不重复捕获。</p></article>
   </section>
 
