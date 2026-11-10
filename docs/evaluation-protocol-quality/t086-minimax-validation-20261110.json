@@ -1,0 +1,607 @@
+{
+  "schema": "T086-minimax-validation/v1",
+  "date": "2026-11-10",
+  "code_commit": "3ec5d14e",
+  "target": {
+    "criterion_id": "T086.cp1.r3",
+    "atom_id": "r3.a4",
+    "case_id": "default"
+  },
+  "model": "MiniMax-M3.1-Flash",
+  "parameters": {
+    "protocol": "anthropic",
+    "thinking": {
+      "type": "adaptive"
+    },
+    "output_config": {
+      "effort": "max"
+    },
+    "max_tokens": 32768
+  },
+  "scope": "One atomic case on frozen evidence; no whole-parent score, whole-task release or Golden20 accuracy claim",
+  "same_prompt_and_image_hashes_across_step_and_minimax": true,
+  "same_full_request_bytes_across_minimax_large_calls": true,
+  "images": 11,
+  "request_bytes": 13484886,
+  "new_captures_for_model_comparison": 0,
+  "new_minimax_calls": 10,
+  "new_minimax_scoring_calls": 9,
+  "small_diagnostic_calls": 1,
+  "known_minimax_tokens_including_format_failure_and_probe": 173563,
+  "minimax_calls_with_unknown_usage": 6,
+  "phases": [
+    {
+      "directory": "judgment-01",
+      "aggregate": {
+        "calls": 6,
+        "statuses": {
+          "failed": 6
+        },
+        "requested_models": [
+          "step-5-preview"
+        ],
+        "actual_models": [],
+        "actual_model_unavailable_calls": 6,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": null,
+            "reported_calls": 0,
+            "unavailable_calls": 6
+          },
+          "completion_tokens": {
+            "known": null,
+            "reported_calls": 0,
+            "unavailable_calls": 6
+          },
+          "total_tokens": {
+            "known": null,
+            "reported_calls": 0,
+            "unavailable_calls": 6
+          }
+        },
+        "tokens_complete": false,
+        "timing": {
+          "call_seconds_sum": 1081.0729933349648,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 544.3146820068359,
+          "span_unavailable_calls": 0
+        }
+      },
+      "calls": [
+        {
+          "invocation_id": "1c39420bd2044ab08b573ff889019533",
+          "name": "judgment-T086-supplement-a4-r2-a2",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.1063942500041,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180005 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "798fcc2c0221d442f0fb207399c6e9b40b6154f43b4e7e2fcbe0485471f1f26f",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-01/invocations/1c39420bd2044ab08b573ff889019533/process.json",
+            "sha256": "44a9692645f9def96faef7c54c9ccc8b0f9caff9687fd9ab96e6fe323d042f09"
+          }
+        },
+        {
+          "invocation_id": "86e10f21a4f74459a31b496dd541851e",
+          "name": "judgment-T086-supplement-a4-r1-a2",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.08718166701146,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180005 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "798fcc2c0221d442f0fb207399c6e9b40b6154f43b4e7e2fcbe0485471f1f26f",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-01/invocations/86e10f21a4f74459a31b496dd541851e/process.json",
+            "sha256": "eadc2ceb050552c846d11183db6b184392adf443a471a3929c9610f324ee566e"
+          }
+        },
+        {
+          "invocation_id": "8e2a0f0c15064f07a80bbcb66a0a575e",
+          "name": "judgment-T086-supplement-a4-r2-a3",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.11240341697703,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180005 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "798fcc2c0221d442f0fb207399c6e9b40b6154f43b4e7e2fcbe0485471f1f26f",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-01/invocations/8e2a0f0c15064f07a80bbcb66a0a575e/process.json",
+            "sha256": "88981955c861b09334ffb1ecd3c6888dc53fe49a7aa3e9b61d10cc543dbf2c2e"
+          }
+        },
+        {
+          "invocation_id": "b2bcd7ce113d40d4af15bc6966ed189f",
+          "name": "judgment-T086-supplement-a4-r1-a3",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.08052304197918,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180001 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "798fcc2c0221d442f0fb207399c6e9b40b6154f43b4e7e2fcbe0485471f1f26f",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-01/invocations/b2bcd7ce113d40d4af15bc6966ed189f/process.json",
+            "sha256": "b06407e674b1a382f9b41798bf61dd87891e998421b1baec11ecd9694bb9e255"
+          }
+        },
+        {
+          "invocation_id": "d2b3081ff69c42e6aeab2919219e990b",
+          "name": "judgment-T086-supplement-a4-r1-a1",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.34340912499465,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180004 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "798fcc2c0221d442f0fb207399c6e9b40b6154f43b4e7e2fcbe0485471f1f26f",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-01/invocations/d2b3081ff69c42e6aeab2919219e990b/process.json",
+            "sha256": "123c0c34cc610f72974b78eefe701a0fb9b7a404926e3dcb6bfbe2d046e33926"
+          }
+        },
+        {
+          "invocation_id": "fd5482fd0d0a4b0cb82164c73d72aeea",
+          "name": "judgment-T086-supplement-a4-r2-a1",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.34308183399844,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180002 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "798fcc2c0221d442f0fb207399c6e9b40b6154f43b4e7e2fcbe0485471f1f26f",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-01/invocations/fd5482fd0d0a4b0cb82164c73d72aeea/process.json",
+            "sha256": "6ef361cf3ddcbf31d0400bc21ab2d52759ae85ca17c18f2019a8ef0546e36b55"
+          }
+        }
+      ]
+    },
+    {
+      "directory": "judgment-minimax-01",
+      "aggregate": {
+        "calls": 6,
+        "statuses": {
+          "failed": 6
+        },
+        "requested_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_models": [],
+        "actual_model_unavailable_calls": 6,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": null,
+            "reported_calls": 0,
+            "unavailable_calls": 6
+          },
+          "completion_tokens": {
+            "known": null,
+            "reported_calls": 0,
+            "unavailable_calls": 6
+          },
+          "total_tokens": {
+            "known": null,
+            "reported_calls": 0,
+            "unavailable_calls": 6
+          }
+        },
+        "tokens_complete": false,
+        "timing": {
+          "call_seconds_sum": 1081.4671468730085,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 544.4942128658295,
+          "span_unavailable_calls": 0
+        }
+      },
+      "calls": [
+        {
+          "invocation_id": "203d3e452db8416bb07e1329e9fb3c8b",
+          "name": "judgment-T086-supplement-a4-r1-a3",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.13430287499796,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180010 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-01/invocations/203d3e452db8416bb07e1329e9fb3c8b/process.json",
+            "sha256": "ec99fa17544b9bfb726320002b25ddb67cce1480df17912f7f5d9d84f1fac552"
+          }
+        },
+        {
+          "invocation_id": "2c0991494d68437a8e6f4c9899189870",
+          "name": "judgment-T086-supplement-a4-r2-a1",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.40183766599512,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180003 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-01/invocations/2c0991494d68437a8e6f4c9899189870/process.json",
+            "sha256": "2a0d6d0d7d9332fb225d6df994d04512d0cd772339177e1a51c21051a234c8ce"
+          }
+        },
+        {
+          "invocation_id": "4f11241e8e484da49f53e888d2cbbd73",
+          "name": "judgment-T086-supplement-a4-r2-a2",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.18610283301678,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180001 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-01/invocations/4f11241e8e484da49f53e888d2cbbd73/process.json",
+            "sha256": "c7eb6a9f0a4a5ec250f9f25217cfa2294ae0a3c93b351a1452bf79c35ba1f4cd"
+          }
+        },
+        {
+          "invocation_id": "a47f2c22222b4c429b152ed30b2c0245",
+          "name": "judgment-T086-supplement-a4-r2-a3",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.19492116599577,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180010 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-01/invocations/a47f2c22222b4c429b152ed30b2c0245/process.json",
+            "sha256": "12c0ae67666654c27a01181496fb74e81c3a16099f52297f88dfc6e002c48d98"
+          }
+        },
+        {
+          "invocation_id": "ae83d8063ef84c289fb2844b03bce7d0",
+          "name": "judgment-T086-supplement-a4-r1-a1",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.40321012499044,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180008 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-01/invocations/ae83d8063ef84c289fb2844b03bce7d0/process.json",
+            "sha256": "c225908ddb4b7d0b03e4d5cda99d9bd252575a355d1f3ef049c2ef76992b126d"
+          }
+        },
+        {
+          "invocation_id": "f549be90cd474e6fb3b72066ab5621d6",
+          "name": "judgment-T086-supplement-a4-r1-a2",
+          "status": "failed",
+          "actual_model": null,
+          "duration_seconds": 180.1467722080124,
+          "http_status": null,
+          "error": "_TransportFailure: service: Judge curl failed (28): curl: (28) Operation timed out after 180010 milliseconds with 0 bytes received\n",
+          "usage": null,
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-01/invocations/f549be90cd474e6fb3b72066ab5621d6/process.json",
+            "sha256": "2f6b1d889659f07781ff17f4044847a5cd37843f3536f3588774b6872ceb15ef"
+          }
+        }
+      ]
+    },
+    {
+      "directory": "minimax-service-probe-01",
+      "aggregate": {
+        "calls": 1,
+        "statuses": {
+          "completed": 1
+        },
+        "requested_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_model_unavailable_calls": 0,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 233,
+            "reported_calls": 1,
+            "unavailable_calls": 0
+          },
+          "completion_tokens": {
+            "known": 7,
+            "reported_calls": 1,
+            "unavailable_calls": 0
+          },
+          "total_tokens": {
+            "known": 240,
+            "reported_calls": 1,
+            "unavailable_calls": 0
+          }
+        },
+        "tokens_complete": true,
+        "timing": {
+          "call_seconds_sum": 1.582262540992815,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 1.5831198692321777,
+          "span_unavailable_calls": 0
+        }
+      },
+      "calls": [
+        {
+          "invocation_id": "8aea4c8d44314ad09141e8adacb71d0b",
+          "name": "service-probe",
+          "status": "completed",
+          "actual_model": "MiniMax-M3.1-Flash",
+          "duration_seconds": 1.582262540992815,
+          "http_status": 200,
+          "error": null,
+          "usage": {
+            "input_tokens": 105,
+            "output_tokens": 7,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 128,
+            "output_tokens_details": {
+              "thinking_tokens": 1
+            }
+          },
+          "request_sha256": "c22cd68115d298aa86409d73bade103b7392f8f73ea3f41616804f147c92c8e0",
+          "prompt_sha256": "5251fd06e1daca1b42d5e1375bfac65850ddcc620bf8135df00d42f109b0011b",
+          "process": {
+            "file": "minimax-service-probe-01/invocations/8aea4c8d44314ad09141e8adacb71d0b/process.json",
+            "sha256": "d7d43cae68f8e0dc7ee04184ddb3a24346da8039c4c7fe0f8cfc2b48a6b287ac"
+          }
+        }
+      ]
+    },
+    {
+      "directory": "judgment-minimax-02-long-timeout",
+      "aggregate": {
+        "calls": 2,
+        "statuses": {
+          "completed": 1,
+          "failed": 1
+        },
+        "requested_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_model_unavailable_calls": 0,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 96338,
+            "reported_calls": 2,
+            "unavailable_calls": 0
+          },
+          "completion_tokens": {
+            "known": 19523,
+            "reported_calls": 2,
+            "unavailable_calls": 0
+          },
+          "total_tokens": {
+            "known": 115861,
+            "reported_calls": 2,
+            "unavailable_calls": 0
+          }
+        },
+        "tokens_complete": true,
+        "timing": {
+          "call_seconds_sum": 309.7278915840143,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 180.13627791404724,
+          "span_unavailable_calls": 0
+        }
+      },
+      "calls": [
+        {
+          "invocation_id": "7215468a5c764e3c8e6c09703a1bb65b",
+          "name": "judgment-T086-supplement-a4-r1-a1",
+          "status": "completed",
+          "actual_model": "MiniMax-M3.1-Flash",
+          "duration_seconds": 129.59312029200373,
+          "http_status": 200,
+          "error": null,
+          "usage": {
+            "input_tokens": 1,
+            "output_tokens": 8430,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 48168,
+            "output_tokens_details": {
+              "thinking_tokens": 7690
+            }
+          },
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-02-long-timeout/invocations/7215468a5c764e3c8e6c09703a1bb65b/process.json",
+            "sha256": "ea2bbfa2fd6e2abaf9333acf6caeade2a71522a4fa4617eb64e7bba436997f0c"
+          },
+          "host_valid": true,
+          "verdict": "FAIL"
+        },
+        {
+          "invocation_id": "72c90777bcd947a7965aa44673953cd6",
+          "name": "judgment-T086-supplement-a4-r2-a1",
+          "status": "failed",
+          "actual_model": "MiniMax-M3.1-Flash",
+          "duration_seconds": 180.13477129201056,
+          "http_status": 200,
+          "error": "ValueError: not a single object with a bounded plain preface",
+          "usage": {
+            "input_tokens": 1,
+            "output_tokens": 11093,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 48168,
+            "output_tokens_details": {
+              "thinking_tokens": 10391
+            }
+          },
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-02-long-timeout/invocations/72c90777bcd947a7965aa44673953cd6/process.json",
+            "sha256": "00cd7e04523fb51ec6137edd7f6914d31fbeeb4446871b5d87255f07310f12cd"
+          }
+        }
+      ]
+    },
+    {
+      "directory": "judgment-minimax-03-missing-slot",
+      "aggregate": {
+        "calls": 1,
+        "statuses": {
+          "completed": 1
+        },
+        "requested_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_models": [
+          "MiniMax-M3.1-Flash"
+        ],
+        "actual_model_unavailable_calls": 0,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 48169,
+            "reported_calls": 1,
+            "unavailable_calls": 0
+          },
+          "completion_tokens": {
+            "known": 9293,
+            "reported_calls": 1,
+            "unavailable_calls": 0
+          },
+          "total_tokens": {
+            "known": 57462,
+            "reported_calls": 1,
+            "unavailable_calls": 0
+          }
+        },
+        "tokens_complete": true,
+        "timing": {
+          "call_seconds_sum": 152.01551616599318,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 152.0171971321106,
+          "span_unavailable_calls": 0
+        }
+      },
+      "calls": [
+        {
+          "invocation_id": "9638cd0abee945a5854ddd17e98f35ad",
+          "name": "judgment-T086-supplement-a4-r2-format-retry-1",
+          "status": "completed",
+          "actual_model": "MiniMax-M3.1-Flash",
+          "duration_seconds": 152.01551616599318,
+          "http_status": 200,
+          "error": null,
+          "usage": {
+            "input_tokens": 41,
+            "output_tokens": 9293,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 48128,
+            "output_tokens_details": {
+              "thinking_tokens": 8374
+            }
+          },
+          "request_sha256": "3424fc4fcc5f18cec4ea5ebfa07ccd5d6488931ab5e4845fd422229559862fce",
+          "prompt_sha256": "d8deab5d668f1d5fe19326a6ad25e924b5742a976b7562ef7f5b1be8ffceaf03",
+          "process": {
+            "file": "judgment-minimax-03-missing-slot/invocations/9638cd0abee945a5854ddd17e98f35ad/process.json",
+            "sha256": "79818e8e85b991ea81f128089e0a0b8e13ac87863fb606c342088c52833c6461"
+          },
+          "host_valid": true,
+          "verdict": "FAIL"
+        }
+      ]
+    }
+  ],
+  "final_repeat_summary": {
+    "expected_repeats": 2,
+    "verdicts": [
+      "FAIL",
+      "FAIL"
+    ],
+    "completed_repeats": 2,
+    "judgments_completed": true,
+    "missing_judgments": 0,
+    "all_state_agreement": true,
+    "definitive_repeat_sample": true,
+    "first_attempt_verdicts": [
+      "FAIL",
+      null
+    ],
+    "first_attempt_recorded_repeats": 2,
+    "first_attempt_valid_repeats": 1,
+    "first_attempt_validity_rate": 0.5,
+    "first_attempt_judgments_completed": false,
+    "first_attempt_all_state_agreement": false,
+    "repair_assisted_repeats": 1
+  },
+  "resume_verification": {
+    "schema": "T086-minimax-final-verification/v1",
+    "resume_status": {
+      "mode": "resume-only",
+      "new_provider_calls": 0,
+      "completed_slots": 2,
+      "capture_calls": 0,
+      "original_files_unchanged": true,
+      "output": "/Users/yuanhang.xiao/Downloads/评估协议优化/golden20-gap-closure-20261110/T086-r3-a4/judgment-minimax-03-missing-slot"
+    },
+    "protected_new_provider_files_count": 15,
+    "protected_new_provider_files_unchanged": true,
+    "original_long_timeout_files_count": 67,
+    "original_long_timeout_files_unchanged": true,
+    "evidence_driver_and_evaluator_hashes_verified": true,
+    "repeat_summary": {
+      "expected_repeats": 2,
+      "verdicts": [
+        "FAIL",
+        "FAIL"
+      ],
+      "completed_repeats": 2,
+      "judgments_completed": true,
+      "missing_judgments": 0,
+      "all_state_agreement": true,
+      "definitive_repeat_sample": true,
+      "first_attempt_verdicts": [
+        "FAIL",
+        null
+      ],
+      "first_attempt_recorded_repeats": 2,
+      "first_attempt_valid_repeats": 1,
+      "first_attempt_validity_rate": 0.5,
+      "first_attempt_judgments_completed": false,
+      "first_attempt_all_state_agreement": false,
+      "repair_assisted_repeats": 1
+    },
+    "derived_summary_semantics_unchanged": true,
+    "derived_summary_note": "First resume serialized slot fields in a different order and updated its derived reference SHA; original requests, responses and verdict contents were unchanged. A subsequent offline resume retained identical derived content."
+  },
+  "causal_limits": [
+    "The 180-second pair exhausted six calls without responses.",
+    "At 600-second limit, responses arrived in 129.59 and 180.13 seconds; second response had malformed JSON.",
+    "Only the second slot was retried once; it returned valid FAIL in 152.02 seconds.",
+    "Successful calls reported substantial prompt-cache reads. Latency changes cannot be attributed solely to the timeout or model.",
+    "No response exhausted 32768 output tokens; no output-budget increase was needed."
+  ]
+}
