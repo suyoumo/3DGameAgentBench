@@ -28,6 +28,30 @@ def test_frozen_spec_preserves_input_and_detaches_from_caller():
     assert specification_hash(spec) != original_hash
 
 
+def test_frozen_audio_specification_preserves_source_label_and_contract():
+    spec = specification()
+    text = "左键开火时播放实际枪声。"
+    spec["input"]["task_prompt"] = "本轮新增：" + text
+    spec["input"]["rubrics"][0]["text"] = text
+    row = spec["detailed_rubrics"]["rubrics"][0]
+    row["original_text"] = text
+    row["requirements"][0].update(source_quote=text, observable="实际枪声输出")
+    atom = row["atoms"][0]
+    atom["dimension"] = "AUDIO"
+    atom["template"].update(property="枪声", observable="实际枪声输出", numeric_mode=None)
+    atom["source_refs"][0].update(quote=text, supports="开火时实际输出枪声")
+    atom["contract"].update(
+        target={"description": "本次开火的声音输出", "identity_rule": "与本次原生开火输入及声源绑定。"},
+        expected="本次原生开火实际输出可听枪声。",
+        evidence=[{"kind": "audio", "requirement": "实际输出原音频；截图、节点和音量变量不能替代听音。"},
+                  {"kind": "event", "requirement": "与音频片段绑定的原生开火输入和声源。"}],
+        observation={"start": "原生开火输入", "end": "本次声音输出结束", "clock": None, "sampling": None},
+        tolerance={"value": None, "basis": "原文要求实际声音输出。"})
+    frozen = validate_rubric_specification(spec, parent_criteria(spec), prompt=spec["input"]["task_prompt"])
+    assert frozen == spec
+    assert frozen["detailed_rubrics"]["rubrics"][0]["atoms"][0]["dimension"] == "AUDIO"
+
+
 @pytest.mark.parametrize("field,value", [("description", "different criterion"), ("weight", 1), ("id", "other")])
 def test_rejects_specification_from_different_scoring_input(field, value):
     spec = specification()

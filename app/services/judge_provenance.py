@@ -71,6 +71,22 @@ def _read_record(path):
     return value
 
 
+def anthropic_response_text(provider):
+    """Read only native text blocks; thinking stays in the retained wire envelope."""
+    _require(isinstance(provider, dict) and provider.get("type") == "message"
+             and provider.get("role") == "assistant", "unexpected Anthropic response envelope")
+    blocks = provider.get("content")
+    _require(isinstance(blocks, list), "Anthropic response content is not a block list")
+    texts = []
+    for block in blocks:
+        _require(isinstance(block, dict) and block.get("type") in {"text", "thinking", "redacted_thinking"},
+                 "unexpected Anthropic response content block")
+        if block["type"] == "text":
+            _require(isinstance(block.get("text"), str), "Anthropic response text is not a string")
+            texts.append(block["text"])
+    return "".join(texts)
+
+
 def verify_invocation(path, *, require_completed=True):
     """Reparse the actual wire bytes; separately saved parsed files are never authoritative."""
     path = Path(path)
@@ -82,6 +98,8 @@ def verify_invocation(path, *, require_completed=True):
     _require(sha256(request) == process.get("request_sha256"), "request hash mismatch")
     _require(sha256(prompt) == process.get("prompt_sha256"), "prompt hash mismatch")
     payload = json.loads(request)
+    protocol = process.get("api_protocol", "openai")
+    _require(protocol in {"openai", "anthropic"}, "unsupported API protocol")
     _require(isinstance(payload, dict), "request is not an object")
     _require(payload.get("model") == process.get("model"), "request model mismatch")
     _require(payload.get("temperature") == process.get("temperature") and
@@ -90,12 +108,18 @@ def verify_invocation(path, *, require_completed=True):
         _require(process["request_parameters"] == generation_parameters(payload, source="api_request"),
                  "request parameter record mismatch")
     effort = ("disabled" if payload.get("thinking") == {"type": "disabled"}
+              else (payload.get("output_config") or {}).get("effort", "not_applicable") if protocol == "anthropic"
               else payload.get("reasoning_effort", "not_applicable"))
     _require(effort == process.get("reasoning_effort"), "request reasoning settings mismatch")
     messages = payload.get("messages", [])
-    _require(isinstance(messages, list) and len(messages) == 2 and isinstance(messages[1], dict)
-             and messages[1].get("role") == "user", "unexpected request messages")
-    content = messages[1].get("content", [])
+    user_index = 0 if protocol == "anthropic" else 1
+    _require(isinstance(messages, list) and len(messages) == user_index + 1
+             and isinstance(messages[user_index], dict)
+             and messages[user_index].get("role") == "user", "unexpected request messages")
+    if protocol == "anthropic":
+        _require(isinstance(payload.get("system"), str) and bool(payload["system"]),
+                 "Anthropic request has no system prompt")
+    content = messages[user_index].get("content", [])
     _require(isinstance(content, list) and content and content[0] == {"type": "text", "text": prompt.decode()}, "request prompt mismatch")
     images = process.get("images", [])
     _require(isinstance(images, list) and len(content) == 1 + len(images), "request image count mismatch")
@@ -103,10 +127,18 @@ def verify_invocation(path, *, require_completed=True):
     for index, image in enumerate(images):
         part = content[index + 1]
         _require(isinstance(part, dict) and isinstance(image, dict), "invalid request image record")
-        expected_prefix = "data:" + image["mime"] + ";base64,"
-        uri = part.get("image_url", {}).get("url", "")
-        _require(part.get("type") == "image_url" and uri.startswith(expected_prefix), "request image MIME mismatch")
-        _require(sha256(base64.b64decode(uri[len(expected_prefix):], validate=True)) == image.get("sha256"),
+        if protocol == "anthropic":
+            source = part.get("source")
+            _require(part.get("type") == "image" and isinstance(source, dict)
+                     and source.get("type") == "base64" and source.get("media_type") == image["mime"],
+                     "request image MIME mismatch")
+            encoded = source.get("data", "")
+        else:
+            expected_prefix = "data:" + image["mime"] + ";base64,"
+            uri = part.get("image_url", {}).get("url", "")
+            _require(part.get("type") == "image_url" and uri.startswith(expected_prefix), "request image MIME mismatch")
+            encoded = uri[len(expected_prefix):]
+        _require(sha256(base64.b64decode(encoded, validate=True)) == image.get("sha256"),
                  "request image hash mismatch")
     raw = None
     if process.get("response_sha256"):
@@ -122,13 +154,17 @@ def verify_invocation(path, *, require_completed=True):
     _require(provider == _read_record(path / "api-response.json"), "API envelope mismatch")
     _require(provider.get("model") == process.get("actual_model") == process.get("model"), "provider model mismatch")
     _require(provider.get("usage") == process.get("usage"), "provider usage mismatch")
-    choices = provider.get("choices")
-    _require(isinstance(choices, list) and bool(choices) and isinstance(choices[0], dict),
-             "provider envelope has no choice")
-    choice = choices[0]
-    _require(isinstance(choice.get("message"), dict), "provider choice has no message")
-    _require(choice.get("finish_reason") != "length", "truncated provider response")
-    answer = choice["message"]["content"]
+    if protocol == "anthropic":
+        _require(provider.get("stop_reason") != "max_tokens", "truncated provider response")
+        answer = anthropic_response_text(provider)
+    else:
+        choices = provider.get("choices")
+        _require(isinstance(choices, list) and bool(choices) and isinstance(choices[0], dict),
+                 "provider envelope has no choice")
+        choice = choices[0]
+        _require(isinstance(choice.get("message"), dict), "provider choice has no message")
+        _require(choice.get("finish_reason") != "length", "truncated provider response")
+        answer = choice["message"]["content"]
     _require(isinstance(answer, str) and bool(answer.strip()), "empty provider answer")
     answer_bytes = answer.encode()
     _require(sha256(answer_bytes) == process.get("answer_sha256"), "provider answer hash mismatch")

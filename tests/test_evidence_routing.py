@@ -17,7 +17,7 @@ def spec(value):
     return {"detailed_rubrics": {"rubrics": [{"criterion_id": "C1", "original_text": "x", "atoms": [value]}]}}
 
 
-@pytest.mark.parametrize("dimension", ["VISUAL", "LOGIC"])
+@pytest.mark.parametrize("dimension", ["VISUAL", "LOGIC", "AUDIO"])
 @pytest.mark.parametrize("kinds,route", [(("source",), "static_source"), (("image",), "native_visual"),
     (("image", "state"), "runtime_state"), (("audio", "image"), "runtime_unsupported"),
     (("geometry",), "runtime_unsupported"), ((), "runtime_unsupported")])
@@ -69,6 +69,19 @@ def test_duplicate_plan_ids_and_unsupported_promotions_are_rejected():
     plan["atoms"].append(copy.deepcopy(plan["atoms"][0]))
     with pytest.raises(ValueError, match="duplicates"):
         verified_plan_rows(spec(atom(("code",))), plan)
+
+
+@pytest.mark.parametrize("promoted_route", ["static_source", "native_visual", "runtime_state"])
+def test_required_audio_stays_unsupported_even_after_reviewed_promotion(promoted_route):
+    document = spec(atom(("audio", "event"), (("source",), ("image",)), dimension="AUDIO"))
+    plan = plan_specification(document, "s")
+    assert plan["ready_for_evaluation"] is False
+    assert plan["route_counts"] == {"runtime_unsupported": 1}
+    assert "audio" in plan["atoms"][0]["selected_evidence"]
+    assert verified_plan_rows(document, plan)["T001.cp1.C1.a1"]["dimension"] == "AUDIO"
+    plan["atoms"][0].update(route=promoted_route, override_reason="reviewed", reviewed_by="reviewer")
+    with pytest.raises(ValueError, match="cannot bypass unsupported evidence"):
+        verified_plan_rows(document, plan)
 
 
 def test_selected_requirements_keep_common_and_route_roles_for_the_same_kind():

@@ -81,12 +81,13 @@ def test_blocked_adapter_is_rejected_not_game_failure(tmp_path):
     assert metadata["admission_status"] == "diagnostic"
 
 
-def test_code_only_visual_pass_and_offline_codejudge_acceptance_are_rejected(tmp_path):
+@pytest.mark.parametrize("dimension,kind", [("VISUAL", "image"), ("AUDIO", "audio")])
+def test_code_only_visual_audio_pass_and_offline_codejudge_acceptance_are_rejected(tmp_path, dimension, kind):
     row = result()
     row["diagnostics"][0]["evidence_refs"] = [
         {"kind": "source", "path": "index.html", "sha256": "a" * 64, "quote": "color='red'"}]
-    row["diagnostics"][0]["dimension"] = "VISUAL"
-    row["diagnostics"][0]["contract"]["evidence"] = [{"kind": "image"}]
+    row["diagnostics"][0]["dimension"] = dimension
+    row["diagnostics"][0]["contract"]["evidence"] = [{"kind": kind}]
     with pytest.raises(ValueError, match="visual/audio"):
         attach(tmp_path, row)
     contract, _ = attach(tmp_path)

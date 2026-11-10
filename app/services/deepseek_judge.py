@@ -1,4 +1,4 @@
-"""OpenAI-compatible judge JSON calls with retained request and provider provenance."""
+"""Explicit OpenAI/Anthropic judge calls with retained native provider provenance."""
 from __future__ import annotations
 
 import base64
@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from uuid import uuid4
 
-from app.services.judge_provenance import (InvocationResult, atomic_write_bytes, atomic_write_json,
+from app.services.judge_provenance import (InvocationResult, anthropic_response_text, atomic_write_bytes, atomic_write_json,
                                            object_sha256)
 from app.services.judge_request_parameters import generation_parameters
 from app.services.model_json_envelope import parse_model_object
@@ -30,8 +30,23 @@ SYSTEM_PROMPT = ("You are a strict evaluation worker. Return exactly one complet
                  "matching the supplied schema. Do not include markdown or explanatory text.")
 
 
+def api_protocol() -> str:
+    protocol = os.environ.get("JUDGE_API_PROTOCOL", "openai")
+    if protocol not in {"openai", "anthropic"}:
+        raise ValueError("JUDGE_API_PROTOCOL must be openai or anthropic")
+    return protocol
+
+
 def generation_request_parameters(model: str) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
+    if api_protocol() == "anthropic":
+        if os.environ.get("JUDGE_DISABLE_THINKING") == "1":
+            raise ValueError("Anthropic judge requires adaptive thinking; unset JUDGE_DISABLE_THINKING")
+        effort = os.environ.get("JUDGE_REASONING_EFFORT") or "max"
+        if effort not in {"low", "medium", "high", "xhigh", "max"}:
+            raise ValueError("Anthropic judge effort must be low, medium, high, xhigh or max")
+        return {"max_tokens": int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768)),
+                "thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, "stream": False}
     parameters = {"temperature": 0.0,
                   "max_tokens": int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)),
                   "response_format": {"type": "json_object"}, "stream": False}
@@ -46,8 +61,12 @@ def _write(path: Path, value) -> None:
     atomic_write_json(path, value)
 
 
-def _request_url(base_url: str) -> str:
+def _request_url(base_url: str, protocol: str = "openai") -> str:
     base_url = base_url.rstrip("/")
+    if protocol == "anthropic":
+        if base_url.endswith("/v1/messages"):
+            return base_url
+        return base_url + ("/messages" if base_url.endswith("/v1") else "/v1/messages")
     return base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
 
 
@@ -135,6 +154,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     api_key = os.environ.get("JUDGE_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         raise JudgeUnmeasurable("auth", "JUDGE_API_KEY or DEEPSEEK_API_KEY is required for judgment")
+    protocol = api_protocol()
     base_url = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
     use_curl = os.environ.get("JUDGE_USE_CURL") == "1"
     content = [{"type": "text", "text": prompt}]
@@ -145,30 +165,42 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         mime = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
         images.append({"index": index, "path": str(path), "name": path.name,
                        "mime": mime, "sha256": hashlib.sha256(raw).hexdigest()})
-        content.append({"type": "image_url", "image_url": {
-            "url": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")}})
-    payload = {"model": model,
-               "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}],
-               **generation_request_parameters(model)}
+        encoded = base64.b64encode(raw).decode("ascii")
+        content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
+                       if protocol == "anthropic" else
+                       {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})
+    parameters = generation_request_parameters(model)
+    if protocol == "anthropic":
+        payload = {"model": model, "system": SYSTEM_PROMPT,
+                   "messages": [{"role": "user", "content": content}], **parameters}
+    else:
+        payload = {"model": model,
+                   "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}],
+                   **parameters}
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     invocation_id = uuid4().hex
     invocation = work / "invocations" / invocation_id
     invocation.mkdir(parents=True, exist_ok=False)
     started = datetime.now(timezone.utc).isoformat()
     started_monotonic = time.monotonic()
-    transport = os.environ.get("JUDGE_TRANSPORT") or ("stepfun-openai-chat" if "stepfun" in base_url else TRANSPORT)
+    transport = os.environ.get("JUDGE_TRANSPORT") or (
+        "anthropic-messages" if protocol == "anthropic" else
+        "stepfun-openai-chat" if "stepfun" in base_url else TRANSPORT)
     if use_curl:
         transport += "-hard-timeout"
     process = {"schema": "judge-invocation/v1", "invocation_id": invocation_id, "name": name,
                "invocation": str(invocation.relative_to(work)), "transport": transport, "model": model,
                "endpoint_sha256": hashlib.sha256(base_url.encode()).hexdigest(),
                "reasoning_effort": ("disabled" if payload.get("thinking") == {"type": "disabled"}
+                                      else payload["output_config"]["effort"] if protocol == "anthropic"
                                       else payload.get("reasoning_effort", "not_applicable")),
-               "temperature": payload["temperature"], "max_output_tokens": payload["max_tokens"],
+               "temperature": payload.get("temperature"), "max_output_tokens": payload["max_tokens"],
                "request_parameters": generation_parameters(payload, source="api_request"),
                "status": "running", "started_at": started,
                "request_sha256": hashlib.sha256(body).hexdigest(),
                "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "images": images}
+    if protocol == "anthropic":
+        process["api_protocol"] = protocol
 
     def save_json(suffix, value):
         _write(invocation / f"{suffix}.json", value)
@@ -194,7 +226,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     atomic_write_bytes(invocation / "request.json", body)
     atomic_write_bytes(invocation / "prompt.txt", prompt.encode())
     save_json("process", process)
-    request = urllib.request.Request(_request_url(base_url), data=body,
+    request = urllib.request.Request(_request_url(base_url, protocol), data=body,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
     try:
         if use_curl:
@@ -213,17 +245,22 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         save_json("process", process)
         if actual_model != model:
             raise JudgeUnmeasurable("model_mismatch", f"Judge returned model {actual_model!r}, expected {model!r}")
-        choice = document["choices"][0]
-        answer = choice["message"].get("content")
+        if protocol == "anthropic":
+            answer = anthropic_response_text(document)
+            finish_reason = document.get("stop_reason")
+        else:
+            choice = document["choices"][0]
+            answer = choice["message"].get("content")
+            finish_reason = choice.get("finish_reason")
         if isinstance(answer, str):
             save_raw("raw-response.txt", answer.encode())
             process["answer_sha256"] = hashlib.sha256(answer.encode()).hexdigest()
-        if choice.get("finish_reason") == "length":
+        if finish_reason == ("max_tokens" if protocol == "anthropic" else "length"):
             raise JudgeUnmeasurable("truncated", "Judge output reached its token limit")
         if not isinstance(answer, str):
             raise ValueError("DeepSeek response content must be text")
         if not answer.strip():
-            raise ValueError(f"Judge returned empty JSON content; finish_reason={choice.get('finish_reason')!r}")
+            raise ValueError(f"Judge returned empty JSON content; finish_reason={finish_reason!r}")
         parsed, envelope = parse_model_object(answer)
         if envelope is not None:
             save_json("parse-envelope", envelope)

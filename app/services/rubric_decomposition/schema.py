@@ -129,7 +129,7 @@ class Contract(Strict):
 class AtomicRubric(Strict):
     id: Text
     requirement_id: Text
-    dimension: Literal["LOGIC", "VISUAL"]
+    dimension: Literal["LOGIC", "VISUAL", "AUDIO"]
     claim_type: ClaimType | None = Field(
         default=None,
         description="LLM-declared semantic claim type, independently reviewed against the full contract. "
@@ -161,6 +161,12 @@ class AtomicRubric(Strict):
             for route in self.contract.evidence_any_of)
         if self.dimension == "VISUAL" and not (visual_common or visual_alternatives):
             raise ValueError("VISUAL requires rendered image/video evidence")
+        audio_common = any(e.kind == "audio" for e in self.contract.evidence)
+        audio_alternatives = bool(self.contract.evidence_any_of) and all(
+            any(e.kind == "audio" for e in route)
+            for route in self.contract.evidence_any_of)
+        if self.dimension == "AUDIO" and not (audio_common or audio_alternatives):
+            raise ValueError("AUDIO requires actual audio evidence")
         return self
 
 

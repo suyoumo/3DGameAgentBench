@@ -25,12 +25,12 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
   <div class="eyebrow">Evaluation protocol / 2026.11.10</div>
   <h1>先把每个子项评清楚，<br>再决定得分与准出。</h1>
   <p>目标是准确、可重复、可追溯的游戏评估系统。父项归零可以提前确定，但所有必需子项仍要有处理结果：支持判分的独立两判，真实能力缺口明确记录。日常准出、评分完成度、精确分数和质量评价分别报告。</p>
-  <span class="badge">Step-5 · 可判项独立两次</span><span class="badge">32K 基线／有限 64K 续跑 · 并发 ≤ 2</span>
+  <span class="badge">Step-5／MiniMax · 可判项独立两次</span><span class="badge">32K 基线／有限 64K 续跑 · 并发 ≤ 2</span>
   <span class="badge">日常准出与质量评价分开</span><span class="badge status">完整 public 已准出 · hidden 范围待定</span>
-  <p><small style="color:#bed4ca">新修复分支 <code>codex/evaluation-practical-fixes</code> · T145 原批次保留冻结身份，后续诊断单列 · 固定种子可重现随机性沿用已确认口径</small></p>
+  <p><small style="color:#bed4ca">当前分支 <code>codex/golden20-gap-closure</code> · T145 原批次保留冻结身份，后续诊断单列 · 固定种子可重现随机性沿用已确认口径</small></p>
 </header>
 <nav aria-label="页面目录"><a href="#conclusion">当前结论</a><a href="#requirements">需求核对</a><a href="#workflow">评分流程</a><a href="#difference">流程差异</a><a href="#siblings">父子项演示</a><a href="#scores">每轮与末轮分数</a><a href="#routing">通道划分</a><a href="#unknown">UNKNOWN 与跳过</a><a href="#release">实用准出</a><a href="#quality">质量评价</a><a href="#records">记录与复现</a><a href="#results">实际验证</a></nav>
-<div class="note"><strong>Golden20 现成合同接入（2026-11-10）：</strong>PR #97 合并后新增来源解析工具，沿当前提交原样复用完整规格。20题149轮已核对：前10题80份规格可导出，保留144个未发布父项；后10题69轮的标准版与人工审核版仍分开登记。T052、T086验证直接使用两个完整父项的8个原生原子，不重新拆分。详见<a href="golden20-standard-integration.md">输入接入、实际判分和复核报告</a>。下文T145的准出结论不适用于这20题。</div>
+<div class="note"><strong>Golden20 现成合同接入（2026-11-10）：</strong>PR #98 合并后，后10题69轮已沿明确来源和哈希装配715个父项、4,052个原子；54个缺源父项保留在完整分母内。前10题602个已发布父项继续复用，144个未发布项的断点恢复工具已完成，尚未在线批量恢复。新增 MiniMax Anthropic 判分接口，T086只补失败槽位，不重评成功兄弟项。详见<a href="golden20-gap-closure.md">当前缺口、接口配置和验证</a>及<a href="golden20-standard-integration.md">上一轮完整父项实测</a>。下文T145的准出结论不适用于这20题。</div>
 
 <section id="conclusion">
 <span class="section-label">01 / ASSESSMENT</span><h2>已经改善了什么，还不能承诺什么</h2>

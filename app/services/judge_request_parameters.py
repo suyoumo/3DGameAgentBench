@@ -20,10 +20,12 @@ def generation_parameters(parameters: dict | None, *, source: str, complete_requ
     CLI configuration is partial: it does not reveal fields added by the CLI.
     """
     complete_request = bool(complete_request and parameters is not None)
+    # New optional controls must not change legacy absence summaries or receipt hashes.
+    request_fields = REQUEST_FIELDS + (("output_config",) if parameters is not None and "output_config" in parameters else ())
     sent = (None if parameters is None else
-            {key: deepcopy(parameters[key]) for key in REQUEST_FIELDS if key in parameters})
+            {key: deepcopy(parameters[key]) for key in request_fields if key in parameters})
     fields = {}
-    for request_field in REQUEST_FIELDS:
+    for request_field in request_fields:
         if request_field in TOKEN_FIELDS:
             continue
         status = ("sent" if sent is not None and request_field in sent else
