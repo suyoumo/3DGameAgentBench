@@ -35,7 +35,9 @@ from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript
 from app.services.scene_payload import (
-    compact_judgment_material, judgment_image_material, project_single_image_material, scope_judgment_material)
+    compact_judgment_material, judgment_image_material, project_single_image_material,
+    label_judgment_events, project_native_evidence_material,
+    scope_atomic_judgment_material, scope_judgment_material)
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.evaluation_record import record_scene_evaluation
 from app.services.input_timing import InputDuration
@@ -621,7 +623,7 @@ def source_inventory(source_dir: Path, sources, omitted):
 
 
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
-                      scenario_ids=None, *, data_only=False, data_images=None):
+                      scenario_ids=None, *, data_only=False, data_images=None, atomic_scope=None):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     spec = get_harness_spec(harness_id)
     deepseek_api = harness_id.startswith("deepseek-api+")
@@ -647,6 +649,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     output = work / f"{name}.json"
     request = json.loads((work / "request.json").read_text(encoding="utf-8"))
     judgment_call = name == "judgment" or scenario_ids is not None
+    if atomic_scope is not None and (
+            data_only or not judgment_call or not scenario_ids or len(scenario_ids) != 1
+            or not isinstance(atomic_scope, (tuple, list)) or len(atomic_scope) != 2
+            or any(not isinstance(value, str) or not value for value in atomic_scope)):
+        raise ValueError("atomic_scope requires one scenario and an atom/case pair")
     if judgment_call:
         # These are obsolete build proposals, not the reviewed adapter or captured
         # evidence. Keep the complete request archived, but never ask the judge to
@@ -708,8 +715,15 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             continue
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
+    if atomic_scope is not None:
+        material = scope_atomic_judgment_material(material, scenario_ids[0], *atomic_scope)
+        prompt += (
+            "\nSINGLE-ATOM CALL: return only judgment_atomic_scope's exact atom/case "
+            "inside its scenario. Other captured checks are context and are judged "
+            "separately. Preserve original evidence indices and all frozen obligations.\n")
     if judgment_call:
         material = project_single_image_material(material)
+        material = project_native_evidence_material(material)
     data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
                  "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
@@ -737,7 +751,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
         full_material = compact_judgment_material({**material, **image_material})
         full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
-    if name == "judgment" and (judgment_image_count > 48 or full_chars > 950_000):
+    if name == "judgment" and atomic_scope is None and (judgment_image_count > 48 or full_chars > 950_000):
         measured = {}
 
         def measure_batch(ids):
@@ -813,6 +827,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             image_args.extend(["--image", str(image.resolve())])
     if judgment_call:
         material = compact_judgment_material(material)
+        if atomic_scope is not None:
+            material = label_judgment_events(material)
     prompt += json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 950_000:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
