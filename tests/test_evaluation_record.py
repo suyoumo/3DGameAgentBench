@@ -70,6 +70,30 @@ def test_network_usage_unknown_is_not_zero_or_requested_model(tmp_path, monkeypa
     assert report["record_issues"] == []
 
 
+def test_anthropic_usage_adds_disjoint_cache_input_without_duplicating_thinking():
+    from app.services.evaluation_record import _tokens
+
+    counts = _tokens({"schema": "judge-invocation/v1", "api_protocol": "anthropic", "usage": {
+        "input_tokens": 108, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 14813,
+        "output_tokens": 91, "output_tokens_details": {"thinking_tokens": 60}}})
+    assert counts["prompt_tokens"] == 14921
+    assert counts["completion_tokens"] == 91
+    assert counts["total_tokens"] == 15012
+    assert counts["anthropic_input_breakdown"]["cache_read_input_tokens"] == 14813
+
+
+def test_anthropic_missing_cache_usage_does_not_claim_complete_input_total():
+    from app.services.evaluation_record import _tokens
+
+    counts = _tokens({"api_protocol": "anthropic", "usage": {
+        "input_tokens": 108, "output_tokens": 91}})
+    assert counts["prompt_tokens"] is None
+    assert counts["total_tokens"] is None
+    assert counts["completion_tokens"] == 91
+    assert counts["anthropic_input_breakdown"] == {
+        "input_tokens": 108, "cache_creation_input_tokens": None, "cache_read_input_tokens": None}
+
+
 def test_acquisition_cost_is_separate_from_independent_judgments(tmp_path, monkeypatch):
     decision = tmp_path / "acquisition" / "native" / "step-0001"
     decision.mkdir(parents=True)

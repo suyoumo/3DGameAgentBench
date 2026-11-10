@@ -316,6 +316,33 @@ def test_visual_alternative_routes_must_each_include_rendered_evidence(routes, v
             DetailedRubrics.model_validate(response)
 
 
+@pytest.mark.parametrize("common,routes,valid", [
+    (["audio", "event"], [], True),
+    (["audio"], [["source"], ["image"]], True),
+    (["event"], [["audio"], ["source", "audio"]], True),
+    (["image"], [], False),
+    (["video"], [], False),
+    (["source", "state"], [], False),
+    (["event"], [["audio"], ["image"]], False),
+    (["event"], [["audio"], ["source"]], False),
+])
+def test_audio_contract_requires_actual_audio_in_every_sufficient_route(common, routes, valid):
+    response = response_data()
+    atom = response["rubrics"][0]["atoms"][0]
+    atom["dimension"] = "AUDIO"
+    atom["contract"]["evidence"] = [
+        {"kind": kind, "requirement": "Evidence bound to the actual sound output"} for kind in common]
+    if routes:
+        atom["contract"]["evidence_any_of"] = [
+            [{"kind": kind, "requirement": "Evidence bound to the actual sound output"} for kind in route]
+            for route in routes]
+    if valid:
+        assert DetailedRubrics.model_validate(response).model_dump(mode="json") == response
+    else:
+        with pytest.raises(ValueError, match="actual audio"):
+            DetailedRubrics.model_validate(response)
+
+
 def test_exact_coverage_duplicate_ids_and_historical_references():
     request = request_data()
     request["history"] = [{"checkpoint": 1, "task_prompt": "左键发射1颗子弹。", "rubrics": []}]

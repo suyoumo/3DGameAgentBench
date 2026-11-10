@@ -44,7 +44,15 @@ def _tokens(process):
 
     prompt, completion, total = (count(key) for key in
                                  ("prompt_tokens", "completion_tokens", "total_tokens"))
-    # Do not add cached/reasoning tokens: these are subsets of provider counts.
+    breakdown = None
+    if process.get("api_protocol") == "anthropic":
+        # Anthropic input_tokens excludes cache reads/creation. Keep missing
+        # counters unknown instead of understating total input after a cache hit.
+        breakdown = {key: count(key) for key in
+                     ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        prompt = sum(breakdown.values()) if all(v is not None for v in breakdown.values()) else None
+        completion = count("output_tokens")
+    # OpenAI cached/reasoning detail counters are subsets; never add them again.
     if total is None and prompt is not None and completion is not None:
         total = prompt + completion
     source = {"codex_turn_completed": "cli_input_plus_output",
@@ -53,7 +61,8 @@ def _tokens(process):
                   else "legacy_reported")
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total,
             "total_source": (source if count("total_tokens") is not None
-                             else "prompt_plus_completion" if total is not None else "unavailable")}
+                             else "prompt_plus_completion" if total is not None else "unavailable"),
+            **({"anthropic_input_breakdown": breakdown} if breakdown is not None else {})}
 
 
 def _process_paths(root):

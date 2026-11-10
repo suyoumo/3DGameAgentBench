@@ -133,6 +133,25 @@ def test_responses_reasoning_is_recorded_without_inventing_reasoning_effort():
     assert result["fields"]["thinking"] == {"status": "not_sent", "value": None}
 
 
+@pytest.mark.parametrize("parameters", [None, {}, {"temperature": 0.0, "max_tokens": 4096}])
+def test_absent_output_config_does_not_change_legacy_parameter_summaries(parameters):
+    result = generation_parameters(parameters, source="request.json")
+    assert "output_config" not in result["fields"]
+    assert result["sent"] is None or "output_config" not in result["sent"]
+
+
+@pytest.mark.parametrize("value", [None, {"effort": "max"}])
+def test_explicit_output_config_is_preserved_without_inventing_openai_effort(value):
+    payload = {"output_config": value}
+    result = generation_parameters(payload, source="request.json")
+    assert result["sent"] == payload
+    assert result["fields"]["output_config"] == {"status": "sent", "value": value}
+    assert result["fields"]["reasoning_effort"] == {"status": "not_sent", "value": None}
+    if value is not None:
+        result["sent"]["output_config"]["effort"] = "changed"
+        assert payload["output_config"] == result["fields"]["output_config"]["value"] == {"effort": "max"}
+
+
 def test_generation_allowlist_excludes_identity_content_credentials_and_unknown_fields():
     secret = "must-not-appear-in-parameter-summary"
     result = generation_parameters({
