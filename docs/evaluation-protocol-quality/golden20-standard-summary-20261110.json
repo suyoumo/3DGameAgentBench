@@ -1,0 +1,663 @@
+{
+  "schema": "golden20_existing_contract_validation/v1",
+  "date": "2026-11-10",
+  "scope": "two unchanged complete parents; not whole-task scoring or admission",
+  "base_commit": "a794fa83b00b764928de9ce28263086b9399fea6",
+  "dataset_commit": "43b6fa932f84f12b638bdac2289e634cb14243e6",
+  "branch": "codex/golden20-standard-integration",
+  "raw_evidence_directory": "golden20-standard-integration-20261110",
+  "resolution": {
+    "schema": "dataset_rubric_export_verification/v1",
+    "status": "PASS",
+    "evaluation_readiness": "NOT_ASSESSED",
+    "checks": {
+      "source_file_hashes_verified": 255,
+      "byte_identical_specifications": 80,
+      "full_criteria_preserved": 746,
+      "deep_equal_native_parents": 602,
+      "deep_equal_native_atoms": 3036,
+      "existing_runner_inputs_validated": 80
+    },
+    "resolution_summary": {
+      "task_count": 20,
+      "checkpoint_count": 149,
+      "checkpoint_status_counts": {
+        "NATIVE_CONTRACT_RESOLVED": 80,
+        "SOURCE_SELECTION_ONLY": 69
+      },
+      "standard_parent_count": 1371,
+      "standard_atom_count": 8105,
+      "unreadable_standard_checkpoint_count": 0,
+      "native_original_parent_count": 746,
+      "native_published_parent_count": 602,
+      "native_atom_count": 3036,
+      "native_unpublished_parent_count": 144,
+      "native_unpublished_status_counts": {
+        "INFRA_FAILED": 142,
+        "SEMANTIC_REJECTED": 2
+      },
+      "selection_only_source_parent_count": 770,
+      "selection_only_standard_parent_count": 769,
+      "selection_only_standard_atom_count": 5069,
+      "selection_only_source_parents_not_in_standard": 1,
+      "resolution_error_count": 0
+    },
+    "code_sha256": {
+      "scripts/resolve_dataset_rubrics.py": "de198f7bf84905e3782114fcf92436f1b89651c80a20bc7cb98c5443786b18da",
+      "tests/test_resolve_dataset_rubrics.py": "df1886834498992d17172d06f86ef7b03ba89e07bae1aaf597c9007418749151"
+    }
+  },
+  "resolution_artifacts": [
+    {
+      "file": "resolved-final/resolution.json",
+      "sha256": "6e84f8c898c0075601975c4df5418b63a6bf699b8e8dabffc4a30a26844ffede"
+    },
+    {
+      "file": "resolved-final/verification.json",
+      "sha256": "c6a133d33f3dd2afe7cdef496dd839cd0ff702c93561030804e992390be2336a"
+    },
+    {
+      "file": "resolver-review.json",
+      "sha256": "0d3a3252280de80fac3c69a5762eec64d1f21121c015d84cb128ffc6e9948422"
+    }
+  ],
+  "policy": {
+    "judge": "step-5-preview",
+    "repeats": 2,
+    "temperature": 0.0,
+    "top_p": "not_sent",
+    "top_k": "not_sent",
+    "max_tokens": 32768,
+    "max_attempts_per_slot": 3,
+    "judge_concurrency": 2,
+    "provider_timeout_seconds": 180,
+    "record_video": true,
+    "raw_video_sent_to_judge": false
+  },
+  "runs": [
+    {
+      "task": "T052",
+      "parent_ids": [
+        "T052.cp1.r1"
+      ],
+      "atoms": 4,
+      "cases": 4,
+      "valid_slots": 8,
+      "final_verdict_counts": {
+        "PASS": 4
+      },
+      "all_state_agreement_pairs": 4,
+      "first_attempt_valid_slots": 7,
+      "capture_seconds": 5.19379495899193,
+      "judgment_seconds": 249.999878624978,
+      "cost": {
+        "calls": 9,
+        "statuses": {
+          "completed": 9
+        },
+        "requested_models": [
+          "step-5-preview"
+        ],
+        "actual_models": [
+          "step-5-preview"
+        ],
+        "actual_model_unavailable_calls": 0,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 206194,
+            "reported_calls": 9,
+            "unavailable_calls": 0
+          },
+          "completion_tokens": {
+            "known": 20788,
+            "reported_calls": 9,
+            "unavailable_calls": 0
+          },
+          "total_tokens": {
+            "known": 226982,
+            "reported_calls": 9,
+            "unavailable_calls": 0
+          }
+        },
+        "tokens_complete": true,
+        "timing": {
+          "call_seconds_sum": 422.0523054159421,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 249.51506781578064,
+          "span_unavailable_calls": 0
+        }
+      },
+      "parents": [
+        {
+          "criterion_id": "T052.cp1.r1",
+          "status": "PASS",
+          "judgments_completed": true,
+          "required_case_count": 4,
+          "completed_case_count": 4
+        }
+      ],
+      "atomic_results": [
+        {
+          "atom_id": "r1.a1",
+          "case_id": "case-1",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0001-r1-a1-parsed.json",
+                "sha256": "3e2c9bcaa27ffd847d7f9ce3fbd4c6ab2955ebe95374f9a0ad301eac71227063"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0001-r2-a1-parsed.json",
+                "sha256": "4dfd075ea42c1dfbc5b6661937b8b58937e8d7a6f7bf41f37c6c1c52cf4a3f82"
+              }
+            }
+          ]
+        },
+        {
+          "atom_id": "r1.a2",
+          "case_id": "case-1",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0002-r1-a1-parsed.json",
+                "sha256": "5ae088ebeac7cc0a128dbf4c193700166aba784d9d5d73598be4c26f64fe61aa"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0002-r2-a1-parsed.json",
+                "sha256": "ec9300781060a19da398d1c7ad00e28e97ba7348fd7d98ba61f8a7e1b4a602f1"
+              }
+            }
+          ]
+        },
+        {
+          "atom_id": "r1.a3",
+          "case_id": "case-1",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0003-r1-a1-parsed.json",
+                "sha256": "036599b03a0bc14c8d941a7c0a72a9091ebe888319ce2ed74e23a53f3fa0fa6c"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0003-r2-a1-parsed.json",
+                "sha256": "b08b4c4f35676d3594d007afc7371303320fb7591664bc82d6240574b3915eec"
+              }
+            }
+          ]
+        },
+        {
+          "atom_id": "r1.a4",
+          "case_id": "case-1",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T052/judgment-0004-r1-a1-parsed.json",
+                "sha256": "3f26f25044effaffa8bf82adc1af2deedbe351d4bfb6c42edb4d43904b8a8e92"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 2,
+              "judgment": {
+                "file": "runs/T052/judgment-0004-r2-a2-parsed.json",
+                "sha256": "136fd4a0a6b8e1bd0ad9d3813492a2fd11e0d8ebcd6b7b956abce0f54e3fc016"
+              }
+            }
+          ]
+        }
+      ],
+      "resume": {
+        "status": "PASS",
+        "retained_files_verified": 165,
+        "valid_slots_reused": 8,
+        "new_provider_calls": 0,
+        "new_captures": 0,
+        "retained_files_unchanged": true
+      },
+      "artifacts": [
+        {
+          "file": "runs/T052/source-specification.json",
+          "sha256": "572f81cc02deaebb285055a608d3cd9a2cd3ffbdf1ab3fcc2621ca545f4c9e16"
+        },
+        {
+          "file": "runs/T052/request.json",
+          "sha256": "a19523c35b2d673797b4cd8b9ec116859e9edda0245533c2424cc1b2de52bdba"
+        },
+        {
+          "file": "runs/T052/plan.json",
+          "sha256": "adf27d53a1e2b717fa0b648af3b111a19a6c1e3661418ba89041ebd68ac9dd65"
+        },
+        {
+          "file": "runs/T052/runtime.json",
+          "sha256": "c874dc298814801058411d6aa1ffa3a8d01a0505298eddb551b6d740f1a4bdba"
+        },
+        {
+          "file": "runs/T052/review.json",
+          "sha256": "9a6a88825c0e5cc2b784fd50d9d47a4f75656c0e5fb803740095ec834f640461"
+        },
+        {
+          "file": "runs/T052/frozen-selection.json",
+          "sha256": "34c4571a0dd0ba915bfdcd563a13382cfb49b6abe6cfda27b9a8a071a547ccd4"
+        },
+        {
+          "file": "runs/T052/capture-completed.json",
+          "sha256": "9a98295b0bfb8db83cd455137f23d0d888a558e9bf319de50aadde1d135151e6"
+        },
+        {
+          "file": "runs/T052/capture-status.json",
+          "sha256": "a5575da915184b7feb59f0f4b0ce9975f3da1fdba2dadd70d2b0b9ccd30ac493"
+        },
+        {
+          "file": "runs/T052/judgment-status.json",
+          "sha256": "3da95baf7774d1a60bd2d1dde2379b759df0dc00bd81c9c4ffd71d728c88c893"
+        },
+        {
+          "file": "runs/T052/result.json",
+          "sha256": "dd1dd731e9c6a98e096d898688f5bd38f4e55fdee2f9650815e4ad1663a675ff"
+        },
+        {
+          "file": "runs/T052/evaluation-record.json",
+          "sha256": "f663255904560e35840c015c0cb331ba6a4611abf2440e54f11855cff9738579"
+        },
+        {
+          "file": "T052-resume-verification.json",
+          "sha256": "3750e19bf6bd8018b1636a9dfefb0d5506ba1628906582e5e339be9940925e07"
+        },
+        {
+          "file": "T052-blind-review.json",
+          "sha256": "712944a111c5e86c7a15454c8132655d2c9fd39da79891ecd0cf636056194e9e"
+        },
+        {
+          "file": "T052-blind-review.md",
+          "sha256": "0fe0931ebce0e3219c117d41126390dee7561fa90572118229313ac40384c385"
+        }
+      ],
+      "independent_review": {
+        "initial_verdicts": {
+          "PASS": 4
+        },
+        "matches_final_judge": true,
+        "human_gold_standard": false
+      }
+    },
+    {
+      "task": "T086",
+      "parent_ids": [
+        "T086.cp1.r3"
+      ],
+      "atoms": 4,
+      "cases": 4,
+      "valid_slots": 8,
+      "final_verdict_counts": {
+        "PASS": 3,
+        "UNKNOWN": 1
+      },
+      "all_state_agreement_pairs": 4,
+      "first_attempt_valid_slots": 7,
+      "capture_seconds": 13.778519915998913,
+      "judgment_seconds": 610.3668332909874,
+      "cost": {
+        "calls": 9,
+        "statuses": {
+          "completed": 8,
+          "failed": 1
+        },
+        "requested_models": [
+          "step-5-preview"
+        ],
+        "actual_models": [
+          "step-5-preview"
+        ],
+        "actual_model_unavailable_calls": 1,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 350438,
+            "reported_calls": 8,
+            "unavailable_calls": 1
+          },
+          "completion_tokens": {
+            "known": 63950,
+            "reported_calls": 8,
+            "unavailable_calls": 1
+          },
+          "total_tokens": {
+            "known": 414388,
+            "reported_calls": 8,
+            "unavailable_calls": 1
+          }
+        },
+        "tokens_complete": false,
+        "timing": {
+          "call_seconds_sum": 1039.6211981259985,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": 609.581326007843,
+          "span_unavailable_calls": 0
+        }
+      },
+      "parents": [
+        {
+          "criterion_id": "T086.cp1.r3",
+          "status": "UNKNOWN",
+          "judgments_completed": true,
+          "required_case_count": 4,
+          "completed_case_count": 4
+        }
+      ],
+      "atomic_results": [
+        {
+          "atom_id": "r3.a1",
+          "case_id": "default",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0001-r1-a1-parsed.json",
+                "sha256": "3ea61870403787cd3e82643bf96cdf35b482051f7bdc69faa689804bdb57e5e7"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0001-r2-a1-parsed.json",
+                "sha256": "e6999afd0e70205588098d9dd4dee6be278cde2db87e5367be25f39618922497"
+              }
+            }
+          ]
+        },
+        {
+          "atom_id": "r3.a2",
+          "case_id": "default",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0002-r1-a1-parsed.json",
+                "sha256": "b7e1fd179ce82af7aa43ec8c18db25ef8cbd3f322e30cc6a2ac6d332c9aa4551"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0002-r2-a1-parsed.json",
+                "sha256": "41bf80385b630da0b3c0dd9cbe39d7271bbd163c241bc803f363c7c2241ffa56"
+              }
+            }
+          ]
+        },
+        {
+          "atom_id": "r3.a3",
+          "case_id": "default",
+          "status": "PASS",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0003-r1-a1-parsed.json",
+                "sha256": "bf9e7a8350ab0ae5cef40c213ef914a16812c886ee003b62226186f768a784d5"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "PASS",
+              "unknown_reason": null,
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0003-r2-a1-parsed.json",
+                "sha256": "48ba7d09a52fbb0ea9108daa53ce6320ca648624985a5d4a637a6bc9a5ea7a92"
+              }
+            }
+          ]
+        },
+        {
+          "atom_id": "r3.a4",
+          "case_id": "default",
+          "status": "UNKNOWN",
+          "votes": [
+            {
+              "repeat": 1,
+              "verdict": "UNKNOWN",
+              "unknown_reason": "ambiguous_specification",
+              "accepted_attempt": 1,
+              "judgment": {
+                "file": "runs/T086/judgment-0004-r1-a1-parsed.json",
+                "sha256": "eabbb44ff755f01ad7f8979a7c74044eb64775fdab5caefcc2fb06fb6414d56d"
+              }
+            },
+            {
+              "repeat": 2,
+              "verdict": "UNKNOWN",
+              "unknown_reason": "insufficient_evidence",
+              "accepted_attempt": 2,
+              "judgment": {
+                "file": "runs/T086/judgment-0004-r2-a2-parsed.json",
+                "sha256": "ac3f57cad7dff196eee8a750ee2f92a18a7fa5cc6a8f808f02944912742320d0"
+              }
+            }
+          ]
+        }
+      ],
+      "resume": {
+        "status": "PASS",
+        "retained_files_verified": 175,
+        "valid_slots_reused": 8,
+        "new_provider_calls": 0,
+        "new_captures": 0,
+        "retained_files_unchanged": true
+      },
+      "artifacts": [
+        {
+          "file": "runs/T086/source-specification.json",
+          "sha256": "b82ef3d44bc307539910ba8e163a73edbde4b45a5873784a8fbb5a97c1d0fc66"
+        },
+        {
+          "file": "runs/T086/request.json",
+          "sha256": "8b841825d975f6470cfae81a40ca261a4c569cf89212043445a3c1ceaf7d6744"
+        },
+        {
+          "file": "runs/T086/plan.json",
+          "sha256": "807ab291c4584f1e3ec8f8cc6d61a4536c7df92491edc068ea40673945132427"
+        },
+        {
+          "file": "runs/T086/runtime.json",
+          "sha256": "d1a93c9ddaa64de1675b2016afd70e336452c6a3c3812c73b756c49b69f25a14"
+        },
+        {
+          "file": "runs/T086/review.json",
+          "sha256": "8e450e89759dadbd6ddcbc59f90a195417d3f0360fe12011dca861c02279a334"
+        },
+        {
+          "file": "runs/T086/frozen-selection.json",
+          "sha256": "162da20685435c95b775ac8c4f6e6fe5e8d7f48d023ba2484d6aa6227efaf489"
+        },
+        {
+          "file": "runs/T086/capture-completed.json",
+          "sha256": "e54f598b1d53d4536a1ad77a91c5c71d1819d74a0b155351047b838d78a979c3"
+        },
+        {
+          "file": "runs/T086/capture-status.json",
+          "sha256": "eb6add4a431d4c2219f2ac50c31bb3dec04b536a536e28e513db6e4fddf1f3c2"
+        },
+        {
+          "file": "runs/T086/judgment-status.json",
+          "sha256": "69972e3384fc5c93828a1bcfab2b7b3022a63432ad86e5e2e144cdac518f8bd6"
+        },
+        {
+          "file": "runs/T086/result.json",
+          "sha256": "67bd1f90010cc1df491ad0a9c39037aebf58ae76adccd580d5505efe75bf1955"
+        },
+        {
+          "file": "runs/T086/evaluation-record.json",
+          "sha256": "64a154320eef43dd390a1f9b3b6a12b36a4e56388498528361b6aeadebf1f5b9"
+        },
+        {
+          "file": "T086-resume-verification.json",
+          "sha256": "04e15ce2d1e2c94d597289590bb563cf0a23d4887191b69dfd1120072c10762f"
+        },
+        {
+          "file": "T086-blind-review.json",
+          "sha256": "29e80e8fa2367e7605b3af4c240de8815ffe367b017095c20f825eb59f4204a8"
+        },
+        {
+          "file": "T086-blind-review.md",
+          "sha256": "a6c538d2f7e1bc41c5e2547bd135c0df06a7a681c137bca3c9125c6786d36602"
+        }
+      ],
+      "independent_review": {
+        "initial_verdicts": {
+          "UNKNOWN": 4
+        },
+        "interpretation_addendum_verdicts": {
+          "PASS": 3,
+          "UNKNOWN": 1
+        },
+        "initial_review_preserved": true,
+        "judge_results_read_by_reviewer": false,
+        "reason_for_addendum": "Missing formal numeric tolerance must not automatically override approximate natural-language prerequisites; observed movement supported. Net contact remains unobserved.",
+        "human_gold_standard": false,
+        "interpretation_artifacts": [
+          {
+            "file": "T086-blind-review-interpretation.json",
+            "sha256": "145a43a65fce249e44c6c4d6e8243bbb3df13a0c9d19caa9b33756e8ad86286a"
+          },
+          {
+            "file": "T086-blind-review-interpretation.md",
+            "sha256": "8f4196b7d7586fca391b290fe84f896eee2dc6c476345add5b45207e7b22b5f2"
+          }
+        ]
+      }
+    }
+  ],
+  "totals": {
+    "complete_parent_count": 2,
+    "atom_count": 8,
+    "valid_judgment_slots": 16,
+    "all_state_agreement_pairs": 8,
+    "agreement_pair_denominator": 8,
+    "agreement_includes_unknown_pairs": 1,
+    "first_attempt_valid_slots": 14,
+    "verdict_counts": {
+      "PASS": 7,
+      "UNKNOWN": 1
+    },
+    "provider_calls": 18,
+    "known_tokens": 641370,
+    "calls_with_unknown_usage": 1,
+    "capture_and_judgment_wall_seconds_sum": 879.3390267909563,
+    "provider_seconds_sum": 1461.6735035419406,
+    "resume_new_provider_calls": 0,
+    "resume_new_captures": 0,
+    "resume_protected_files_verified": 340
+  },
+  "engineering_validation": {
+    "command": "python -m pytest tests/ -q",
+    "passed": 3658,
+    "subtests_passed": 31,
+    "seconds": 222.05,
+    "warnings": 2,
+    "log": {
+      "file": "full-tests.log",
+      "sha256": "225c8ad242594220641468c26c715bbffb59f01eb36b375c97da165e1313c0d3"
+    }
+  },
+  "limitations": [
+    "No full Golden20 task admission was evaluated.",
+    "Two complete parents are not a representative accuracy estimate for 8105 standard atoms.",
+    "Reviewer agents are not human gold labels; preserve the initial T086 interpretation disagreement.",
+    "T086 r3.a4 lacks net-contact evidence and has an unresolved deadline endpoint; both UNKNOWN votes remain.",
+    "No new negative-control game was evaluated in this batch.",
+    "Later-ten manual W175 bundles are not silently treated as current W176 executable specifications.",
+    "One timeout has unknown model usage; cash cost and reviewer labor are not measured."
+  ],
+  "experiment_tools": [
+    {
+      "file": "run_existing_parent.py",
+      "sha256": "2a3926a22aa49eb3f423c42462171863cb8998ecb35b72d6aa5f982edaf67fe2"
+    },
+    {
+      "file": "verify_resume.py",
+      "sha256": "254d4b31fe275320dd62217f05cae5b0bb3f067651dc8630fdc472a0c201adac"
+    }
+  ],
+  "u002_candidate": {
+    "status": "SOURCE_EQUIVALENCE_REVIEW_ONLY_NOT_PUBLISHED",
+    "artifacts": [
+      {
+        "file": "u002-evidence-or-review-b/after-row.candidate.json",
+        "sha256": "4334f2069d8f25fed3615f8816f3a8ce69e60abe26d591a47a28da908105323e"
+      },
+      {
+        "file": "u002-evidence-or-review-b/candidate-manifest.json",
+        "sha256": "1ec21d6d01868eee91fe7bccf1323d0bcaf3848aed918e5ecb7ccd7d341916ed"
+      },
+      {
+        "file": "u002-evidence-or-review-b/root-source-review.json",
+        "sha256": "6b75df2862002a4a992876f81019140bcf5621e1dcbdb7d2e98e445ad4be7a86"
+      },
+      {
+        "file": "u002-evidence-or-review-b/route-preview-and-local-checks.json",
+        "sha256": "c536f35851609a203a5450888790173136f1ad2c413a8039923ac4c4c454aa59"
+      }
+    ],
+    "judge_calls": 0,
+    "previous_judgments_migrated": false
+  }
+}
