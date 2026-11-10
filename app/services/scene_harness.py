@@ -42,11 +42,15 @@ from app.services.scene_model_process import finish_cleanup, reap_model_process,
 from app.services.evaluation_record import record_scene_evaluation
 from app.services.input_timing import InputDuration
 from app.services.action_timing import ActionResponse
+from app.services.scene_adaptive import AdaptiveCapture, AdaptivePolicy, captured_adaptive_actions
 from app.services.frame_state_observer import (
     FRAME_STATE_JS, SOURCE_SHA256 as FRAME_STATE_SOURCE_SHA256,
     FRAME_STATE_PREFLIGHT_JS, FRAME_STATE_PREFLIGHT_SHA256, permanently_unavailable_root,
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
 )
+
+MODEL_DATA_NOTE = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
+                   "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
 
 
 class InvalidAttempt(JudgeUnmeasurable):
@@ -159,6 +163,8 @@ class Scenario(StrictModel):
         default=None, min_length=1,
         description="Optional read-only expression for intermediate state samples. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.")
     actions: list[Action] = Field(default_factory=list, max_length=60)
+    acquisition_mode: Literal["fixed", "adaptive"] = "fixed"
+    adaptive_policy: AdaptivePolicy | None = None
     missing_reason: str = Field(default="", description="Unverified source-grounded missing-feature hint, not a verdict. Actions still execute; no-action hints collect no runtime evidence.")
     atomic_checks: list[AtomicCheck] = Field(default_factory=list)
     sample_interval_ms: int = Field(
@@ -169,6 +175,14 @@ class Scenario(StrictModel):
 
     @model_validator(mode="after")
     def sampling_interval(self):
+        if self.acquisition_mode == "adaptive":
+            if self.adaptive_policy is None or self.actions or self.missing_reason:
+                raise ValueError("adaptive acquisition requires its frozen policy, no fixed actions or missing hint")
+            if any(check.observe_before_action is not None or check.input_duration is not None
+                   or check.action_response is not None for check in self.atomic_checks):
+                raise ValueError("adaptive acquisition does not support fixed action-index timing bindings")
+        elif self.adaptive_policy is not None:
+            raise ValueError("adaptive_policy requires acquisition_mode=adaptive")
         if 0 < self.sample_interval_ms < 50:
             raise ValueError("sample_interval_ms must be 0 or at least 50")
         if self.sample_observe_js is not None and not self.sample_interval_ms:
@@ -199,6 +213,14 @@ class Scenario(StrictModel):
                     or any(action.kind != "wait" for action in self.actions[:index])):
                 raise ValueError("observe_before_action requires a fresh unprepared page, waits, then a native input")
         return self
+
+    @model_serializer(mode="wrap")
+    def omit_fixed_acquisition(self, handler):
+        result = handler(self)
+        if self.acquisition_mode == "fixed":
+            result.pop("acquisition_mode", None)
+            result.pop("adaptive_policy", None)
+        return result
 
 
 class UnplannableCase(StrictModel):
@@ -232,7 +254,7 @@ class Plan(StrictModel):
         for s in self.scenarios:
             if not set(s.depends_on) <= seen:
                 raise InvalidAttempt("dependencies must reference earlier scenarios")
-            if not s.missing_reason and not s.actions:
+            if not s.missing_reason and not s.actions and s.acquisition_mode == "fixed":
                 raise InvalidAttempt(f"{s.id}: runtime scenario needs actions (wait is allowed)")
             seen.add(s.id)
 
@@ -311,6 +333,13 @@ button(left,right,middle)/dx/dy. Driver screenshots and observations are capture
 before preparation, after preparation and after EVERY action. Video, when enabled, is
 archived for replay; raw video is never supplied to the models. See driver_contract for
 available evidence and sampling limits; do not design tests around unavailable media.
+For ordinary visual exploration you may explicitly choose acquisition_mode="adaptive"
+with adaptive_policy.harness_id=request.progress_harness, bounded decisions/actions and
+actions=[]. The actor sees actual images and selects short complete native fragments;
+it never edits this plan or judges the game. Do not combine adaptive mode with a
+missing_reason hint or fixed action-index timing bindings. Keep precise short timing
+measurements fixed. Fixed mode remains the default; do not make every scene adaptive.
+The game continues during model latency; native game pause is optional, never injected.
 Each executed scenario must fit 48 screenshots: 2 initial/prepared images plus one per
 action, so at most 46 actions. The whole plan is rejected before browser startup if any
 executed scenario exceeds this limit. Design shorter independently valid scenarios that
@@ -372,6 +401,9 @@ snapshot must remain unchanged. Approved inert additive insertions apply only to
 disposable game/ copy; their presence alone is not a reason to reject the plan.
 Approval means the design is appropriate, NOT that the game passes. Be specific so the
 builder can repair rejected plans. This review is mandatory even after a runtime retry.
+For explicit adaptive acquisition, review the goal, original-state reads, preparation,
+forbidden interventions and frozen budgets. Its empty planned actions are intentional;
+actual native fragments will be archived separately, without an actor-supplied verdict.
 Use driver_contract for actual evidence capabilities. Raw recordings are not model-readable;
 do not prescribe watching them or unavailable per-frame capture as an adapter repair.
 Verify every atomic_checks trigger_phase and navigation_deadline_ms against its frozen
@@ -681,6 +713,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload/blur ignore ms, even when the schema default is 200.",
                     "blur": "blur requires key and native browser focus transitions (on macOS use headed Chromium, not a headless substitute). It disables Playwright's forced focus emulation using CDP, creates a temporary about:blank page in the same context, brings it to front, waits for and verifies actual game focus loss, releases that key on the temporary page, restores the game, and records focus_cycle with actual document.hasFocus/visibility. The game never receives this keyup. No synthetic blur event is dispatched. A missing focus transition or failed restoration invalidates the attempt, never a game FAIL.",
                     "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
+                    "adaptive_acquisition": "An explicit acquisition_mode=adaptive and adaptive_policy choose image-guided native fragments while the game continues. Use request.progress_harness as the explicit actor harness. Default budgets are 8 decisions, 120 seconds per decision, 46 total actions and 4 actions per fragment; each hold/wait is at most 2000 ms and each fragment at most 5000 ms of hold/wait. No arbitrary JS, until_js or input held across decisions is allowed. Planned actions must be empty; runtime actions are the actual immutable trajectory. Use fixed mode for fixed action-index timing checks. Budget/actor stopping is not a game verdict; unavailable evidence remains unresolved. Actor reasons and transcripts are archived separately and are not judge evidence.",
                     "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
                     "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
                     "image_budget": "Each executed scenario has at most 48 screenshots: original + prepared + one after every action, so at most 46 actions. The complete plan is checked before browser startup. Multiple individually compliant scenarios may be judged in separate batches. Design bounded independently valid scenarios preserving frozen checks, prerequisites and evidence intervals; do not drop checks, reorder atoms or trim evidence to fit. missing_reason skips capture only with no actions.",
@@ -724,8 +757,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if judgment_call:
         material = project_single_image_material(material)
         material = project_native_evidence_material(material)
-    data_note = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
-                 "read this supplied material directly. Attached images correspond to screenshot_files in order.\n")
+    data_note = MODEL_DATA_NOTE
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
                   "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
                   "and criteria are context only; their images will be judged in separate batches. "
@@ -1276,6 +1308,12 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         return path
 
     for scenario, row in zip(plan.scenarios, runtime, strict=True):
+        if scenario.acquisition_mode == "adaptive":
+            effective_actions = captured_adaptive_actions(scenario, row, work)
+        else:
+            if "acquisition" in row:
+                raise InvalidAttempt("fixed scenario cannot claim adaptive acquisition")
+            effective_actions = scenario.actions
         if row.get("criterion_id") != scenario.criterion_id or row.get("integrity_error") is not None:
             raise InvalidAttempt(f"{scenario.id}: runtime identity or capture integrity failed")
         if row.get('transport', 'http') != scenario.transport:
@@ -1343,9 +1381,9 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
                 if not collector["start"]["monotonic_ms"] <= stamp["monotonic_ms"] <= collector["end"]["monotonic_ms"]:
                     raise InvalidAttempt(f"{scenario.id}: console error outside collection bounds")
         actions, events = row.get("actions", []), row.get("events", [])
-        if len(actions) != len(scenario.actions) or [e.get("stage") for e in events] != ["original", "prepared"] + ["action"] * len(actions):
+        if len(actions) != len(effective_actions) or [e.get("stage") for e in events] != ["original", "prepared"] + ["action"] * len(actions):
             raise InvalidAttempt(f"{scenario.id}: captured actions/events are incomplete")
-        for index, (action, captured) in enumerate(zip(scenario.actions, actions, strict=True)):
+        for index, (action, captured) in enumerate(zip(effective_actions, actions, strict=True)):
             event = events[index + 2]
             if any(value.get("action_index") != index or value.get("action") != action.model_dump() for value in (captured, event)):
                 raise InvalidAttempt(f"{scenario.id}: captured action differs from frozen plan")
@@ -1410,7 +1448,7 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
         for sample in samples:
             index = sample.get("action_index")
             if (sample.get("stage") != "sample" or "state" not in sample or type(index) is not int
-                    or not 0 <= index < len(actions) or scenario.actions[index].kind not in {"hold", "wait"}):
+                    or not 0 <= index < len(actions) or effective_actions[index].kind not in {"hold", "wait"}):
                 raise InvalidAttempt(f"{scenario.id}: invalid sampled observation")
             interval(sample.get("capture", {}).get("observation"))
         if row.get("frame_state_paths", []) != scenario.frame_state_paths:
@@ -1420,7 +1458,7 @@ def validate_captured_runtime(plan, runtime, work, record_video=False):
             if not observer_source.is_file() or observer_source.read_text(encoding="utf-8") != FRAME_STATE_JS:
                 raise InvalidAttempt(f"{scenario.id}: fixed frame observer source is missing or changed")
             collections = row.get("frame_collections")
-            expected_actions = [index for index, action in enumerate(scenario.actions)
+            expected_actions = [index for index, action in enumerate(effective_actions)
                                 if action.kind in {"hold", "wait"}]
             if (not isinstance(collections, list)
                     or [c.get("action_index") for c in collections] != expected_actions):
@@ -1465,7 +1503,8 @@ def validate_plan_image_budget(plan):
     for scenario in plan.scenarios:
         if scenario.missing_reason and not scenario.actions:
             continue
-        images = 2 + len(scenario.actions)
+        images = 2 + (scenario.adaptive_policy.max_actions if scenario.acquisition_mode == "adaptive"
+                      else len(scenario.actions))
         if images > 48:
             raise InvalidAttempt(f'{scenario.id}: planned {images} screenshots exceeds the 48-image '
                 'judgment limit (original + prepared + each action; maximum 46 actions). '
@@ -1514,8 +1553,8 @@ def _check_atomic_plugin_plan(context, plan):
 
 
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
-                       *, atomic_plugin_context=None, plugin_epoch_ledger=None):
-    """Replayable frozen scenarios; generated JS may prepare, never drive tested actions."""
+                       *, atomic_plugin_context=None, plugin_epoch_ledger=None, acquisition_model_call=None):
+    """Capture fixed or adaptive native inputs; generated JS may prepare, never drive."""
     validate_plan_image_budget(plan)
     if atomic_plugin_context is not None:
         _check_atomic_plugin_plan(atomic_plugin_context, plan)
@@ -1715,7 +1754,17 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     'per-frame coverage. See runtime.json frame_state_preflight; no game '
                                     'failure may be inferred.')
                         await capture("prepared")
-                        for action_index, action in enumerate(scenario.actions):
+                        pending = list(scenario.actions)
+                        adaptive = (AdaptiveCapture(scenario, row, work, timing,
+                                    acquisition_model_call or invoke_json,
+                                    lambda: write_json(work / "runtime.json", runtime))
+                                    if scenario.acquisition_mode == "adaptive" else None)
+                        while pending or adaptive:
+                            if not pending:
+                                pending = await adaptive.next_batch()
+                                if not pending:
+                                    break
+                            action, action_index = pending.pop(0), len(row["actions"])
                             if pump and pump.done():
                                 pump.result()
                             next_sample = time.monotonic() + scenario.sample_interval_ms / 1000
@@ -1783,10 +1832,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                         await frame_observer.dispose()
                             action_record.update(action_interval)
                             await capture("action", action.model_dump(), action_index)
+                            if adaptive:
+                                write_json(work / "runtime.json", runtime)
                         row["error_collection"]["completed"] = True
                         row["console_error_collection"]["completed"] = True
                     finally:
                         had_error, previous_count = sys.exc_info()[0] is not None, len(cleanup_errors)
+                        if had_error and row.get("acquisition", {}).get("status") == "running":
+                            row["acquisition"].update(status="failed", stop_reason="execution_error")
                         row["error_collection"]["end"] = timing.stamp()
                         row["console_error_collection"]["end"] = timing.stamp()
                         write_json(work / "runtime.json", runtime)
@@ -1892,6 +1945,12 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         metadata["recovered_from"] = recovery["source_attempt"]
     runtime = json.loads((work / "runtime.json").read_text(encoding="utf-8"))
     protected = [work / name for name in ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")]
+    adaptive_hashes = None
+    if any(s.acquisition_mode == "adaptive" for s in plan.scenarios):
+        from app.services.scene_adaptive import adaptive_capture_files
+        validate_captured_runtime(plan, runtime, work)
+        adaptive_hashes = adaptive_capture_files(work)
+        protected.extend(work / name for name in adaptive_hashes)
     if (work / "atomic-start.json").is_file():
         saved = json.loads((work / "atomic-start.json").read_text())
         from app.services.atomic_plugin import validate_atomic_binding
@@ -1929,6 +1988,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 or any(not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest
                        for path, digest in hashes.items())):
             raise InvalidAttempt("frozen attempt evidence changed during judgment")
+        if adaptive_hashes is not None and adaptive_capture_files(work) != adaptive_hashes:
+            raise InvalidAttempt("frozen adaptive acquisition changed during judgment")
         if digest_files(work / "game") != game_hashes or digest_files(work / "source") != source_hashes:
             raise InvalidAttempt("frozen attempt files changed during evaluation")
         if digest_files(source) != source_hashes:

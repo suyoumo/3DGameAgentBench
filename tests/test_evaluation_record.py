@@ -70,6 +70,19 @@ def test_network_usage_unknown_is_not_zero_or_requested_model(tmp_path, monkeypa
     assert report["record_issues"] == []
 
 
+def test_acquisition_cost_is_separate_from_independent_judgments(tmp_path, monkeypatch):
+    decision = tmp_path / "acquisition" / "native" / "step-0001"
+    decision.mkdir(parents=True)
+    call(decision, monkeypatch, name="acquire-0001", usage={"total_tokens": 80})
+    call(tmp_path, monkeypatch, name="judgment-0001-r1", usage={"total_tokens": 120})
+    call(tmp_path, monkeypatch, name="judgment-0001-r2", usage={"total_tokens": 130})
+    report = summarize_evaluation(tmp_path, verify=True)
+    assert report["by_role"]["acquisition"]["calls"] == 1
+    assert report["by_role"]["judgment"]["calls"] == 2
+    assert report["all_recorded"]["tokens"]["total_tokens"]["known"] == 330
+    assert report["record_issues"] == []
+
+
 def test_resume_reports_only_new_calls_as_incremental_and_keeps_history(tmp_path, monkeypatch):
     with record_evaluation(tmp_path) as first:
         call(tmp_path, monkeypatch, usage={"total_tokens": 100})

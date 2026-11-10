@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from app.config import settings
 from app.services.replay import ReplaySession, sessions
-from app.services.scene_harness import Plan, digest_files, execute_plan
+from app.services.scene_harness import Plan, digest_files, execute_plan, validate_captured_runtime
 from app.services.rubric_specification import specification_hash
 
 
@@ -60,6 +60,21 @@ def scene_evidence(task_id, run, criteria, verdicts):
             "video": {"status": "missing", "reason": "每个局部场景独立录像；请在评分项下查看对应视频。"}}
 
 
+def replay_plan(work, plan):
+    """Replay the retained native trajectory, never ask the actor to explore again."""
+    if not any(s.acquisition_mode == "adaptive" for s in plan.scenarios):
+        return plan
+    runtime = json.loads((work / "runtime.json").read_text(encoding="utf-8"))
+    validate_captured_runtime(plan, runtime, work)
+    rows = {row["id"]: row for row in runtime}
+    raw = plan.model_dump(mode="json")
+    for scenario in raw["scenarios"]:
+        if scenario.get("acquisition_mode") == "adaptive":
+            scenario.update(acquisition_mode="fixed", adaptive_policy=None,
+                            actions=[row["action"] for row in rows[scenario["id"]]["actions"]])
+    return Plan.model_validate(raw)
+
+
 class SceneReplaySession(ReplaySession):
     async def _run_browser(self):
         work = Path(self.url)
@@ -68,6 +83,7 @@ class SceneReplaySession(ReplaySession):
             if await asyncio.to_thread(digest_files, work / "game") != proof["game_sha256"]:
                 raise ValueError("Frozen game changed; refusing replay")
             plan = Plan.model_validate_json((work / "plan.json").read_text(encoding="utf-8"))
+            plan = replay_plan(work, plan)
             request = json.loads((work / "request.json").read_text(encoding="utf-8"))
             async def frame(image, elapsed):
                 if self.stop_requested or time.monotonic() - self.last_seen > 90:

@@ -3,6 +3,7 @@
 Plans and specifications are inputs, not generated approval. Existing game sources
 are copied without edits. A terminal missing slot stays missing; a rerun does not
 silently reset its attempt budget. No model call is made by --capture-only.
+Use --acquire-only for adaptive browser acquisition without subsequent judging.
 New captures record scene video by default; policy.record_video=false opts out.
 Retained captures are reused as-is, including older captures without video.
 """
@@ -275,12 +276,16 @@ def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3):
 
 async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_attempts=3):
     request, plan, runtime = read(work / "request.json"), Plan.model_validate(read(work / "plan.json")), read(work / "runtime.json")
+    adaptive = any(s.acquisition_mode == "adaptive" for s in plan.scenarios)
+    if adaptive:
+        validate_captured_runtime(plan, runtime, work)
     spec, policy = request["rubric_specification"], frozen["manifest"]["policy"]
     atoms = {(r["atom_id"], r["case_id"]): r["atom"] for r in atomic_cases(spec)}
     runtime_map = {r["id"]: r for r in runtime}
     protected = {name: file_sha256(work / name) for name in
                  ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")}
     image_hashes = files(work / "screenshots")
+    acquisition_hashes = files(work / "acquisition") if adaptive else None
     jobs = [(index, scenario, binding, repeat)
             for index, (scenario, binding) in enumerate(
                 ((s, b) for s in plan.scenarios for b in s.atomic_checks), 1)
@@ -301,6 +306,8 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
             raise ValueError("Frozen input changed")
         if files(work / "screenshots") != image_hashes:
             raise ValueError("Frozen screenshots changed")
+        if adaptive and files(work / "acquisition") != acquisition_hashes:
+            raise ValueError("Frozen acquisition records changed")
         if files(work / "source") != frozen["sources"][str(request["checkpoint"])]:
             raise ValueError("Frozen source changed")
         if files(work / "game") != frozen["sources"][str(request["checkpoint"])]:
@@ -318,6 +325,8 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     resume_identity = {"inputs": protected, "screenshots": image_hashes,
                        "source": frozen["sources"][str(request["checkpoint"])],
                        "evaluator": frozen["evaluator_code_sha256"], "judge": judge_settings}
+    if adaptive:
+        resume_identity["acquisition"] = acquisition_hashes
     identity_path = work / "resume-identity.json"
     if identity_path.exists() and read(identity_path) != resume_identity:
         raise ValueError("Resume inputs or judge configuration changed")
@@ -485,9 +494,18 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
 
 
 async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
-               retry_failed=None, extra_attempts=3, previous_driver=None):
+               retry_failed=None, extra_attempts=3, previous_driver=None, acquire_only=False):
     manifest = read(manifest_path)
     policy = manifest["policy"]
+    if capture_only and acquire_only:
+        raise ValueError("--capture-only and --acquire-only are mutually exclusive")
+    if capture_only and any(
+            scenario.acquisition_mode == "adaptive"
+            for item in manifest["checkpoints"]
+            if not checkpoints or item["checkpoint"] in checkpoints
+            for scenario in Plan.model_validate(read(item["plan"])).scenarios):
+        raise ValueError("Adaptive acquisition calls a model; use --acquire-only instead of --capture-only")
+    evidence_only = capture_only or acquire_only
     record_video = policy.get("record_video", True)
     if type(record_video) is not bool:
         raise ValueError("policy.record_video must be a boolean")
@@ -574,7 +592,9 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
             for name, digest in read(work / "capture-completed.json")["files"].items():
                 if file_sha256(work / name) != digest:
                     raise ValueError("Retained capture changed")
-        if capture_only:
+        if evidence_only:
+            if acquire_only:
+                write(work / "evaluation-record.json", summarize_evaluation(work, verify=True))
             continue
         try:
             slots = await judge_checkpoint(work, frozen, limiter,
@@ -591,7 +611,7 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                                       "repeats": [{"judgment": s["judgment"], "process": s["process"]}
                                                   for s in slots if s["judgment_completed"]]}})
         write(output / "progress.json", {"finished_checkpoint": cp, "wall_seconds": time.monotonic() - started})
-    if not capture_only and len(bundles) == manifest["final_checkpoint"]:
+    if not evidence_only and len(bundles) == manifest["final_checkpoint"]:
         document = {"task": manifest["task"], "final_checkpoint": manifest["final_checkpoint"],
                     "scope": {"kind": "task"}, "artifacts": {"checkpoints": bundles}}
         write(output / "release-input.json", document)
@@ -599,7 +619,7 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         write(output / "release-report.json", report)
         write(output / "evaluation-record.json", summarize_evaluation(output, verify=True))
         print(json.dumps({"status": report["status"], "failed_reasons": report["failed_reasons"]}), flush=True)
-    status = {"status": "CAPTURED" if capture_only else "NEEDS_RETRY" if missing_slots else "COMPLETED",
+    status = {"status": "ACQUIRED" if acquire_only else "CAPTURED" if capture_only else "NEEDS_RETRY" if missing_slots else "COMPLETED",
               "completed_slots": completed_slots, "missing_slots": missing_slots,
               "wall_seconds": time.monotonic() - started}
     write(output / "progress.json", status)
@@ -622,6 +642,8 @@ if __name__ == "__main__":
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--capture-only", action="store_true")
+    parser.add_argument("--acquire-only", action="store_true",
+                        help="Allow adaptive acquisition model calls, then stop before judging")
     parser.add_argument("--checkpoint", type=int, action="append")
     parser.add_argument("--resume", action="store_true",
                         help="Resume retained capture and judgments (also the default for an existing output)")
@@ -634,4 +656,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     asyncio.run(run(args.manifest, args.output, args.capture_only, args.checkpoint,
                     retry_failed=args.retry_failed, extra_attempts=args.extra_attempts,
-                    previous_driver=args.previous_driver))
+                    previous_driver=args.previous_driver, acquire_only=args.acquire_only))

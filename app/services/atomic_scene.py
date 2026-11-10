@@ -35,6 +35,14 @@ the adapter may not add hooks or per-frame logging. Without such native history,
 cannot recover every intervening update. Source must substantiate this limitation.
 Use supported actions and valid reads to collect useful evidence. In tests/source_evidence,
 identify affected atom/cases and genuine acquisition limits; do not use missing_reason.
+Plans may explicitly select acquisition_mode=adaptive with a frozen adaptive_policy
+for visual exploration. The actor reads actual screenshots/state and chooses bounded
+native input fragments; its descriptions and stopping decisions are NOT scoring evidence.
+The unchanged plan is prospective; runtime.actions is the actual executed trajectory.
+The game continues during actor calls. Recorded decision latency, budget exhaustion or
+an unreached target never establishes a game failure. Judge actual captured evidence.
+Use fixed acquisition for short timing tests bound to predetermined action indices;
+adaptive exploration does not support those index bindings. Neither mode changes the rubric.
 An otherwise valid test may yield UNKNOWN for those limits. Approval does not imply PASS:
 the unchanged full contract is required for PASS, and snapshots do not prove unobserved
 intervals. Incorrect bindings, omitted accessible evidence, malformed reads and generated
@@ -247,7 +255,8 @@ case inside its owner using continuous native movement, camera inputs and waits 
 one preparation step. Do not create evidence-only scenarios with empty atomic_checks,
 duplicate a case, or use depends_on to share observations: evidence references are scoped
 to the current scenario. Individually identifiable targets may share a frame. Keep each
-route within 60 actions and 10,000 ms per hold/wait.
+fixed route within 46 actions and 10,000 ms per hold/wait; adaptive fragments use the
+stricter bounds declared by their schema and frozen policy. Both preserve all captured images.
 For necessary scoring prerequisites, use each atomic_check.prerequisites as a list of
 {"atom_id","case_id"} referencing checks owned by earlier scenarios. Select only the
 specific necessary behavior, and justify necessity in tests/source_evidence. Do not

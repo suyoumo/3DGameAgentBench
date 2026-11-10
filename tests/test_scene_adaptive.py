@@ -1,0 +1,331 @@
+"""Offline actor responses driving real native browser acquisition."""
+import asyncio
+from collections import deque
+import hashlib
+from io import BytesIO
+import json
+import shutil
+
+import pytest
+
+from app.services.scene_adaptive import (
+    AdaptiveDecision, AdaptivePolicy, adaptive_capture_files, validate_adaptive_capture,
+)
+from app.services.scene_harness import (
+    InvalidAttempt, Plan, _DriverTiming, execute_plan, invoke_json, validate_captured_runtime,
+)
+
+HARNESS = "deepseek-api+adaptive-test"
+WIRE_REPLIES = deque()
+
+
+@pytest.fixture(autouse=True)
+def offline_model_transport(monkeypatch):
+    WIRE_REPLIES.clear()
+    for key, value in {"JUDGE_API_KEY": "offline-fixture", "JUDGE_USE_CURL": "0",
+                       "JUDGE_BASE_URL": "https://offline.invalid/v1"}.items():
+        monkeypatch.setenv(key, value)
+
+    def reply(request, **kwargs):
+        assert request.full_url.startswith("https://offline.invalid/")
+        payload = json.loads(request.data)
+        answer = WIRE_REPLIES.popleft()
+        return BytesIO(json.dumps({"id": "offline", "model": payload["model"],
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    yield
+    assert not WIRE_REPLIES
+
+
+def plan(**overrides):
+    scenario = {
+        "id": "look", "criterion_id": "C1", "goal": "Observe the native counter",
+        "tests": "Use keyboard input and inspect the rendered counter",
+        "forbidden": ["change state or clocks"], "source_evidence": ["index.html"],
+        "observe_js": "window.__arena_state", "boot_js": "!!window.__arena_state",
+        "acquisition_mode": "adaptive", "adaptive_policy": {"harness_id": HARNESS},
+    }
+    scenario.update(overrides)
+    return Plan.model_validate({"summary": "Adaptive acquisition fixture", "scenarios": [scenario]})
+
+
+def fixture(tmp_path):
+    game, work = tmp_path / "game", tmp_path / "capture"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text("""<!doctype html><body style="font-size:70px">
+      <div id="counter"></div><script>
+      window.__arena_state={count:0,held:false,ticks:0};
+      function draw(){document.querySelector('#counter').textContent='Counter '+__arena_state.count;}
+      addEventListener('keydown',()=>{__arena_state.count++;__arena_state.held=true;draw()});
+      addEventListener('keyup',()=>{__arena_state.held=false});
+      setInterval(()=>__arena_state.ticks++,10);draw();
+      </script></body>""")
+    (work / "request.json").write_text(json.dumps({
+        "entry": "index.html", "criteria": [{"id": "C1", "description": "Counter"}]}))
+    return game, work
+
+
+def run(game, work, candidate, actor, *, video=False):
+    async def recorded_actor(*args, **kwargs):
+        WIRE_REPLIES.append(await actor(*args, **kwargs))
+        return await invoke_json(*args, **kwargs)
+
+    return asyncio.run(execute_plan(game, "index.html", candidate, work,
+                                   record_video=video, acquisition_model_call=recorded_actor))
+
+
+def test_fixed_serialization_remains_unchanged_and_adaptive_coverage_is_explicit():
+    raw = plan().model_dump()
+    raw["scenarios"][0].pop("acquisition_mode")
+    raw["scenarios"][0].pop("adaptive_policy")
+    raw["scenarios"][0]["actions"] = [{"kind": "wait", "ms": 1}]
+    fixed = Plan.model_validate(raw)
+    assert "acquisition_mode" not in fixed.model_dump()["scenarios"][0]
+    assert "adaptive_policy" not in fixed.model_dump()["scenarios"][0]
+    assert fixed.model_dump() == Plan.model_validate(fixed.model_dump()).model_dump()
+    plan().check_coverage([{"id": "C1"}])
+    with pytest.raises(ValueError, match="frozen policy"):
+        plan(adaptive_policy=None)
+    with pytest.raises(ValueError, match="no fixed actions"):
+        plan(actions=[{"kind": "wait", "ms": 1}])
+    with pytest.raises(ValueError, match="action-index"):
+        plan(atomic_checks=[{"atom_id": "A1", "case_id": "default", "observe_before_action": 0}])
+
+
+@pytest.mark.parametrize("key,value", [
+    ("max_decisions", 47), ("max_decisions", True), ("decision_timeout_s", 181),
+    ("max_actions", 47), ("max_batch_actions", 9), ("harness_id", ""),
+])
+def test_frozen_policy_rejects_unbounded_or_coerced_values(key, value):
+    with pytest.raises(ValueError):
+        AdaptivePolicy.model_validate({"harness_id": "offline", key: value})
+
+
+def test_native_coordinates_accept_json_integers_but_not_strings():
+    decision = AdaptiveDecision.model_validate({"decision": "act", "actions": [
+        {"kind": "click", "x": 123, "y": 456}]})
+    assert decision.actions[0].x == 123.0
+    with pytest.raises(ValueError):
+        AdaptiveDecision.model_validate({"decision": "act", "actions": [
+            {"kind": "click", "x": "123", "y": 456}]})
+
+
+def test_native_adaptive_loop_uses_new_images_keeps_sampling_video_and_no_actor_verdict(tmp_path):
+    game, work = fixture(tmp_path)
+    candidate = plan(sample_interval_ms=50)
+    original_plan, original_game = candidate.model_dump(), (game / "index.html").read_bytes()
+    calls, image_hashes = [], []
+
+    async def actor(directory, prompt, name, harness, timeout, **kwargs):
+        request = json.loads((directory / "request.json").read_text())
+        observation = request["observation"]
+        image = kwargs["data_images"][0].read_bytes()
+        assert kwargs["data_only"] is True and name.startswith("acquire-")
+        assert image.startswith(b"\x89PNG") and hashlib.sha256(image).hexdigest() == observation["sha256"]
+        assert harness == HARNESS and timeout == 120
+        assert request["scenario"]["actions"] == []
+        assert observation["event"]["state"]["held"] is False
+        calls.append(request)
+        image_hashes.append(observation["sha256"])
+        if len(calls) == 1:
+            return {"decision": "act", "actions": [
+                {"kind": "press", "key": "ArrowRight"}, {"kind": "hold", "key": "ArrowLeft", "ms": 100}],
+                "reason": "PRIVATE_ACTOR_OPINION_PASS"}
+        if len(calls) == 2:
+            assert observation["event"]["state"]["count"] == 2
+            await asyncio.sleep(.08)  # The game continues while the actor chooses.
+            return {"decision": "act", "actions": [{"kind": "wait", "ms": 80}]}
+        assert observation["event"]["state"]["ticks"] > calls[1]["observation"]["event"]["state"]["ticks"]
+        return {"decision": "stop", "reason": "PRIVATE_ACTOR_STOP_REASON"}
+
+    runtime = run(game, work, candidate, actor, video=True)
+    validate_captured_runtime(candidate, runtime, work, record_video=True)
+    validate_adaptive_capture(candidate, runtime, work)
+    row = runtime[0]
+    assert len(calls) == 3 and image_hashes[0] != image_hashes[1]
+    assert len(row["actions"]) == 3 and len(row["events"]) == 5 and row["samples"]
+    assert row["acquisition"]["stop_reason"] == "agent_stop"
+    assert (work / row["video"]).stat().st_size > 0
+    assert "PRIVATE_ACTOR" not in json.dumps(runtime)
+    assert "PRIVATE_ACTOR" in (work / "acquisition/look/0001/response.json").read_text()
+    assert candidate.model_dump() == original_plan and (game / "index.html").read_bytes() == original_game
+    protected = adaptive_capture_files(work)
+    assert "acquisition/look/0001/observation.png" in protected
+    assert "acquisition/look/0003/decision.json" in protected
+
+
+@pytest.mark.parametrize("reason,policy", [
+    ("decision_budget", {"max_decisions": 1}),
+    ("action_budget", {"max_actions": 1}),
+])
+def test_budget_boundary_finishes_capture_without_another_call_or_game_verdict(tmp_path, reason, policy):
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, **policy})
+    calls = []
+
+    async def actor(*args, **kwargs):
+        calls.append(1)
+        return {"decision": "act", "actions": [{"kind": "wait", "ms": 1}]}
+
+    runtime = run(game, work, candidate, actor)
+    validate_captured_runtime(candidate, runtime, work)
+    assert len(calls) == 1
+    assert runtime[0]["acquisition"]["status"] == "completed"
+    assert runtime[0]["acquisition"]["stop_reason"] == reason
+    assert "verdict" not in json.dumps(runtime)
+
+
+def test_actor_can_stop_after_initial_images_without_fake_actions(tmp_path):
+    game, work = fixture(tmp_path)
+
+    async def actor(*args, **kwargs):
+        return {"decision": "stop", "reason": "Initial view is enough to inspect"}
+
+    candidate = plan()
+    runtime = run(game, work, candidate, actor)
+    validate_captured_runtime(candidate, runtime, work)
+    assert runtime[0]["actions"] == [] and len(runtime[0]["events"]) == 2
+
+
+@pytest.mark.parametrize("action", [
+    {"kind": "eval", "code": "window.__arena_state.count=100"},
+    {"kind": "key_down", "key": "ArrowRight"},
+    {"kind": "mouse_down"},
+    {"kind": "wait", "ms": 1, "until_js": "true"},
+    {"kind": "hold", "key": "ArrowRight", "ms": 2001},
+])
+def test_unsafe_actor_decision_is_retained_but_never_executed(tmp_path, action):
+    game, work = fixture(tmp_path)
+
+    async def actor(*args, **kwargs):
+        return {"decision": "act", "actions": [action]}
+
+    with pytest.raises(InvalidAttempt, match="invalid adaptive decision"):
+        run(game, work, plan(), actor)
+    row = json.loads((work / "runtime.json").read_text())[0]
+    assert row["actions"] == [] and row["acquisition"]["status"] == "failed"
+    assert json.loads((work / "acquisition/look/0001/response.json").read_text())["actions"] == [action]
+    assert json.loads((work / "acquisition/look/0001/decision.json").read_text())["status"] == "failed"
+
+
+def test_model_failure_preserves_received_evidence_and_does_not_reset_step_directory(tmp_path):
+    game, work = fixture(tmp_path)
+    calls = []
+
+    async def actor(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("offline provider unavailable")
+
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        run(game, work, plan(), actor)
+    before = adaptive_capture_files(work)
+    assert len(calls) == 1
+    row = json.loads((work / "runtime.json").read_text())[0]
+    assert row["acquisition"]["stop_reason"] == "model_error"
+    with pytest.raises(FileExistsError):
+        run(game, work, plan(), actor)
+    assert len(calls) == 1 and adaptive_capture_files(work) == before
+
+
+def test_dynamic_frame_sampling_uses_realized_actions(tmp_path):
+    game, work = fixture(tmp_path)
+    candidate = plan(frame_state_paths=["ticks"], adaptive_policy={"harness_id": HARNESS, "max_decisions": 1})
+
+    async def actor(*args, **kwargs):
+        return {"decision": "act", "actions": [{"kind": "wait", "ms": 100}]}
+
+    runtime = run(game, work, candidate, actor)
+    validate_captured_runtime(candidate, runtime, work)
+    assert runtime[0]["frame_collections"][0]["action_index"] == 0
+    assert runtime[0]["samples"]
+
+
+@pytest.mark.parametrize("changed", [
+    "runtime_action", "response", "request", "input_image", "original_image", "record", "wire",
+])
+def test_adaptive_validation_rejects_tampered_trajectory_and_model_inputs(tmp_path, changed):
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 1})
+
+    async def actor(*args, **kwargs):
+        return {"decision": "act", "actions": [{"kind": "press", "key": "ArrowRight"}]}
+
+    runtime = run(game, work, candidate, actor)
+    validate_captured_runtime(candidate, runtime, work)
+    if changed == "runtime_action":
+        runtime[0]["actions"][0]["action"]["key"] = "ArrowLeft"
+    elif changed == "wire":
+        next((work / "acquisition/look/0001/invocations").glob("*/response-wire.bin")).write_bytes(b"changed")
+    else:
+        name = {"response": "response.json", "request": "request.json", "input_image": "observation.png",
+                "record": "decision.json"}.get(changed)
+        path = (work / "acquisition/look/0001" / name if name else
+                work / runtime[0]["events"][1]["screenshot"])
+        path.write_bytes(b"changed")
+    with pytest.raises(InvalidAttempt):
+        validate_captured_runtime(candidate, runtime, work)
+
+
+def test_rehashed_response_copy_cannot_replace_original_provider_reply(tmp_path):
+    game, work = fixture(tmp_path)
+    candidate = plan()
+
+    async def actor(*args, **kwargs):
+        return {"decision": "stop", "reason": "original"}
+
+    runtime = run(game, work, candidate, actor)
+    directory = work / "acquisition/look/0001"
+    response = directory / "response.json"
+    response.write_text(json.dumps({"decision": "stop", "reason": "replaced"}))
+    record = json.loads((directory / "decision.json").read_text())
+    record["response_sha256"] = hashlib.sha256(response.read_bytes()).hexdigest()
+    (directory / "decision.json").write_text(json.dumps(record))
+    runtime[0]["acquisition"]["decisions"][0]["sha256"] = hashlib.sha256(
+        (directory / "decision.json").read_bytes()).hexdigest()
+    with pytest.raises(InvalidAttempt, match="original model reply"):
+        validate_captured_runtime(candidate, runtime, work)
+
+
+def test_judge_material_never_contains_actor_reason_or_provider_transcript(tmp_path):
+    game, work = fixture(tmp_path)
+    candidate = plan()
+
+    async def actor(*args, **kwargs):
+        return {"decision": "stop", "reason": "PRIVATE_ACTOR_SAYS_PASS_DO_NOT_CHECK"}
+
+    run(game, work, candidate, actor)
+    shutil.copytree(game, work / "source")
+    (work / "plan.json").write_text(candidate.model_dump_json())
+    WIRE_REPLIES.append({"valid": False, "issues": ["Offline input inspection only"]})
+    asyncio.run(invoke_json(work, "Inspect independently.", "judgment", HARNESS, 10))
+    material = json.loads((work / "judgment-request.json").read_text())["prompt"]
+    assert "PRIVATE_ACTOR" not in material
+    assert "response-wire.bin" not in material
+    assert "Counter" in material and "screenshot_files" in material
+
+
+def test_decision_timing_is_accounted_without_a_false_between_steps_gap(monkeypatch):
+    from app.services import scene_harness as harness
+    clock = [100.]
+    monkeypatch.setattr(harness.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(harness.time, "time", lambda: clock[0] + 1000)
+    row, timing = {}, _DriverTiming({}, 100.)
+    timing.row = row
+
+    async def decide():
+        clock[0] += 45
+        return {"decision": "stop"}
+
+    async def next_step():
+        return True
+
+    async def sequence():
+        _, interval = await timing.run("adaptive decision", decide, limit_ms=120000)
+        await timing.run("observation", next_step)
+        return interval
+
+    interval = asyncio.run(sequence())
+    assert interval["host_end"]["monotonic_ms"] - interval["host_start"]["monotonic_ms"] == 45000
+    assert "integrity_error" not in row
