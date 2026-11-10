@@ -79,6 +79,7 @@ figure{margin:24px 0}figure img{display:block;max-width:100%;height:auto}figcapt
 <section id="workflow">
 <span class="section-label">02 / WORKFLOW</span><h2>一次评分怎样走完</h2><div class="note warn"><strong>入口范围：</strong>整题 CLI <code>scripts/run_full_task_evaluation.py</code> 连接冻结清单、原生取证、逐原子／case 两判、槽位恢复、成本统计和正式准出读取器。三通道工具也默认单原子；普通网页入口仍按场景分批，独立两判、输出诊断结果，尚无一键整题正式准出。格式修复不算独立重复。</div>
 <p class="muted">点击任一步查看输入、输出和证据不足时的处理。共享浏览器执行与截图可以节省成本，实际进入 judge 的原子，其判词仍独立产生。</p>
+<div class="note"><strong>2026-11-10 · 过程证据与操作弹性：</strong>整题新采集默认录像，视频随采集文件记录哈希，旧缓存不补录、不重判。本地记录页面新增场景视频、动作和截图入口。原录像播放与固定动作重执行分开；raw video 尚未直接送入 judge。固定动作和条件等待适合可重复场景，自主浏览器操作适合搜索目标与调整视角；legacy 能力保留，正式原子链的自适应采证仍待接入。评分标准固定不等于每一步操作必须预先写死。详见<a href="visual-acquisition-and-replay.md">录像、回放与自主取证</a>。</div>
 <div class="flow" role="group" aria-label="评估流程步骤">
 <button type="button" aria-pressed="true" data-step="0"><span class="stepnum">01</span><b>核对要求与拆分</b><span>先保证测的是题目要求</span></button>
 <button type="button" aria-pressed="false" data-step="1"><span class="stepnum">02</span><b>冻结路由与身份</b><span>明确证据和独立重复单位</span></button>

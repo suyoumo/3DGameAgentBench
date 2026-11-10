@@ -21,6 +21,7 @@ FILE_STATUS = {
     "present": "文件存在；未单独核验哈希",
     "missing": "证据未找到",
     "outside_root": "路径越过证据根目录，链接已禁用",
+    "outside_capture": "路径不在本场景的 videos/screenshots 目录，链接已禁用",
     "invalid_hash": "哈希或哈希对象无效",
     "hash_mismatch": "文件 SHA256 不匹配",
     "unreadable": "文件不可读取",
@@ -139,6 +140,122 @@ def _review_html(reviews):
     return "".join(sections)
 
 
+def _capture_check(root, work, relative, hashes, *, media_directory=None):
+    if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
+        return inspect_evidence(root, relative)
+    try:
+        path = work / relative
+        if media_directory and (Path(relative).parts[:1] != (media_directory,)
+                                or ".." in Path(relative).parts
+                                or not path.resolve().is_relative_to(work / media_directory)):
+            return {"path": relative, "uri": None, "status": "outside_capture"}
+        name = path.relative_to(work).as_posix()
+        return inspect_evidence(root, path.relative_to(root).as_posix(),
+                                sha256=hashes.get(name),
+                                hash_object="file_bytes" if name in hashes else None)
+    except (OSError, RuntimeError, ValueError):
+        return {"path": relative, "uri": None, "status": "unreadable"}
+
+
+def _media_html(root, work, relative, hashes, *, video=False, enabled=True):
+    label = "录像" if video else "截图"
+    if relative is None or relative == "":
+        return f"<p>未记录{label}。</p>"
+    check = _capture_check(root, work, relative, hashes,
+                           media_directory="videos" if video else "screenshots")
+    content = f'<p>{_link(check, relative)}</p>'
+    if enabled and check["status"] in {"present", "verified"}:
+        uri = escape(check["uri"], quote=True)
+        content += (f'<video controls preload="none" src="{uri}">'
+                    '浏览器无法播放时，请打开上方原始录像文件。</video>' if video else
+                    f'<img loading="lazy" decoding="async" src="{uri}" alt="{_text(relative)}">')
+    else:
+        content += f"<p>{label}未内嵌；请先核查证据状态。</p>"
+    return content
+
+
+def _scenario_html(row, index, root, work, hashes, *, enabled):
+    if not isinstance(row, dict):
+        return f'<p>场景 {index} 格式错误：需要对象。</p><pre>{_text(row)}</pre>'
+    events = row.get("events", [])
+    screenshots = []
+    if not isinstance(events, list):
+        screenshots.append(f'<p>截图事件格式错误：需要列表。</p><pre>{_text(events)}</pre>')
+    else:
+        for number, event in enumerate(events, 1):
+            if not isinstance(event, dict):
+                screenshots.append(f'<p>事件 {number} 格式错误：需要对象。</p><pre>{_text(event)}</pre>')
+                continue
+            screenshots.append(
+                f'<details class="finding"><summary>事件 {number} · {_text(event.get("stage"))}'
+                f' · action_index={_text(event.get("action_index"))}'
+                f' · t_ms={_text(event.get("t_ms"))}</summary>'
+                + _media_html(root, work, event.get("screenshot"), hashes, enabled=enabled)
+                + f'<pre>{_text(event)}</pre></details>')
+    diagnostics = {key: row[key] for key in
+                   ("capture_status", "missing_reason", "integrity_error", "errors", "acquisition_failure")
+                   if key in row}
+    return (
+        f'<details class="finding"><summary>场景 {_text(row.get("id", index))}'
+        f' · criterion_id={_text(row.get("criterion_id"))}</summary>'
+        f'<p>{_text(row.get("goal"))}</p><pre>{_text(diagnostics)}</pre>'
+        '<h4>原始录像播放</h4>'
+        + _media_html(root, work, row.get("video"), hashes, video=True, enabled=enabled)
+        + '<details><summary>已记录动作（含原始时序字段）</summary>'
+        f'<pre>{_text(row.get("actions"))}</pre></details>'
+        f'<h4>截图与事件（{len(events) if isinstance(events, list) else 0}）</h4>'
+        + ("".join(screenshots) or "<p>未记录截图事件。</p>") + "</details>")
+
+
+def _runtime_html(directory):
+    root = Path(directory).resolve()
+    sections = []
+    try:
+        paths = sorted(root.rglob("runtime.json"))
+    except (OSError, RuntimeError, ValueError):
+        return "<p>无法扫描 runtime.json；请检查证据目录。</p>"
+    for path in paths:
+        # Game-owned data and model receipts are not host capture sessions.
+        if {"game", "source", "invocations"} & set(path.relative_to(root).parts[:-1]):
+            continue
+        work = path.parent
+        hashes, notices, enabled = {}, [], True
+        marker = inspect_evidence(root, (work / "capture-completed.json").relative_to(root).as_posix())
+        if marker["status"] != "missing":
+            notices.append(f'<p>{_link(marker, "capture-completed.json")}</p>')
+            try:
+                if not marker["uri"]:
+                    raise ValueError("capture-completed.json 无法安全读取")
+                captured = json.loads((work / "capture-completed.json").read_text(encoding="utf-8"))
+                if not isinstance(captured, dict) or not isinstance(captured.get("files"), dict):
+                    raise ValueError("capture-completed.json 需要 files 哈希对象")
+                hashes = captured["files"]
+            except (OSError, ValueError) as error:
+                enabled = False
+                notices.append(f'<p>采集哈希清单无法读取；媒体未内嵌：{_text(error)}</p>')
+        check = _capture_check(root, work, "runtime.json", hashes)
+        notices.append(f'<p>{_link(check, path.relative_to(root).as_posix())}</p>')
+        if check["status"] not in {"present", "verified"}:
+            enabled = False
+            notices.append("<p>runtime 证据未通过文件检查；本组媒体未内嵌。</p>")
+        try:
+            if not check["uri"]:
+                raise ValueError("runtime.json 无法安全读取")
+            runtime = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(runtime, list):
+                raise ValueError("runtime.json 需要场景列表")
+            scenes = "".join(_scenario_html(row, index, root, work, hashes, enabled=enabled)
+                             for index, row in enumerate(runtime, 1))
+            notices.append(scenes or "<p>runtime 场景列表为空。</p>")
+        except (OSError, ValueError) as error:
+            notices.append(f'<p>runtime 无法读取：{_text(error)}</p>')
+        group = work.relative_to(root).as_posix()
+        sections.append(f'<details class="finding"><summary>Checkpoint / 采集目录：'
+                        f'{_text(group if group != "." else root.name)}</summary>'
+                        + "".join(notices) + "</details>")
+    return "".join(sections) or "<p>所选目录内未找到 runtime.json。</p>"
+
+
 def render_evaluation_record(report, directory, *, reviews=None):
     """Escape all content and expose no active scripts or out-of-root file links."""
     calls = []
@@ -170,7 +287,7 @@ def render_evaluation_record(report, directory, *, reviews=None):
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src file:; media-src file:">
 <title>评估记录与复核入口</title>
 <style>
 body{{font:16px/1.6 system-ui,sans-serif;color:#17243b;background:#f5f7fb;margin:0}}
@@ -181,6 +298,7 @@ th,td{{text-align:left;vertical-align:top;border-bottom:1px solid #dce3ee;paddin
 pre,code{{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}}
 pre{{max-width:42em}} .scroll{{overflow-x:auto}} small{{color:#56657a}}
 summary{{cursor:pointer}} .finding{{padding:12px;border-top:1px solid #dce3ee}}
+video,img{{display:block;max-width:100%;height:auto}} video{{width:960px}}
 .notice{{background:#fff4d8;padding:14px;border-left:4px solid #be7b12}}
 </style></head><body><main>
 <h1>评估记录与复核入口</h1>
@@ -188,12 +306,19 @@ summary{{cursor:pointer}} .finding{{padding:12px;border-top:1px solid #dce3ee}}
 <p class="notice">此页仅帮助查阅，不修改评分或准出。请求完成、宿主结构接受和语义正确是三件事。
 未知用量不是零；repair 不是新的独立样本。调用消耗只属于所选目录；复核清单按实验分别保留，
 不并入该调用统计，也不能据此估计总体误判率。</p>
-<nav><a href="#resources">调用消耗</a> · <a href="#reviews">已知问题与复核</a> ·
+<nav><a href="#resources">调用消耗</a> · <a href="#runtime">运行证据</a> · <a href="#reviews">已知问题与复核</a> ·
 <a href="#calls">逐调用文件</a> · <a href="#issues">记录问题</a></nav>
 <section id="resources"><h2>调用消耗</h2><pre>{_text(report.get("all_recorded"))}</pre>
 <div class="scroll"><table><thead><tr><th>请求模型</th><th>实际模型</th><th>调用</th><th>Tokens</th>
 </tr></thead><tbody>{model_rows}</tbody></table></div>
 <p>调用耗时之和包含并发重叠；调用时间跨度不等于完整评估墙钟耗时。未知实际模型不由请求模型补齐。</p></section>
+<section id="runtime"><h2>运行证据：按 checkpoint / 场景复核</h2>
+<p>此入口独立于 judge 调用，capture-only 采集也可查看。展开后可手动播放原始录像、查看动作和截图；
+此页不重新执行动作。录像未预加载，截图延迟加载。旧采集可能未启用录像。</p>
+<p>录像零点未与 host/page 时钟建立映射；事件 t_ms 仅为原始记录，不代表视频播放位置。
+这里展示原始录像不代表 judge 曾查看原视频或听取音频，也不证明录像包含音轨。</p>
+<p>哈希核验仅比对本地 capture-completed.json 的文件字节摘要，不认证采集内容或评分。</p>
+{_runtime_html(directory)}</section>
 <section id="reviews"><h2>已知问题与复核</h2>{_review_html(reviews)}</section>
 <section id="calls"><h2>逐调用文件（{len(calls)}次）</h2><p>本机文件链接只指向所选证据根目录内的文件。
 可用浏览器查找调用 ID、模型或状态；展开查看参数与原件。</p><div class="scroll"><table>

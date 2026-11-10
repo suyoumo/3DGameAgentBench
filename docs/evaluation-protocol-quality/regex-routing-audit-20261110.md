@@ -209,12 +209,12 @@ print(atom_plan(row["parent"], atom)["route"])  # runtime_state
 |---|---|
 | LLM 规划后执行 Playwright 动作 | 正式 `evaluate_scenes` 保留 build → review → 冻结 Plan → 执行 → 独立判分 |
 | 每个场景录视频 | `execute_plan` / `evaluate_scenes` 支持 `record_video=True`；保存 `videos/` 并关联 runtime；API 默认开启 |
-| 此次使用的整题批次入口 | `scripts/run_full_task_evaluation.py` 仍显式传入 `record_video=False`，不能把底层支持说成该入口已经录制 |
-| 查看原录像／重新执行动作 | `scene_evidence` 提供场景视频链接；回放验证游戏与 Plan 身份，在临时目录重新执行固定动作，不调用 LLM 或改变原分数 |
+| 整题批次入口 | 分类修复时仍显式关闭录像；2026-11-10 后续修复已使新采集默认开启，可用 `policy.record_video: false` 关闭。旧无录像采集继续复用，不补录、不重判 |
+| 查看原录像／重新执行动作 | `scene_evidence` 提供场景视频链接；整题本地记录页面也可查看视频、动作和截图。网页回放验证游戏与 Plan 身份，在临时目录重新执行固定动作，不调用 LLM 或改变原分数 |
 | judge 直接看完整视频 | 当前不支持。原始录像不传给 build/review/judge，也没有自动解码成带身份和时序绑定的判分帧；judge 看到的是实际附带的截图与状态 |
 | agent 边看边决定动作 | legacy `judge_run` / `browser_tool` 路径仍保留；新原子评分主链采用冻结场景执行，没有自动继承开放式 CUA 互动 |
 
 因此，video-only 契约现在仍是实际能力缺口，不能仅移除 unsupported 标签就给它判分。
-可用性的下一步是让整题入口可选录像，并验证由真实录像得到的时序帧是否足以支持相应原子；
-保持录像、帧时间、动作和判词对应，不能把稀疏帧误当完整过程。此项尚未实现，
-也不是本次分类修复新增的准出门槛。
+整题录像与本地复核入口已经补齐，见[录像与自主取证](visual-acquisition-and-replay.md)。
+将真实录像接入模型仍需保留原片、时间与派生帧的对应，不能把稀疏帧误当完整过程；
+自主浏览器采证也尚未接入原子主链。这些能力不会被伪装成已完成，也不是新增准出门槛。

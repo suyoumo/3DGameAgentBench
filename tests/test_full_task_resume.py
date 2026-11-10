@@ -201,6 +201,70 @@ def prepared_task(tmp_path):
     return manifest_path, output, spec
 
 
+@pytest.mark.parametrize("record_video", [None, False])
+def test_whole_task_capture_records_video_by_default_and_resumes_without_replay(
+        tmp_path, monkeypatch, record_video):
+    manifest_path, original, _ = prepared_task(tmp_path)
+    (original / "cp1/source/index.html").write_text(
+        '<html><button>Fire</button><script>window.__arena_state={count:0};'
+        'onclick=()=>window.__arena_state.count++</script></html>')
+    manifest = driver.read(manifest_path)
+    if record_video is not None:
+        manifest["policy"]["record_video"] = record_video
+        driver.write(manifest_path, manifest)
+    output = tmp_path / "new-capture"
+    result = asyncio.run(driver.run(manifest_path, output, capture_only=True))
+    work = output / "cp1"
+    row = driver.read(work / "runtime.json")[0]
+    receipt = driver.read(work / "capture-completed.json")
+    assert result["status"] == "CAPTURED"
+    assert receipt["judge_calls"] == 0
+    assert receipt["record_video"] is (record_video is not False)
+    assert driver.read(work / "request.json")["record_video"] == receipt["record_video"]
+    assert len(row["events"]) == 3
+    if record_video is None:
+        assert (work / row["video"]).stat().st_size > 0
+        assert receipt["files"][row["video"]] == driver.file_sha256(work / row["video"])
+    else:
+        assert not row.get("video")
+    assert not (work / "invocations").exists()
+    before = driver.files(work)
+
+    async def no_capture(*args, **kwargs):
+        raise AssertionError("Resume must not replay a completed capture")
+
+    monkeypatch.setattr(driver, "execute_plan", no_capture)
+    asyncio.run(driver.run(manifest_path, output, capture_only=True))
+    assert driver.files(work) == before
+    if record_video is None:
+        (work / row["video"]).write_bytes(b"changed video")
+        with pytest.raises(ValueError, match="Retained capture changed"):
+            asyncio.run(driver.run(manifest_path, output, capture_only=True))
+
+
+def test_legacy_capture_without_video_is_reused_and_not_upgraded(tmp_path, monkeypatch):
+    manifest, output, _ = prepared_task(tmp_path)
+    before = driver.files(output / "cp1")
+
+    async def no_capture(*args, **kwargs):
+        raise AssertionError("Video defaults must not invalidate old captures")
+
+    monkeypatch.setattr(driver, "execute_plan", no_capture)
+    asyncio.run(driver.run(manifest, output, capture_only=True))
+    assert driver.files(output / "cp1") == before
+
+
+@pytest.mark.parametrize("record_video", ["false", 0, None])
+def test_invalid_video_policy_is_rejected_before_freezing(tmp_path, record_video):
+    manifest_path, output, _ = prepared_task(tmp_path)
+    manifest = driver.read(manifest_path)
+    manifest["policy"]["record_video"] = record_video
+    driver.write(manifest_path, manifest)
+    with pytest.raises(ValueError, match="record_video must be a boolean"):
+        asyncio.run(driver.run(manifest_path, output, capture_only=True))
+    assert not (output / "frozen-run.json").exists()
+
+
 def test_batch_resumes_completed_failed_and_unstarted_tasks_without_recapture(tmp_path, monkeypatch):
     from scripts.run_full_task_batch import run_batch
 
