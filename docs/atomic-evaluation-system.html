@@ -49,7 +49,7 @@
     <tr><td><code>observation / tolerance / cases</code></td><td>观察起止、时钟、采样、容差和必要分支是什么？</td></tr>
     <tr><td><code>source_refs</code></td><td>这个原子来自题面或审核结果的哪一段原文？</td></tr>
   </tbody></table>
-  <p class="small">实现入口：<code>author_atomic_rubrics.py</code>（新拆分）与 <code>import_legacy_decomposition.py</code>（已有拆分转换为诊断输入）。<code>shared_execution_id</code> 只能共享场景/执行，不能共享一个模糊判词。</p>
+  <p class="small">有现成完整合同先复用：<code>resolve_dataset_rubrics.py</code> 沿 Golden20 当前提交声明选择来源，原字节导出规格，保留未发布父项；来源不一致的人工包只登记待接入，不重新拆分或猜测最新版。详见<a href="evaluation-protocol-quality/golden20-standard-integration.md">现成合同接入与完整父项验证</a>。新拆分使用 <code>author_atomic_rubrics.py</code>；仅有旧扁平拆分时，<code>import_legacy_decomposition.py</code> 转换为诊断输入。<code>shared_execution_id</code> 只能共享场景/执行，不能共享一个模糊判词。</p>
 
   <h2>3. 视觉与非视觉：按证据划分，而不是只看 LOGIC/VISUAL</h2>
   <p>原子的 <code>dimension</code> 与可选 <code>claim_type</code> 由 LLM 作者理解完整要求后声明，并由现有独立复核检查。实际 <code>route</code> 只按冻结契约的共同证据、选定替代分支及通道能力选择；显式语义与证据不相容时记录缺口，不靠关键词改写通道。</p>
