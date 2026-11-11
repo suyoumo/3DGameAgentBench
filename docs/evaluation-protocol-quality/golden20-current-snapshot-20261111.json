@@ -1,0 +1,398 @@
+{
+  "schema": "golden20-public-method-snapshot/v1",
+  "generated_at": "2026-11-11T10:41:58.366411+00:00",
+  "code_baseline": {
+    "commit": "7438200bf3d097eb9b89abc6d29c78dbad29d224",
+    "merged_pr": 100,
+    "scope": "Production code already merged; this publication updates documentation only."
+  },
+  "authoritative_progress": {
+    "schema": "golden20-latest-handoff-progress/v5",
+    "generated_at": "2026-11-11T10:33:11.458444+00:00",
+    "source": {
+      "artifact": "handoff-latest-progress-20261111.json",
+      "sha256": "421111be595d555181534f4ec783a0ee4def822a71919ed65e057fa4d15c51d9"
+    },
+    "original_tasks": 20,
+    "original_parents": 225,
+    "scope_admission": {
+      "enrolled_parents": 205,
+      "contract_gap_parents": 20,
+      "known_target_slots": 5616,
+      "final_slot_denominator_known": false,
+      "target_atoms": 1370,
+      "target_cases": 2808,
+      "target_slots": 5616
+    },
+    "combined": {
+      "raw_completed_slots": 865,
+      "provenance_eligible_slots": 839,
+      "quarantined_slots": 25,
+      "fully_judged_parents": 61,
+      "complete_original_tasks": 0,
+      "superseded_slots": 1,
+      "double_judged_original_tasks": 1
+    },
+    "known_missing_eligible_slots": 4777,
+    "by_task": {
+      "T005": {
+        "raw_votes": 26,
+        "eligible_votes": 26,
+        "complete_parents": 1,
+        "original_parents": 8,
+        "contract_gaps": [
+          "T005.cp6.r8"
+        ],
+        "admitted_parents": 7
+      },
+      "T033": {
+        "raw_votes": 60,
+        "eligible_votes": 60,
+        "complete_parents": 5,
+        "original_parents": 9,
+        "contract_gaps": [],
+        "admitted_parents": 9
+      },
+      "T052": {
+        "raw_votes": 63,
+        "eligible_votes": 62,
+        "complete_parents": 4,
+        "original_parents": 11,
+        "contract_gaps": [
+          "T052.cp7.r10",
+          "T052.cp7.r11"
+        ],
+        "admitted_parents": 9
+      },
+      "T074": {
+        "raw_votes": 26,
+        "eligible_votes": 26,
+        "complete_parents": 2,
+        "original_parents": 10,
+        "contract_gaps": [
+          "T074.cp7.r9"
+        ],
+        "admitted_parents": 9
+      },
+      "T075": {
+        "raw_votes": 34,
+        "eligible_votes": 30,
+        "complete_parents": 0,
+        "original_parents": 11,
+        "contract_gaps": [
+          "T075.cp9.r1",
+          "T075.cp9.r10",
+          "T075.cp9.r11",
+          "T075.cp9.r6"
+        ],
+        "admitted_parents": 7
+      },
+      "T077": {
+        "raw_votes": 24,
+        "eligible_votes": 24,
+        "complete_parents": 2,
+        "original_parents": 12,
+        "contract_gaps": [
+          "T077.cp11.r1",
+          "T077.cp11.r11"
+        ],
+        "admitted_parents": 10
+      },
+      "T078": {
+        "raw_votes": 0,
+        "eligible_votes": 0,
+        "complete_parents": 0,
+        "original_parents": 11,
+        "contract_gaps": [
+          "T078.cp9.r11",
+          "T078.cp9.r2",
+          "T078.cp9.r3",
+          "T078.cp9.r9"
+        ],
+        "admitted_parents": 7
+      },
+      "T086": {
+        "raw_votes": 22,
+        "eligible_votes": 22,
+        "complete_parents": 1,
+        "original_parents": 11,
+        "contract_gaps": [
+          "T086.cp9.r10",
+          "T086.cp9.r4"
+        ],
+        "admitted_parents": 9
+      },
+      "T122": {
+        "raw_votes": 30,
+        "eligible_votes": 30,
+        "complete_parents": 3,
+        "original_parents": 7,
+        "contract_gaps": [
+          "T122.cp10.r6"
+        ],
+        "admitted_parents": 6
+      },
+      "T145": {
+        "raw_votes": 98,
+        "eligible_votes": 96,
+        "complete_parents": 12,
+        "original_parents": 12,
+        "contract_gaps": [],
+        "admitted_parents": 12,
+        "double_judged_all_parents": true,
+        "release_ready": false
+      },
+      "T155": {
+        "raw_votes": 44,
+        "eligible_votes": 44,
+        "complete_parents": 6,
+        "original_parents": 19,
+        "contract_gaps": [],
+        "admitted_parents": 19
+      },
+      "T175": {
+        "raw_votes": 0,
+        "eligible_votes": 0,
+        "complete_parents": 0,
+        "original_parents": 11,
+        "contract_gaps": [],
+        "admitted_parents": 11
+      },
+      "T179": {
+        "raw_votes": 6,
+        "eligible_votes": 6,
+        "complete_parents": 1,
+        "original_parents": 11,
+        "contract_gaps": [],
+        "admitted_parents": 11
+      },
+      "U002": {
+        "raw_votes": 28,
+        "eligible_votes": 28,
+        "complete_parents": 2,
+        "original_parents": 7,
+        "contract_gaps": [
+          "U002.cp10.r6"
+        ],
+        "admitted_parents": 6
+      },
+      "U003": {
+        "raw_votes": 72,
+        "eligible_votes": 66,
+        "complete_parents": 5,
+        "original_parents": 11,
+        "contract_gaps": [
+          "U003.cp7.r6",
+          "U003.cp7.r9"
+        ],
+        "admitted_parents": 9
+      },
+      "U005": {
+        "raw_votes": 90,
+        "eligible_votes": 89,
+        "complete_parents": 5,
+        "original_parents": 15,
+        "contract_gaps": [],
+        "admitted_parents": 15
+      },
+      "U007": {
+        "raw_votes": 48,
+        "eligible_votes": 48,
+        "complete_parents": 5,
+        "original_parents": 11,
+        "contract_gaps": [],
+        "admitted_parents": 11
+      },
+      "U008": {
+        "raw_votes": 124,
+        "eligible_votes": 112,
+        "complete_parents": 6,
+        "original_parents": 19,
+        "contract_gaps": [],
+        "admitted_parents": 19
+      },
+      "U009": {
+        "raw_votes": 44,
+        "eligible_votes": 44,
+        "complete_parents": 0,
+        "original_parents": 10,
+        "contract_gaps": [],
+        "admitted_parents": 10
+      },
+      "U046": {
+        "raw_votes": 26,
+        "eligible_votes": 26,
+        "complete_parents": 1,
+        "original_parents": 9,
+        "contract_gaps": [],
+        "admitted_parents": 9
+      }
+    }
+  },
+  "publication_gap_increment": {
+    "new_raw_slots": 32,
+    "new_eligible_slots": 28,
+    "new_quarantined_slots": 4,
+    "new_complete_parents": [
+      "T033.cp7.r8",
+      "T052.cp7.r1",
+      "T155.cp5.r13",
+      "U046.cp7.r6"
+    ],
+    "new_complete_tasks": 0,
+    "pair_agreement": {
+      "all_pairs": 17,
+      "agreeing": 17,
+      "eligible_pairs": 15,
+      "eligible_agreeing": 15
+    },
+    "new_calls": 41,
+    "tokens": {
+      "prompt_tokens": {
+        "known": 7690604,
+        "reported_calls": 41,
+        "unavailable_calls": 0
+      },
+      "completion_tokens": {
+        "known": 71959,
+        "reported_calls": 41,
+        "unavailable_calls": 0
+      },
+      "total_tokens": {
+        "known": 7762563,
+        "reported_calls": 41,
+        "unavailable_calls": 0
+      }
+    },
+    "new_planning_calls": 0,
+    "new_review_calls": 0,
+    "native_scene_executions": 12,
+    "native_parent_capture_wall_seconds": 36.48984354099957,
+    "judge_pool_wall_seconds": {
+      "1": 156.97287466697162,
+      "2": 200.7241607499891
+    },
+    "prior_eligible_unknown_isolated": 1
+  },
+  "publication_gap_sources": [
+    {
+      "artifact": "publication-gap-recovery-20261111/increment-audit.json",
+      "sha256": "8f38d2321452107848893635fa651b1f281db57a6985276701a7f17783a90223"
+    },
+    {
+      "artifact": "publication-gap-recovery-20261111/ballistic-reference-audit.json",
+      "sha256": "151f22a90512f80d254c7114d0813c7879f1942782d378f1f54190a8494fbb86"
+    }
+  ],
+  "measurement_caution": {
+    "native_samples": 23,
+    "max_drop_formula_residual_m": 1.8474111129762605e-13,
+    "max_initial_speed_residual_mps": 1.9610979506978765e-12,
+    "nominal_distance_m": 320,
+    "actual_bore_distance_m": 320.956692960805,
+    "drop_at_actual_time_m": 9.541865291229657,
+    "drop_at_nominal_distance_m": 9.485066162570888,
+    "disposition": "Isolate both FAIL pairs as measurement-reference confounded; do not relabel them PASS."
+  },
+  "pending_increment": {
+    "parent": "T052.cp7.r8",
+    "status": "NATIVE_RECEIPTS_VERIFIED_SEMANTIC_REVIEW_PENDING",
+    "included_in_authoritative_progress": false,
+    "new_slots": 16,
+    "native_receipt_validation": "16 retained calls and host-normalized verdicts checked against original invocation receipts, plan bindings and runtime. This is not an accuracy certification.",
+    "verdicts": {
+      "PASS": 10,
+      "FAIL": 2,
+      "UNKNOWN": 4
+    },
+    "agreeing_pairs": 8,
+    "pairs": 8,
+    "judgment_calls": 18,
+    "judgment_tokens": {
+      "prompt_tokens": {
+        "known": 8079708,
+        "reported_calls": 18,
+        "unavailable_calls": 0
+      },
+      "completion_tokens": {
+        "known": 36090,
+        "reported_calls": 18,
+        "unavailable_calls": 0
+      },
+      "total_tokens": {
+        "known": 8115798,
+        "reported_calls": 18,
+        "unavailable_calls": 0
+      }
+    },
+    "judgment_wall_seconds": 445.64453908300493,
+    "reused_plan_review_calls": 1,
+    "reused_plan_review_tokens": {
+      "prompt_tokens": {
+        "known": 176930,
+        "reported_calls": 1,
+        "unavailable_calls": 0
+      },
+      "completion_tokens": {
+        "known": 10258,
+        "reported_calls": 1,
+        "unavailable_calls": 0
+      },
+      "total_tokens": {
+        "known": 187188,
+        "reported_calls": 1,
+        "unavailable_calls": 0
+      }
+    },
+    "record_issues": [],
+    "semantic_cautions": [
+      "The basket pickup FAIL pair reads exported state immediately after native input and lacks a later observation; do not treat this as a confirmed game error.",
+      "Pantry and basket delivery UNKNOWN pairs lack complete rendered timestamp evidence.",
+      "Do not add all 16 slots to the global count before explicit selection and isolation review."
+    ],
+    "sources": [
+      {
+        "artifact": "interior-placement-recovery-20261111/judgment-progress.json",
+        "sha256": "92832b1fc2b7b209beecbcf509a67ba797b1fb4c46e2af5e22e6ca0576e2b455"
+      },
+      {
+        "artifact": "interior-placement-recovery-20261111/T052.cp7.r8/evaluation-record.json",
+        "sha256": "3e5d12de2f500c4ee2e8646519ca8cd52cbd4af42fef1a325acc88f86953de89"
+      }
+    ]
+  },
+  "limits": [
+    "5616 known slots exclude 20 parents without admitted contracts; the final full denominator remains unknown.",
+    "Provenance-eligible votes are not independently certified accurate votes.",
+    "Repeat-label agreement is not an accuracy estimate.",
+    "T145 has full double-judgment coverage, but its r12 source conflict remains unresolved.",
+    "Native evidence and invocation archives remain in the local delivery; filenames and SHA256 bind this portable projection to those artifacts.",
+    "The five-parent semantic-revision wrapper exited on a missing directory field. At least one generation response was retained, no new contract was published, and unreceipted in-flight usage remains unknown."
+  ],
+  "validation_baseline": {
+    "scope": "PR #100 local production regression, inherited and not rerun for this documentation-only update",
+    "passed": 4699,
+    "subtests_passed": 31,
+    "remote_ci": "Not started due to account billing/quota limitation at PR #100; not reported as passed."
+  },
+  "contract_revision_attempt": {
+    "launcher_status": "EXITED_WITH_ERROR",
+    "error": "Historical origin directory field missing for a selected parent. Concurrent generation dispatches had already begun.",
+    "new_publications": 0,
+    "retained_generation_responses": 1,
+    "known_usage": {
+      "input_tokens": 48261,
+      "output_tokens": 8360,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens_details": {
+        "thinking_tokens": 2526
+      }
+    },
+    "unreceipted_in_flight_usage": "unknown",
+    "retained_process": {
+      "artifact": "five-missing-contract-semantic-revisions-20261111/runs/T075.cp9.r1/batch-01/round-01/generation/attempt-01/invocations/c97a6d24703844d9bdad2402ffd28b41/process.json",
+      "sha256": "43b372be46a10cbb900be1480a8eada7656baf98f3db20d0c69902597ae5db0b"
+    }
+  }
+}
