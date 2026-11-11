@@ -111,6 +111,7 @@ ul,ol{padding-left:23px}li{margin:6px 0}details{border:1px solid var(--line);bor
 <tr><td>DataSet 历史五模型盘点</td><td>20 题均有拆分；原 225 父项中仅 2 项有五模型 PASS 候选，统一退出困难子集最多减少当前 4 个缺槽。</td><td>五模型列表不代表已完成评分；部分旧 PASS 来自源码推断，不能移植成当前协议票。</td></tr>
 <tr><td>局部采证恢复回归</td><td>121 项针对性测试通过，含真实本机 Playwright 证据与离线 provider fixture；检查依赖、分母、原文件不变和恢复零重发。</td><td>测试不等于线上 judge 准确性认证，也不等于整批成功。</td></tr>
 </tbody></table></div>
+<p><strong>本次合入的工程验证：</strong>本机根目录 4,699 passed、31 subtests passed（391.63 秒，2 条依赖警告）；离线 functional judge 18 项、mining gate 50 项通过。HTML 的 31 条链接与四种双判示例脚本已核验；浏览器视觉预览受本机组件及本地文件协议策略限制，未完成。GitHub Actions 因账户付款／额度限制未启动，不能写成远端测试通过。</p>
 <p><strong>质量判断：</strong>重复判分、身份隔离、成本记录和恢复能力已可使用。实际瓶颈仍是过重的取证规划、部分过细合同、视角／窗口漏证和未接通的完整范围。下一步以“每分钟完成多少有意义父项、抓住多少真实错误、返工与成本多少”衡量收益，停止围绕同一成功样本反复优化。</p>
 </section>
 <section id="run">

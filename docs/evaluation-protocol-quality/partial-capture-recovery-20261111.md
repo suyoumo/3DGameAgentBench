@@ -59,4 +59,4 @@
 
 全量回归发现：`judge_quality_pilot` 已把争议判词隔离为 UNKNOWN，但未把隔离身份交给共享计分器，新 UNKNOWN 零分政策可能据此输出看似完整的零分。现已传递 `ineligible_score_atoms`；原本就是 UNKNOWN 的开放争议同样不能自动计零。独立稳定 FAIL 仍可支持父项零分，原始判词与完成率不改。
 
-另外两项失败是旧断言：有效 UNKNOWN 现在按已批准政策不给分；绑定 MiniMax CN 端点的图片预算已实测提升到 64，因此越界回归改测 65 张，其他端点仍为 48。修复后相关 261 项通过，最终全量结果在 PR 验证记录中报告。
+另外两项失败是旧断言：有效 UNKNOWN 现在按已批准政策不给分；绑定 MiniMax CN 端点的图片预算已实测提升到 64，因此越界回归改测 65 张，其他端点仍为 48。修复后相关 261 项通过；最终根目录 **4,699 passed、31 subtests passed**，耗时 391.63 秒，2 条依赖警告。另有 functional judge 18 项、mining gate 50 项通过。远端 GitHub Actions 因账户付款／额度限制未启动，未验证远端 Windows／Linux 矩阵；本地通过不冒充远端通过。
