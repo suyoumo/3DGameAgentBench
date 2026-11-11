@@ -732,7 +732,8 @@ def test_frozen_specification_is_supplied_to_all_stages_and_all_retries(tmp_path
             return {"approved": not work.name.startswith("attempt-1-"), "issues": ["bad binding"]}
         return verdict(original)
 
-    async def run(*args):
+    async def run(*args, judge_harness=None):
+        assert judge_harness == "mock"
         return records()
 
     monkeypatch.setattr("app.services.scene_harness.execute_plan", run)

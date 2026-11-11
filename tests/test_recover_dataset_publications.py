@@ -451,3 +451,204 @@ def test_finished_state_rebuilds_missing_publication_without_calls(tmp_path):
     actual = asyncio.run(recover_publication(source, output, resume=True, model_call=clean_model(calls)))
     assert actual == expected and not calls
     assert read(output / "detailed_rubrics.json") == expected
+
+
+def controlled_wire(calls, respond):
+    """Exercise real receipt writing with offline provider envelopes and stop reasons."""
+    async def model(work, prompt, name, harness, timeout, *, data_only):
+        material = read(work / "request.json")
+        budget = deepseek_judge.generation_request_parameters(harness.split("+", 1)[1])["max_tokens"]
+        calls.append((name, budget))
+        default = (clean_review(material["review_parent_ids"]) if name == "review" else
+                   {"checkpoint": 2, "rubrics": [row(cid) for cid in material["pending_parent_ids"]]})
+
+        def wire(*args):
+            finish, answer = respond(name, budget, len(calls), default)
+            if deepseek_judge.api_protocol() == "anthropic":
+                value = {"model": harness.split("+", 1)[1], "usage": {}, "stop_reason": finish,
+                         "type": "message", "role": "assistant",
+                         "content": [{"type": "text", "text": answer}]}
+            else:
+                value = {"model": harness.split("+", 1)[1], "usage": {},
+                         "choices": [{"finish_reason": finish, "message": {"content": answer}}]}
+            return json.dumps(value).encode()
+
+        with patch.object(deepseek_judge, "_curl_response", wire):
+            return await invoke_json(work, prompt, name, harness, timeout, data_only=data_only)
+    return model
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize("phase", ["decomposition", "review"])
+def test_verified_32k_truncation_uses_remaining_attempt_at_64k(tmp_path, monkeypatch, protocol, phase):
+    source, output, original = setup_source(tmp_path, missing=1)
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", protocol)
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    calls = []
+    stops = ("max_tokens", "end_turn") if protocol == "anthropic" else ("length", "stop")
+
+    def respond(name, budget, number, default):
+        return (stops[0], '{"rubrics":[') if name == phase and budget == 32768 else (
+            stops[1], json.dumps(default))
+
+    result = asyncio.run(recover_publication(
+        source, output, max_transport_attempts=2, model_call=controlled_wire(calls, respond)))
+    assert calls == ([("decomposition", 32768), ("decomposition", 65536), ("review", 32768)]
+                     if phase == "decomposition" else
+                     [("decomposition", 32768), ("review", 32768), ("review", 65536)])
+    state = read(output / "state.json")
+    attempts = state["batches"][0]["rounds"][0]["generation" if phase == "decomposition" else "review"]
+    assert state["identity"]["max_output_tokens_ceiling"] == 65536
+    assert sum(a["budget_consumed"] for a in attempts) == 2
+    failed = verify_invocation(output / attempts[0]["directory"] / attempts[0]["invocation"],
+                               require_completed=False)["process"]
+    assert attempts[1]["output_budget_upgrade_from"] == {
+        "directory": attempts[0]["directory"], "response_sha256": failed["response_sha256"]}
+    accepted = verify_invocation(output / attempts[1]["directory"] / attempts[1]["invocation"])
+    assert accepted["process"]["max_output_tokens"] == 65536
+    assert result["publication"] == "full"
+    for section in ("detailed_rubrics", "semantic_review"):
+        assert result[section]["rubrics"][:1] == original[section]["rubrics"]
+    assert deepseek_judge.generation_request_parameters("step-5-preview")["max_tokens"] == 32768
+
+
+@pytest.mark.parametrize("failure", ["timeout", "malformed_json", "schema_invalid"])
+def test_nontruncation_failures_do_not_upgrade_tokens(tmp_path, monkeypatch, failure):
+    source, output, _ = setup_source(tmp_path, missing=1)
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    calls = []
+
+    def respond(name, budget, number, default):
+        if number == 1:
+            if failure == "timeout":
+                raise deepseek_judge._TransportFailure("service: timeout")
+            return "stop", "not JSON" if failure == "malformed_json" else '{"checkpoint":2,"rubrics":[]}'
+        return "stop", json.dumps(default)
+
+    result = asyncio.run(recover_publication(
+        source, output, max_transport_attempts=2, model_call=controlled_wire(calls, respond)))
+    assert result["publication"] == "full"
+    assert calls == [("decomposition", 32768), ("decomposition", 32768), ("review", 32768)]
+    attempts = read(output / "state.json")["batches"][0]["rounds"][0]["generation"]
+    assert all(a["output_budget_upgrade_from"] is None for a in attempts)
+
+
+def test_64k_truncation_stops_without_refilling_attempts_or_finished_resume(tmp_path, monkeypatch):
+    source, output, original = setup_source(tmp_path, missing=1)
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    calls = []
+    model = controlled_wire(calls, lambda *_: ("length", '{"rubrics":['))
+    result = asyncio.run(recover_publication(source, output, max_transport_attempts=3, model_call=model))
+    assert calls == [("decomposition", 32768), ("decomposition", 65536)]
+    assert result["detailed_rubrics"] == original["detailed_rubrics"]
+    before = (output / "state.json").read_bytes()
+    calls.clear()
+    again = asyncio.run(recover_publication(
+        source, output, max_transport_attempts=3, model_call=model, resume=True))
+    assert again == result and not calls
+    assert (output / "state.json").read_bytes() == before
+
+
+def test_last_lifetime_attempt_truncation_does_not_grant_an_extra_64k_call(tmp_path, monkeypatch):
+    source, output, _ = setup_source(tmp_path, missing=1)
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    calls = []
+
+    def respond(name, budget, number, default):
+        if number == 1:
+            raise deepseek_judge._TransportFailure("service: timeout")
+        return "length", '{"rubrics":['
+
+    model = controlled_wire(calls, respond)
+    asyncio.run(recover_publication(source, output, max_transport_attempts=2, model_call=model))
+    assert calls == [("decomposition", 32768), ("decomposition", 32768)]
+    state = read(output / "state.json")
+    assert state["finished"]
+    assert sum(a["budget_consumed"] for a in state["batches"][0]["rounds"][0]["generation"]) == 2
+    calls.clear()
+    asyncio.run(recover_publication(source, output, max_transport_attempts=2, model_call=model, resume=True))
+    assert not calls
+
+
+def test_interrupted_truncation_wire_resumes_at_verified_budget_without_replaying_32k(tmp_path, monkeypatch):
+    source, output, _ = setup_source(tmp_path, missing=1)
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    calls = []
+    model = controlled_wire(calls, lambda name, budget, n, default:
+                            ("length", '{"rubrics":[') if budget == 32768 and name == "decomposition"
+                            else ("stop", json.dumps(default)))
+
+    async def interrupted(*args, **kwargs):
+        try:
+            return await model(*args, **kwargs)
+        except JudgeUnmeasurable as error:
+            raise asyncio.CancelledError() from error
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(recover_publication(source, output, model_call=interrupted))
+    result = asyncio.run(recover_publication(source, output, model_call=model, resume=True))
+    assert result["publication"] == "full"
+    assert calls == [("decomposition", 32768), ("decomposition", 65536), ("review", 32768)]
+
+
+def test_review_scope_feedback_retains_full_context_and_rejects_other_parents(tmp_path):
+    source, output, original = setup_source(tmp_path, missing=1)
+    review_calls = []
+
+    async def model(work, prompt, name, *args, **kwargs):
+        material = read(work / "request.json")
+        assert material["original_request"] == original["input"]
+        if name != "review":
+            assert "kind=task_prompt 时 criterion_id 必须为 null" in prompt
+            return {"checkpoint": 2, "rubrics": [row("r2")]}
+        review_calls.append(material)
+        assert material["review_parent_ids"] == ["r2"]
+        assert "不得输出其他父项" in prompt
+        if len(review_calls) == 1:
+            return clean_review(["r1", "r2"])
+        assert "only this independent call" in material["validation_feedback"]["r2"]["reason"]
+        return clean_review(["r2"])
+
+    result = asyncio.run(recover_publication(source, output, model_call=recorded(model)))
+    assert len(review_calls) == 2 and result["publication"] == "full"
+    assert result["detailed_rubrics"]["rubrics"][0] == original["detailed_rubrics"]["rubrics"][0]
+    assert result["semantic_review"]["rubrics"][0] == original["semantic_review"]["rubrics"][0]
+
+
+def test_output_ceiling_is_frozen_and_cannot_expand_on_resume(tmp_path, monkeypatch):
+    source, output, _ = setup_source(tmp_path, missing=1)
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    asyncio.run(recover_publication(source, output, prepare_only=True, max_output_tokens_ceiling=32768))
+    with pytest.raises(ValueError, match="identity"):
+        asyncio.run(recover_publication(source, output, resume=True, max_output_tokens_ceiling=65536))
+    with pytest.raises(ValueError, match="ceiling"):
+        asyncio.run(recover_publication(source, tmp_path / "bad", max_output_tokens_ceiling=131072))
+
+
+@pytest.mark.parametrize("defect", ["task_prompt_rubric_id", "observable_mismatch", "state_temporal_role"])
+def test_schema_guidance_does_not_silently_rewrite_invalid_contracts(tmp_path, defect):
+    source, output, original = setup_source(tmp_path, missing=1)
+
+    async def model(work, prompt, name, *args, **kwargs):
+        assert name == "decomposition"
+        candidate = row("r2")
+        atom = candidate["atoms"][0]
+        if defect == "task_prompt_rubric_id":
+            atom["source_refs"].append({
+                "kind": "task_prompt", "checkpoint": 2, "criterion_id": "r2",
+                "quote": original["input"]["task_prompt"], "purpose": "definition", "supports": "context"})
+        elif defect == "observable_mismatch":
+            atom["template"]["observable"] = "different from the requirement ledger"
+        else:
+            atom["contract"]["evidence"][0].update(kind="state", temporal_role="context")
+        return {"checkpoint": 2, "rubrics": [candidate]}
+
+    result = asyncio.run(recover_publication(
+        source, output, max_transport_attempts=1, model_call=recorded(model)))
+    assert result["parent_status"][1]["status"] == "SCHEMA_INVALID"
+    assert result["detailed_rubrics"] == original["detailed_rubrics"]
+    assert result["semantic_review"] == original["semantic_review"]

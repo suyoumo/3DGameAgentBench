@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 TRACKS = ("public", "hidden", "combined")
+GRADING_POLICY = "pass_only_unknown_zero"
 
 
 def criterion_tracks(criteria, specification=None):
@@ -43,7 +44,8 @@ def score_tracks(parents):
 
     Callers establish verdict provenance and processing/completion. A processed
     capability gap can coexist with a decisive sibling FAIL; absent judgments
-    alone do not establish that processing is complete.
+    alone do not establish that processing is complete. Eligible, completed
+    UNKNOWN judgments earn zero without changing verdicts or evidence bounds.
     """
     parents = list(parents)
     ids = [row["criterion_id"] for row in parents]
@@ -68,10 +70,13 @@ def score_tracks(parents):
         processed = bool(selected) and all(row.get("processing_completed") is True for row in selected)
         judged = bool(selected) and all(row.get("judgments_completed") is True for row in selected)
         exact = processed and not undecided
+        available = processed and all(row.get("judgments_completed") is True
+                                      and row.get("score_eligible", True) is True for row in undecided)
         lower, upper = (earned / total, (earned + unknown) / total) if total else (None, None)
         result[name] = {
-            "applicable": bool(selected), "score": lower if exact else None,
+            "applicable": bool(selected), "score": lower if available else None,
             "score_lower": lower, "score_upper": upper, "score_exact": exact,
+            "score_available": available, "grading_policy": GRADING_POLICY,
             "score_bounds": {"lower": lower, "upper": upper},
             "measured_score": earned / measured if measured else None,
             "declared": len(selected), "passed": sum(row["verdict"] == "PASS" for row in selected),
@@ -113,9 +118,12 @@ def summarize_round_scores(rounds, final_checkpoint):
         applicable = [row for row in values if row["applicable"]]
         covered = final_checkpoint is not None and not missing
         exact = covered and bool(applicable) and all(row["score_exact"] for row in applicable)
+        available = covered and bool(applicable) and all(
+            row.get("score_available", row["score_exact"]) is True for row in applicable)
         trajectories[name] = {
             "applicable_rounds": len(applicable), "score_exact": exact,
-            "score": math.fsum(row["score"] for row in applicable) / len(applicable) if exact else None,
+            "score_available": available, "grading_policy": GRADING_POLICY,
+            "score": math.fsum(row["score"] for row in applicable) / len(applicable) if available else None,
             "score_lower": math.fsum(row["score_lower"] for row in applicable) / len(applicable)
                            if covered and applicable else None,
             "score_upper": math.fsum(row["score_upper"] for row in applicable) / len(applicable)

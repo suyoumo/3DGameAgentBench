@@ -44,6 +44,38 @@ def test_single_atom_transport_rejects_invented_scope(atom, case):
         scope_atomic_judgment_material(material(), "play", atom, case)
 
 
+@pytest.mark.parametrize("common,routes,notice_start", [
+    (["video"], [], "Video PASS"),
+    (["image"], [["image"], ["video"]], "Only when evidence_route is in [1]"),
+    (["video"], [["image"], ["video"]], "Video PASS"),
+    (["image"], [["state"]], None),
+])
+def test_video_pass_notice_follows_selected_atom_and_structured_evidence_routes(
+        common, routes, notice_start):
+    original = material()
+    atom = {"id": "a", "template": {"temporal_mode": None, "throughout": False}, "contract": {
+        "evidence": [{"kind": kind, "requirement": "Text mentions video."} for kind in common],
+        "evidence_any_of": [[{"kind": kind} for kind in route] for route in routes]}}
+    original["request.json"]["rubric_specification"]["detailed_rubrics"] = {"rubrics": [{"atoms": [
+        atom, {"id": "b", "contract": {"evidence": [{"kind": "video"}]}}]}]}
+    before = deepcopy(original)
+    result = scope_atomic_judgment_material(original, "play", "a", "default")
+    scope = result["judgment_atomic_scope"]
+    assert original == before
+    assert result["request.json"] == original["request.json"]
+    assert result["runtime.json"] == [original["runtime.json"][1]]
+    assert scope["atom_snapshot"] == atom
+    notice = scope.get("video_pass_requirement")
+    if notice_start is None:
+        assert notice is None
+    else:
+        assert notice.startswith(notice_start)
+        assert all(text in notice for text in (
+            "even non-temporal", ">=2", "event_index", "this check's evidence_refs",
+            "distinct real times in this scenario", "structural minimum",
+            "full contract window", "UNKNOWN", "never invent or auto-add refs"))
+
+
 def test_api_call_uses_single_atom_projection_without_mutating_archives(tmp_path, monkeypatch):
     from app.services.scene_harness import invoke_json
     import app.services.deepseek_judge as provider

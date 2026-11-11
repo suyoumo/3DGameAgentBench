@@ -72,7 +72,8 @@ def test_browser_controls_lifecycle_input_and_failure_isolation(fixture):
     assert result[0]["input_validated"] and result[0]["arrival"]["ready"]
 
 
-def test_standalone_build_api_no_scoring_and_tampering(fixture):
+@pytest.mark.parametrize("progress_harness", ["codex+gpt-5.6-sol", "deepseek-api+MiniMax-M3.1-Flash"])
+def test_standalone_build_api_no_scoring_and_tampering(fixture, progress_harness):
     root, raw = fixture
     calls = []
     async def model(work, prompt, name, harness, timeout):
@@ -85,9 +86,10 @@ def test_standalone_build_api_no_scoring_and_tampering(fixture):
             {"stage": "arrived", "state": {"phase": 5}, "screenshot": "screenshots/test.png"}]}]
         write_json(work / "runtime.json", rows)
         return rows
-    job = make_job(root)
+    job = make_job(root, progress_harness=progress_harness)
     asyncio.run(build.run_job(job, model_call=model, validator=validator))
-    assert calls == [("build", "codex+gpt-5.6-sol"), ("review", "codex+gpt-5.6-sol")]
+    assert calls == [("build", progress_harness), ("review", progress_harness)]
+    assert build.read(build.job_path(job) / "request.json")["progress_harness"] == progress_harness
     assert build.read(build.job_path(job) / "status.json")["state"] == "validated"
     client = TestClient(app)
     assert client.get(f"/api/progress-plugins/{job}").json()["state"] == "validated"
@@ -119,12 +121,21 @@ def test_partial_success_kept_when_repair_fails(fixture):
     assert build.artifact(job, "attempt-1")[1]["validated_controls"] == ["phase5"]
 
 
-def test_invalid_source_and_harness_rejected(fixture):
+def test_invalid_source_rejected(fixture):
     root, _ = fixture
     with pytest.raises(ValueError):
         make_job(root, entry="../outside.html")
-    with pytest.raises(ValueError):
-        make_job(root, progress_harness="missing")
+
+
+@pytest.mark.parametrize("progress_harness", [
+    "missing", "unknown+model", "codex+unknown-model", "codex+",
+    "qwencli+qwen3.7-plus", "deepseek-api", "deepseek-api+", "deepseek-api+ \t",
+])
+def test_invalid_harness_rejected_before_snapshot(fixture, progress_harness):
+    root, _ = fixture
+    with pytest.raises(ValueError, match="harness"):
+        make_job(root, progress_harness=progress_harness)
+    assert not (settings.data_dir / "progress-plugins").exists()
 
 
 def test_preview_iframe_handoff_uses_real_pointer_lock(fixture):

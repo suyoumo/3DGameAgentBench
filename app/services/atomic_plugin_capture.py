@@ -6,6 +6,15 @@ import math
 from pathlib import Path
 
 
+def plugin_may_have_prepared(runtime):
+    """Only absent plugins or exact uninvoked fresh receipts establish no preparation."""
+    if "plugin_preparation" not in runtime:
+        return False
+    receipt = runtime["plugin_preparation"]
+    return not (isinstance(receipt, dict) and set(receipt) == {"start", "invoked"}
+                and receipt["start"] is None and receipt["invoked"] is False)
+
+
 def validate_atomic_plugin_capture(context, plan, runtime, work: Path) -> None:
     from app.services.scene_harness import InvalidAttempt
 

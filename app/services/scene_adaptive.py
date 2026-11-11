@@ -8,8 +8,9 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.services.browser_keys import canonical_browser_key
 from app.services.judge_provenance import atomic_write_json, verify_invocation
 
 
@@ -36,6 +37,21 @@ class AdaptiveAction(BaseModel):
     dx: float = Field(default=0, ge=-10000, le=10000, allow_inf_nan=False)
     dy: float = Field(default=0, ge=-10000, le=10000, allow_inf_nan=False)
 
+    @field_validator("key")
+    @classmethod
+    def special_key_casing(cls, value):
+        return canonical_browser_key(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def empty_fixed_action_predicate(cls, value):
+        # Some actors copy the fixed-action schema's optional null placeholder.
+        # It requests no JavaScript. Keep rejecting every actual predicate and
+        # other unknown field; the provider's original response remains archived.
+        if isinstance(value, dict) and "until_js" in value and value["until_js"] is None:
+            return {key: item for key, item in value.items() if key != "until_js"}
+        return value
+
     @model_validator(mode="after")
     def keyboard_key(self):
         if self.kind in {"press", "hold"} and not self.key:
@@ -57,6 +73,10 @@ class AdaptiveDecision(BaseModel):
         if sum(a.ms for a in self.actions if a.kind in {"hold", "wait"}) > 5000:
             raise ValueError("one native fragment may wait/hold for at most 5000 ms")
         return self
+
+
+class _RejectedNativeDecision(Exception):
+    """An archived, unexecuted response that consumes one actor decision."""
 
 
 PROMPT = """Collect evidence from the EXISTING game; you are not its judge.
@@ -130,6 +150,16 @@ def _model_settings(harness_id):
             "configured_parameters": {"reasoning_effort": "medium"}}
 
 
+def validate_actor_binding(policy, progress_harness):
+    """Validate a new plan's actor without changing the model's response."""
+    if not isinstance(progress_harness, str) or not progress_harness:
+        _fail("adaptive acquisition requires an explicit request.progress_harness")
+    if policy.harness_id != progress_harness:
+        _fail("adaptive_policy.harness_id must equal request.progress_harness: "
+              f"expected {progress_harness!r}, received {policy.harness_id!r}")
+    _model_settings(progress_harness)
+
+
 def _invocation(directory, name, settings, request):
     """Check actual model input and output, including embedded image bytes."""
     from app.services.scene_harness import MODEL_DATA_NOTE
@@ -164,7 +194,7 @@ def _invocation(directory, name, settings, request):
     return parsed, {"path": relative, "process_sha256": _sha(invocation / "process.json")}
 
 
-def _request(work, scenario, row, cursor, step):
+def _request(work, scenario, row, cursor, step, *, duration_budget=True, native_protocol=True):
     event = row["events"][cursor + 1]
     image = _file(work, event["screenshot"], "screenshots")
     parent_path = work / "request.json"
@@ -176,7 +206,12 @@ def _request(work, scenario, row, cursor, step):
         for atom in rub.get("atoms", []) if atom.get("id") in atom_ids]
     owners = {scenario.criterion_id, *(check.criterion_id for check in scenario.atomic_checks
                                       if check.criterion_id)}
-    return {
+    remaining = {"decisions": scenario.adaptive_policy.max_decisions - step + 1,
+                 "actions": scenario.adaptive_policy.max_actions - cursor,
+                 "max_batch_actions": scenario.adaptive_policy.max_batch_actions}
+    if duration_budget:
+        remaining["max_fragment_wait_hold_ms"] = 5000
+    request = {
         "role": "acquisition", "scenario": scenario.model_dump(mode="json"),
         "parent_request_sha256": _sha(parent_path) if parent_path.is_file() else None,
         "criteria": [r for r in parent.get("criteria", []) if r.get("id") in owners],
@@ -184,21 +219,43 @@ def _request(work, scenario, row, cursor, step):
         "observation": {"event_index": cursor + 1, "event": event,
                         "image": "observation.png", "sha256": _sha(image)},
         "executed_actions": [r["action"] for r in row["actions"][:cursor]],
-        "remaining": {"decisions": scenario.adaptive_policy.max_decisions - step + 1,
-                      "actions": scenario.adaptive_policy.max_actions - cursor,
-                      "max_batch_actions": scenario.adaptive_policy.max_batch_actions},
+        "remaining": remaining,
     }
+    if native_protocol:
+        request["native_action_protocol"] = {
+            "version": 1,
+            "move": "Absolute viewport x/y only. dx and dy must both be zero; never use wheel deltas for pointer movement.",
+            "wheel": "dx/dy scroll the page; they do not turn the camera or move the pointer.",
+            "duration": "Only hold/wait consume ms. Each is at most 2000 ms; their combined duration in one response must be at most 5000 ms.",
+            "action_limit": min(scenario.adaptive_policy.max_batch_actions, remaining["actions"]),
+            "time_limit_ms": 5000,
+            "keyboard": "press/hold require a native key; all held inputs are released before another decision.",
+            "unsupported": "No JavaScript, until_js predicates, key_down or mouse_down. Return stop with no actions if no useful supported fragment fits.",
+        }
+        previous = work / f"acquisition/{scenario.id}/{step - 1:04d}/decision.json"
+        if step > 1 and previous.is_file():
+            rejected = json.loads(previous.read_text())
+            if rejected.get("status") == "rejected":
+                request["previous_rejection"] = {
+                    "decision_index": step - 1, "error": rejected["validation_error"],
+                    "response_sha256": rejected["response_sha256"],
+                    "executed": False,
+                }
+    return request
 
 
 def _decision(raw, policy, remaining):
     from app.services.scene_harness import Action
     try:
-        decision = AdaptiveDecision.model_validate(raw)
+        # InvocationResult is a dict carrying provenance. Normalize only its
+        # container so rejection diagnostics also reproduce from archived JSON.
+        decision = AdaptiveDecision.model_validate(dict(raw) if isinstance(raw, dict) else raw)
+        actions = [Action.model_validate(action.model_dump()) for action in decision.actions]
     except ValueError as error:
         _fail(f"invalid adaptive decision: {error}")
     if len(decision.actions) > min(policy.max_batch_actions, remaining):
         _fail("adaptive decision exceeds its remaining native action budget")
-    return decision, [Action.model_validate(action.model_dump()) for action in decision.actions]
+    return decision, actions
 
 
 class AdaptiveCapture:
@@ -222,6 +279,16 @@ class AdaptiveCapture:
         return []
 
     async def next_batch(self):
+        while True:
+            try:
+                return await self._next_batch()
+            except _RejectedNativeDecision as error:
+                if len(self.metadata["decisions"]) >= self.policy.max_decisions:
+                    self.metadata.update(status="failed", stop_reason="invalid_decision_budget")
+                    self.persist()
+                    _fail(str(error))
+
+    async def _next_batch(self):
         cursor = len(self.row["actions"])
         if cursor >= self.policy.max_actions:
             return self._stop("action_budget")
@@ -265,18 +332,27 @@ class AdaptiveCapture:
             parsed, invocation = _invocation(directory, f"acquire-{step:04d}", self.settings, request)
             if parsed != response:
                 _fail("adaptive response copy differs from original model reply")
-            decision, actions = _decision(response, self.policy, self.policy.max_actions - cursor)
             event_end = request["observation"]["event"]["capture"]["screenshot"]["host_end"]["monotonic_ms"]
-            record.update(status="completed", decision=decision.decision,
-                          response_sha256=_sha(directory / "response.json"),
-                          invocation=invocation,
-                          actions=[action.model_dump() for action in actions],
-                          action_end=cursor + len(actions), capture=interval,
+            record.update(response_sha256=_sha(directory / "response.json"),
+                          invocation=invocation, capture=interval,
                           screenshot_age_ms_at_response=interval["host_end"]["monotonic_ms"] - event_end)
+            from app.services.scene_harness import InvalidAttempt
+            try:
+                decision, actions = _decision(response, self.policy, self.policy.max_actions - cursor)
+            except InvalidAttempt as error:
+                record.update(status="rejected", validation_error=str(error),
+                              actions=[], action_end=cursor)
+                save()
+                raise _RejectedNativeDecision(str(error)) from error
+            record.update(status="completed", decision=decision.decision,
+                          actions=[action.model_dump() for action in actions],
+                          action_end=cursor + len(actions))
             save()
             if decision.decision == "stop":
                 return self._stop("agent_stop")
             return actions
+        except _RejectedNativeDecision:
+            raise
         except BaseException as error:
             record.update(status="failed", error=f"{type(error).__name__}: {error}"[:2000])
             self.metadata.update(status="failed", stop_reason="model_error")
@@ -316,25 +392,45 @@ def captured_adaptive_actions(scenario, row, work):
             directory, cursor = path.parent, len(actions)
             request_path = _file(work, relative + "/request.json", "acquisition")
             response_path = _file(work, relative + "/response.json", "acquisition")
-            request = _request(work, scenario, row, cursor, step)
-            if (json.loads(request_path.read_text()) != request
+            saved_request = json.loads(request_path.read_text())
+            # Earlier captures did not disclose the fragment duration ceiling.
+            # Reconstruct their exact input; the invocation still binds its bytes.
+            request = _request(
+                work, scenario, row, cursor, step,
+                duration_budget="max_fragment_wait_hold_ms" in saved_request.get("remaining", {}),
+                native_protocol="native_action_protocol" in saved_request)
+            if (saved_request != request
                     or record.get("request_sha256") != _sha(request_path)
                     or record.get("response_sha256") != _sha(response_path)
                     or _sha(_file(work, relative + "/observation.png", "acquisition"))
                     != request["observation"]["sha256"]):
                 _fail("adaptive decision input/response or screenshot changed")
-            decision, batch = _decision(json.loads(response_path.read_text()), policy, policy.max_actions - cursor)
+            from app.services.scene_harness import InvalidAttempt
+            validation_error = None
+            try:
+                decision, batch = _decision(json.loads(response_path.read_text()), policy, policy.max_actions - cursor)
+            except InvalidAttempt as error:
+                if "native_action_protocol" not in request:
+                    raise
+                decision, batch, validation_error = None, [], str(error)
             parsed, invocation = _invocation(directory, f"acquire-{step:04d}", frozen["model_settings"], request)
             if parsed != json.loads(response_path.read_text()) or record.get("invocation") != invocation:
                 _fail("adaptive recorded response differs from original model reply")
-            if stopped or any(record.get(key) != value for key, value in {
+            expected = {
                     "schema": "scene-adaptive-decision/v1", "scenario_id": scenario.id,
-                    "decision_index": step, "status": "completed",
+                    "decision_index": step, "status": "rejected" if validation_error else "completed",
                     "policy_sha256": metadata["policy_sha256"], "action_start": cursor,
                     "action_end": cursor + len(batch), "input_event_index": cursor + 1,
                     "input_screenshot": request["observation"]["event"]["screenshot"],
                     "input_screenshot_sha256": request["observation"]["sha256"],
-                    "decision": decision.decision, "actions": [a.model_dump() for a in batch]}.items()):
+                    "actions": [a.model_dump() for a in batch]}
+            if validation_error:
+                expected["validation_error"] = validation_error
+                if "decision" in record:
+                    _fail("rejected native decision cannot claim execution")
+            else:
+                expected["decision"] = decision.decision
+            if stopped or any(record.get(key) != value for key, value in expected.items()):
                 _fail("adaptive decision differs from its recorded native fragment")
             interval = record["capture"]
             for edge in ("host_start", "host_end"):
@@ -348,7 +444,9 @@ def captured_adaptive_actions(scenario, row, work):
                     or batch and row["actions"][cursor]["host_start"]["monotonic_ms"] < end):
                 _fail("adaptive decision/input timing changed")
             actions.extend(batch)
-            stopped = decision.decision == "stop"
+            stopped = decision is not None and decision.decision == "stop"
+        if record["status"] != "completed":
+            _fail("adaptive acquisition ended with an invalid native decision")
         reason = ("agent_stop" if stopped else "action_budget" if len(actions) == policy.max_actions
                   else "decision_budget" if len(refs) == policy.max_decisions else None)
         if reason is None or metadata["stop_reason"] != reason:

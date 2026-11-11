@@ -110,6 +110,52 @@ def test_static_source_count_may_use_numeric_metadata_without_becoming_runtime()
     assert _evidence_gap(value, [(ref, {"stage": "source"})], "PASS") is None
 
 
+@pytest.mark.parametrize("temporal_mode,throughout", [
+    ("interval", False), ("duration", False), ("duration", True), (None, True),
+])
+@pytest.mark.parametrize("kind", ["source", "code"])
+def test_explicit_static_timing_implementation_does_not_require_runtime(
+        temporal_mode, throughout, kind):
+    value = atom("源码保留每15秒触发、持续3秒的阵风调度实现，不要求实际触发。", (kind,), "static_fact")
+    value["template"].update(temporal_mode=temporal_mode, throughout=throughout)
+    before = deepcopy(value)
+    planned = plan_specification(spec(value), "s")
+    assert planned["ready_for_evaluation"] is True
+    assert planned["atoms"][0]["route"] == "static_source"
+    assert planned["atoms"][0]["errors"] == []
+    ref = {"kind": "source", "path": "index.html", "sha256": "a" * 64,
+           "quote": "return elapsed >= 15 && ((elapsed - 15) % 15) < 3;"}
+    assert _evidence_gap(value, [(ref, {"stage": "source"})], "PASS") is None
+    assert _evidence_gap(value, [], "PASS") == "Static source contract requires verified original source references."
+    assert value == before
+
+
+@pytest.mark.parametrize("claim_type", [
+    None, "runtime_behavior", "visual_appearance", "quantitative_runtime",
+    "exact_geometry", "audio_behavior",
+])
+@pytest.mark.parametrize("temporal_mode,throughout", [
+    ("interval", False), ("duration", True), (None, True),
+])
+def test_temporal_source_exception_does_not_apply_to_legacy_or_runtime_claims(
+        claim_type, temporal_mode, throughout):
+    value = atom("原始义务保持不变。", ("source",), claim_type)
+    value["template"].update(temporal_mode=temporal_mode, throughout=throughout)
+    planned = plan_specification(spec(value), "s")
+    assert "semantic_evidence_mismatch" in planned["atoms"][0]["errors"]
+    assert planned["ready_for_evaluation"] is False
+    ref = {"kind": "source", "path": "index.html", "sha256": "a" * 64, "quote": "const dt = 3;"}
+    assert _evidence_gap(value, [(ref, {"stage": "source"})], "PASS") is not None
+
+
+@pytest.mark.parametrize("runtime_kind", ["state", "image", "audio"])
+def test_static_claim_with_mixed_evidence_keeps_runtime_obligations(runtime_kind):
+    value = atom("保留原合同声明的全部证据。", ("source", runtime_kind), "static_fact")
+    value["template"].update(temporal_mode="duration", throughout=True)
+    ref = {"kind": "source", "path": "index.html", "sha256": "a" * 64, "quote": "const duration = 3;"}
+    assert _evidence_gap(value, [(ref, {"stage": "source"})], "PASS") is not None
+
+
 def test_reviewed_alternative_rechecks_semantics_and_preserves_common_source():
     value = atom("Observed state after input", ("source",), "runtime_behavior")
     value["contract"]["evidence_any_of"] = [[{"kind": "source"}], [{"kind": "state"}]]

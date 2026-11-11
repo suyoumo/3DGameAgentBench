@@ -247,7 +247,12 @@ def test_completed_unknown_has_completed_processing_but_no_exact_score():
         {"atom_id": "d/1", "status": "UNKNOWN", "judgment_completed": True}]})
     result = summarize(rounds)
     assert result["rounds"][1]["evaluation_completed"] is True
-    assert result["rounds"][1]["score"] is None
+    assert result["rounds"][1]["score"] == 0
+    assert result["rounds"][1]["score_available"] is True
+    assert result["rounds"][1]["score_exact"] is False
+    assert result["complete"] is True and result["missing_checkpoints"] == []
+    assert result["final"] == 0 and result["trajectory"] == .5
+    assert result["grading_policy"] == "pass_only_unknown_zero"
     assert result["final_scores"]["combined"]["score_bounds"] == {"lower": 0, "upper": 1}
 
 

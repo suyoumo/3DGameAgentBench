@@ -55,8 +55,9 @@ def create_job(body: BuildRequest):
     if len({t.id for t in body.targets}) != len(body.targets):
         raise ValueError("Duplicate target IDs")
     spec = get_harness_spec(body.progress_harness)
-    if not spec or spec.binary != "codex":
-        raise ValueError("进度插件目前支持已有 Codex harness 预设")
+    api_model = body.progress_harness.startswith("deepseek-api+") and body.progress_harness.split("+", 1)[1].strip()
+    if not api_model and (not spec or spec.binary != "codex"):
+        raise ValueError("进度插件支持已有 Codex harness 预设或显式 deepseek-api+模型")
     files = web_files(root)
     work = job_path(str(uuid.uuid4()))
     work.mkdir(parents=True)

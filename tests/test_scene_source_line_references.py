@@ -36,7 +36,7 @@ def test_lines_resolve_original_text_without_mutating_provider_reference(tmp_pat
     before = deepcopy(raw)
     resolved = _runtime_refs([ref], {}, tmp_path)
     assert resolved == [(ref, {"stage": "source",
-                              "source_quote": (tmp_path / "source/index.html").read_text()})]
+                              "source_quote": content.decode("utf-8")})]
     row = evaluate(spec, raw, tmp_path)[0]
     published = row["diagnostics"][0]["evidence_refs"][0]
     assert {k: v for k, v in published.items() if k != "scenario_id"} == ref
@@ -195,10 +195,10 @@ def test_only_judge_numbers_unprojected_source_and_keeps_original_hash(tmp_path,
                 is_judge = name == "judgment" or scoped
                 assert ("source_line_references" in material) == is_judge
                 if is_judge:
-                    assert material["source_files"]["index.html"] == "1|<script src='asset.js'></script>\n2|<!-- original comment -->"
+                    assert material["source_files"]["index.html"] == "1|<script src='asset.js'></script>\r\n2|<!-- original comment -->"
                     assert material["source_line_references"]["line_counts"] == {"index.html": 2}
                 else:
-                    assert material["source_files"]["index.html"] == original.decode().replace("\r\n", "\n")
+                    assert material["source_files"]["index.html"] == original.decode()
                 assert material["source_files"]["asset.js"].startswith('const data = "data:')
                 assert "PAYLOAD_OMITTED_SHA256" in material["source_files"]["asset.js"]
                 assert material["source_file_sha256"]["index.html"] == hashlib.sha256(original).hexdigest()
@@ -218,7 +218,7 @@ def test_only_judge_numbers_unprojected_source_and_keeps_original_hash(tmp_path,
 def test_numbering_overhead_is_checked_before_any_model_call(tmp_path, monkeypatch):
     (tmp_path / "source").mkdir()
     (tmp_path / "source/index.html").write_text("x\n" * 10_000)
-    (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html", "context": "x" * 900_000}))
+    (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html", "context": "x" * 940_000}))
     (tmp_path / "runtime.json").write_text(json.dumps([{"id": "s", "events": []}]))
 
     async def unexpected(*args, **kwargs):

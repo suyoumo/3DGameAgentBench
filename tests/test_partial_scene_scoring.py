@@ -28,7 +28,9 @@ def test_valid_unknown_can_complete_without_claiming_an_exact_score():
              "judgments_completed": True}]
     outcome, _ = score_run([{"id": "r1"}], rows)
     assert outcome.evaluation_completed is True
-    assert outcome.score is None and outcome.score_exact is False
+    assert outcome.score == 0 and outcome.score_exact is False
+    assert outcome.grading_policy == "pass_only_unknown_zero"
+    assert outcome.as_metrics()["score_available"] is True
     assert (outcome.score_lower, outcome.score_upper) == (0, 1)
 
 
@@ -74,7 +76,9 @@ def test_small_unknown_weight_cannot_be_rounded_into_an_exact_score():
              "judgments_completed": True}]
     outcome, _ = score_run(criteria, rows)
     assert outcome.evaluation_completed is True
-    assert outcome.score_exact is False and outcome.score is None
+    assert outcome.score_exact is False and outcome.score == 1
+    assert outcome.grading_policy == "pass_only_unknown_zero"
+    assert outcome.score_tracks["combined"]["unknown_weight"] > 0
 
 
 def test_frozen_default_weight_and_all_tracks_share_the_same_calculation():

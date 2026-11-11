@@ -18,22 +18,39 @@ def expand(material):
                 for block in table['blocks']:
                     assert block['rows_inclusive'] == [len(rows), len(rows) + len(block['rows']) - 1]
                     for encoded_row in block['rows']:
-                        if blocks['encoding'] == 'literal_numeric_rows_with_fixed_fields_v2':
+                        if blocks['encoding'] in ('literal_numeric_rows_with_fixed_fields_v2',
+                                                  'literal_numeric_rows_with_fixed_fields_v3'):
                             assert encoded_row['row_index'] == len(rows)
                             values = encoded_row['values']
                         else:
                             values = encoded_row
-                        fields = leaves(block['fixed'])
+                        fields = {} if blocks['encoding'].endswith('_v3') else leaves(block['fixed'])
                         fields.update(zip(map(tuple, block['columns']), values, strict=True))
+                        if blocks['encoding'].endswith('_v3'):
+                            for path in block['field_order']:
+                                if tuple(path) not in fields:
+                                    value = block['fixed']
+                                    for key in path:
+                                        value = value[str(key)]
+                                    fields[tuple(path)] = value
                         row = {}
                         for path in block['field_order']:
                             if not path:
                                 row = fields[()]
                                 continue
                             target = row
-                            for key in path[:-1]:
-                                target = target.setdefault(key, {})
-                            target[path[-1]] = fields[tuple(path)]
+                            for key, next_key in zip(path[:-1], path[1:]):
+                                empty = [] if type(next_key) is int else {}
+                                if isinstance(target, list):
+                                    if key == len(target):
+                                        target.append(empty)
+                                    target = target[key]
+                                else:
+                                    target = target.setdefault(key, empty)
+                            if isinstance(target, list) and path[-1] == len(target):
+                                target.append(fields[tuple(path)])
+                            else:
+                                target[path[-1]] = fields[tuple(path)]
                         rows.append(row)
                 assert len(rows) == table['row_count']
                 return rows
@@ -247,3 +264,79 @@ def test_named_columns_preserve_alternating_integer_float_boolean_and_null():
     compact = _compact_runtime_rows(original)
     assert json.dumps(expand(compact)) == json.dumps(original['runtime.json'])
     assert 'runtime_row_tables' in compact
+
+
+def test_atomic_object_array_samples_share_fields_without_pooling_observations():
+    samples = [{
+        'stage': 'sample', 'action_index': i // 9, 't_ms': i * 1000.123456789,
+        'state': {'phase': 'sailing', 'boats': [{
+            'id': name, 'name': name.title(), 'x': i / 7 + j, 'z': i / 11 - j,
+            'speed': i / 13, 'headingDeg': i / 17, 'tack': 'starboard',
+            'nextMark': 0, 'marksRounded': 0, 'wrongSideCount': 0,
+            'stalled': False, 'stallTime': 0, 'sailed': i / 19,
+            'distanceToNext': 400 - i / 23, 'finished': False, 'finishTime': None,
+        } for j, name in enumerate(('GALE', 'SQUALL', 'BREEZE'))]},
+        'capture': {'host_start': 1794320081764.677 + i / 16},
+    } for i in range(359)]
+    original = {'judgment_atomic_scope': {'atom_id': 'a', 'case_id': 'default'},
+                'source_files': {'index.html': 'complete custom implementation'},
+                'runtime.json': [{'events': [copy.deepcopy(samples[0])], 'samples': samples,
+                                  'actions': [{'input_edges': [{'kind': 'keydown'}]}]}]}
+    before = copy.deepcopy(original)
+    compact = compact_judgment_material(original)
+    metadata = compact['runtime_observation_blocks']
+    assert metadata['encoding'] == 'literal_numeric_rows_with_fixed_fields_v3'
+    assert ['state', 'boats', 0, 'x'] in metadata['tables'][0]['blocks'][0]['columns']
+    assert metadata['tables'][0]['blocks'][0]['fixed']['state']['boats']['0']['id'] == 'GALE'
+    restored = expand(json.loads(json.dumps(compact)))
+    assert json.dumps(restored) == json.dumps(original['runtime.json'])
+    assert original == before
+    assert compact['source_files'] == original['source_files']
+    assert compact['runtime.json'][0]['events'] == original['runtime.json'][0]['events']
+    assert compact['runtime.json'][0]['actions'] == original['runtime.json'][0]['actions']
+    assert not any(key in compact for key in ('runtime_value_pool', 'runtime_row_tables'))
+    assert len(json.dumps(compact)) < len(json.dumps(original)) * 0.65
+
+
+def test_indexed_sample_columns_restore_array_shapes_literal_keys_order_and_types():
+    from app.services.scene_payload import _compact_readable_runtime
+    samples = []
+    typed = [None, 1, 1.0, True, False, -0.0, 5e-324, 10**70]
+    for i in range(257):
+        entities = [{
+            'id': f'entity-{(j + i // 8) % 3}', '0': {'': typed[i % len(typed)]},
+            'position': [{'axis': 'x', 'value': i / 7}, {}, {'axis': 'y', 'value': -0.0}],
+            'literal_array': [1, 1.0, True, None, {}, []],
+            'unchanged': 'recorded metadata ' * 8,
+        } for j in range(3 if i < 192 else 2)]
+        if 64 <= i < 128:
+            entities[1]['optional'] = None
+        samples.append({
+            'row_index': 'original field', 'values': {'literal': i},
+            'state': {'entities': entities, '0': {'entities': []}, 'empty_records': [{}, {}]},
+            'literal': {'$arena_observation_blocks': 0, 'a.b': {}, '': []},
+            'clock': 1794320081764.677 + i / 16,
+        })
+    original = {'runtime.json': [{'samples': samples, 'events': [copy.deepcopy(samples[20])],
+                                 'actions': [{'condition_wait': {'checks': copy.deepcopy(samples[:70])}}]}]}
+    before = copy.deepcopy(original)
+    compact = _compact_readable_runtime(original)
+    metadata = compact['runtime_observation_blocks']
+    assert metadata['encoding'].endswith('_v3')
+    assert metadata['reference_key'] != '$arena_observation_blocks'
+    for table in metadata['tables']:
+        assert [row['row_index'] for block in table['blocks'] for row in block['rows']] == list(range(table['row_count']))
+    assert json.dumps(expand(json.loads(json.dumps(compact)))) == json.dumps(original['runtime.json'])
+    assert json.dumps(original) == json.dumps(before)
+    assert compact['runtime.json'][0]['events'] == original['runtime.json'][0]['events']
+    assert _compact_readable_runtime(compact) is compact
+
+
+def test_identical_record_arrays_keep_the_smaller_literal_array_encoding():
+    from app.services.scene_payload import _compact_readable_runtime
+    original = {'runtime.json': [{'samples': [
+        {'i': i, 'records': [{'id': str(j), 'name': 'exact recorded name'} for j in range(100)]}
+        for i in range(128)]}]}
+    compact = _compact_readable_runtime(original)
+    assert compact['runtime_observation_blocks']['encoding'].endswith('_v2')
+    assert json.dumps(expand(compact)) == json.dumps(original['runtime.json'])

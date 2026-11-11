@@ -43,6 +43,14 @@ Return every item_id exactly once with a concrete reason.
 If request.validation_feedback is non-empty, fix exactly those problems.
 """
 
+ALLOWED_START_RULES = """
+request.allowed_starts gives the host's allowed control IDs for EACH supplied item.
+Choose only null or a control in that item's list. These permissions do not require a jump.
+Prefer null when a fresh load or a short native setup can establish the precondition.
+Use a plugin only when it removes meaningful unrelated setup without installing the tested result.
+Do not use a plugin merely because it is available. Never infer extra permission from another item.
+"""
+
 
 class InvalidMapping(ValueError):
     """No start binding was written; rerun mapping rather than repairing model output."""
@@ -133,7 +141,8 @@ class Assignment(StrictModel):
 class StartMapping(StrictModel):
     assignments: list[Assignment]
 
-    def check(self, items: list[dict], validated: set[str]) -> StartMapping:
+    def check(self, items: list[dict], validated: set[str], *,
+              allowed_starts: dict[str, list[str]] | None = None) -> StartMapping:
         ids = [i["id"] for i in items]
         seen = [a.item_id for a in self.assignments]
         errors = []
@@ -147,19 +156,47 @@ class StartMapping(StrictModel):
             errors.append(f"start must be null or a validated control id {sorted(validated)}; got {invented}")
         if blank := [a.item_id for a in self.assignments if not a.reason.strip()]:
             errors.append(f"empty reason for: {blank}")
+        if allowed_starts is not None:
+            if denied := [f"{a.item_id}: {a.start}" for a in self.assignments
+                          if a.start is not None and a.start not in allowed_starts.get(a.item_id, [])]:
+                errors.append(f"start is outside the item's allowed_starts: {denied}")
         if errors:
             raise ValueError("; ".join(errors))
         return self
 
 
+def _check_allowed_starts(items, allowed_starts, validated):
+    ids = [item["id"] for item in items]
+    if (not isinstance(allowed_starts, dict) or len(set(ids)) != len(ids)
+            or set(allowed_starts) != set(ids)):
+        raise ValueError("allowed_starts must cover every item exactly once")
+    normalized = {}
+    for item_id in ids:
+        controls = allowed_starts[item_id]
+        if (not isinstance(controls, list) or any(not isinstance(c, str) or not c.strip() for c in controls)
+                or len(set(controls)) != len(controls)):
+            raise ValueError(f"{item_id}: allowed_starts requires unique nonblank control IDs")
+        if unknown := sorted(set(controls) - validated):
+            raise ValueError(f"{item_id}: allowed_starts names unvalidated controls: {unknown}")
+        normalized[item_id] = sorted(controls)
+    return normalized
+
+
+def _allowed_starts_hash(allowed_starts):
+    return specification_hash({key: sorted(controls) for key, controls in allowed_starts.items()})
+
+
 def make_binding(status: dict, package: dict | None, attempt_id: str | None, items: list[dict], *,
-                 harness: str | None, prompt_sha256: str | None, assignments: list[dict]) -> dict:
+                 harness: str | None, prompt_sha256: str | None, assignments: list[dict],
+                 allowed_starts: dict[str, list[str]] | None = None) -> dict:
     source = package or status["request"]
     binding = {"format": FORMAT, "source_sha256": source["source_sha256"], "entry": source["entry"],
                "plugin_job": status["id"], "plugin_attempt": attempt_id,
                "plugin_id": package["plugin_id"] if package else None,
                "items_sha256": specification_hash(items), "items": items,
                "harness": harness, "prompt_sha256": prompt_sha256, "assignments": assignments}
+    if allowed_starts is not None:
+        binding["allowed_starts_sha256"] = _allowed_starts_hash(allowed_starts)
     binding = json.loads(json.dumps(binding))
     return {**binding, "binding_id": fingerprint(binding)}
 
@@ -176,7 +213,8 @@ def mapping_report(binding: dict) -> dict:
                        if r["start"] is None and (r["reason"] == NO_CONTROLS or r["reason"].startswith(NO_FIT))]}
 
 
-def load_start_binding(path: Path, *, source_dir: Path, package: dict | None, items: list[dict]) -> dict:
+def load_start_binding(path: Path, *, source_dir: Path, package: dict | None, items: list[dict],
+                       allowed_starts: dict[str, list[str]] | None = None) -> dict:
     binding = read(Path(path))
     if binding.get("format") != FORMAT:
         raise ValueError("Unsupported start binding format")
@@ -191,23 +229,36 @@ def load_start_binding(path: Path, *, source_dir: Path, package: dict | None, it
     valid = set(package["validated_controls"]) if package else set()
     if bad := sorted({a["start"] for a in binding["assignments"] if a["start"] is not None} - valid):
         raise ValueError(f"Start binding names controls that did not validate: {bad}")
+    if allowed_starts is not None:
+        allowed_starts = _check_allowed_starts(items, allowed_starts, valid)
+        if binding.get("allowed_starts_sha256") != _allowed_starts_hash(allowed_starts):
+            raise ValueError("Start binding was mapped for different allowed_starts")
+        StartMapping.model_validate({"assignments": binding["assignments"]}).check(
+            items, valid, allowed_starts=allowed_starts)
     return binding
 
 
-def binding_file(work: Path, package: dict | None, items: list[dict]) -> Path:
-    key = fingerprint({"plugin_id": package["plugin_id"] if package else None,
-                       "items_sha256": specification_hash(items)})[:16]
+def binding_file(work: Path, package: dict | None, items: list[dict], *,
+                 allowed_starts: dict[str, list[str]] | None = None,
+                 harness_id: str = DEFAULT_HARNESS, prompt_sha256: str | None = None) -> Path:
+    identity = {"plugin_id": package["plugin_id"] if package else None,
+                "items_sha256": specification_hash(items)}
+    if allowed_starts is not None:
+        identity.update(allowed_starts_sha256=_allowed_starts_hash(allowed_starts),
+                        harness=harness_id, prompt_sha256=prompt_sha256 or hashlib.sha256(
+                            (PROMPT + ALLOWED_START_RULES).encode("utf-8")).hexdigest())
+    key = fingerprint(identity)[:16]
     return work / "start-bindings" / f"{key}.json"
 
 
-async def _isolated_call(model_call, attempt: Path, harness_id: str, timeout: int):
+async def _isolated_call(model_call, attempt: Path, harness_id: str, timeout: int, *, prompt: str):
     with tempfile.TemporaryDirectory(prefix="arena-start-mapping-", ignore_cleanup_errors=True) as temporary:
         isolated = Path(temporary) / attempt.name
         isolated.mkdir()
         for name in ("request.json", "schema.json"):
             shutil.copyfile(attempt / name, isolated / name)
         try:
-            return await model_call(isolated, PROMPT, "mapping", harness_id, timeout, data_only=True)
+            return await model_call(isolated, prompt, "mapping", harness_id, timeout, data_only=True)
         finally:
             for path in isolated.iterdir():
                 if path.is_file() and path.name not in {"request.json", "schema.json"}:
@@ -216,35 +267,57 @@ async def _isolated_call(model_call, attempt: Path, harness_id: str, timeout: in
 
 async def map_starts(job_id: str, items: list[dict], *, attempt_id: str | None,
                      harness_id: str = DEFAULT_HARNESS, timeout: int = 300,
-                     max_attempts: int = 2, model_call=None) -> tuple[Path, dict, bool]:
+                     max_attempts: int = 2, model_call=None,
+                     allowed_starts: dict[str, list[str]] | None = None) -> tuple[Path, dict, bool]:
     if not items:
         raise ValueError("No evaluation items to map")
     if max_attempts < 1 or timeout < 1:
         raise ValueError("max_attempts and timeout must be positive")
     work, status, selected_attempt, package = select_plugin(job_id, attempt_id)
-    path = binding_file(work, package, items)
+    validated = set(package["validated_controls"]) if package else set()
+    if allowed_starts is not None:
+        allowed_starts = _check_allowed_starts(items, allowed_starts, validated)
+    candidates = items if allowed_starts is None else [i for i in items if allowed_starts[i["id"]]]
+    prompt = PROMPT + (ALLOWED_START_RULES if allowed_starts is not None else "")
+    prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    path = binding_file(work, package, items, allowed_starts=allowed_starts,
+                        harness_id=harness_id, prompt_sha256=prompt_sha)
     if path.exists():
-        return path, load_start_binding(path, source_dir=work / "source", package=package, items=items), True
+        binding = load_start_binding(path, source_dir=work / "source", package=package, items=items,
+                                     allowed_starts=allowed_starts)
+        if allowed_starts is not None and (
+                binding.get("harness") != (harness_id if package is not None and candidates else None)
+                or binding.get("prompt_sha256") != (prompt_sha if package is not None and candidates else None)):
+            raise ValueError("Start binding was mapped with a different harness or prompt")
+        return path, binding, True
     directory = path.with_suffix("")
     directory.mkdir(parents=True, exist_ok=True)
-    if package is None:
-        binding = make_binding(status, None, None, items, harness=None, prompt_sha256=None,
-                               assignments=[{"item_id": i["id"], "start": None, "reason": NO_CONTROLS} for i in items])
+    if package is None or not candidates:
+        binding = make_binding(status, package, selected_attempt, items, harness=None, prompt_sha256=None,
+            assignments=[{"item_id": i["id"], "start": None,
+                          "reason": NO_CONTROLS if package is None else "Host policy permits no jump controls"}
+                         for i in items], allowed_starts=allowed_starts)
     else:
         model_call = model_call or invoke_json
         catalog = control_catalog(status, package)
-        validated = set(package["validated_controls"])
+        if allowed_starts is not None:
+            permitted = {control for controls in allowed_starts.values() for control in controls}
+            catalog = {"controls": [c for c in catalog["controls"] if c["id"] in permitted],
+                       "transitions": [e for e in catalog["transitions"]
+                                       if e["from_id"] in permitted and e["to_id"] in permitted]}
         first = len(list(directory.glob("attempt-*"))) + 1
         feedback = []
         for number in range(first, first + max_attempts):
             attempt = directory / f"attempt-{number}"
             attempt.mkdir()
-            write_json(attempt / "request.json", {"items": items, **catalog, "validation_feedback": feedback})
+            write_json(attempt / "request.json", {"items": candidates, **catalog, "validation_feedback": feedback,
+                **({"allowed_starts": {i["id"]: allowed_starts[i["id"]] for i in candidates}}
+                   if allowed_starts is not None else {})})
             write_json(attempt / "schema.json", StartMapping.model_json_schema())
             try:
-                raw = await _isolated_call(model_call, attempt, harness_id, timeout)
+                raw = await _isolated_call(model_call, attempt, harness_id, timeout, prompt=prompt)
                 write_json(attempt / "response.json", raw)
-                mapping = StartMapping.model_validate(raw).check(items, validated)
+                mapping = StartMapping.model_validate(raw).check(candidates, validated, allowed_starts=allowed_starts)
             except Exception as error:
                 detail = f"{type(error).__name__}: {error}"
                 write_json(attempt / "invalid.json", {"error": detail})
@@ -256,9 +329,13 @@ async def map_starts(job_id: str, items: list[dict], *, attempt_id: str | None,
         else:
             raise InvalidMapping(f"{max_attempts} invalid attempts; no start binding written: {feedback[-1]}; "
                                  f"see {attempt / 'invalid.json'}")
+        assignments = [a.model_dump() for a in mapping.assignments]
+        if allowed_starts is not None:
+            selected = {row["item_id"]: row for row in assignments}
+            assignments = [selected.get(i["id"], {"item_id": i["id"], "start": None,
+                           "reason": "Host policy permits no jump controls"}) for i in items]
         binding = make_binding(status, package, selected_attempt, items, harness=harness_id,
-                               prompt_sha256=hashlib.sha256(PROMPT.encode("utf-8")).hexdigest(),
-                               assignments=[a.model_dump() for a in mapping.assignments])
+                               prompt_sha256=prompt_sha, assignments=assignments, allowed_starts=allowed_starts)
     write_json(directory / "report.json", mapping_report(binding))
     temporary = path.with_suffix(".tmp")
     write_json(temporary, binding)

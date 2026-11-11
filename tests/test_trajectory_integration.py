@@ -88,6 +88,7 @@ def _assert_invalid(summary, reason):
         for stats in summary[field].values():
             assert stats["score"] is stats["score_lower"] is stats["score_upper"] is None
             assert stats["score_exact"] is False and stats["provenance_valid"] is False
+            assert stats["score_available"] is False
             if "score_bounds" in stats:
                 assert stats["score_bounds"] == {"lower": None, "upper": None}
     for row in summary["rounds"]:

@@ -1,0 +1,100 @@
+import asyncio
+import json
+
+import pytest
+
+from app.services.saturated_parent_scope import MODELS, TREATMENT, load_saturated_parent_scope
+from scripts import run_artifact_validation as driver
+from test_artifact_validation import setup
+
+
+def scope_document(specification_sha256):
+    return {
+        "schema": "golden20-combined-five-model-parent-scope/v1",
+        "required_models": sorted(MODELS),
+        "policy": {
+            "purpose": "pre-frozen common hard subset only",
+            "auto_pass": False,
+            "unknown_or_missing_is_full": False,
+            "unknown_or_missing_is_nonfull": False,
+            "any_fail_or_partial_retains_parent": True,
+            "contract_review_required": True,
+            "full_original_score_must_be_reported_separately": True,
+        },
+        "parents": [{
+            "task": "T1", "parent_id": "C1", "skip_eligible": True, "reviewed_for_skip": True,
+            "contract_review": {"current_standard_text_equal": True, "current_standard_atom_ids_equal": True},
+            "score_treatment": TREATMENT, "specification_sha256": specification_sha256,
+            "model_verdicts": {model: ["PASS"] for model in MODELS},
+        }],
+    }
+
+
+def test_all_saturated_batch_skips_without_credentials_or_evaluation(setup, tmp_path, monkeypatch):
+    source, spec, _, _, policy, calls, _ = setup
+    specification_path = tmp_path / "spec.json"
+    driver.write(specification_path, spec)
+    skip_path = tmp_path / "skip.json"
+    driver.write(skip_path, scope_document(driver.file_sha256(specification_path)))
+    manifest_path = tmp_path / "manifest.json"
+    driver.write(manifest_path, {
+        "scope": "offline hard subset", "policy": policy, "saturated_parent_scope": "skip.json",
+        "tasks": [{"id": "T1", "source": str(source), "entry": "index.html",
+                   "specification": str(specification_path), "parent_ids": ["C1"]}],
+    })
+    monkeypatch.delenv("JUDGE_API_KEY")
+    monkeypatch.setattr(driver.getpass, "getpass", lambda *_: pytest.fail("Unexpected credential request"))
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Saturated parent reached evaluation")
+
+    monkeypatch.setattr(driver, "run_parent", forbidden)
+    output = tmp_path / "output"
+    asyncio.run(driver.run(manifest_path, output))
+    progress = driver.read(output / "progress.json")
+    assert progress["status"] == "FINISHED"
+    assert progress["tasks"]["T1"]["status"] == "COMPLETED_WITH_SKIPS"
+    assert progress["tasks"]["T1"]["parents"][0]["status"] == "SKIPPED_SATURATED"
+    assert progress["evaluated_parents"] == 0 and progress["skipped_saturated_parents"] == 1
+    assert driver.read(output / "frozen-batch.json")["saturated_parent_scope"]["sha256"] == driver.file_sha256(skip_path)
+    assert driver.read(output / "T1/C1/validation-status.json")["score_treatment"] == TREATMENT
+    assert not calls
+
+
+def test_saturated_scope_rejects_changed_specification(setup, tmp_path):
+    source, spec, _, _, policy, _, _ = setup
+    specification_path = tmp_path / "spec.json"
+    driver.write(specification_path, spec)
+    skip_path = tmp_path / "skip.json"
+    driver.write(skip_path, scope_document("0" * 64))
+    manifest_path = tmp_path / "manifest.json"
+    driver.write(manifest_path, {
+        "scope": "offline", "policy": policy, "saturated_parent_scope": "skip.json",
+        "tasks": [{"id": "T1", "source": str(source), "entry": "index.html",
+                   "specification": str(specification_path), "parent_ids": ["C1"]}],
+    })
+    with pytest.raises(ValueError, match="specification changed"):
+        asyncio.run(driver.run(manifest_path, tmp_path / "output", prepare_only=True))
+
+
+@pytest.mark.parametrize("verdicts", [
+    {model: ["PASS"] for model in sorted(MODELS)[:-1]},
+    {model: ["UNVERIFIABLE"] for model in MODELS},
+    {model: ["PASS", "FAIL"] if model == "opus5.5" else ["PASS"] for model in MODELS},
+])
+def test_saturated_scope_rejects_missing_unknown_or_nonfull_history(tmp_path, verdicts):
+    document = scope_document("0" * 64)
+    document["parents"][0]["model_verdicts"] = verdicts
+    path = tmp_path / "skip.json"
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="Invalid saturated parent"):
+        load_saturated_parent_scope(tmp_path / "manifest.json", {"saturated_parent_scope": "skip.json"})
+
+
+def test_saturated_scope_requires_contract_review(tmp_path):
+    document = scope_document("0" * 64)
+    document["parents"][0]["reviewed_for_skip"] = False
+    path = tmp_path / "skip.json"
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="Invalid saturated parent"):
+        load_saturated_parent_scope(tmp_path / "manifest.json", {"saturated_parent_scope": "skip.json"})

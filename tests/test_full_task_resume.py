@@ -89,6 +89,101 @@ def test_three_transient_failures_recover_with_original_four_call_budget(tmp_pat
     assert len(calls) == 7 and driver.files(work / "invocations") == before
 
 
+def test_dispatch_rate_gate_counts_retries_but_not_cached_judgments(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 2
+    calls, _ = wire(monkeypatch, spec, {
+        "judgment-0001-r1-a1": urllib.error.URLError("temporary DNS failure")})
+
+    class PacedLimiter(asyncio.Semaphore):
+        def __init__(self):
+            super().__init__(1)
+            self.sends = 0
+
+        async def before_dispatch(self):
+            self.sends += 1
+
+    async def run():
+        limiter = PacedLimiter()
+        first = await driver.judge_checkpoint(work, frozen, limiter)
+        assert len(calls) == limiter.sends == 5
+        assert all(slot["judgment_completed"] for slot in first)
+        assert await driver.judge_checkpoint(work, frozen, limiter) == first
+        assert len(calls) == limiter.sends == 5
+
+    asyncio.run(run())
+
+
+def test_dispatch_stop_leaves_unsent_judgments_without_provider_attempts(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    calls, _ = wire(monkeypatch, spec, {})
+
+    class StoppedLimiter(asyncio.Semaphore):
+        async def before_dispatch(self):
+            raise driver.EvaluationInterrupted("Stopped while waiting for rate allowance")
+
+    async def run():
+        with pytest.raises(driver.EvaluationInterrupted, match="rate allowance"):
+            await driver.judge_checkpoint(work, frozen, StoppedLimiter(1))
+
+    asyncio.run(run())
+    assert calls == []
+    assert not list((work / "invocations").glob("*/process.json"))
+    assert not list(work.glob("judgment-*-request.json"))
+
+
+def test_rate_limit_notifies_shared_dispatch_gate_before_retry(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 2
+    failure = urllib.error.HTTPError("https://offline.invalid/v1", 429, "Too Many Requests",
+                                    {"Retry-After": "0"}, BytesIO(b'{"error":"rate limit"}'))
+    calls, _ = wire(monkeypatch, spec, {"judgment-0001-r1-a1": failure})
+    events = []
+
+    class CooldownLimiter(asyncio.Semaphore):
+        async def before_dispatch(self):
+            events.append("send")
+
+        def on_rate_limit(self):
+            events.append("cooldown")
+
+    async def run():
+        slots = await driver.judge_checkpoint(work, frozen, CooldownLimiter(1))
+        assert all(slot["judgment_completed"] for slot in slots)
+
+    asyncio.run(run())
+    assert events == ["send", "cooldown", "send", "send", "send", "send"]
+    assert len(calls) == 5
+
+
+def test_dispatch_wait_rechecks_parent_interruption_before_creating_request(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    failure = urllib.error.HTTPError("https://offline.invalid/v1", 429, "Too Many Requests",
+                                    {"Retry-After": "0"}, BytesIO(b'{"error":"rate limit"}'))
+    calls, _ = wire(monkeypatch, spec, {"judgment-0001-r1-a1": failure})
+
+    async def run():
+        rejected = asyncio.Event()
+
+        class WaitingLimiter(asyncio.Semaphore):
+            sends = 0
+
+            async def before_dispatch(self):
+                self.sends += 1
+                if self.sends > 1:
+                    await rejected.wait()
+
+            def on_rate_limit(self):
+                rejected.set()
+
+        with pytest.raises(driver.EvaluationInterrupted):
+            await driver.judge_checkpoint(work, frozen, WaitingLimiter(2))
+
+    asyncio.run(run())
+    assert calls == ["judgment-0001-r1-a1"]
+    assert len(list(work.glob("judgment-*-request.json"))) == 1
+
+
 def test_outage_stops_queue_then_only_failed_and_unsent_slots_resume(tmp_path, monkeypatch):
     work, spec, frozen, spec_path = checkpoint(tmp_path)
     frozen["manifest"]["policy"]["max_attempts"] = 4
@@ -127,6 +222,30 @@ def test_completed_pass_fail_and_unknown_are_never_selected_for_retry(tmp_path, 
     assert all((work / "slots" / name).read_bytes() == raw for name, raw in originals.items())
     budget = driver.read(work / "retry-budgets/repair-invalid-json.json")
     assert budget["limits"] == {"0002-r1.json": 4}
+
+
+def test_resume_preserves_verified_host_feedback_without_repeating_successes(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    calls, _ = wire(monkeypatch, spec, {"judgment-0002-r1-a1": "NOT_A_STATUS"})
+    before = judge(work, frozen)
+    assert [slot["judgment_completed"] for slot in before] == [True, True, False, True]
+    _, validation = driver.retained_judgment(work, "judgment-0002-r1-a1")
+    assert validation and validation["valid"] is False
+    originals = driver.files(work / "invocations")
+    successful = {path.name: path.read_bytes() for path in (work / "slots").glob("*.json")
+                  if driver.read(path)["judgment_completed"]}
+
+    after = judge(work, frozen, retry_failed="restore-host-feedback", extra_attempts=1)
+
+    assert calls[-1] == "judgment-0002-r1-a2" and len(calls) == 5
+    prompt = driver.read(work / "judgment-0002-r1-a2-request.json")["prompt"]
+    assert "Validation feedback:\n" + validation["error"][:4000] in prompt
+    assert "do not preserve a previous status" in prompt
+    assert all(slot["judgment_completed"] for slot in after)
+    assert all(driver.files(work / "invocations")[name] == digest for name, digest in originals.items())
+    assert all((work / "slots" / name).read_bytes() == raw for name, raw in successful.items())
+    assert judge(work, frozen, retry_failed="restore-host-feedback", extra_attempts=1) == after
+    assert len(calls) == 5
 
 
 def test_restart_does_not_refill_exhausted_named_retry_budget(tmp_path, monkeypatch):
@@ -191,6 +310,7 @@ def prepared_task(tmp_path):
     manifest = {
         "task": "T001", "model": "opus5.5", "final_checkpoint": 1,
         "policy": {**frozen["manifest"]["policy"], "base_url": "https://offline.invalid/v1",
+                   "api_protocol": "openai", "transport": "offline-openai-chat",
                    "max_output_tokens": 4096, "concurrency": 1},
         "checkpoints": [{"checkpoint": 1, "source": str(work / "source"),
                          "specification": str(spec_path), "plan": str(work / "plan.json"),

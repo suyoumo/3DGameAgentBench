@@ -58,7 +58,8 @@ def test_production_fused_disagreement_is_completed_unknown_in_practical_release
     assert report["status"] == "READY", report["failed_reasons"]
     assert report["judgment_completed"] is True
     assert report["repeatability"]["flipped_pairs"] == 1
-    assert report["candidate_score"] is None and report["formal_ranking"] is False
+    assert report["candidate_score"] == 0 and report["formal_ranking"] is True
+    assert report["candidate_score_exact"] is False
 
 
 def change_diagnostic(tmp_path, data, result, **changes):
@@ -144,7 +145,7 @@ def test_legacy_disagreement_with_first_vote_evidence_remains_readable(tmp_path)
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == "READY", report["failed_reasons"]
     assert report["repeatability"]["flipped_pairs"] == 1
-    assert report["candidate_score"] is None
+    assert report["candidate_score"] == 0
 
 
 def test_strict_certification_still_rejects_fused_disagreement(tmp_path):

@@ -123,3 +123,66 @@ def test_partial_specification_rejects_changed_checkpoint_and_duplicate_parents(
         spec["detailed_rubrics"]["rubrics"].append(copy.deepcopy(row))
     with pytest.raises(ValueError):
         validate_rubric_specification(spec, parent_criteria(spec))
+
+
+def reference_specification():
+    spec = specification()
+    spec["input"]["reference_rubrics"] = [
+        {"id": "shared", "text": "Shared definition retained without scoring.", "weight": 7}]
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["source_refs"].append({
+        "kind": "rubric", "checkpoint": 2, "criterion_id": "shared",
+        "quote": "Shared definition", "purpose": "definition", "supports": "Shared source context"})
+    return spec
+
+
+def test_reference_context_preserves_source_weight_and_complete_scored_denominator():
+    spec = reference_specification()
+    spec["input"]["rubrics"].append({"id": "unpublished", "text": "Unpublished scored parent.", "weight": 5})
+    criteria = parent_criteria(spec)
+    assert validate_rubric_specification(spec, criteria) == spec
+    assert sum(row["weight"] for row in criteria) == 8
+    with pytest.raises(ValueError, match="exactly the original parent"):
+        validate_rubric_specification(spec, criteria[:-1])
+    with pytest.raises(ValueError, match="exactly the original parent"):
+        validate_rubric_specification(spec, [
+            *criteria, {"id": "shared", "description": "Shared definition retained without scoring.", "weight": 7}])
+
+
+@pytest.mark.parametrize("change,error", [
+    ("unknown_reference", "source quote not found"),
+    ("changed_quote", "source quote not found"),
+    ("requirement", "only the current parent"),
+    ("duplicate_id", "rubric IDs must be unique"),
+    ("scored_id", "rubric IDs must be unique"),
+    ("published_reference", "unsupplied rubric"),
+])
+def test_reference_context_cannot_change_source_or_scoring_authority(change, error):
+    spec = reference_specification()
+    ref = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["source_refs"][-1]
+    if change == "unknown_reference":
+        ref["criterion_id"] = "absent"
+    elif change == "changed_quote":
+        ref["quote"] = "Invented definition"
+    elif change == "requirement":
+        ref["purpose"] = "requirement"
+    elif change == "duplicate_id":
+        spec["input"]["reference_rubrics"] *= 2
+    elif change == "scored_id":
+        spec["input"]["reference_rubrics"][0]["id"] = "r1"
+    else:
+        spec["detailed_rubrics"]["rubrics"].append({
+            "criterion_id": "shared", "original_text": spec["input"]["reference_rubrics"][0]["text"],
+            "weight": 7, "requirements": [], "atoms": [],
+            "unresolved": [{"source_quote": "Shared definition", "reason": "Must not become scored"}]})
+    with pytest.raises(ValueError, match=error):
+        validate_rubric_specification(spec)
+
+
+def test_reference_context_round_trip_does_not_change_legacy_request_shape():
+    from app.services.rubric_decomposition.schema import DecompositionRequest
+
+    legacy = request_data()
+    legacy["history"] = [{"checkpoint": 1, "task_prompt": "Prior context", "rubrics": []}]
+    assert DecompositionRequest.model_validate(legacy).model_dump(mode="json") == legacy
+    request = reference_specification()["input"]
+    assert DecompositionRequest.model_validate(request).model_dump(mode="json") == request

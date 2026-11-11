@@ -345,6 +345,9 @@ def _evaluate_practical(document, sota_model, base_dir):
                   if row["checkpoint"] == document.get("final_checkpoint")), None)
     exact = bool(final and final["score_exact"])
     full_exact = task_ready and all(row["score_exact"] for row in verified["checkpoints"])
+    available = bool(final and final.get("score_available", final["score_exact"]))
+    full_available = task_ready and all(
+        row.get("score_available", row["score_exact"]) for row in verified["checkpoints"])
     lower, upper = (final["score_lower"], final["score_upper"]) if final else (None, None)
     difficulty = ("NOT_EVALUATED" if lower is None else "MET" if upper < DIFFICULTY_THRESHOLD
                   else "NEEDS_HARDENING" if lower >= DIFFICULTY_THRESHOLD else "UNCERTAIN")
@@ -362,14 +365,17 @@ def _evaluate_practical(document, sota_model, base_dir):
         "processing_completed": complete,
         "judgment_completed": complete and len(cases) == len(processed),
         "capability_unavailable_cases": len(processed) - len(cases),
-        "score_status": "EXACT" if exact else "INTERVAL" if final else "INCOMPLETE",
-        "candidate_score": final["score"] if exact else None,
+        "grading_policy": "pass_only_unknown_zero",
+        "score_status": ("EXACT" if exact else "SCORED_WITH_UNKNOWN" if available
+                         else "INTERVAL" if final else "INCOMPLETE"),
+        "candidate_score": final["score"] if available else None,
         "candidate_score_lower": lower, "candidate_score_upper": upper,
+        "candidate_score_available": available,
         "candidate_score_exact": exact, "candidate_score_valid": bool(final),
         "candidate_score_scope": final["score_scope"] if final else None,
         "candidate_score_scope_complete": bool(final and final["score_scope_complete"]),
         "scoped_parent_scores": final["scoped_parent_scores"] if final else [],
-        "full_score_exact": full_exact, "formal_ranking": full_exact,
+        "full_score_exact": full_exact, "formal_ranking": full_available,
         "admission_status": "accepted" if task_ready else "diagnostic",
         "quality_ready": task_ready, "scope_quality_ready": scope_ready and usable_signal,
         "infrastructure_ready": complete,
@@ -396,8 +402,8 @@ def evaluate(document, sota_model=DEFAULT_SOTA_MODEL, *, base_dir=None, trusted_
              strict_certification=False):
     """Evaluate practical task usability by default; strict certification is opt-in.
 
-    UNKNOWN may be a completed judgment and produce a score interval. Task release
-    is separate from an exact whole-task ranking or population evaluator certification.
+    Valid completed UNKNOWN judgments earn zero; evidence uncertainty stays visible.
+    Task release is separate from population evaluator certification.
     Both policies require retained original responses, not self-declared summary scores.
     """
     from app.services.release_artifacts import verify_release_artifacts

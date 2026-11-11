@@ -45,8 +45,8 @@ gameplay effects, replacements, hooks, fabricated observations or changes to tim
 physics, randomness, damage or rendering. A bridge may expose original state and prepare
 unrelated real preconditions only when explicitly invoked. Any shared/global unsafe effect
 is global, not a local issue. If uncertain, say uncertain; do not guess safety.
-Check the per-scenario 48-image budget: original + prepared + every action, at most
-46 actions. Multiple compliant scenarios may be judged in separate batches. Oversized
+Check the per-scenario local image budget specified by driver_contract.image_budget:
+original + prepared + every action. Multiple compliant scenarios may be judged in separate batches. Oversized
 plans fail before any browser starts; require a shorter faithful acquisition plan without
 dropping checks, reordering atoms or trimming evidence. missing_reason skips execution
 only for an empty action list.
@@ -90,10 +90,73 @@ def adapter_findings(audit):
     return audit.bridge_safety != "inert" or any(i.kind == "adapter" for i in audit.issues)
 
 
-def safe_subplan(plan, audit):
+def _missing_overlap_binding(plan):
+    """Bind only redundant, non-executing explanations; never repair active scenes."""
+    from app.services.evidence_contract import canonical_hash
+
+    ids = [s.id for s in plan.scenarios]
+    if plan.version != 1 or len(ids) != len(set(ids)):
+        raise ValueError("Missing-route recovery requires unique scenes in the supported plan version")
+    unplanned = {(u.atom_id, u.case_id) for u in plan.unplannable}
+    seen, scenes = set(), []
+    for scenario in plan.scenarios:
+        keys = [(c.atom_id, c.case_id) for c in scenario.atomic_checks]
+        if len(keys) != len(set(keys)) or seen.intersection(keys):
+            raise ValueError("Missing-route recovery cannot hide duplicate scenario coverage")
+        seen.update(keys)
+        if not set(keys) & unplanned:
+            continue
+        if (set(keys) - unplanned or scenario.acquisition_mode != "fixed"
+                or scenario.actions or not scenario.missing_reason.strip()
+                or scenario.depends_on or any(c.prerequisites for c in scenario.atomic_checks)):
+            raise ValueError("Missing-route recovery requires an entirely duplicated zero-action explanation")
+        scenes.append(scenario.id)
+    if not scenes:
+        raise ValueError("Missing-route recovery has no duplicated explanation scene")
+    return {
+        "schema": "scene-missing-overlap-recovery/v1",
+        "candidate_plan_sha256": canonical_hash(plan.model_dump(mode="json")),
+        "scenario_ids": scenes,
+    }
+
+
+def prepare_missing_overlap_recovery(plan, criteria, specification):
+    """Validate a named host projection before review, preserving original plan bytes.
+
+    The returned binding permits review of the unchanged candidate. It is not
+    approval to execute. safe_subplan still requires the full independent audit,
+    and always records these obligations as evaluator errors, not unplannable.
+    """
+    from app.services.atomic_scene import atomic_cases
+    from app.services.scene_harness import Plan
+
+    if specification.get("assurance_mode") != "advisory_audit":
+        raise ValueError("Missing-route recovery requires the original advisory specification")
+    binding = _missing_overlap_binding(plan)
+    owners = {(row["atom_id"], row["case_id"]): row["criterion_id"]
+              for row in atomic_cases(specification)}
+    for scenario in plan.scenarios:
+        for check in scenario.atomic_checks:
+            if owners.get((check.atom_id, check.case_id)) != (check.criterion_id or scenario.criterion_id):
+                raise ValueError("Missing-route recovery found an unknown or wrong-parent case")
+    payload = plan.model_dump(mode="json")
+    payload["scenarios"] = [s for s in payload["scenarios"] if s["id"] not in binding["scenario_ids"]]
+    # The existing declarations preserve all obligations for this structural check.
+    # Their semantic claims remain untrusted and must be audited independently.
+    Plan.model_validate(payload).check_coverage(criteria, specification)
+    return binding
+
+
+def safe_subplan(plan, audit, *, missing_overlap_recovery=None):
     """Host-only filtering: preserve every withheld atom/case in an explicit error ledger."""
     from app.services.scene_harness import Plan
 
+    overlap_scenes = set()
+    if missing_overlap_recovery is not None:
+        if missing_overlap_recovery != _missing_overlap_binding(plan):
+            raise ValueError("Missing-route recovery binding differs from the original candidate")
+        validate_scene_audit(audit.model_dump(mode="json"), plan)
+        overlap_scenes.update(missing_overlap_recovery["scenario_ids"])
     global_reasons = [i.reason for i in audit.issues if i.kind == "adapter" and not i.scenario_ids]
     if audit.bridge_safety != "inert":
         global_reasons.append("Shared bridge safety is " + audit.bridge_safety + ": " + audit.bridge_reason)
@@ -101,6 +164,10 @@ def safe_subplan(plan, audit):
     for scenario in plan.scenarios:
         reasons = global_reasons + [i.reason for i in audit.issues
                                    if i.kind == "adapter" and scenario.id in i.scenario_ids]
+        if scenario.id in overlap_scenes:
+            reasons.append("Host withheld a zero-action explanation that duplicates top-level unplannable "
+                           "cases. Original route claims remain unverified; preserve every obligation "
+                           "as an evaluator error, not a game verdict or proof of infeasibility.")
         if reasons:
             blocked[scenario.id] = "; ".join(reasons)
     # Dependencies do not share execution state, but a withheld necessary prerequisite
@@ -122,6 +189,10 @@ def safe_subplan(plan, audit):
               for s in plan.scenarios if s.id in blocked for c in s.atomic_checks]
     payload = plan.model_dump()
     payload["scenarios"] = [s for s in payload["scenarios"] if s["id"] not in blocked]
+    if overlap_scenes:
+        blocked_keys = {(row["atom_id"], row["case_id"]) for row in ledger}
+        payload["unplannable"] = [u for u in payload["unplannable"]
+                                 if (u["atom_id"], u["case_id"]) not in blocked_keys]
     if global_reasons:
         payload["insertions"] = []  # Do not even install a known-unsafe shared bridge.
     return Plan.model_validate(payload), ledger

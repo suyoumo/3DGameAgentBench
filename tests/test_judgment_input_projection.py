@@ -11,7 +11,7 @@ import pytest
 
 from app.services.judge_provenance import verify_invocation
 from app.services.scene_harness import InvalidAttempt, invoke_json
-from app.services.scene_payload import compact_judgment_material
+from app.services.scene_payload import compact_judgment_material, restore_request_material
 
 
 def read_material(prompt):
@@ -123,7 +123,7 @@ def test_real_request_uses_phase_schema_and_lossless_image_aliases(tmp_path, mon
         assert "task_prompt" not in material["request.json"]
     else:
         assert material["schema.json"] == schema
-        assert material["request.json"] == request
+        assert restore_request_material(material)["request.json"] == request
         assert not sent["images"]
     assert all((tmp_path / name).read_bytes() == raw for name, raw in before.items())
     if backend == "api":

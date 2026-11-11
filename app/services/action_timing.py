@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from scripts.evidence_routing import selected_evidence_requirements
 from app.services.input_timing import frozen_duration_matches
+from app.services.atomic_plugin_capture import plugin_may_have_prepared
 
 
 class _Strict(BaseModel):
@@ -154,7 +155,7 @@ def _context(binding, atom, resolved, runtime):
         raise ActionTimingEvidenceError(gap)
     preparation = runtime.get("preparation") or {}
     if (preparation.get("validated") is not True or preparation.get("expression") != "null"
-            or runtime.get("plugin_preparation")):
+            or plugin_may_have_prepared(runtime)):
         raise ActionTimingEvidenceError("Action timing requires an unprepared original page without a plugin start.")
     navigation = runtime.get("navigation", {})
     clock = navigation.get("page_clock", {})
