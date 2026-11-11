@@ -27,6 +27,7 @@ ul,ol{padding-left:23px}li{margin:6px 0}details{border:1px solid var(--line);bor
 <p class="lead">当前系统支持语义驱动的证据路由、原生与自主浏览器取证、每个必评 case 的独立双判，以及只补缺口的恢复。工程能力已有实跑验证，Golden20 的整题完成效果仍需继续验证。</p>
 <div><span class="tag">保留两次独立判分</span><span class="tag">成功证据与判词复用</span><span class="tag">父项 FAIL 仍评完兄弟</span><span class="tag">质量建议单独报告</span></div>
 <div class="notice"><strong>当前结论：有用的评估基础设施，尚不能宣布整题自动评估已成熟。</strong>高一致率不等于高准确率，记录完整也不等于取证充分。本页按当前代码说明能力；真实进度的统计时点和剩余限制单独列出，不把局部实验当作 20 题完成。</div>
+<p class="muted">代码基线：<a href="https://github.com/suyoumo/3DGameAgentBench/pull/100">PR #100 已合入 main</a>，提交 <code>7438200b</code>。本次更新同步方法说明与最新实测，不改变评分实现、原题范围或在跑结果的冻结身份。完整对账见<a href="current-method-publication-20261111.md">本次发布说明</a>及<a href="golden20-current-snapshot-20261111.json">可携带统计快照</a>。</p>
 </header>
 <section id="workflow">
 <div class="section-no">01 / 从输入到结果</div><h2>六个阶段，一条可恢复的评分链</h2>
@@ -61,6 +62,7 @@ ul,ol{padding-left:23px}li{margin:6px 0}details{border:1px solid var(--line);bor
 <tr><td>简单源码点也要打开浏览器</td><td>显式 source 采集路线，验证完整源码证据分支；零动作、零截图，不附带虚假运行事实。</td><td>仅完整 source-only 合同；混合、视觉和运行事实仍需对应通道。</td></tr>
 <tr><td>局部场景失败，成功兄弟也无法判分</td><td>逐场景核验并显式选择完整成功场景；只给它们派发双判，保留全 Plan、原 runtime 字节与全部分母。</td><td><code>judge_checkpoint(partial_capture=True)</code> 显式恢复模式；尚未变成所有入口的自动默认。插件采证仍要求完整校验。</td></tr>
 <tr><td>中断后重新做已成功的场景</td><td>保存完整场景检查点，验证输入、源码、Plan、执行配置和证据字节后复用。</td><td>按场景恢复；不伪称可以续接已关闭浏览器内的任意瞬时状态。</td></tr>
+<tr><td>准备已生效，导出状态仍停在上一帧</td><td>准备只执行一次，允许最多 1 秒等待只读 readiness 发布，保留实际检查记录。</td><td>解决准备后发布延迟；不等待待测目标成功，也不替代按键后的合理观察窗口。</td></tr>
 <tr><td>自主操作用了错误模型、按键或动作协议</td><td>绑定实际 actor；规范特殊键；归档未执行的非法决策并反馈下一次，仍受决策预算约束。</td><td>只归一化无歧义的原生键及空占位；不默默放开 JS 或不支持操作。</td></tr>
 <tr><td>重复源码、库和事件造成输入超限</td><td>逐字节相同源码共享、可还原的传输压缩；已验证库只按完整 SHA 匹配投影；保留自定义差异及原文件。</td><td>不按文件名信任库。库正文投影与无损共享分开记录，不能把省略内容当已提供原文。</td></tr>
 <tr><td>思考耗尽 32K，原样重试仍截断</td><td>显式配置 32K→64K；仅真实输出截断升级并记录请求参数和预算历史。</td><td>输入超限要压缩／投影或容量检查，提高输出上限本身无效。</td></tr>
@@ -100,18 +102,21 @@ ul,ol{padding-left:23px}li{margin:6px 0}details{border:1px solid var(--line);bor
 </section>
 <section id="practice">
 <div class="section-no">06 / Golden20 实际进度</div><h2>原始范围没有缩小，整题完成仍是主要缺口</h2>
-<p class="muted" id="snapshot-time">统计基线：2026-11-11 18:45 JST，权威交接表 v3。本次局部恢复增量另列，未直接累加冒充全局已审计进度。</p>
-<div class="stats"><div class="stat"><b>20 / 225</b><span>原始题目 / 末轮父项</span></div><div class="stat"><b>205 / 225</b><span>已接入合同 / 原始父项</span></div><div class="stat"><b>760 / 5,616</b><span>来源可计票 / 已知双判槽</span></div><div class="stat"><b>0 / 20</b><span>正式整题完成</span></div></div>
-<p>已知合同含 1,370 原子、2,808 必评 cases；5,616 槽尚未包含 20 个缺合同父项。原生返回 781 票中，760 票来源可计、20 票隔离、1 张正确旧票被同提示控制双判替代。57/225 父项达到双判槽覆盖；T145 为 12/12，但仍有题面与父评分点来源冲突，不能称为整题正式完成。</p>
-<div class="notice" id="recovery-progress"><strong>本次局部恢复：</strong>8 个既有部分采证父项中，26 个合格 checks 共 52/52 槽已补齐（45 PASS、7 UNKNOWN）。最终重复一致 25/26（96.15%），首次即完整的 20 对为 20/20 一致；不能将后者当成全部首判成功率。62 次新调用含修复与 1 次失败响应，共 16,562,727 tokens；两池分别经过 673.50 秒和 181.25 秒。零新增规划、审核或浏览器。其余 64 槽仍缺采证，新增完整父项与整题均为 0；该增量单列，尚未直接并入上述全局基线。</div>
+<p class="muted" id="snapshot-time">全局统计：2026-11-11 19:33 JST，权威交接表 v5。19:39 结束的另 16 槽单列，尚未并入总账。旧报告按各自快照阅读，不能再次累加。</p>
+<div class="stats"><div class="stat"><b>20 / 225</b><span>原始题目 / 末轮父项</span></div><div class="stat"><b>205 / 225</b><span>已接入合同 / 原始父项</span></div><div class="stat"><b>839 / 5,616</b><span>来源可计票 / 已知双判槽</span></div><div class="stat"><b>0 / 20</b><span>正式整题完成</span></div></div>
+<p>已知合同含 1,370 原子、2,808 必评 cases；5,616 槽尚未包含 20 个缺合同父项，已知仍缺 4,777 个有效槽。全局原生返回 865 票中，839 票来源可计、25 票隔离、1 张正确旧票被同提示控制双判替代。61/225 父项达到双判槽覆盖；T145 为 12/12，但仍有题面与父评分点来源冲突，不能称为整题正式完成。</p>
+<div class="notice good" id="recovery-progress"><strong>两批增量已经正式对账：</strong>此前 52 槽恢复已并入总账，保留 25/26 的最终一致率及 16,562,727 tokens 原记录。随后只补缺场景与失败槽，新增 32 份原生判词，28 PASS 可计；4 份一致 FAIL 因测量参考错位隔离，另隔离 1 份旧前置错误 UNKNOWN。新增完整父项 4 个。该批 41 次 judge 调用共 7,762,563 tokens，两池墙钟 156.97／200.72 秒，零新增规划／审核，12 个原生场景执行约 36.49 秒。以上均已计入 v5，不再重复加票。</div>
+<div class="notice"><strong>另 16 槽已返回，暂不并账：</strong>T052.r8 获得 10 PASS、2 FAIL、4 UNKNOWN，8/8 对标签一致；原调用来源核验通过。18 次 judge 调用（含 2 次修复）共 8,115,798 tokens，评分墙钟 445.64 秒；已有 1 次方案审核的 187,188 tokens 单列。取篮 FAIL 使用了输入后立即读取的导出状态，缺少后续观察，尚不能认定真实游戏错误；另有缺结算时间戳画面的 UNKNOWN。原票保留，待选择与隔离审查完成后再更新总账，不把标签一致当成准确性证明。</div>
 <div class="scroll"><table><thead><tr><th>真实验证</th><th>已验证的收益</th><th>不能推出什么</th></tr></thead><tbody>
 <tr><td>T145 源码路线</td><td>避免浏览器；首次 4 槽中发现真实极性误判，修复后仅补受影响两票，成功兄弟未重评。</td><td>局部修复不证明 judge 的总体误判率。</td></tr>
 <tr><td>T145.r12 已有证据恢复</td><td>仅修方法描述并复用原 capture，完成 14 槽、7 对 PASS/PASS；22 调用含审核／修复，3,977,770 tokens，230.44 秒。</td><td>7 次首次响应需修复；两票一致不证明题源冲突已解决。</td></tr>
 <tr><td>T003 / T005 跨模型原生方法实验</td><td>两套共用方案分别执行三份游戏，六份独立证据；恢复时 106 个既有文件未变，零新增执行。</td><td>证明简单方法可复用，不是六份正式评分，也未测得全量提速倍数。</td></tr>
 <tr><td>DataSet 历史五模型盘点</td><td>20 题均有拆分；原 225 父项中仅 2 项有五模型 PASS 候选，统一退出困难子集最多减少当前 4 个缺槽。</td><td>五模型列表不代表已完成评分；部分旧 PASS 来自源码推断，不能移植成当前协议票。</td></tr>
 <tr><td>局部采证恢复回归</td><td>121 项针对性测试通过，含真实本机 Playwright 证据与离线 provider fixture；检查依赖、分母、原文件不变和恢复零重发。</td><td>测试不等于线上 judge 准确性认证，也不等于整批成功。</td></tr>
+<tr><td>T033 / T052 / T155 / U046 缺口续评</td><td>复用已批准方法及旧成功票，仅补缺口；4 个父项达到全槽双判。</td><td>局部完成没有变成整题完成；不能把上一个失败预算清空后盲重发。</td></tr>
+<tr><td>T075 弹道参考核对</td><td>23 个原生样本的下坠与时间公式最大残差约 1.85×10⁻¹³ 米；发现标称 320 米与实际沿弹道 320.9567 米混比，隔离 4 份 FAIL。</td><td>不能据此改判 PASS，也不证明所有弹道要求已满足；应先统一测量参考。</td></tr>
 </tbody></table></div>
-<p><strong>本次合入的工程验证：</strong>本机根目录 4,699 passed、31 subtests passed（391.63 秒，2 条依赖警告）；离线 functional judge 18 项、mining gate 50 项通过。HTML 的 31 条链接与四种双判示例脚本已核验；浏览器视觉预览受本机组件及本地文件协议策略限制，未完成。GitHub Actions 因账户付款／额度限制未启动，不能写成远端测试通过。</p>
+<p><strong>代码合入时的工程验证：</strong>PR #100 本机根目录 4,699 passed、31 subtests passed（391.63 秒，2 条依赖警告）；离线 functional judge 18 项、mining gate 50 项通过。本次仅更新文档，继续核验链接、交互示例及统计守恒，不把旧回归写成新执行。浏览器视觉预览此前受本机组件及本地文件协议策略限制，未完成。PR #100 的 GitHub Actions 因账户付款／额度限制未启动，不能写成远端测试通过。</p>
 <p><strong>质量判断：</strong>重复判分、身份隔离、成本记录和恢复能力已可使用。实际瓶颈仍是过重的取证规划、部分过细合同、视角／窗口漏证和未接通的完整范围。下一步以“每分钟完成多少有意义父项、抓住多少真实错误、返工与成本多少”衡量收益，停止围绕同一成功样本反复优化。</p>
 </section>
 <section id="run">
@@ -170,7 +175,7 @@ python -m scripts.run_artifact_validation runs/final-manifest.json \
 <tr><td>进度插件</td><td><a href="../../scripts/assemble_atomic_starts.py">预装配入口</a> · <a href="../atomic-progress-plugin-zh.md">装配与评分边界</a></td></tr>
 <tr><td>三轨统计与准出</td><td><a href="../../app/services/score_statistics.py">共享算术</a> · <a href="../../app/services/release_artifacts.py">证据读取</a> · <a href="../../scripts/release_readiness.py">准出报告</a> · <a href="score-statistics.md">详细计分说明</a></td></tr>
 </tbody></table></div>
-<div class="links"><a href="golden20-design-and-handoff-20261111.md">完整设计与接管说明</a><a href="golden20-selection-and-eta-20261111.md">历史评分点筛选与耗时估计</a><a href="partial-capture-recovery-20261111.md">52 槽真实恢复结果</a><a href="cross-artifact-method-reuse.md">跨产物方法复用实验</a><a href="source-only-acquisition-20261111.md">源码直达实验</a><a href="method-detail-history-20261111.html">此前方法细节归档</a><a href="README.md">全部报告</a></div>
+<div class="links"><a href="current-method-publication-20261111.md">最新发布与剩余缺口</a><a href="golden20-current-snapshot-20261111.json">最新统计及来源哈希</a><a href="golden20-design-and-handoff-20261111.md">完整设计与接管说明</a><a href="golden20-selection-and-eta-20261111.md">历史评分点筛选与耗时估计</a><a href="partial-capture-recovery-20261111.md">52 槽真实恢复结果</a><a href="cross-artifact-method-reuse.md">跨产物方法复用实验</a><a href="source-only-acquisition-20261111.md">源码直达实验</a><a href="method-detail-history-20261111.html">此前方法细节归档</a><a href="README.md">全部报告</a></div>
 <p class="muted">主仓库保存代码、方法与便携摘要。游戏源码、大体积证据及凭据继续在本地授权材料中，不随本页提交。较早报告是各阶段快照；当前全局数字以明确标注的最新审计为准。</p>
 </section>
 </main>
