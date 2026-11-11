@@ -76,7 +76,8 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
              r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
              r"|http 401|未登录|请先登录"),
     ("quota", r"quota exceeded|insufficient balance|out of credits|insufficient[_ ]quota"
-              r"|exceeded your (?:current )?quota|额度(不足|用尽)|配额(不足|超限)"),
+              r"|exceeded your (?:current )?quota|额度(不足|用尽)|配额(不足|超限)"
+              r"|已达到\s*Token\s+Plan\s*用量上限"),
     ("rate_limit", r"rate[ _-]?limit(ed|ing|s)?(?:\b|_)|too many requests|429 (too many|error)|http 429"),
     ("quota", r"credit usage limit|upgrade your subscription|reached your .{0,20}limit"),
     ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
@@ -125,11 +126,13 @@ class ScoreOutcome:
     score_lower: float | None = None
     score_upper: float | None = None
     score_exact: bool | None = None
+    score_available: bool | None = None
     evaluation_completed: bool | None = None
     missing_case_ids: list[str] = field(default_factory=list)
     required_cases: int | None = None
     completed_cases: int | None = None
     score_tracks: dict | None = None
+    grading_policy: str | None = None
 
     @property
     def coverage(self) -> float:
@@ -151,7 +154,8 @@ class ScoreOutcome:
             metrics.update(
                 score_scope="original_parent_rubrics", measured_score=self.measured_score,
                 score_lower=self.score_lower, score_upper=self.score_upper,
-                score_exact=self.score_exact, evaluation_completed=self.evaluation_completed,
+                score_exact=self.score_exact, score_available=self.score_available,
+                evaluation_completed=self.evaluation_completed,
                 missing_case_ids=self.missing_case_ids,
                 coverage_basis="decisive_original_parents",
                 required_cases=self.required_cases, completed_cases=self.completed_cases,
@@ -159,6 +163,8 @@ class ScoreOutcome:
             )
         if self.score_tracks is not None:
             metrics["score_tracks"] = self.score_tracks
+        if self.grading_policy is not None:
+            metrics["grading_policy"] = self.grading_policy
         return metrics
 
 
@@ -236,8 +242,8 @@ def score_run(criteria: list[dict], results: list[dict], *,
             raise JudgeUnmeasurable("invalid_weights", str(error)) from error
         if scene_mode and not checkpoint_mode:
             # A settled parent FAIL does not prove that every sibling was judged.
-            # Valid UNKNOWN judgments may finish processing, but never shrink the
-            # original rubric denominator or become invented model failures.
+            # Valid UNKNOWN judgments earn no credit, while their raw verdict and
+            # original denominator remain distinct from confirmed model failures.
             missing_cases = list(dict.fromkeys(
                 cid for row in rows for cid in (
                     list(row.get("missing_case_ids", [])) +
@@ -269,6 +275,7 @@ def score_run(criteria: list[dict], results: list[dict], *,
                     "verdict": ("PASS" if row["passed"] else "FAIL") if row["evidence_type"] == evaluator else "UNKNOWN",
                     "processing_completed": row_completed(row),
                     "judgments_completed": row_completed(row),
+                    "score_eligible": row.get("score_eligible", True),
                 } for row in rows])
             except ValueError as error:
                 raise JudgeUnmeasurable("invalid_scoring_scope", str(error)) from error
@@ -280,10 +287,11 @@ def score_run(criteria: list[dict], results: list[dict], *,
                 measured_score=combined["measured_score"],
                 score_lower=combined["score_lower"], score_upper=combined["score_upper"],
                 score_exact=combined["score_exact"],
+                score_available=combined["score_available"],
                 evaluation_completed=combined["processing_completed"], missing_case_ids=missing_cases,
                 required_cases=sum(row["required_case_count"] for row in rows) if case_counts else None,
                 completed_cases=sum(row["completed_case_count"] for row in rows) if case_counts else None,
-                score_tracks=statistics,
+                score_tracks=statistics, grading_policy=combined["grading_policy"],
             ), rows
         # Historical checkpoint archives keep their documented measured-only
         # score. New frozen evaluations cannot select that legacy evaluator.

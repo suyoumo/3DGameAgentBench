@@ -238,3 +238,35 @@ def validate_atomic_binding(start_binding: dict, spec: dict, source: Path, entry
                                 "Epoch uppers include all navigation, preparation, resume and native generations; admission does not refund history."]}
     return AtomicPluginContext(MappingProxyType(starts), json.dumps(package),
                                json.dumps([p.model_dump(mode="json") for p in parsed]), json.dumps(metadata))
+
+
+def project_atomic_start(saved: dict, original: dict, selected: dict, source: Path, entry: str) -> dict:
+    """Reuse a complete frozen mapping for an unchanged subset of original cases."""
+    from app.services.progress_plugin import fingerprint
+    from app.services.start_mapping import case_items
+
+    if not isinstance(saved, dict) or set(saved) != {"atomic_start_binding", "atomic_start_policies"}:
+        raise ValueError("atomic start file requires the saved binding and exact case policies")
+    context = validate_atomic_binding(saved["atomic_start_binding"], original, source, entry,
+                                      saved["atomic_start_policies"])
+    original_items = {item["id"]: item for item in case_items(original)}
+    items = case_items(selected)
+    if any(original_items.get(item["id"]) != item for item in items):
+        raise ValueError("atomic start projection changed an original case contract")
+    keys = {(item["atom_id"], item["case_id"]) for item in items}
+    item_ids = {item["id"] for item in items}
+    binding = json.loads(json.dumps(saved["atomic_start_binding"]["binding"]))
+    parent_id = binding.pop("binding_id")
+    binding.update(
+        items=items, items_sha256=specification_hash(items),
+        assignments=[row for row in binding["assignments"] if row["item_id"] in item_ids],
+        projection={"original_binding_id": parent_id,
+                    "original_specification_sha256": specification_hash(original),
+                    "selected_specification_sha256": specification_hash(selected)},
+    )
+    binding["binding_id"] = fingerprint(binding)
+    policies = [policy.model_dump(mode="json") for key, policy in context.policies.items() if key in keys]
+    result = {"atomic_start_binding": {"binding": binding, "package": context.package},
+              "atomic_start_policies": policies}
+    validate_atomic_binding(result["atomic_start_binding"], selected, source, entry, policies)
+    return result

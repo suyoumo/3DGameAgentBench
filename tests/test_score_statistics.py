@@ -21,10 +21,57 @@ def test_combined_weights_parents_not_track_means():
 def test_unknown_keeps_weight_and_independent_track_scores():
     result = score_tracks([parent("p", weight=3), parent("h", "UNKNOWN", 1, "hidden")])
     assert result["public"]["score"] == 1
-    assert result["hidden"]["score"] is result["combined"]["score"] is None
+    assert result["hidden"]["score"] == 0
+    assert result["combined"]["score"] == .75
     assert result["combined"]["score_bounds"] == {"lower": .75, "upper": 1}
     assert result["combined"]["measured_score"] == 1
     assert result["combined"]["processing_completed"]
+    assert result["combined"]["score_available"] and not result["combined"]["score_exact"]
+    assert result["combined"]["unknown"] == 1 and result["combined"]["failed"] == 0
+    assert result["combined"]["unknown_weight"] == 1
+    assert all(stats["grading_policy"] == "pass_only_unknown_zero" for stats in result.values())
+
+
+@pytest.mark.parametrize("eligibility", [{}, {"score_eligible": True}])
+def test_valid_unknown_has_zero_actual_score_without_becoming_fail(eligibility):
+    stats = score_tracks([{**parent("p", "UNKNOWN"), **eligibility}])["public"]
+    assert stats["score"] == 0 and stats["score_available"]
+    assert not stats["score_exact"]
+    assert stats["score_lower"] == 0 and stats["score_upper"] == 1
+    assert stats["unknown"] == 1 and stats["failed"] == stats["passed"] == 0
+    assert stats["judged"] == 0 and stats["coverage"] == 0
+    assert stats["measured_score"] is None and stats["not_evaluated"] == ["p"]
+    assert stats["processing_completed"] and stats["judgments_completed"]
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "UNKNOWN"])
+def test_unfinished_parent_never_produces_actual_score(verdict):
+    stats = score_tracks([parent("ready"), parent("unfinished", verdict, complete=False)])["public"]
+    assert stats["score"] is None and not stats["score_available"]
+    assert not stats["score_exact"] and not stats["processing_completed"]
+
+
+@pytest.mark.parametrize("processed", [False, True])
+def test_missing_judgment_or_processed_capability_gap_is_not_zero(processed):
+    result = score_tracks([parent("p", "FAIL"),
+                           parent("gap", "UNKNOWN", 3, "hidden", complete=processed, judged=False)])
+    assert result["public"]["score"] == 0 and result["public"]["score_available"]
+    for name in ("hidden", "combined"):
+        stats = result[name]
+        assert stats["score"] is None and not stats["score_available"]
+        assert not stats["score_exact"] and not stats["judgments_completed"]
+        assert stats["unknown"] == 1 and stats["unknown_weight"] == 3
+    assert result["combined"]["failed"] == 1
+    assert result["combined"]["score_bounds"] == {"lower": 0, "upper": .75}
+
+
+@pytest.mark.parametrize("eligibility", [False, None, 1, "true"])
+def test_quarantined_or_unresolved_unknown_is_not_available(eligibility):
+    stats = score_tracks([{**parent("p", "UNKNOWN"), "score_eligible": eligibility}])["public"]
+    assert stats["score"] is None and not stats["score_available"]
+    assert not stats["score_exact"] and stats["judgments_completed"]
+    assert stats["unknown"] == 1 and stats["failed"] == 0
+    assert stats["score_bounds"] == {"lower": 0, "upper": 1}
 
 
 def test_settled_fail_does_not_hide_a_missing_sibling():
@@ -36,19 +83,24 @@ def test_settled_fail_does_not_hide_a_missing_sibling():
     stats = score_tracks([parent("p", "FAIL", judged=False)])["public"]
     assert stats["score"] == 0 and stats["processing_completed"]
     assert not stats["judgments_completed"]
+    assert stats["score_available"] and stats["score_exact"]
+    # A decisive parent FAIL remains zero even with an ineligible sibling child.
+    stats = score_tracks([{**parent("p", "FAIL", judged=False), "score_eligible": False}])["public"]
+    assert stats["score"] == 0 and stats["score_available"] and stats["score_exact"]
 
 
 def test_empty_hidden_is_not_zero_or_one():
     stats = score_tracks([parent("p")])["hidden"]
     assert not stats["applicable"] and stats["declared"] == 0
     assert stats["score"] is stats["score_lower"] is stats["score_upper"] is None
+    assert not stats["score_available"]
 
 
 def test_tiny_unknown_never_becomes_exact_by_rounding():
     stats = score_tracks([parent("p"), parent("h", "UNKNOWN", 1e-30, "hidden")])["combined"]
     assert stats["score_lower"] == stats["score_upper"] == 1
     assert stats["unknown_weight"] > 0 and not stats["score_exact"]
-    assert stats["score"] is None
+    assert stats["score"] == 1 and stats["score_available"]
 
 
 @pytest.mark.parametrize("weight", [0, -1, float("nan"), float("inf"), True])
@@ -93,8 +145,10 @@ def test_final_is_declared_checkpoint_not_last_in_file_or_latest_completed():
     assert report["final_scores"] is None and report["missing_checkpoints"] == [3]
     assert report["rounds"][2]["status"] == "MISSING"
     assert report["trajectory_scores"]["combined"]["score"] is None
+    assert not report["trajectory_scores"]["combined"]["score_available"]
     assert summarize_round_scores([two, one], 2)["final_scores"]["combined"]["score"] == 0
     assert summarize_round_scores([one], None)["final_scores"] is None
+    assert not summarize_round_scores([one], None)["trajectory_scores"]["combined"]["score_available"]
 
 
 def test_trajectory_separates_round_average_from_final_and_skips_only_empty_tracks():
@@ -109,6 +163,67 @@ def test_trajectory_separates_round_average_from_final_and_skips_only_empty_trac
     assert report["trajectory_scores"]["hidden"]["score"] == 1
     assert report["trajectory_scores"]["combined"]["score"] == .875
     assert report["trajectory_scores"]["hidden"]["applicable_rounds"] == 1
+
+
+def test_trajectory_uses_available_unknown_zero_scores_without_claiming_exactness():
+    one = {"checkpoint": 1, "score_tracks": score_tracks([
+        parent("p1", weight=3), parent("h1", "UNKNOWN", 1, "hidden")])}
+    two = {"checkpoint": 2, "score_tracks": score_tracks([
+        parent("p2", "FAIL"), parent("h2", "PASS", 3, "hidden")])}
+    report = summarize_round_scores([two, one], 2)
+    first = report["rounds"][0]["score_tracks"]
+    assert first["hidden"]["score"] == 0 and first["hidden"]["score_available"]
+    assert not first["hidden"]["score_exact"] and first["hidden"]["unknown"] == 1
+    assert report["final_scores"]["combined"]["score"] == .75
+    assert report["final_scores"]["combined"]["score_available"]
+    for name, expected in (("public", .5), ("hidden", .5), ("combined", .75)):
+        stats = report["trajectory_scores"][name]
+        assert stats["score"] == expected and stats["score_available"]
+        assert stats["grading_policy"] == "pass_only_unknown_zero"
+    assert report["trajectory_scores"]["public"]["score_exact"]
+    for name in ("hidden", "combined"):
+        assert not report["trajectory_scores"][name]["score_exact"]
+    assert report["trajectory_scores"]["combined"]["score_lower"] == .75
+    assert report["trajectory_scores"]["combined"]["score_upper"] == .875
+
+
+@pytest.mark.parametrize("gap", [
+    parent("gap", "UNKNOWN", complete=False, judged=False),
+    parent("gap", "UNKNOWN", judged=False),
+    {**parent("gap", "UNKNOWN"), "score_eligible": False},
+    parent("gap", "FAIL", complete=False, judged=False),
+])
+def test_trajectory_does_not_fill_unavailable_round_with_zero(gap):
+    one = {"checkpoint": 1, "score_tracks": score_tracks([parent("p")])}
+    two = {"checkpoint": 2, "score_tracks": score_tracks([gap])}
+    report = summarize_round_scores([one, two], 2)
+    assert report["final_scores"]["public"]["score"] is None
+    assert not report["final_scores"]["public"]["score_available"]
+    for name in ("public", "combined"):
+        stats = report["trajectory_scores"][name]
+        assert stats["score"] is None and not stats["score_available"]
+        assert not stats["score_exact"]
+
+
+@pytest.mark.parametrize("legacy_exact", [False, True])
+def test_trajectory_falls_back_to_exactness_only_for_legacy_availability(legacy_exact):
+    tracks = score_tracks([parent("p", "FAIL" if legacy_exact else "UNKNOWN", judged=legacy_exact)])
+    for stats in tracks.values():
+        stats.pop("score_available", None)
+        stats.pop("grading_policy", None)
+    report = summarize_round_scores([{"checkpoint": 1, "score_tracks": tracks}], 1)
+    stats = report["trajectory_scores"]["public"]
+    assert stats["score_available"] is legacy_exact
+    assert stats["score_exact"] is legacy_exact
+    assert stats["score"] == (0 if legacy_exact else None)
+
+
+def test_explicit_score_unavailability_overrides_exactness_for_trajectory():
+    tracks = score_tracks([parent("p")])
+    tracks["public"]["score_available"] = False
+    stats = summarize_round_scores([{"checkpoint": 1, "score_tracks": tracks}], 1)["trajectory_scores"]["public"]
+    assert stats["score"] is None and not stats["score_available"]
+    assert stats["score_exact"]
 
 
 def test_round_identity_validation():

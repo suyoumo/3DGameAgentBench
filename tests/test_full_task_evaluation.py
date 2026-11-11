@@ -93,7 +93,8 @@ def test_independent_original_wire_replies_reach_release_and_resume_without_new_
     report = release(work, spec_path, slots)
     assert report["status"] == "READY", report["failed_reasons"]
     assert report["repeatability"]["flipped_pairs"] == 1
-    assert report["candidate_score"] is None and report["formal_ranking"] is False
+    assert report["candidate_score"] == 0 and report["formal_ranking"] is True
+    assert report["candidate_score_available"] is True and report["candidate_score_exact"] is False
     original = {name: driver.files(work / name) for name in ("invocations", "slots")}
     again = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
     assert again == slots and len(calls) == 4
@@ -152,6 +153,26 @@ def test_resume_cannot_replace_tampered_alias_or_spend_another_attempt(tmp_path,
         asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
     assert len(calls) == 4 and driver.files(work / "invocations") == original
     assert not (work / "slots/0001-r1.json").exists()
+
+
+def test_reviewed_game_copy_has_its_own_frozen_resume_identity(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    calls = provider_replies(monkeypatch, spec)
+    game_file = work / "game/index.html"
+    game_file.write_text(game_file.read_text() + "\n<!-- reviewed inert bridge -->")
+    with pytest.raises(ValueError, match="differs from frozen game"):
+        asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert calls == []
+    frozen["games"] = {"1": driver.files(work / "game")}
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(calls) == 4 and all(s["judgment_completed"] for s in slots)
+    assert driver.read(work / "resume-identity.json")["game"] == frozen["games"]["1"]
+    assert asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1))) == slots
+    assert len(calls) == 4
+    game_file.write_text(game_file.read_text() + "\n<!-- unreviewed change -->")
+    with pytest.raises(ValueError, match="differs from frozen game"):
+        asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(calls) == 4
 
 
 def test_resume_keeps_rejected_attempt_and_does_not_reset_budget(tmp_path, monkeypatch):

@@ -209,14 +209,39 @@ def test_missing_registered_bytes_can_reuse_verified_manual_but_changed_body_can
 
 def test_shared_scope_exclusion_preserves_original_source_and_owners():
     _, bundle, row = setup_rows()
-    bundle["full_current_request"]["rubrics"].append({"id": "shared", "text": "Shared reference", "weight": 1})
+    shared = {"id": "shared", "text": "Shared reference", "weight": 1}
+    bundle["full_current_request"]["rubrics"].append(shared)
+    source_ref = {"kind": "rubric", "checkpoint": 2, "criterion_id": "shared",
+                  "quote": "Shared reference", "purpose": "definition", "supports": "Definition only"}
+    row["atoms"][0]["source_refs"].append(deepcopy(source_ref))
+    bundle["adopted_rows"][0]["after_row"]["atoms"][0]["source_refs"].append(source_ref)
     disposition = {"parent_id": "shared", "owner_parent_ids": ["r1"], "extra_scoring_weight_applied": False}
     bundle["shared_scope_references"] = [disposition]
     spec, ledger = assemble_checkpoint({"request": bundle["full_current_request"]}, bundle, standards(row), {}, None)
     assert [p["id"] for p in spec["input"]["rubrics"]] == ["r1"]
+    assert spec["input"]["reference_rubrics"] == [shared]
+    assert spec["detailed_rubrics"]["rubrics"] == [row]
     assert [p["id"] for p in spec["review_origin"]["original_full_request"]["rubrics"]] == ["r1", "shared"]
     assert ledger[-1]["status"] == "VERIFIED_NONSCORING_SHARED_REFERENCE"
     assert ledger[-1]["shared_scope"] == disposition
+    assert validate_rubric_specification(spec) == spec
+
+
+def test_registered_reference_context_must_match_current_source(tmp_path):
+    native, _, _ = setup_rows()
+    shared = {"id": "shared", "text": "Shared reference", "weight": 1}
+    native["input"]["reference_rubrics"] = [shared]
+    current = deepcopy(native["input"])
+    current.pop("reference_rubrics")
+    current["rubrics"].append(deepcopy(shared))
+    ref = save(tmp_path / "native.json", native)
+    group = {"specification": ref}
+    assert registered_row(group, "r1", current, References(Sources(tmp_path)))[0] == native["detailed_rubrics"]["rubrics"][0]
+    for field, value in [("text", "Altered reference"), ("weight", 2)]:
+        changed = deepcopy(current)
+        changed["rubrics"][-1][field] = value
+        with pytest.raises(ValueError, match="context changed"):
+            registered_row(group, "r1", changed, References(Sources(tmp_path)))
 
 
 def test_portable_reference_uses_exact_hash_not_highest_version(tmp_path):

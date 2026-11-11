@@ -5,6 +5,60 @@ import hashlib
 import json
 from os.path import commonprefix
 
+from scripts.evidence_routing import CODE_KINDS
+
+
+def _judgment_check_snapshot(specification, atom_id, case_id):
+    """Repeat one frozen contract without copying the scene's captured evidence."""
+    atoms = [(parent, atom) for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
+             for atom in parent.get("atoms", []) if atom.get("id") == atom_id]
+    if len(atoms) != 1:
+        return {}
+    parent, atom = atoms[0]
+    result = {
+        "atom_snapshot": deepcopy(atom), "atom_snapshot_sha256": _judgment_material_digest(atom),
+        "snapshot_notice": "Judge this exact atom_snapshot and case_id. It is a verbatim copy of the "
+            "same atom in the complete specification, not a revised contract. Nearby atoms and other "
+            "cases are context; do not substitute their triggers, leg numbers, or expected outcomes.",
+    }
+    contract = atom.get("contract", {})
+    common, routes = contract.get("evidence", []), contract.get("evidence_any_of", [])
+    result["evidence_requirements"] = deepcopy({
+        key: contract[key] for key in ("evidence", "evidence_any_of") if key in contract})
+    result["evidence_requirement_notice"] = (
+        "These are this atom's verbatim frozen evidence requirements. Common evidence is mandatory; "
+        "if evidence_any_of contains alternatives, choose one existing complete route and report "
+        "evidence_route as its zero-based index for an ordinary PASS or FAIL. Satisfy every requirement in the common "
+        "evidence and chosen route. No route is selected by this snapshot. Do not borrow another "
+        "check's route, references or verdict, or invent a route when none is declared.")
+    if not any(entry.get("kind") in CODE_KINDS for group in [common, *routes] for entry in group):
+        result["source_evidence_requirement"] = (
+            "This frozen contract declares no source/code evidence. Do not cite source in this check's "
+            "evidence_refs for PASS or ordinary observed-counterexample FAIL. Source cannot establish appearance "
+            "or replace the declared native evidence. The existing source_proven_missing FAIL exception applies "
+            "only to a wholly absent target or necessary implementation, with the required verified "
+            "original source references and complete path analysis; it cannot judge an implemented "
+            "feature's appearance, parameters or timing. Unresolved evidence remains UNKNOWN.")
+    common_video = any(entry.get("kind") == "video" for entry in common)
+    video_routes = [index for index, route in enumerate(routes)
+                    if any(entry.get("kind") == "video" for entry in route)]
+    if common_video or video_routes:
+        condition = ("Video PASS" if common_video else
+                     f"Only when evidence_route is in {video_routes}, PASS")
+        result["video_pass_requirement"] = (
+            condition + ", even non-temporal, needs >=2 image references with event_index in "
+            "this check's evidence_refs at distinct real times in this scenario. Two frames are "
+            "only a structural minimum; judge the full contract window. If insufficient, use "
+            "UNKNOWN; never invent or auto-add refs.")
+    if "cases" in contract:
+        from app.services.atomic_scene import atomic_cases
+        cases = atomic_cases({"detailed_rubrics": {"rubrics": [{**parent, "atoms": [atom]}]}})
+        selected_cases = [row for row in cases if row["case_id"] == case_id]
+        if len(selected_cases) != 1:
+            raise ValueError("judgment requires one existing atom/case binding")
+        result["case_text"] = selected_cases[0]["case_text"]
+    return result
+
 
 def scope_atomic_judgment_material(material, scenario_id, atom_id, case_id):
     """Select one judgment without changing its archived plan or captured observations."""
@@ -30,22 +84,46 @@ def scope_atomic_judgment_material(material, scenario_id, atom_id, case_id):
             "is unchanged; only its requested atomic_checks are projected for this call."),
     }
     specification = result.get("request.json", {}).get("rubric_specification", {})
-    atoms = [(parent, atom) for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
-             for atom in parent.get("atoms", []) if atom.get("id") == atom_id]
-    if len(atoms) == 1:
-        parent, atom = atoms[0]
-        result["judgment_atomic_scope"].update(
-            atom_snapshot=deepcopy(atom), atom_snapshot_sha256=_judgment_material_digest(atom),
-            snapshot_notice="Judge this exact atom_snapshot and case_id. It is a verbatim copy of the "
-            "same atom in the complete specification, not a revised contract. Nearby atoms are context; "
-            "do not substitute their triggers, leg numbers, or expected outcomes.")
-        if "cases" in atom.get("contract", {}):
-            from app.services.atomic_scene import atomic_cases
-            cases = atomic_cases({"detailed_rubrics": {"rubrics": [{**parent, "atoms": [atom]}]}})
-            selected_cases = [row for row in cases if row["case_id"] == case_id]
-            if len(selected_cases) != 1:
-                raise ValueError("single-atom judgment requires one existing atom/case binding")
-            result["judgment_atomic_scope"]["case_text"] = selected_cases[0]["case_text"]
+    result["judgment_atomic_scope"].update(_judgment_check_snapshot(specification, atom_id, case_id))
+    return result
+
+
+def scope_check_judgment_material(material, check_scope):
+    """Request pending checks together while retaining each selected scene's evidence."""
+    if (not isinstance(check_scope, (list, tuple)) or not check_scope
+            or any(not isinstance(key, (list, tuple)) or len(key) != 3
+                   or any(not isinstance(value, str) or not value for value in key)
+                   for key in check_scope)):
+        raise ValueError("check_scope requires nonempty scenario/atom/case triples")
+    keys = [tuple(key) for key in check_scope]
+    if len(set(keys)) != len(keys):
+        raise ValueError("check_scope contains duplicate checks")
+    scenario_ids = list(dict.fromkeys(key[0] for key in keys))
+    scenarios = material.get("plan.json", {}).get("scenarios", [])
+    available = [(row["id"], check["atom_id"], check["case_id"])
+                 for row in scenarios for check in row.get("atomic_checks", [])]
+    if any(available.count(key) != 1 for key in keys):
+        raise ValueError("check_scope requires existing unique scenario/atom/case bindings")
+    result = deepcopy(scope_judgment_material(material, scenario_ids))
+    wanted = set(keys)
+    for row in result["plan.json"]["scenarios"]:
+        if row["id"] in scenario_ids:
+            row["atomic_checks"] = [check for check in row.get("atomic_checks", [])
+                                    if (row["id"], check["atom_id"], check["case_id"]) in wanted]
+    specification = result.get("request.json", {}).get("rubric_specification", {})
+    result["judgment_check_scope"] = {
+        "checks": [{"scenario_id": scenario_id, "atom_id": atom_id, "case_id": case_id,
+                    **_judgment_check_snapshot(specification, atom_id, case_id)}
+                   for scenario_id, atom_id, case_id in keys],
+        "notice": (
+            "Return every listed check exactly once in its own scenario, with an independent "
+            "status, reasoning and evidence_refs for each. A failed check never skips siblings. "
+            "Other original obligations and capture-time atomic_checks are context, not waived "
+            "or completed by this call. The complete specification and each selected scenario's "
+            "ordered events, images, samples and actions remain unchanged. Use their original "
+            "indices; never use another scenario's evidence to fill a check. This is one judgment "
+            "per listed check, not two independent repeats."),
+    }
     return result
 
 
@@ -250,7 +328,8 @@ def _compact_request_text(material):
     source = specification.get("input") if isinstance(specification, dict) else None
     text = request.get("task_prompt")
     if (not isinstance(text, str) or not text or not isinstance(source, dict)
-            or source.get("task_prompt") != text or "request_text_aliases" in material):
+            or source.get("task_prompt") != text or "request_text_aliases" in material
+            or "request_text_alias_notice" in material):
         return material
     result = {**material, "request.json": {key: value for key, value in request.items() if key != "task_prompt"},
               "request_text_aliases": {"task_prompt": "rubric_specification.input.task_prompt"},
@@ -260,6 +339,166 @@ def _compact_request_text(material):
                   "Only this duplicate is shared; the original request and frozen specification "
                   "remain archived unchanged. No requirements have been summarized or removed.")}
     return result if len(json.dumps(result, ensure_ascii=False)) < len(json.dumps(material, ensure_ascii=False)) else material
+
+
+_REQUEST_ALIAS_AT = "/request.json/rubric_specification/review_origin/original_full_request"
+_REQUEST_ALIAS_TARGET = "/request.json/rubric_specification/input"
+
+
+def _request_value_text(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def compact_request_material(material):
+    """Share only known exact request duplicates, without mutating archived values."""
+    request = material.get("request.json", {})
+    specification = request.get("rubric_specification")
+    if isinstance(specification, dict) and "request_value_aliases" not in material:
+        origin = specification.get("review_origin")
+        source = specification.get("input")
+        if (isinstance(source, dict) and isinstance(origin, dict)
+                and "original_full_request" in origin
+                and _request_value_text(source) == _request_value_text(origin["original_full_request"])):
+            keys = set()
+            def collect(value):
+                if isinstance(value, dict):
+                    keys.update(value)
+                    for child in value.values():
+                        collect(child)
+                elif isinstance(value, list):
+                    for child in value:
+                        collect(child)
+            collect(request)
+            key = "$same_value_as"
+            while key in keys:
+                key += "_"
+            candidate = {**material, "request.json": {**request, "rubric_specification": {
+                **specification, "review_origin": {
+                    **origin, "original_full_request": {key: _REQUEST_ALIAS_TARGET}}}},
+                "request_value_aliases": {
+                    "encoding": "lossless_exact_request_value_alias_v1", "reference_key": key,
+                    "references": [{"at": _REQUEST_ALIAS_AT, "target": _REQUEST_ALIAS_TARGET,
+                                    "sha256": hashlib.sha256(_request_value_text(source).encode()).hexdigest()}],
+                    "notice": "Within request.json, replace the listed alias object with a copy of "
+                              "the complete exact JSON value at its target JSON pointer. The SHA256 "
+                              "uses UTF-8 JSON with ensure_ascii=false and compact separators. No "
+                              "history, requirements or scoring obligations are omitted. Original "
+                              "request.json remains unchanged."}}
+            if len(_request_value_text(candidate)) < len(_request_value_text(material)):
+                material = candidate
+    return _compact_request_text(material)
+
+
+def restore_request_material(material):
+    """Restore request transport aliases; return material with alias metadata removed.
+
+    Supports the historical task_prompt alias and the exact input/original_full_request
+    alias. Malformed, changed or unsupported references fail closed with ValueError.
+    Other material (including runtime/source projections) is left unchanged.
+    """
+    if not any(key in material for key in ("request_value_aliases", "request_text_aliases")):
+        return material
+    result = {**material, "request.json": deepcopy(material.get("request.json", {}))}
+    request = result["request.json"]
+    try:
+        if "request_value_aliases" in result:
+            metadata = result["request_value_aliases"]
+            references = metadata["references"]
+            key = metadata["reference_key"]
+            if (metadata["encoding"] != "lossless_exact_request_value_alias_v1"
+                    or not isinstance(key, str) or not key or not isinstance(references, list)
+                    or len(references) != 1):
+                raise ValueError("unsupported request value alias")
+            reference = references[0]
+            if reference["at"] != _REQUEST_ALIAS_AT or reference["target"] != _REQUEST_ALIAS_TARGET:
+                raise ValueError("unsupported request alias path or cycle")
+            specification = request["rubric_specification"]
+            origin = specification["review_origin"]
+            source = specification["input"]
+            if (not isinstance(source, dict)
+                    or origin["original_full_request"] != {key: _REQUEST_ALIAS_TARGET}
+                    or hashlib.sha256(_request_value_text(source).encode()).hexdigest() != reference["sha256"]):
+                raise ValueError("request value alias does not match its complete target")
+            origin["original_full_request"] = deepcopy(source)
+            del result["request_value_aliases"]
+        if "request_text_aliases" in result:
+            if result["request_text_aliases"] != {"task_prompt": "rubric_specification.input.task_prompt"}:
+                raise ValueError("unsupported request text alias")
+            text = request["rubric_specification"]["input"]["task_prompt"]
+            if not isinstance(text, str) or not text or "task_prompt" in request:
+                raise ValueError("request text alias has no unique original value")
+            request["task_prompt"] = text
+            del result["request_text_aliases"]
+            result.pop("request_text_alias_notice", None)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError("malformed request transport alias") from error
+    return result
+
+
+def compact_source_inventory(material):
+    """Share inventory field names; keep every path/value and the original order."""
+    inventory = material.get("source_inventory")
+    if not isinstance(inventory, dict) or "files_tables" in inventory:
+        return material
+    files = inventory.get("files")
+    if not isinstance(files, dict) or not files or any(
+            not isinstance(path, str) or not isinstance(record, dict)
+            or any(not isinstance(key, str) for key in record)
+            for path, record in files.items()):
+        return material
+    tables = []
+    for path, record in files.items():
+        columns = ["path", *record]
+        # Consecutive schemas preserve path and field order without an index map.
+        if not tables or tables[-1]["columns"] != columns:
+            tables.append({"columns": columns, "rows": []})
+        tables[-1]["rows"].append([path, *record.values()])
+    metadata = {
+        "encoding": "lossless_source_inventory_rows_v1", "tables": tables,
+        "notice": "Reconstruct source_inventory.files by reading tables and rows in order. "
+                  "Row element 0 is the original file path; zip remaining row values with "
+                  "columns[1:] to recover that path's exact record. Column 0 is only the path "
+                  "label, even if a later original field is also named path. Different column "
+                  "sets preserve absent fields versus explicit null. All paths, hashes, bytes, "
+                  "supplied flags, omissions and references are unchanged. This is metadata, "
+                  "not source text or proof that a file was inspected or gameplay passes."}
+    packed = {"files_tables" if key == "files" else key:
+              metadata if key == "files" else value for key, value in inventory.items()}
+    if len(_request_value_text(packed)) >= len(_request_value_text(inventory)):
+        return material
+    return {**material, "source_inventory": packed}
+
+
+def restore_source_inventory(material):
+    """Decode inventory rows; reject ambiguous or malformed transport metadata."""
+    inventory = material.get("source_inventory")
+    if not isinstance(inventory, dict) or "files_tables" not in inventory:
+        return material
+    metadata = inventory["files_tables"]
+    if ("files" in inventory or not isinstance(metadata, dict)
+            or set(metadata) != {"encoding", "tables", "notice"}
+            or metadata["encoding"] != "lossless_source_inventory_rows_v1"
+            or not isinstance(metadata["notice"], str)
+            or not isinstance(metadata["tables"], list) or not metadata["tables"]):
+        raise ValueError("malformed source inventory table")
+    files = {}
+    for table in metadata["tables"]:
+        if not isinstance(table, dict) or set(table) != {"columns", "rows"}:
+            raise ValueError("malformed source inventory table")
+        columns, rows = table["columns"], table["rows"]
+        if (not isinstance(columns, list) or not columns or columns[0] != "path"
+                or any(not isinstance(key, str) for key in columns)
+                or len(set(columns[1:])) != len(columns) - 1
+                or not isinstance(rows, list) or not rows):
+            raise ValueError("malformed source inventory columns or rows")
+        for row in rows:
+            if (not isinstance(row, list) or len(row) != len(columns)
+                    or not isinstance(row[0], str) or row[0] in files):
+                raise ValueError("malformed or duplicate source inventory path")
+            files[row[0]] = dict(zip(columns[1:], row[1:]))
+    restored = {"files" if key == "files_tables" else key:
+                files if key == "files_tables" else value for key, value in inventory.items()}
+    return {**material, "source_inventory": restored}
 
 
 def scope_judgment_material(material, scenario_ids):
@@ -497,9 +736,13 @@ def _compact_readable_runtime(material):
     reference_key = '$arena_observation_blocks'
     while reference_key in keys:
         reference_key += '_'
-    def flatten(value, path=()):
+    def flatten(value, path=(), record_arrays=False):
         if isinstance(value, dict) and value:
-            return [entry for key, child in value.items() for entry in flatten(child, (*path, key))]
+            return [entry for key, child in value.items()
+                    for entry in flatten(child, (*path, key), record_arrays)]
+        if record_arrays and isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+            return [entry for index, child in enumerate(value)
+                    for entry in flatten(child, (*path, index), record_arrays)]
         return [(path, value)]
     def restore(entries):
         result = {}
@@ -508,16 +751,25 @@ def _compact_readable_runtime(material):
                 return value
             current = result
             for key in path[:-1]:
-                current = current.setdefault(key, {})
-            current[path[-1]] = value
+                current = current.setdefault(str(key), {})
+            current[str(path[-1])] = value
         return result
+    literal_path_notice = 'Arrays and empty objects are literal leaves. '
+    array_path_notice = (
+        'String path components are literal object keys; integer components are original zero-based '
+        'array indices (never stable entity IDs). Nonempty arrays of objects may be expanded this way; '
+        'other arrays and empty objects remain literal leaves. fixed is a nested field lookup: '
+        'look up every component as a string, including array indices. It contains only captured '
+        'common fields, not padded array elements. For each field_order path, take its exact value '
+        'from the aligned columns entry if present, otherwise from fixed. Rebuild paths in order, '
+        'creating an array when the next component is an integer and an object otherwise. '
+        'Array order, lengths and object field order remain exact; never match entities by ID or '
+        'carry values between blocks. ')
     tables = []
-    def encode(rows):
-        if not rows or not all(isinstance(row, dict) for row in rows):
-            return rows
+    def make_table(rows, record_arrays):
         blocks = []
         for row_index, row in enumerate(rows):
-            entries = flatten(row)
+            entries = flatten(row, record_arrays=record_arrays)
             paths, values = tuple(path for path, _ in entries), dict(entries)
             if not blocks or blocks[-1]['paths'] != paths or len(blocks[-1]['rows']) >= 64:
                 blocks.append({'first_row': row_index, 'paths': paths, 'fixed': dict(entries), 'rows': []})
@@ -536,7 +788,14 @@ def _compact_readable_runtime(material):
                             'rows': [{'row_index': block['first_row'] + index,
                                       'values': [values[path] for path in columns]}
                                      for index, values in enumerate(block['rows'])]})
-        table = {'row_count': len(rows), 'blocks': encoded}
+        return {'row_count': len(rows), 'blocks': encoded}
+    def encode(rows):
+        if not rows or not all(isinstance(row, dict) for row in rows):
+            return rows
+        table, indexed = make_table(rows, False), make_table(rows, True)
+        # Charge the extra decoding notice before adopting an indexed table.
+        if len(serialized(indexed)) + len(array_path_notice) < len(serialized(table)) + len(literal_path_notice):
+            table = indexed
         replacement = {reference_key: len(tables)}
         if len(serialized(table)) + len(serialized(replacement)) >= len(serialized(rows)):
             return rows
@@ -552,8 +811,12 @@ def _compact_readable_runtime(material):
                 wait['checks'] = encode(wait['checks'])
     if not tables:
         return material
+    array_paths = any(type(key) is int for table in tables for block in table['blocks']
+                      for path in block['field_order'] for key in path)
+    path_notice = array_path_notice if array_paths else literal_path_notice
     candidate = {**material, 'runtime.json': runtime, 'runtime_observation_blocks': {
-        'encoding': 'literal_numeric_rows_with_fixed_fields_v2', 'reference_key': reference_key,
+        'encoding': 'literal_numeric_rows_with_fixed_fields_v3' if array_paths else
+                    'literal_numeric_rows_with_fixed_fields_v2', 'reference_key': reference_key,
         'tables': tables, 'instructions': 'Only samples and condition_wait.checks are tabled. All events, '
         'event.state, event.capture, input edges and screenshot paths remain directly readable. '
         'Each block declares its original inclusive row-index range. fixed contains exact fields '
@@ -563,7 +826,7 @@ def _compact_readable_runtime(material):
         'columns. Read row_index directly; do not count rows or use action/event indices. '
         'Only samples tables use row_index as an evidence sample_index. No value '
         'dictionary, numeric prefix/suffix, row-schema stream or interpolation is used. Reconstruct '
-        'field_order paths from fixed and that one row. Arrays and empty objects are literal leaves. '
+        'field_order paths from fixed and that one row. ' + path_notice +
         'Missing/null, numeric types/precision, timestamps and every observation are preserved. '
         'Read event states directly first; only inspect the indexed sample blocks needed by the '
         'contract. Preserve its complete observation window and throughout obligations; event-only '
@@ -574,7 +837,8 @@ def _compact_readable_runtime(material):
 
 def compact_judgment_material(material):
     """Choose a smaller reversible transport; original request/runtime are never mutated."""
-    material = _compact_request_text(material)
+    material = compact_request_material(material)
+    material = compact_source_inventory(material)
     if not material.get('runtime.json') or any(
             key in material for key in ('runtime_value_pool', 'runtime_sample_tables', 'runtime_row_tables', 'runtime_observation_blocks')):
         return material
@@ -582,8 +846,9 @@ def compact_judgment_material(material):
     def serialized(value):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
-    if material.get('judgment_atomic_scope') or material.get('evidence_projection', {}).get('schema') in {
-            'single-native-evidence-source-transport/v1', 'single-image-point-transport/v1'}:
+    if (material.get('judgment_atomic_scope') or material.get('judgment_check_scope')
+            or material.get('evidence_projection', {}).get('schema') in {
+                'single-native-evidence-source-transport/v1', 'single-image-point-transport/v1'}):
         return _compact_readable_runtime(material)
 
     best = _compact_runtime_subtrees(material)

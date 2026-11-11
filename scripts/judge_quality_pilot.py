@@ -297,7 +297,7 @@ def _scoring_summary(row):
         aid = review["atom_id"]
         verdict = statuses[aid]
         mismatch = review.get("review_verdict") in {"PASS", "FAIL", "UNKNOWN"} and review["review_verdict"] != verdict
-        if verdict != "UNKNOWN" and (review["open"] or mismatch):
+        if review["open"] or mismatch:
             exclusions.append({"atom_id": aid, "original_verdict": verdict, "score_verdict": "UNKNOWN",
                                "reason": review})
             statuses[aid] = "UNKNOWN"
@@ -326,8 +326,10 @@ def _scoring_summary(row):
             {"id": p["criterion_id"], "weight": p.get("weight", 1)} for p in spec["detailed_rubrics"]["rubrics"]]}}
     try:
         row["scoring"] = _parent_scores(spec, {
-            "statuses": statuses, "cases": [{"atom_id": a["atom_id"], "judgment_completed": a["judgments_completed"]}
-                                          for a in row["atoms"]]},
+            "statuses": statuses,
+            "ineligible_score_atoms": [item["atom_id"] for item in exclusions],
+            "cases": [{"atom_id": a["atom_id"], "judgment_completed": a["judgments_completed"]}
+                      for a in row["atoms"]]},
             {a["atom_id"] for a in row["atoms"] if a["processing_completed"]})
         if declared_only:
             row["scoring"]["score_scope"] = "declared_detailed_rubrics"

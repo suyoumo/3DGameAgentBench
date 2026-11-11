@@ -101,9 +101,13 @@ def context_matches(before, current, mapping, *, allow_subset=False):
             or before["history"] != current["history"]):
         return False
     remapped = [{**row, "id": mapping.get(row["id"], row["id"])} for row in before["rubrics"]]
+    references = [{**row, "id": mapping.get(row["id"], row["id"])}
+                  for row in before.get("reference_rubrics", [])]
     if allow_subset:
-        return all(row in current["rubrics"] for row in remapped)
-    return remapped == current["rubrics"]
+        current_sources = [*current["rubrics"], *current.get("reference_rubrics", [])]
+        return (all(row in current["rubrics"] for row in remapped)
+                and all(row in current_sources for row in references))
+    return remapped == current["rubrics"] and references == current.get("reference_rubrics", [])
 
 
 def remap_row(row, mapping, checkpoint, atom_map=None):
@@ -355,10 +359,13 @@ def assemble_checkpoint(current, bundle, standard, registry_groups, references):
         if pid in manual:
             entry["manual_source_limits"] = manual[pid].get("manual_source_limits", [])
             entry["manual_complete_parent_atomic_adoption"] = manual[pid]["complete_parent_atomic_adoption"]
-    # The verified shared reference is retained in the ledger and original
-    # request; it is explicitly excluded from the scored input, without weight.
+    # Shared sources retain their original text/weight for quote validation;
+    # only rubrics contributes to the scored denominator.
     scored_request = copy.deepcopy(request)
     scored_request["rubrics"] = [p for p in request["rubrics"] if p["id"] not in shared_ids]
+    if shared_ids:
+        scored_request.setdefault("reference_rubrics", []).extend(
+            copy.deepcopy(p) for p in request["rubrics"] if p["id"] in shared_ids)
     if not rows:
         return None, entries
     spec = {

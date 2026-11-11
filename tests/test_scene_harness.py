@@ -21,6 +21,57 @@ def candidate():
          "actions": [{"kind": "press", "key": "ArrowRight"}]}]}
 
 
+def test_source_bundle_relative_root_matches_absolute_root(tmp_path, monkeypatch):
+    from app.services.scene_harness import source_bundle, source_inventory
+    root = tmp_path / "source"
+    (root / "assets").mkdir(parents=True)
+    (root / "index.html").write_text('<script src="assets/game.js"></script>')
+    (root / "assets/game.js").write_text("window.loaded = true")
+    (root / "alternate.html").write_text("unused alternate entry")
+    expected = source_bundle(root, "index.html")
+    monkeypatch.chdir(tmp_path)
+    actual = source_bundle(Path("source"), "index.html")
+    assert actual == expected
+    assert set(actual[0]) == {"index.html", "assets/game.js"}
+    assert source_inventory(Path("source"), *actual) == source_inventory(root, *expected)
+
+
+def test_original_source_reference_accepts_relative_work_root(tmp_path, monkeypatch):
+    import hashlib
+    from app.services.atomic_scene import _runtime_refs
+    work = tmp_path / "work"
+    (work / "source").mkdir(parents=True)
+    text = "<script>window.loaded = true;</script>"
+    (work / "source/index.html").write_text(text)
+    (work / "request.json").write_text(json.dumps({"entry": "index.html"}))
+    ref = {"kind": "source", "path": "index.html",
+           "sha256": hashlib.sha256(text.encode()).hexdigest(), "quote": text}
+    monkeypatch.chdir(tmp_path)
+    assert _runtime_refs([ref], {}, Path("work")) == [
+        (ref, {"stage": "source", "source_quote": text})]
+
+
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("entry", ["../outside/index.html", "absolute", "linked.html", "linked-directory/index.html"])
+def test_source_bundle_rejects_entries_outside_source_or_through_symlinks(tmp_path, monkeypatch, relative, entry):
+    from app.services.scene_harness import source_bundle
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "index.html").write_text("ordinary entry")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.html").write_text("outside source")
+    (root / "linked.html").symlink_to(outside / "index.html")
+    (root / "linked-directory").symlink_to(outside, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    if relative:
+        root = Path("source")
+    if entry == "absolute":
+        entry = str(outside / "index.html")
+    with pytest.raises(InvalidAttempt, match="game entry must be inside the source copy"):
+        source_bundle(root, entry)
+
+
 def test_source_bundle_excludes_alternate_build_but_keeps_linked_pages(tmp_path):
     from app.services.scene_harness import source_bundle, digest_files
     files = {
@@ -280,6 +331,34 @@ def test_sampling_schema_explains_disabled_and_minimum_enabled_interval():
     for interval in (0, 50, 1000):
         raw["scenarios"][0]["sample_interval_ms"] = interval
         assert Plan.model_validate(raw).scenarios[0].sample_interval_ms == interval
+
+
+def test_long_native_hold_preserves_one_input_and_does_not_enable_dormant_samples(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_captured_runtime
+    game, work = tmp_path / "game", tmp_path / "evidence"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text(
+        '<html><body>Hold fixture<script>window.__arena_state={downs:0,ups:0,elapsed:0};'
+        'let start;addEventListener("keydown",e=>{if(e.code==="KeyW"){'
+        'window.__arena_state.downs++;start=performance.now()}});'
+        'addEventListener("keyup",e=>{if(e.code==="KeyW"){'
+        'window.__arena_state.ups++;window.__arena_state.elapsed=performance.now()-start}})'
+        '</script></body></html>')
+    raw = candidate()
+    raw["scenarios"][0].update(
+        sample_interval_ms=0,
+        sample_observe_js='(()=>{throw Error("disabled sampler must not execute")})()',
+        actions=[{"kind": "hold", "key": "w", "ms": 12000}])
+    plan = Plan.model_validate(raw)
+    runtime = asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    row = runtime[0]
+    state = row["events"][-1]["state"]
+    assert state["downs"] == state["ups"] == 1
+    assert state["elapsed"] >= 11500
+    assert not row.get("samples") and not row["errors"]
+    assert [edge["kind"] for edge in row["actions"][0]["input_edges"]] == ["key_down", "key_up"]
+    validate_captured_runtime(plan, runtime, work)
 
 
 def test_navigation_binding_deadline_is_positive_finite_and_navigation_only():
@@ -791,7 +870,8 @@ def test_retry_rebuilds_and_no_result_for_invalid_attempt(tmp_path, monkeypatch,
             return {"approved": not work.name.startswith("attempt-1"), "issues": ["bad setup"]}
         return {"valid": True, "scenarios": [{"id": "move", "status": "PASS", "reasoning": "runtime"}]}
 
-    async def run(*args):
+    async def run(*args, **kwargs):
+        assert kwargs["judge_harness"] == "mock"
         return []
     monkeypatch.setattr("app.services.scene_harness.execute_plan", run)
     results, proof = asyncio.run(evaluate_scenes(

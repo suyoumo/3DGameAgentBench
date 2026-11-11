@@ -5,7 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import warnings
 
 from app.services.model_json_envelope import parse_model_object
 from app.services.judge_request_parameters import generation_parameters
@@ -30,6 +33,27 @@ def atomic_write_bytes(path, raw: bytes, *, exclusive=False) -> None:
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
+        compressor = os.environ.get("JUDGE_RECORD_COMPRESSION_TOOL")
+        if compressor and sys.platform == "darwin" and len(raw) >= 64 * 1024:
+            try:
+                subprocess.run([compressor, "compress", "--verify", str(temporary)],
+                               check=True, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=60)
+                digest = hashlib.sha256()
+                with temporary.open("rb") as stream:
+                    for block in iter(lambda: stream.read(2**20), b""):
+                        digest.update(block)
+                if digest.hexdigest() != sha256(raw):
+                    raise ValueError("Compressed record bytes differ")
+                with temporary.open("rb") as stream:
+                    os.fsync(stream.fileno())
+            except (OSError, subprocess.SubprocessError, ValueError):
+                with temporary.open("wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                warnings.warn("Evaluation record compression failed; retained complete uncompressed bytes",
+                              RuntimeWarning)
         if exclusive:
             os.link(temporary, path)
         else:
@@ -87,6 +111,60 @@ def anthropic_response_text(provider):
     return "".join(texts)
 
 
+def _verify_capacity_check(path, process, payload, request):
+    """A capacity receipt proves admission only; its response is never a verdict."""
+    from app.services.deepseek_judge import (
+        MINIMAX_CONTEXT_TOKENS, MINIMAX_MAX_BODY_BYTES, MINIMAX_MAX_IMAGE_BYTES,
+        MINIMAX_MESSAGES_URL, MINIMAX_OUTPUT_RESERVE, supports_minimax_token_capacity,
+    )
+    import base64
+    record = _read_record(path / "capacity-check.json")
+    _require(record == process.get("capacity_check"), "capacity record mismatch")
+    _require(record.get("schema") == "judge-capacity-check/v1"
+             and record.get("purpose") == "capacity_only_not_judgment", "capacity purpose mismatch")
+    base_url = record.get("provider_base_url")
+    _require(isinstance(base_url, str) and supports_minimax_token_capacity(
+        process.get("model"), protocol=process.get("api_protocol"), base_url=base_url),
+        "capacity provider/model mismatch")
+    _require(sha256(base_url.encode()) == process.get("endpoint_sha256")
+             and record.get("endpoint") == MINIMAX_MESSAGES_URL + "/count_tokens"
+             and record.get("model") == payload["model"], "capacity endpoint/model mismatch")
+    _require(record.get("generation_request_sha256") == sha256(request),
+             "capacity generation request mismatch")
+    count_request = (path / "capacity-request.json").read_bytes()
+    _require(sha256(count_request) == record.get("request_sha256")
+             and len(count_request) == record.get("request_bytes"), "capacity request hash/size mismatch")
+    _require(json.loads(count_request) == {
+        key: payload[key] for key in ("model", "system", "messages", "thinking")},
+        "capacity input differs from generation")
+    _require(len(request) <= MINIMAX_MAX_BODY_BYTES and all(
+        len(base64.b64decode(block["source"]["data"], validate=True)) <= MINIMAX_MAX_IMAGE_BYTES
+        for block in payload["messages"][0]["content"][1:]), "capacity transport bytes exceed limits")
+    _require(record.get("context_tokens") == MINIMAX_CONTEXT_TOKENS
+             and record.get("output_reserve_tokens") == max(MINIMAX_OUTPUT_RESERVE, payload["max_tokens"]),
+             "capacity output reserve mismatch")
+    _require(record.get("status") in {"passed", "failed"}, "capacity decision missing")
+    document = None
+    if record.get("response_sha256"):
+        raw = (path / "capacity-response-wire.bin").read_bytes()
+        _require(sha256(raw) == record["response_sha256"], "capacity response hash mismatch")
+        try:
+            document = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            pass  # A failed count may retain an invalid provider response.
+    if record["status"] == "passed":
+        tokens = record.get("input_tokens")
+        _require(record.get("http_status") == 200 and isinstance(document, dict)
+                 and type(tokens) is int and tokens > 0
+                 and type(document.get("input_tokens")) is int and document["input_tokens"] == tokens
+                 and document.get("model", payload["model"]) == payload["model"]
+                 and tokens + record["output_reserve_tokens"] <= MINIMAX_CONTEXT_TOKENS,
+                 "capacity response does not justify admission")
+    else:
+        _require(process.get("status") != "completed" and not process.get("response_sha256")
+                 and not (path / "response-wire.bin").exists(), "capacity failed before generation")
+
+
 def verify_invocation(path, *, require_completed=True):
     """Reparse the actual wire bytes; separately saved parsed files are never authoritative."""
     path = Path(path)
@@ -140,6 +218,8 @@ def verify_invocation(path, *, require_completed=True):
             encoded = uri[len(expected_prefix):]
         _require(sha256(base64.b64decode(encoded, validate=True)) == image.get("sha256"),
                  "request image hash mismatch")
+    if "capacity_check" in process or (path / "capacity-check.json").exists():
+        _verify_capacity_check(path, process, payload, request)
     raw = None
     if process.get("response_sha256"):
         raw = (path / "response-wire.bin").read_bytes()

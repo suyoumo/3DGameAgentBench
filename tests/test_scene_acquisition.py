@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -27,6 +28,75 @@ def test_plan_image_budget_boundary_and_missing_hint_semantics():
     rows = [{'id': f'scene-{i}', 'events': [{'screenshot': f'{i}-{j}.png'} for j in range(48)]}
             for i in range(2)]
     assert judgment_batches(rows) == [['scene-0'], ['scene-1']]
+
+
+@pytest.mark.parametrize("protocol,endpoint,harness,limit", [
+    ("anthropic", "https://api.minimax.cn/anthropic", "deepseek-api+MiniMax-M3.1-Flash", 64),
+    ("anthropic", "https://api.minimax.cn/anthropic/v1/messages", "deepseek-api+MiniMax-M3.1-Flash", 64),
+    ("openai", "https://api.minimax.cn/anthropic", "deepseek-api+MiniMax-M3.1-Flash", 48),
+    ("anthropic", "https://another.example/anthropic", "deepseek-api+MiniMax-M3.1-Flash", 48),
+    ("anthropic", "https://api.minimax.cn/anthropic", "deepseek-api+another-model", 48),
+    ("anthropic", "https://api.minimax.cn/anthropic", "codex+gpt-6.1-sol", 48),
+])
+def test_image_budget_tracks_verified_model_and_endpoint(monkeypatch, protocol, endpoint, harness, limit):
+    from app.services.scene_harness import judgment_image_limit, validate_plan_image_budget
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", protocol)
+    monkeypatch.setenv("JUDGE_BASE_URL", endpoint)
+    assert judgment_image_limit(harness) == limit
+    validate_plan_image_budget(image_budget_plan([min(limit - 2, 60)]), harness_id=harness)
+    if limit == 48:
+        with pytest.raises(InvalidAttempt, match=f"planned {limit + 1} screenshots"):
+            validate_plan_image_budget(image_budget_plan([limit - 1]), harness_id=harness)
+    # The fixed action schema keeps its independent 60-action bound.
+    from app.services.scene_harness import judgment_batches
+    rows = [{"id": "long", "events": [{"screenshot": f"{i}.png"} for i in range(limit + 1)]}]
+    with pytest.raises(InvalidAttempt, match="one scenario exceeds"):
+        judgment_batches(rows, limit=limit)
+    # A configured environment alone cannot raise the budget of an unspecified judge.
+    assert judgment_image_limit(None) == 48
+
+
+def test_minimax_fifty_frame_capture_reaches_judge_without_trimming(tmp_path, monkeypatch):
+    from app.services.scene_harness import invoke_json
+    import app.services.deepseek_judge as provider
+    def file_sha256(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", "anthropic")
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://api.minimax.cn/anthropic")
+    harness = "deepseek-api+MiniMax-M3.1-Flash"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "index.html").write_text("""<html><body style="font-size:48px">0
+        <script>let n=0; document.addEventListener('keydown',()=>{
+          document.body.textContent=String(++n);
+        });</script></body></html>""")
+    (tmp_path / "request.json").write_text(json.dumps({
+        "entry": "index.html", "judge_harness": harness, "criteria": []}))
+    plan = image_budget_plan([48])
+    plan.scenarios[0].actions = [Action(kind="press", key="ArrowRight") for _ in range(48)]
+    (tmp_path / "plan.json").write_text(plan.model_dump_json())
+    runtime = asyncio.run(execute_plan(
+        source, "index.html", plan, tmp_path, record_video=False, judge_harness=harness))
+    validate_captured_runtime(plan, runtime, tmp_path, record_video=False)
+    (tmp_path / "runtime.json").write_text(json.dumps(runtime))
+    originals = {p.name: file_sha256(p) for p in (tmp_path / "screenshots").glob("*.png")}
+    assert len(originals) == 50
+    calls = []
+
+    def fake_call(work, prompt, name, model, timeout, images):
+        calls.append((prompt, images))
+        return {"valid": True, "scenarios": []}
+
+    monkeypatch.setattr(provider, "invoke_deepseek_json", fake_call)
+    asyncio.run(invoke_json(tmp_path, "Judge.", "judgment", harness, 10))
+    assert len(calls) == 1 and len(calls[0][1]) == 49
+    supplied = json.loads(calls[0][0][calls[0][0].find('{"request.json":'):])
+    all_paths = set(supplied["screenshot_files"]) | set(supplied["screenshot_aliases"])
+    assert all_paths == {f"screenshots/{name}" for name in originals}
+    assert set(supplied["screenshot_aliases"].values()) <= set(supplied["screenshot_files"])
+    assert "at most 64 screenshots" in calls[0][0]
+    assert originals == {p.name: file_sha256(p) for p in (tmp_path / "screenshots").glob("*.png")}
 
 
 def test_oversized_later_scenario_rejects_whole_plan_before_browser_or_actions(tmp_path, monkeypatch):
@@ -62,6 +132,44 @@ def test_fixed_frame_preflight_rejects_unreadable_root_before_long_actions(tmp_p
     assert row['events'][0]['state']['getterReads'] == 0
     assert row['frame_state_preflight']['root_descriptor']['kind'] == 'accessor'
     assert row['frame_state_preflight']['source_sha256']
+
+
+@pytest.mark.parametrize("broken_observation", [False, True])
+def test_failed_preparation_retains_actual_state_for_repair_without_executing_actions(tmp_path, broken_observation):
+    game, work = tmp_path / "game", tmp_path / "work"
+    game.mkdir()
+    work.mkdir()
+    html = "<script>window.__arena_state={count:0};</script>"
+    (game / "index.html").write_text(html)
+    observe = ("(() => { if (__arena_state.count === 20) throw Error('diagnostic unavailable'); "
+               "return __arena_state; })()" if broken_observation else "window.__arena_state")
+    plan = Plan.model_validate({"summary": "Diagnose mismatched setup", "scenarios": [{
+        "id": "setup", "criterion_id": "C1", "goal": "Observe native behavior",
+        "tests": "Act only after actual setup", "forbidden": ["infer game failure from setup"],
+        "source_evidence": ["index.html"], "observe_js": observe,
+        "prepare_js": "(() => { __arena_state.count=20; return {count:20}; })()",
+        "ready_js": "__arena_state.count === 21",
+        "actions": [{"kind": "press", "key": "Enter"}],
+    }]})
+    with pytest.raises(InvalidAttempt, match="prepared state failed validation") as caught:
+        asyncio.run(execute_plan(game, "index.html", plan, work, record_video=False))
+    row, = json.loads((work / "runtime.json").read_text())
+    assert row["actions"] == [] and row["preparation"]["validated"] is False
+    assert row["preparation"]["result"] == {"count": 20}
+    assert row["preparation_failure"]["ready"] is False
+    assert "not a game verdict" in str(caught.value)
+    if broken_observation:
+        assert "diagnostic unavailable" in row["preparation_failure"]["observation_error"]
+        assert "state" not in row["preparation_failure"]
+    else:
+        assert row["events"][0]["state"] == {"count": 0}
+        assert row["events"][-1]["stage"] == "preparation_failed"
+        assert row["preparation_failure"]["state"] == {"count": 20}
+        assert (work / row["events"][-1]["screenshot"]).is_file()
+        assert '"count":20' in str(caught.value)
+    with pytest.raises(InvalidAttempt):
+        validate_captured_runtime(plan, [row], work)
+    assert (game / "index.html").read_text() == html
 
 
 @pytest.mark.parametrize("root_override", [False, True])
@@ -174,12 +282,12 @@ def test_native_browser_acquisition_preserves_sampling_and_capture_provenance(tm
             validate_captured_runtime(plan, runtime, work)
 
 
-def test_separate_sample_expression_requires_enabled_sampling():
+def test_separate_sample_expression_remains_inactive_without_sampling():
     from app.services.scene_harness import Scenario
-    with pytest.raises(ValueError, match="requires enabled state sampling"):
-        Scenario(id="read", criterion_id="C1", goal="read state", tests="wait",
-                 forbidden=["write state"], source_evidence=["native fields"],
-                 sample_observe_js="window.native")
+    scene = Scenario(id="read", criterion_id="C1", goal="read state", tests="wait",
+                     forbidden=["write state"], source_evidence=["native fields"],
+                     sample_observe_js="window.native")
+    assert scene.sample_interval_ms == 0 and scene.sample_observe_js == "window.native"
 
 
 def test_console_errors_are_collected_from_navigation_through_native_input(tmp_path):

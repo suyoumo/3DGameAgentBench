@@ -16,7 +16,7 @@ from app.database import Base, get_db
 from app.main import app, preview_app
 from app.routers import folder_eval_router
 from app.services import orchestrator
-from app.services.folder_eval import entry_path, scan_folder
+from app.services.folder_eval import entry_path, scan_folder, web_files
 
 
 @pytest.fixture
@@ -73,6 +73,24 @@ def payload(built):
     root, entry = built
     return {"root": str(root), "entries": [entry],
             "criteria": [{"id": "C1", "description": "Player can move", "check_type": "interaction"}]}
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_web_files_preserves_root_path_form_and_excludes_symlinks(tmp_path, monkeypatch, relative):
+    root = tmp_path / "source"
+    (root / "assets").mkdir(parents=True)
+    (root / "index.html").write_text('<script src="assets/game.js"></script>')
+    (root / "assets/game.js").write_text("window.loaded = true")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.js").write_text("outside source")
+    (root / "linked.js").symlink_to(outside / "secret.js")
+    (root / "linked-directory").symlink_to(outside, target_is_directory=True)
+    (root / "linked-local.js").symlink_to(root / "assets/game.js")
+    monkeypatch.chdir(tmp_path)
+    if relative:
+        root = Path("source")
+    assert web_files(root) == [root / "index.html", root / "assets/game.js"]
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -265,8 +283,11 @@ def test_frozen_spec_reaches_scene_runner_and_rejudge_with_unknown_coverage(clie
     assert task["status"] == "completed"
     assert task["rubric_specification_sha256"] == specification_hash(body["rubric_specification"])
     run = task["runs"][0]
-    assert run["score"] is None and run["judge_results"][0]["status"] == "unknown"
+    assert run["score"] == 0 and run["judge_results"][0]["status"] == "unknown"
     assert run["metrics"]["scoring"]["coverage"] == 0
+    assert run["metrics"]["scoring"]["score_available"] is True
+    assert run["metrics"]["scoring"]["score_exact"] is False
+    assert run["metrics"]["scoring"]["score_upper"] == 1
     assert api.post(f"/api/eval/{task_id}/rejudge").status_code == 200
     assert calls == [body["rubric_specification"], body["rubric_specification"]]
 

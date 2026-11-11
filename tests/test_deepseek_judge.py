@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import urllib.error
 
 import pytest
@@ -10,6 +11,15 @@ from app.services.evidence_contract import canonical_hash, judge_identity
 from app.services.scene_harness import invoke_json
 from app.services.scoring import JudgeUnmeasurable
 from scripts.acceptance_report import contract_integrity
+
+
+@pytest.fixture(autouse=True)
+def isolated_provider_environment(monkeypatch):
+    # Batch-entry tests configure their own process environment. These wire
+    # fixtures must still select their mocked transport regardless of test order.
+    for key in list(os.environ):
+        if key.startswith(("JUDGE_", "DEEPSEEK_")):
+            monkeypatch.delenv(key)
 
 
 class Response:

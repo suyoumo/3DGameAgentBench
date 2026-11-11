@@ -494,6 +494,23 @@ def test_legacy_items_review_preserves_valid_conflicts_and_quarantines_only_rele
     assert row["judgment_completed"] is True and row["usable_signal"] is True
     assert len(row["score_exclusions"]) == 2 and row["quality_notes"][0]["status"] == "invalid"
     assert row["scoring"]["score"] is None
+    assert row["scoring"]["score_available"] is False
+
+
+def test_open_conflict_on_valid_unknown_cannot_be_scored_as_zero(archive):
+    root, variant, _ = archive(image_verdicts=("UNKNOWN", "UNKNOWN"))
+    write_json(variant / "conflict-review.json", {"items": [
+        {"task": "T001", "atom_id": "T001.cp1.C1.image", "review_verdict": "UNKNOWN",
+         "status": "OPEN_CONFLICT_BLOCK_RELEASE", "reason": "The evidence scope is disputed."},
+    ]})
+    row = pilot.quality_report(root)["rows"][0]
+    assert row["judgment_completed"] is True
+    assert row["verdict_counts"] == row["scoring_verdict_counts"] == {
+        "PASS": 2, "FAIL": 0, "UNKNOWN": 1}
+    assert row["score_exclusions"][0]["original_verdict"] == "UNKNOWN"
+    assert row["scoring"]["score"] is None
+    assert row["scoring"]["score_available"] is False
+    assert row["scoring"]["score_lower"] == 0 and row["scoring"]["score_upper"] == 1
 
 
 def test_parent_fail_does_not_hide_completed_siblings_or_capability_disposition(archive):

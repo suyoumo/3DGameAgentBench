@@ -96,7 +96,8 @@ def test_bounded_adapter_repair_executes_only_safe_scenes(tmp_path, monkeypatch)
         raw['scenarios'][0].update(id='second', checks=[raw['scenarios'][0]['checks'][1]])
         return raw
 
-    async def execute(source, entry, safe, work, record_video):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        assert judge_harness == 'mock'
         assert [s.id for s in safe.scenarios] == ['second']
         runtime = fixtures['records']()
         runtime[0]['id'] = 'second'

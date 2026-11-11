@@ -1,7 +1,8 @@
 """Read-only discovery and isolated snapshots of already-built browser games."""
 import os
-import shutil
 from pathlib import Path
+
+from app.services.evaluation_copy import copy_evaluation_file
 
 
 SKIP_DIRS = {"node_modules", "__pycache__", "venv"}
@@ -20,6 +21,7 @@ def folder_root(value: str) -> Path:
 
 
 def web_files(root: Path) -> list[Path]:
+    resolved_root = root.resolve()
     files = []
     total = 0
     visited = 0
@@ -37,7 +39,7 @@ def web_files(root: Path) -> list[Path]:
             path = parent / name
             if name.startswith(".") or path.suffix.lower() not in WEB_EXTENSIONS:
                 continue
-            if path.is_symlink() or not path.resolve().is_relative_to(root):
+            if path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
                 continue
             total += path.stat().st_size
             if total > MAX_BYTES:
@@ -66,7 +68,7 @@ def snapshot(root: Path, files: list[Path], destination: Path):
             raise ValueError("资源路径已变更，请重新扫描目录。")
         target = destination / source.relative_to(root)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        copy_evaluation_file(source, target)
 
 
 def entry_path(html_path: str | None, run_dir: Path) -> str:

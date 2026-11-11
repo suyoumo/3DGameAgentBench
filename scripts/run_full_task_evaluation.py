@@ -1,7 +1,8 @@
 """Run a frozen whole-task manifest through native capture, atomic repeats and release.
 
 Plans and specifications are inputs, not generated approval. Existing game sources
-are copied without edits. A terminal missing slot stays missing; a rerun does not
+are preserved; optional checkpoint.atomic_start files bind a reviewed progress overlay.
+A terminal missing slot stays missing; a rerun does not
 silently reset its attempt budget. No model call is made by --capture-only.
 Use --acquire-only for adaptive browser acquisition without subsequent judging.
 New captures record scene video by default; policy.record_video=false opts out.
@@ -11,9 +12,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 import getpass
 import hashlib
 import fcntl
@@ -30,27 +34,66 @@ from app.services.atomic_scene import (
     JUDGE_PROMPT, aggregate_atomic, atomic_cases, _runtime_refs,
     _validate_error_attributions, validate_atomic_evidence,
 )
+from app.services.atomic_plugin import validate_atomic_binding, validate_case_policies
+from app.services.atomic_plugin_capture import validate_atomic_plugin_capture
+from app.services.atomic_plugin_runtime import PluginEpochLedger, install_atomic_overlay
 from app.services.evidence_contract import (
     attach_evidence_contracts, canonical_hash, evaluator_fingerprint, file_sha256,
 )
 from app.services.evaluation_record import summarize_evaluation
-from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters
+from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters, output_token_budget
 from app.services.judge_request_parameters import generation_parameters
 from app.services.judge_provenance import (
     InvocationResult, atomic_write_json, record_host_validation, verify_invocation,
 )
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
 from app.services.rubric_specification import validate_rubric_specification
+from app.services.progress_plugin import install_plugin
 from app.services.scene_harness import (
-    InvalidAttempt, Plan, execute_plan, invoke_json, validate_captured_runtime,
+    ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, _atomic_plugin_material,
+    _check_atomic_plugin_plan, execute_plan, invoke_json, validate_captured_runtime, validate_captured_scene,
+    bind_plan_actor, plan_actor_binding_record,
 )
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.release_readiness import evaluate
+from scripts.artifact_stage_retry import is_infrastructure_failure
+from scripts.evidence_routing import evidence_selection
 
 
 class EvaluationInterrupted(RuntimeError):
     """Infrastructure stopped the queue; retained votes and attempts remain usable."""
+
+
+class JudgeInfrastructureInterrupted(EvaluationInterrupted):
+    """Identify a judge outage so a batch can isolate transient parent failures."""
+    def __init__(self, interruption):
+        self.kind = interruption["kind"]
+        super().__init__(f"Judge infrastructure interrupted: {interruption}")
+
+
+_LOCAL_CHECK_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="evaluation-check")
+
+
+async def run_local_check(function, *args, **kwargs):
+    """Serialize local checks off-loop and drain submitted work before cancelling."""
+    pending = asyncio.get_running_loop().run_in_executor(
+        _LOCAL_CHECK_EXECUTOR, partial(copy_context().run, function, *args, **kwargs))
+    cancelled = None
+    while not pending.done():
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError as error:
+            # A repeated cancellation must not release the caller's output lock
+            # while its worker still reads or validates that output.
+            cancelled = error
+        except BaseException:
+            break  # Propagate the worker's result below, after it has finished.
+    if cancelled is not None:
+        if not pending.cancelled():
+            pending.exception()
+        raise cancelled
+    return pending.result()
 
 
 @contextmanager
@@ -87,21 +130,72 @@ def reference(path):
     return {"path": str(Path(path).resolve()), "sha256": file_sha256(path)}
 
 
-def validate_single(raw, scenario, binding, atom, runtime, work):
-    """Apply the production evidence checks to the one provider-owned response."""
-    if not isinstance(raw, dict) or raw.get("valid") is not True:
-        raise InvalidAttempt("judge rejected the evidence or returned a non-object")
-    rows = raw.get("scenarios")
-    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
-            or rows[0].get("id") != scenario.id):
-        raise InvalidAttempt("single-atom reply must contain its exact scenario")
-    row = rows[0]
+def atomic_plugin_code_hashes():
+    """Keep optional plugin code in its own identity, preserving unbound runs."""
+    root = Path(__file__).resolve().parents[1] / "app/services"
+    return {name: file_sha256(root / name) for name in (
+        "atomic_plugin.py", "atomic_plugin_capture.py", "atomic_plugin_runtime.py",
+        "progress_plugin.py", "progress_contract.py", "progress_validation.py",
+        "scene_start.py", "start_mapping.py")}
+
+
+def load_atomic_start(path, spec, source, entry):
+    """Load an explicit host binding; relative history paths use this file's directory."""
+    path = Path(path).resolve()
+    saved = read(path)
+    if not isinstance(saved, dict) or set(saved) != {"atomic_start_binding", "atomic_start_policies"}:
+        raise ValueError("atomic_start requires atomic_start_binding and atomic_start_policies")
+    saved["atomic_start_policies"] = [
+        policy.model_dump(mode="json") for policy in validate_case_policies(spec, saved["atomic_start_policies"])]
+    for policy in saved["atomic_start_policies"]:
+        for ref in policy.get("history_refs", []):
+            if isinstance(ref.get("path"), str):
+                ref["path"] = str((path.parent / ref["path"]).resolve())
+    context = validate_atomic_binding(saved["atomic_start_binding"], spec, source, entry,
+                                      saved["atomic_start_policies"])
+    inputs = {str(path): file_sha256(path), **{
+        ref["path"]: ref["sha256"] for policy in context.policies.values() for ref in policy.history_refs}}
+    return saved, context, inputs
+
+
+def validate_plugin_capture(work, request, plan, runtime):
+    """Verify the exact host start and its actual invocation before any judgment."""
+    saved = read(work / "atomic-start.json")
+    context = validate_atomic_binding(saved["atomic_start_binding"], request["rubric_specification"],
+                                      work / "source", request["entry"], saved["atomic_start_policies"])
+    if request["atomic_plugin"] != _atomic_plugin_material(context):
+        raise ValueError("Frozen atomic plugin request differs from its binding")
+    _check_atomic_plugin_plan(context, plan)
+    validate_captured_runtime(plan, runtime, work, record_video=request.get("record_video", False))
+    validate_atomic_plugin_capture(context, plan, runtime, work)
+    overlay = read(work / "atomic-plugin-overlay.json")
+    if overlay.get("binding") != context.metadata:
+        raise ValueError("Frozen atomic plugin overlay binding changed")
+    return context
+
+
+def find_original_check(raw, scenario_id, atom_id, case_id):
+    """Locate the unique original row/check without cropping or rewriting the response."""
+    rows = raw.get("scenarios") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        raise InvalidAttempt("judge reply must contain scenario rows")
+    matches = [row for row in rows if isinstance(row, dict) and row.get("id") == scenario_id]
+    if len(matches) != 1:
+        raise InvalidAttempt(f"{scenario_id}: missing or duplicate original scenario")
+    row = matches[0]
     checks = row.get("checks")
-    if not isinstance(checks, list) or len(checks) != 1 or not isinstance(checks[0], dict):
-        raise InvalidAttempt("single-atom reply must contain exactly one check")
-    check = checks[0]
-    if (check.get("atom_id"), check.get("case_id")) != (binding.atom_id, binding.case_id):
-        raise InvalidAttempt("single-atom reply changed its atom/case")
+    if not isinstance(checks, list):
+        raise InvalidAttempt(f"{scenario_id}: checks must be an array")
+    matches = [check for check in checks if isinstance(check, dict)
+               and (check.get("atom_id"), check.get("case_id")) == (atom_id, case_id)]
+    if len(matches) != 1:
+        raise InvalidAttempt(f"{scenario_id}/{atom_id}/{case_id}: missing or duplicate original check")
+    return row, matches[0]
+
+
+def _validate_original_check(row, check, scenario, binding, atom, runtime, work):
+    if runtime.get("id") != scenario.id:
+        raise InvalidAttempt("atomic evidence runtime belongs to a different scenario")
     if (check.get("status") not in {"PASS", "FAIL", "UNKNOWN"}
             or not isinstance(check.get("reasoning"), str) or not check["reasoning"].strip()):
         raise InvalidAttempt("check needs a valid status and nonempty reasoning")
@@ -117,7 +211,86 @@ def validate_single(raw, scenario, binding, atom, runtime, work):
     return check
 
 
-def retained_judgment(work, name):
+def validate_single(raw, scenario, binding, atom, runtime, work):
+    """Apply the production evidence checks to the one provider-owned response."""
+    if not isinstance(raw, dict) or raw.get("valid") is not True:
+        raise InvalidAttempt("judge rejected the evidence or returned a non-object")
+    rows = raw.get("scenarios")
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+            or rows[0].get("id") != scenario.id):
+        raise InvalidAttempt("single-atom reply must contain its exact scenario")
+    row = rows[0]
+    checks = row.get("checks")
+    if not isinstance(checks, list) or len(checks) != 1 or not isinstance(checks[0], dict):
+        raise InvalidAttempt("single-atom reply must contain exactly one check")
+    check = checks[0]
+    if (check.get("atom_id"), check.get("case_id")) != (binding.atom_id, binding.case_id):
+        raise InvalidAttempt("single-atom reply changed its atom/case")
+    return _validate_original_check(row, check, scenario, binding, atom, runtime, work)
+
+
+def validate_batch(raw, members, work):
+    """Validate explicit (scenario, binding, atom, runtime) members independently.
+
+    This returns one per-call validation table, never standalone provider replies.
+    A partial table can retain accepted siblings even when its overall valid is
+    false; scheduling and provenance admission must handle that distinction.
+    """
+    expected = {}
+    for scenario, binding, atom, runtime in members:
+        key = scenario.id, binding.atom_id, binding.case_id
+        if key in expected:
+            raise ValueError("duplicate batch member")
+        if binding not in scenario.atomic_checks or atom.get("id") != binding.atom_id:
+            raise ValueError("batch member differs from its scenario/atom binding")
+        expected[key] = scenario, binding, atom, runtime
+    if not expected:
+        raise ValueError("batch requires explicit members")
+    metadata = {"schema": "atomic-judge-batch-validation/v1",
+                "case_keys": [list(key) for key in expected]}
+    rows = raw.get("scenarios") if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or raw.get("valid") is not True:
+        return {**metadata, "valid": False, "errors": ["invalid/rejected batch envelope"],
+                "accepted": [], "missing": [list(key) for key in expected]}
+    errors, accepted, missing = [], [], []
+    scenario_ids = {key[0] for key in expected}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            errors.append("non-object scenario or invalid scenario id")
+            continue
+        sid = row["id"]
+        if sid not in scenario_ids:
+            errors.append({"scenario_id": sid, "error": "unexpected scenario"})
+        checks = row.get("checks")
+        if not isinstance(checks, list):
+            errors.append({"scenario_id": sid, "error": "checks must be an array"})
+            continue
+        for check in checks:
+            if (not isinstance(check, dict) or not isinstance(check.get("atom_id"), str)
+                    or not isinstance(check.get("case_id"), str)):
+                errors.append({"scenario_id": sid, "error": "non-object check or invalid atom/case"})
+                continue
+            key = sid, check["atom_id"], check["case_id"]
+            if key not in expected:
+                errors.append({"case": list(key), "error": "unexpected check"})
+    for key, (scenario, binding, atom, runtime) in expected.items():
+        try:
+            row, check = find_original_check(raw, *key)
+            _validate_original_check(row, check, scenario, binding, atom, runtime, work)
+            accepted.append({**check, "scenario_id": scenario.id})
+        except (InvalidAttempt, ValueError, TypeError, KeyError) as error:
+            errors.append({"case": list(key), "error": str(error)})
+            missing.append(list(key))
+    return {**metadata, "valid": not errors, "errors": errors, "accepted": accepted, "missing": missing}
+
+
+def judgment_retry_prompt(error, *, base_prompt=JUDGE_PROMPT):
+    return (base_prompt + "\nPrevious response failed host validation. Independently re-evaluate "
+            "the same unchanged evidence; do not preserve a previous status. Validation feedback:\n"
+            + str(error)[:4000])
+
+
+def retained_judgment(work, name, *, allow_partial=False):
     """Recover a completed call without rewriting its original response or aliases."""
     process_path = work / f"{name}-process.json"
     if not process_path.exists():
@@ -136,7 +309,7 @@ def retained_judgment(work, name):
     if checked["parsed"] != read(work / f"{name}-parsed.json"):
         raise ValueError("Cached original response changed")
     validation = checked.get("host_validation")
-    if validation and not validation["valid"]:
+    if validation and not validation["valid"] and not allow_partial:
         return None, validation
     return InvocationResult(checked["parsed"], process["invocation"]), validation
 
@@ -163,13 +336,90 @@ def retained_truncation(work, name):
         provider = read(invocation / "response-wire.bin")
     except (ValueError, UnicodeDecodeError):
         return False
-    choices = provider.get("choices") if isinstance(provider, dict) else None
+    if not isinstance(provider, dict) or provider.get("model") != process["model"]:
+        return False
+    if process.get("api_protocol") == "anthropic":
+        return provider.get("stop_reason") == "max_tokens"
+    choices = provider.get("choices")
     return bool(isinstance(choices, list) and choices and isinstance(choices[0], dict)
-                and provider.get("model") == process["model"]
                 and choices[0].get("finish_reason") == "length")
 
 
-def build_result(work, spec, plan, runtime, slots, harness):
+def advisory_input_hashes(work):
+    names = ("candidate-plan.json", "blocked-adapter.json")
+    present = [name for name in names if (work / name).exists()]
+    if present and len(present) != len(names):
+        raise ValueError("Incomplete advisory execution projection")
+    return {name: file_sha256(work / name) for name in present}
+
+
+def advisory_blocked_cases(work, plan=None):
+    """Verify the execution subset against the original, independently audited plan."""
+    if not advisory_input_hashes(work):
+        return []
+    from app.services.scene_advisory import prepare_missing_overlap_recovery, safe_subplan, validate_scene_audit
+
+    request = read(work / "request.json")
+    if request["rubric_specification"].get("assurance_mode") != "advisory_audit":
+        raise ValueError("Advisory projection requires an advisory specification")
+    original = Plan.model_validate(read(work / "candidate-plan.json"))
+    if (work / "candidate.json").exists():
+        candidate = read(work / "candidate.json")
+        built = Plan.model_validate(candidate)
+        if (work / "actor-binding.json").exists():
+            changes = bind_plan_actor(built, request)
+            if not changes or read(work / "actor-binding.json") != plan_actor_binding_record(candidate, changes):
+                raise ValueError("Retained host actor binding changed")
+        if original != built:
+            raise ValueError("Original advisory plan differs from the builder response")
+    ledger = read(work / "blocked-adapter.json")
+    recovery = ledger.get("missing_overlap_recovery")
+    if recovery is not None:
+        expected = prepare_missing_overlap_recovery(
+            original, request["criteria"], request["rubric_specification"])
+        if recovery != expected:
+            raise ValueError("Saved missing-overlap recovery binding changed")
+    else:
+        original.check_coverage(request["criteria"], request["rubric_specification"])
+    audit = validate_scene_audit(read(work / "review.json"), original)
+    safe, blocked = safe_subplan(original, audit, missing_overlap_recovery=recovery)
+    plan = plan or Plan.model_validate(read(work / "plan.json"))
+    if safe != plan or ledger.get("cause") != "evaluator_error" or ledger.get("cases") != blocked:
+        raise ValueError("Advisory execution projection or blocked cases changed")
+    safe.check_coverage(request["criteria"], request["rubric_specification"], blocked_cases=blocked)
+    return blocked
+
+
+def partial_capture_scope(plan, runtime, work, *, record_video=False):
+    """Keep complete independent scenes; retain failed/missing scenes as obligations."""
+    if (not isinstance(runtime, list) or any(not isinstance(row, dict) for row in runtime)
+            or len({row.get("id") for row in runtime}) != len(runtime)
+            or not {row.get("id") for row in runtime} <= {s.id for s in plan.scenarios}):
+        raise InvalidAttempt("partial runtime contains duplicate or unknown scenarios")
+    records = {row["id"]: row for row in runtime}
+    unavailable, available, earlier_cases, evidence_paths = {}, [], {}, set()
+    for scenario in plan.scenarios:
+        try:
+            if scenario.id not in records:
+                raise InvalidAttempt("scene was not executed")
+            required = set(scenario.depends_on)
+            required.update(earlier_cases[p.atom_id, p.case_id]
+                            for check in scenario.atomic_checks for p in check.prerequisites)
+            if required & set(unavailable):
+                raise InvalidAttempt("required prerequisite scene has no complete capture")
+            paths = validate_captured_scene(scenario, records[scenario.id], work, record_video)
+        except InvalidAttempt as error:
+            unavailable[scenario.id] = str(error)
+        else:
+            if evidence_paths & paths:
+                raise InvalidAttempt("duplicate captured evidence reference")
+            evidence_paths.update(paths)
+            available.append(scenario.id)
+        earlier_cases.update({(b.atom_id, b.case_id): scenario.id for b in scenario.atomic_checks})
+    return {"available_scenario_ids": available, "unavailable_scenarios": unavailable}
+
+
+def build_result(work, spec, plan, runtime, slots, harness, *, capture_scope=None):
     """Fuse only per-case observations; missing calls never become judge UNKNOWN."""
     by_case = {}
     for slot in slots:
@@ -181,11 +431,16 @@ def build_result(work, spec, plan, runtime, slots, harness):
         for binding in scenario.atomic_checks:
             key = binding.atom_id, binding.case_id
             pair = sorted(by_case.get(key, []), key=lambda row: row["repeat"])
+            invocations = [(work / read(work / slot["process"])["invocation"]).resolve()
+                           for slot in pair if slot["judgment_completed"] and slot.get("process")]
+            if len(invocations) != len(set(invocations)):
+                raise ValueError("independent repeats cannot share a native invocation")
             summary = summarize_repeats(pair, expected_repeats=2)
             summaries[key] = summary
             if summary["all_state_agreement"]:
                 raw = read(work / pair[0]["judgment"])
-                check = deepcopy(raw["scenarios"][0]["checks"][0])
+                _, original = find_original_check(raw, scenario.id, *key)
+                check = deepcopy(original)
             else:
                 check = {"atom_id": key[0], "case_id": key[1], "status": "UNKNOWN",
                          "unknown_reason": ("repeat_disagreement" if summary["judgments_completed"]
@@ -195,7 +450,7 @@ def build_result(work, spec, plan, runtime, slots, harness):
             checks.append(check)
             for slot in pair:
                 if slot["judgment_completed"]:
-                    row = read(work / slot["judgment"])["scenarios"][0]
+                    row, _ = find_original_check(read(work / slot["judgment"]), scenario.id, *key)
                     for attribution in row.get("runtime_errors", []):
                         errors.setdefault(attribution["index"], attribution)
                     for attribution in row.get("console_error_attributions", []):
@@ -210,14 +465,27 @@ def build_result(work, spec, plan, runtime, slots, harness):
     unjudged = {scenario.id for scenario in plan.scenarios if all(
         summaries[binding.atom_id, binding.case_id]["completed_repeats"] == 0
         for binding in scenario.atomic_checks)}
-    results = aggregate_atomic(plan, fused, criteria, spec, runtime, work, unjudged_scenarios=unjudged)
+    aggregate_runtime = runtime
+    if capture_scope is not None:
+        unavailable = capture_scope["unavailable_scenarios"]
+        if not set(unavailable) <= unjudged:
+            raise ValueError("Unavailable capture cannot contain accepted judgments")
+        records = {row["id"]: row for row in runtime}
+        # These are host diagnostics for absent rows, never persisted observations.
+        aggregate_runtime = [records.get(s.id, {"id": s.id, "events": [], "errors": [],
+                                               "capture_status": "not_executed"})
+                             for s in plan.scenarios]
+    results = aggregate_atomic(plan, fused, criteria, spec, aggregate_runtime, work,
+                               unjudged_scenarios=unjudged, blocked_cases=advisory_blocked_cases(work, plan))
     for parent in results:
         for diagnostic in parent["diagnostics"]:
             key = diagnostic.get("atom_id"), diagnostic.get("case_id")
             if key in summaries:
                 diagnostic["repeat_summary"] = summaries[key]
                 diagnostic["judgment_completed"] = summaries[key]["judgments_completed"]
-                diagnostic["repeat_judgments"] = by_case[key]
+                diagnostic["repeat_judgments"] = by_case.get(key, [])
+            if capture_scope is not None and diagnostic.get("scenario_id") in unavailable:
+                diagnostic["capture_error"] = unavailable[diagnostic["scenario_id"]]
         required = [d for d in parent["diagnostics"] if d.get("atom_id")]
         incomplete = [d["id"] for d in required if not d["judgment_completed"]]
         parent.update(required_case_count=len(required), completed_case_count=len(required) - len(incomplete),
@@ -230,16 +498,53 @@ def build_result(work, spec, plan, runtime, slots, harness):
     write(work / "judgment.json", fused)
     write(work / "result.json", {"results": results, "source_sha256": source_hashes,
                                "game_sha256": files(work / "game"),
+                               **({"capture_availability": capture_scope} if capture_scope is not None else {}),
                                "repeat_summary": summarize_atoms(summaries.values()), **metadata})
 
 
-def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3):
+def repeat_descriptors(slots):
+    """Reference shared original calls once, selecting only admitted batch members."""
+    result, grouped = [], {}
+    for slot in slots:
+        if not slot["judgment_completed"]:
+            continue
+        row = {"judgment": slot["judgment"], "process": slot["process"]}
+        if slot.get("batch_attempt"):
+            identity = slot["process"], slot["judgment"]
+            if identity not in grouped:
+                grouped[identity] = {**row, "case_keys": []}
+                result.append(grouped[identity])
+            grouped[identity]["case_keys"].append(
+                [slot["scenario_id"], slot["atom_id"], slot["case_id"]])
+        else:
+            result.append(row)
+    return result
+
+
+def batch_slot_attempts(work, slot_name, identity):
+    """Find reserved member attempts, including calls interrupted before slot commit."""
+    attempts = []
+    for path in sorted((work / "judgment-batches").glob("*.json")):
+        saved = read(path)
+        if (saved.get("schema") != "atomic-judge-batch/v1"
+                or any(saved.get("inputs", {}).get(name) != digest for name, digest in identity.items())
+                or not re.fullmatch(r"judgment-g\d{4}-r[12]-a[1-9]\d*", saved.get("name", ""))):
+            raise ValueError("Batch reservation belongs to different frozen inputs")
+        for member in saved["members"]:
+            if member["slot"] == slot_name:
+                attempts.append((member["attempt"], work / f'{saved["name"]}-process.json'))
+    return attempts
+
+
+def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3, *,
+                   retry_infrastructure_only=False):
     """Persist each explicit retry allowance once; resuming never refills it."""
     base = policy.get("max_attempts", 4)  # Initial call plus three retries.
     if type(base) is not int or base < 1 or type(extra_attempts) is not int or extra_attempts < 1:
         raise ValueError("Attempt budgets must be positive integers")
     limits = {f"{index:04d}-r{repeat}.json": base for index, _, _, repeat in jobs}
     identity = {name: file_sha256(work / name) for name in ("request.json", "plan.json", "runtime.json")}
+    identity.update(advisory_input_hashes(work))
     for path in sorted((work / "retry-budgets").glob("*.json")):
         receipt = read(path)
         if receipt["inputs"] != identity or receipt["base_max_attempts"] != base:
@@ -253,43 +558,103 @@ def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3):
             raise ValueError("Retry session needs a short filename-safe identifier")
         path = work / "retry-budgets" / f"{retry_failed}.json"
         if path.exists():
-            if read(path)["extra_attempts"] != extra_attempts:
-                raise ValueError("Existing retry session has a different allowance")
+            receipt = read(path)
+            if (receipt["extra_attempts"] != extra_attempts
+                    or receipt.get("infrastructure_only", False) != retry_infrastructure_only):
+                raise ValueError("Existing retry session has a different allowance or scope")
         else:
             selected = {}
             for name, ceiling in limits.items():
                 slot_path = work / "slots" / name
                 slot = read(slot_path) if slot_path.exists() else None
                 if slot and (slot["judgment_completed"] or slot.get("preflight_error")
-                             or slot.get("last_error_kind") == "truncated"):
+                             or (slot.get("last_error_kind") == "truncated"
+                                 and not slot.get("output_budget_pending"))):
                     continue
+                if retry_infrastructure_only:
+                    processes = [(attempt, path) for attempt, path in
+                                 batch_slot_attempts(work, name, identity) if path.exists()]
+                    for process_path in work.glob(f"judgment-{name[:-5]}-a*-process.json"):
+                        match = re.fullmatch(
+                            re.escape(f"judgment-{name[:-5]}-a") + r"([1-9]\d*)-process.json",
+                            process_path.name)
+                        if match:
+                            processes.append((int(match[1]), process_path))
+                    if not processes:
+                        continue
+                    process_path = max(processes)[1]
+                    process = read(process_path)
+                    invocation = (work / process["invocation"]).resolve()
+                    if (invocation.parent != work.resolve() / "invocations"
+                            or verify_invocation(invocation, require_completed=False)["process"] != process):
+                        raise ValueError("Infrastructure recovery invocation changed")
+                    if not is_infrastructure_failure(process):
+                        continue
                 # Unsent work keeps its original budget. Interrupted sent work can
                 # be selected, but a retained valid response is always reused first.
-                if slot or any(work.glob(f"judgment-{name[:-5]}-a*-request.json")):
+                if (slot or any(work.glob(f"judgment-{name[:-5]}-a*-request.json"))
+                        or batch_slot_attempts(work, name, identity)):
                     selected[name] = ceiling + extra_attempts
             write(path, {"session": retry_failed, "inputs": identity,
                          "base_max_attempts": base, "extra_attempts": extra_attempts,
+                         **({"infrastructure_only": True} if retry_infrastructure_only else {}),
                          "limits": selected, "created_at": datetime.now(timezone.utc).isoformat()})
             limits.update(selected)
     return limits
 
 
-async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_attempts=3):
+async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_attempts=3,
+                           retry_infrastructure_only=False, partial_capture=False):
     request, plan, runtime = read(work / "request.json"), Plan.model_validate(read(work / "plan.json")), read(work / "runtime.json")
     adaptive = any(s.acquisition_mode == "adaptive" for s in plan.scenarios)
-    if adaptive:
+    if type(partial_capture) is not bool:
+        raise ValueError("partial_capture must be a boolean")
+    capture_scope = None
+    driver_sha256 = file_sha256(__file__)
+    if partial_capture:
+        if "atomic_plugin" in request:
+            raise ValueError("Partial plugin capture requires its complete plugin validation")
+        capture_scope = await run_local_check(
+            partial_capture_scope, plan, runtime, work, record_video=request.get("record_video", False))
+    elif adaptive:
         validate_captured_runtime(plan, runtime, work)
     spec, policy = request["rubric_specification"], frozen["manifest"]["policy"]
+    grouping = policy.get("judgment_grouping", "single")
+    if grouping not in {"single", "scene"}:
+        raise ValueError("judgment_grouping must be single or scene")
+    if grouping == "single" and (work / "judgment-groups.json").exists():
+        raise ValueError("A retained grouped run requires judgment_grouping=scene")
+    blocked = advisory_blocked_cases(work, plan)
     atoms = {(r["atom_id"], r["case_id"]): r["atom"] for r in atomic_cases(spec)}
     runtime_map = {r["id"]: r for r in runtime}
     protected = {name: file_sha256(work / name) for name in
                  ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")}
+    protected.update(advisory_input_hashes(work))
+    if (work / "actor-binding.json").exists():
+        protected["actor-binding.json"] = file_sha256(work / "actor-binding.json")
+    judge_prompt = JUDGE_PROMPT
+    plugin_context = None
+    if "atomic_plugin" in request:
+        plugin_context = await run_local_check(validate_plugin_capture, work, request, plan, runtime)
+        protected.update({name: file_sha256(work / name) for name in (
+            "atomic-start.json", "atomic-plugin-overlay.json", "atomic-plugin-capture.json")})
+        plugin_code = atomic_plugin_code_hashes()
+        plugin_inputs = {ref["path"]: ref["sha256"]
+                         for policy in plugin_context.policies.values() for ref in policy.history_refs}
+        plugin_inputs.update(frozen.get("inputs", {}))
+        judge_prompt += ATOMIC_PLUGIN_JUDGE_RULES
+    # A reviewed acquisition or optional plugin overlay freezes its instrumented
+    # copy separately from the original source.
+    expected_game = frozen.get("games", {}).get(
+        str(request["checkpoint"]), frozen["sources"][str(request["checkpoint"])])
     image_hashes = files(work / "screenshots")
     acquisition_hashes = files(work / "acquisition") if adaptive else None
     jobs = [(index, scenario, binding, repeat)
             for index, (scenario, binding) in enumerate(
                 ((s, b) for s in plan.scenarios for b in s.atomic_checks), 1)
             for repeat in (1, 2)]
+    active_jobs = (jobs if capture_scope is None else
+                   [job for job in jobs if job[1].id in capture_scope["available_scenario_ids"]])
     interruption = {}
     global_failures = {"service", "rate_limit", "auth", "quota", "access_denied", "binary_missing"}
     model = policy["harness"].split("+", 1)[-1]
@@ -298,8 +663,17 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
         "model": model, "endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest(),
         "parameters": generation_parameters(generation_request_parameters(model), source="api_request")["sent"],
     } if policy["harness"].startswith("deepseek-api+") else {"harness": policy["harness"]}
+    initial_tokens = judge_settings.get("parameters", {}).get("max_tokens")
+    ceiling_tokens = policy.get("max_output_tokens_ceiling", initial_tokens)
+    if "max_output_tokens_ceiling" in policy:
+        if (type(initial_tokens) is not int or type(ceiling_tokens) is not int
+                or not initial_tokens <= ceiling_tokens <= 65536):
+            raise ValueError("Output ceiling must cover the initial API budget and be at most 65536")
+        judge_settings["max_output_tokens_ceiling"] = ceiling_tokens
 
     def verify():
+        if partial_capture and file_sha256(__file__) != driver_sha256:
+            raise ValueError("Partial capture scheduler changed during the frozen run")
         if evaluator_fingerprint()[1] != frozen["evaluator_code_sha256"]:
             raise ValueError("Evaluator changed during the frozen run")
         if any(file_sha256(work / name) != digest for name, digest in protected.items()):
@@ -310,23 +684,52 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
             raise ValueError("Frozen acquisition records changed")
         if files(work / "source") != frozen["sources"][str(request["checkpoint"])]:
             raise ValueError("Frozen source changed")
-        if files(work / "game") != frozen["sources"][str(request["checkpoint"])]:
-            raise ValueError("Captured game differs from original source")
+        if files(work / "game") != expected_game:
+            raise ValueError("Captured game differs from frozen game")
+        if plugin_context is not None:
+            if (atomic_plugin_code_hashes() != plugin_code
+                    or frozen.get("atomic_plugin_code", plugin_code) != plugin_code
+                    or any(file_sha256(path) != digest for path, digest in plugin_inputs.items())):
+                raise ValueError("Frozen atomic plugin code or external inputs changed")
+            validate_atomic_plugin_capture(plugin_context, plan, runtime, work)
 
     def verify_judge(name):
         if "parameters" not in judge_settings:
             return
         process = read(work / f"{name}-process.json")
+        parameters = process.get("request_parameters", {}).get("sent")
+        tokens = parameters.get("max_tokens") if isinstance(parameters, dict) else None
+        expected = {**judge_settings["parameters"], "max_tokens": tokens}
         if (any(process.get(key) != judge_settings[key] for key in ("model", "endpoint_sha256"))
-                or process.get("request_parameters", {}).get("sent") != judge_settings["parameters"]):
+                or type(tokens) is not int or tokens not in {initial_tokens, ceiling_tokens}
+                or parameters != expected):
             raise ValueError("Retained judgment uses different judge model/parameters/endpoint")
+        if tokens != initial_tokens:
+            prefix, attempt = name.rsplit("-a", 1)
+            for previous in range(1, int(attempt)):
+                old_name = f"{prefix}-a{previous}"
+                if not (work / f"{old_name}-process.json").exists():
+                    continue
+                old = read(work / f"{old_name}-process.json")
+                if (old.get("request_parameters", {}).get("sent", {}).get("max_tokens") == initial_tokens
+                        and retained_truncation(work, old_name)):
+                    verify_judge(old_name)
+                    break
+            else:
+                raise ValueError("Raised output budget lacks a verified original truncation")
 
-    verify()
+    await run_local_check(verify)
     resume_identity = {"inputs": protected, "screenshots": image_hashes,
                        "source": frozen["sources"][str(request["checkpoint"])],
                        "evaluator": frozen["evaluator_code_sha256"], "judge": judge_settings}
+    if partial_capture:
+        resume_identity["partial_capture"] = {**capture_scope, "driver_sha256": driver_sha256}
+    if str(request["checkpoint"]) in frozen.get("games", {}):
+        resume_identity["game"] = expected_game
     if adaptive:
         resume_identity["acquisition"] = acquisition_hashes
+    if plugin_context is not None:
+        resume_identity.update(atomic_plugin_code=plugin_code, atomic_plugin_inputs=plugin_inputs)
     identity_path = work / "resume-identity.json"
     if identity_path.exists() and read(identity_path) != resume_identity:
         raise ValueError("Resume inputs or judge configuration changed")
@@ -336,14 +739,15 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
             if cached["judgment_completed"]:
                 verify_judge(cached["process"].removesuffix("-process.json"))
         write(identity_path, resume_identity)
-    limits = attempt_limits(work, jobs, policy, retry_failed, extra_attempts)
+    limits = attempt_limits(work, jobs, policy, retry_failed, extra_attempts,
+                            retry_infrastructure_only=retry_infrastructure_only)
 
     async def call(index, scenario, binding, repeat):
         slot_path = work / "slots" / f"{index:04d}-r{repeat}.json"
         key = binding.atom_id, binding.case_id
         limit = limits[slot_path.name]
         async with limiter:
-            verify()
+            await run_local_check(verify)
             slot = {"atom_id": key[0], "case_id": key[1], "scenario_id": scenario.id,
                     "repeat": repeat, "verdict": "UNKNOWN", "judgment_completed": False,
                     "accepted_attempt": None, "first_attempt": {"valid": False}}
@@ -367,7 +771,9 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     if slot["verdict"] != check["status"] or validation["normalized"] != check:
                         raise ValueError("Cached slot differs from its original judgment")
                     return slot
-                if (slot.get("preflight_error") or slot.get("last_error_kind") == "truncated"
+                if (slot.get("preflight_error")
+                        or (slot.get("last_error_kind") == "truncated"
+                            and not slot.get("output_budget_pending"))
                         or (slot.get("resume_state") != "paused" and limit <=
                             slot.get("attempt_limit", policy.get("max_attempts", 4)))):
                     return slot
@@ -378,20 +784,34 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 # A missing provider judgment is not a valid UNKNOWN. Keep queued,
                 # unsent work out of slots so a restart can still execute it.
                 return {**slot, "resume_state": "not_started"}
-            prompt = JUDGE_PROMPT
+            prompt = judge_prompt
             slot.pop("resume_state", None)
             retained_truncated = False
+            token_budget = initial_tokens
             for attempt in range(1, limit + 1):
                 name = f"judgment-{index:04d}-r{repeat}-a{attempt}"
                 response, validation = None, None
                 if (work / f"{name}-request.json").exists():
                     response, validation = retained_judgment(work, name)
-                    if response is not None:
+                    if response is not None or validation is not None:
                         verify_judge(name)
                     if response is None:
+                        if validation and not validation["valid"]:
+                            # Resume must carry the verified rejection forward,
+                            # just as an uninterrupted retry does.
+                            prompt = judgment_retry_prompt(validation["error"], base_prompt=judge_prompt)
+                        process_path = work / f"{name}-process.json"
+                        if (process_path.exists()
+                                and read(process_path).get("max_output_tokens") == ceiling_tokens):
+                            slot.pop("output_budget_pending", None)
                         if retained_truncation(work, name):
                             verify_judge(name)
-                            retained_truncated = True
+                            used = read(work / f"{name}-process.json").get("max_output_tokens")
+                            if used == initial_tokens and ceiling_tokens > initial_tokens:
+                                token_budget = ceiling_tokens
+                                slot["output_budget_pending"] = ceiling_tokens
+                            else:
+                                retained_truncated = True
                         # Interrupted or rejected attempts still consume their original budget.
                         continue
                 elif retained_truncated:
@@ -399,14 +819,26 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     # Reuse those receipts, but never send a new identical call.
                     continue
                 try:
-                    verify()
+                    await run_local_check(verify)
                     if response is None:
                         if interruption:
                             slot["resume_state"] = "paused"
                             break
-                        invocation = asyncio.create_task(invoke_json(
-                            work, prompt, name, policy["harness"], policy["timeout_seconds"],
-                            scenario_ids=[scenario.id], atomic_scope=key))
+                        slot.pop("output_budget_pending", None)
+                        # Context-local overrides are inherited by the task and
+                        # provider thread, without changing simultaneous calls.
+                        with output_token_budget(token_budget):
+                            before_dispatch = getattr(limiter, "before_dispatch", None)
+                            if before_dispatch is not None:
+                                # Rate-limit actual attempts, including repairs;
+                                # verified cached judgments consume no sends.
+                                await before_dispatch()
+                            if interruption:
+                                slot["resume_state"] = "paused"
+                                break
+                            invocation = asyncio.create_task(invoke_json(
+                                work, prompt, name, policy["harness"], policy["timeout_seconds"],
+                                scenario_ids=[scenario.id], atomic_scope=key))
                         try:
                             response = await asyncio.shield(invocation)
                         except asyncio.CancelledError:
@@ -423,6 +855,9 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     slot.update(verdict=check["status"], judgment_completed=True, accepted_attempt=attempt,
                                 judgment=f"{name}-parsed.json", process=f"{name}-process.json",
                                 first_attempt={"valid": attempt == 1, **({"verdict": check["status"]} if attempt == 1 else {})})
+                    slot.pop("last_error_kind", None)
+                    slot.pop("last_error_type", None)
+                    slot.pop("output_budget_pending", None)
                     break
                 except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
                     if validation is not None:
@@ -438,13 +873,25 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                         break
                     # Feedback is a validation error, never a requested verdict.
                     if isinstance(error, InvalidAttempt):
-                        prompt = JUDGE_PROMPT + "\nPrevious response failed host validation. Independently re-evaluate " \
-                            "the same unchanged evidence; do not preserve a previous status. Validation feedback:\n" + str(error)[:4000]
+                        prompt = judgment_retry_prompt(error, base_prompt=judge_prompt)
                     if isinstance(error, JudgeUnmeasurable):
                         slot["last_error_kind"] = error.kind
-                        # A frozen request budget must not be spent repeatedly on a
-                        # known truncated answer. Change transport/budget explicitly.
-                        if error.kind == "truncated" or not error.retryable:
+                        if error.kind == "rate_limit":
+                            on_rate_limit = getattr(limiter, "on_rate_limit", None)
+                            if on_rate_limit is not None:
+                                on_rate_limit()
+                        if error.kind == "truncated":
+                            # Only a bound native provider receipt can authorize
+                            # the one configured budget increase.
+                            if (initial_tokens is not None and token_budget < ceiling_tokens
+                                    and retained_truncation(work, name)):
+                                verify_judge(name)
+                                token_budget = ceiling_tokens
+                                slot["output_budget_pending"] = ceiling_tokens
+                                continue
+                            slot.pop("output_budget_pending", None)
+                            break
+                        if not error.retryable:
                             if error.kind in global_failures:
                                 interruption.update(kind=error.kind, slot=slot_path.name)
                             break
@@ -457,9 +904,10 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                         elif not interruption:
                             await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 finally:
-                    verify()
+                    await run_local_check(verify)
             if retained_truncated and not slot["judgment_completed"]:
                 slot.update(last_error_type="JudgeUnmeasurable", last_error_kind="truncated")
+                slot.pop("output_budget_pending", None)
             if (interruption and not slot["judgment_completed"]
                     and attempt < limit and slot.get("last_error_kind") in global_failures):
                 slot["resume_state"] = "paused"
@@ -469,7 +917,334 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
             print(json.dumps({"checkpoint": request["checkpoint"], **slot}, ensure_ascii=False), flush=True)
             return slot
 
-    tasks = [asyncio.create_task(call(*job)) for job in jobs]
+    async def call_group(group_id, group_jobs, max_chars):
+        """One disjoint scene/repeat group, replayed from immutable member reservations."""
+        indexed = {f"{index:04d}-r{repeat}.json": (index, scenario, binding, repeat)
+                   for index, scenario, binding, repeat in group_jobs}
+        saved = {name: read(work / "slots" / name) for name in indexed
+                 if (work / "slots" / name).exists()}
+        states, feedback, terminal = {}, {}, set()
+
+        def member_context(names):
+            return [(scenario, binding, atoms[binding.atom_id, binding.case_id], runtime_map[scenario.id])
+                    for name in names for _, scenario, binding, _ in [indexed[name]]]
+
+        def accept(name, check, call_name, attempt, reservation=None):
+            slot = states[name]
+            slot.update(verdict=check["status"], judgment_completed=True, accepted_attempt=attempt,
+                        process=f"{call_name}-process.json", judgment=f"{call_name}-parsed.json")
+            if attempt == 1:
+                slot["first_attempt"] = {"valid": True, "verdict": check["status"]}
+            if reservation is not None:
+                slot["batch_attempt"] = reservation
+            for field in ("last_error_kind", "last_error_type", "output_budget_pending", "resume_state"):
+                slot.pop(field, None)
+
+        def failure(name, process, call_name, previous_limit):
+            slot = states[name]
+            truncated = retained_truncation(work, call_name) if process else False
+            kind = ("truncated" if truncated else process.get("error_kind") if process else None)
+            if not kind:
+                kind = "service" if process and is_infrastructure_failure(process) else "invalid_response"
+            slot.update(last_error_kind=kind, last_error_type="JudgeUnmeasurable")
+            if truncated:
+                if (initial_tokens is not None and process["max_output_tokens"] == initial_tokens
+                        and ceiling_tokens > initial_tokens):
+                    slot["output_budget_pending"] = ceiling_tokens
+                else:
+                    slot.pop("output_budget_pending", None)
+                    terminal.add(name)
+            elif kind in JudgeUnmeasurable.NON_RETRYABLE and limits[name] <= previous_limit:
+                terminal.add(name)
+            feedback[name] = "The previous invocation returned no valid judgment."
+            return kind
+
+        def verify_process(call_name, reservation=None):
+            path = work / f"{call_name}-process.json"
+            if not path.exists():
+                return None
+            process = read(path)
+            invocation = (work / process["invocation"]).resolve()
+            if (invocation.parent != work.resolve() / "invocations"
+                    or process.get("name") != call_name
+                    or verify_invocation(invocation, require_completed=False)["process"] != process):
+                raise ValueError("Retained batch invocation changed")
+            prompt = (invocation / "prompt.txt").read_text()
+            if (read(work / f"{call_name}-request.json") != {"model": process["model"], "prompt": prompt}
+                    or reservation and (
+                        hashlib.sha256(prompt.encode()).hexdigest() != reservation["prompt_sha256"]
+                        or process.get("max_output_tokens") != reservation["max_output_tokens"])):
+                raise ValueError("Retained batch prompt differs from its reservation")
+            verify_judge(call_name)
+            return process
+
+        def replay(reservation, relative):
+            names = [member["slot"] for member in reservation["members"]]
+            if (reservation.get("schema") != "atomic-judge-batch/v1"
+                    or reservation.get("group_id") != group_id or reservation.get("inputs") != protected
+                    or len(set(names)) != len(names) or not names or not set(names) <= set(indexed)
+                    or reservation["name"] != "judgment-" + Path(relative).stem):
+                raise ValueError("Retained batch membership changed")
+            for member in reservation["members"]:
+                name = member["slot"]
+                _, scenario, binding, repeat = indexed[name]
+                slot = states[name]
+                if (slot["judgment_completed"] or member != {
+                        "slot": name, "scenario_id": scenario.id, "atom_id": binding.atom_id,
+                        "case_id": binding.case_id, "repeat": repeat,
+                        "attempt": slot["attempts_used"] + 1, "attempt_limit": member["attempt_limit"]}
+                        or type(member["attempt_limit"]) is not int
+                        or not member["attempt"] <= member["attempt_limit"] <= limits[name]
+                        or reservation["max_output_tokens"] != slot.get("output_budget_pending", initial_tokens)):
+                    raise ValueError("Retained batch changed a member's attempt budget")
+                slot.update(attempts_used=member["attempt"], batch_attempt=relative)
+                if reservation["max_output_tokens"] == ceiling_tokens:
+                    slot.pop("output_budget_pending", None)
+            call_name = reservation["name"]
+            process = verify_process(call_name, reservation)
+            response, validation = retained_judgment(work, call_name, allow_partial=True)
+            if response is not None:
+                report = validate_batch(response, member_context(names), work)
+                if validation is None:
+                    record_host_validation(work, response, valid=report["valid"], normalized=report,
+                                           error=None if report["valid"] else "Batch has per-case host failures")
+                elif validation["normalized"] != report or validation["valid"] != report["valid"]:
+                    raise ValueError("Retained batch validation differs from its original response")
+                accepted = {(row["scenario_id"], row["atom_id"], row["case_id"]): row
+                            for row in report["accepted"]}
+                for member in reservation["members"]:
+                    name = member["slot"]
+                    key = member["scenario_id"], member["atom_id"], member["case_id"]
+                    if key in accepted:
+                        accept(name, accepted[key], call_name, member["attempt"], relative)
+                    else:
+                        states[name].update(last_error_kind="invalid_scene_attempt", last_error_type="InvalidAttempt")
+                        feedback[name] = json.dumps(report["errors"], ensure_ascii=False)
+                return None
+            kinds = [failure(member["slot"], process, call_name, member["attempt_limit"])
+                     for member in reservation["members"]]
+            return next((kind for kind in kinds if kind in global_failures), None)
+
+        def commit(name):
+            slot, old = states[name], saved.get(name)
+            if old and old["judgment_completed"] and not old.get("batch_attempt"):
+                return old
+            if not slot["attempts_used"] and not slot.get("preflight_error"):
+                return {**slot, "resume_state": "not_started"}
+            if (interruption and not slot["judgment_completed"] and slot["attempts_used"] < limits[name]
+                    and slot.get("last_error_kind") in global_failures):
+                slot["resume_state"] = "paused"
+            slot["attempt_limit"] = limits[name]
+            if old and {k: v for k, v in old.items() if k != "finished_at"} == slot:
+                states[name] = old
+                return old
+            if old == slot:
+                return old
+            if old:
+                history = work / "slot-history" / f"{Path(name).stem}-{canonical_hash(old)}.json"
+                if not history.exists():
+                    write(history, old)
+            slot["finished_at"] = datetime.now(timezone.utc).isoformat()
+            write(work / "slots" / name, slot)
+            saved[name] = deepcopy(slot)
+            return slot
+
+        # Single-call imports keep their original identity, attempts and validation.
+        for name, (index, scenario, binding, repeat) in indexed.items():
+            old = saved.get(name)
+            key = binding.atom_id, binding.case_id
+            identity = {"atom_id": key[0], "case_id": key[1], "scenario_id": scenario.id, "repeat": repeat}
+            if old and any(old.get(field) != value for field, value in identity.items()):
+                raise ValueError("Cached slot identity changed")
+            if old and old["judgment_completed"] and not old.get("batch_attempt"):
+                states[name] = await call(index, scenario, binding, repeat)
+                continue
+            states[name] = {**identity, "verdict": "UNKNOWN", "judgment_completed": False,
+                            "accepted_attempt": None, "first_attempt": {"valid": False}, "attempts_used": 0}
+            if old and old.get("preflight_error"):
+                states[name].update(preflight_error=old["preflight_error"])
+                terminal.add(name)
+            old_attempts = []
+            for path in work.glob(f"judgment-{name[:-5]}-a*-request.json"):
+                match = re.fullmatch(re.escape(f"judgment-{name[:-5]}-a") + r"([1-9]\d*)-request.json", path.name)
+                if match:
+                    old_attempts.append(int(match[1]))
+            for attempt in sorted(old_attempts):
+                if attempt > limits[name] or states[name]["judgment_completed"]:
+                    raise ValueError("Retained single-call attempt budget changed")
+                call_name = f"judgment-{name[:-5]}-a{attempt}"
+                process = verify_process(call_name)
+                response, validation = retained_judgment(work, call_name)
+                states[name]["attempts_used"] = attempt
+                if response is not None:
+                    try:
+                        check = validate_single(response, scenario, binding, atoms[key], runtime_map[scenario.id], work)
+                    except InvalidAttempt as error:
+                        if validation is not None:
+                            raise
+                        record_host_validation(work, response, valid=False, error=str(error))
+                        states[name].update(last_error_kind="invalid_scene_attempt", last_error_type="InvalidAttempt")
+                        feedback[name] = str(error)
+                        continue
+                    if validation is None:
+                        record_host_validation(work, response, valid=True, normalized=check)
+                    elif validation["normalized"] != check:
+                        raise ValueError("Retained single-call validation changed")
+                    accept(name, check, call_name, attempt)
+                else:
+                    failure(name, process, call_name, old.get("attempt_limit", limits[name]) if old else limits[name])
+                    if validation:
+                        feedback[name] = validation["error"]
+
+        async with limiter:
+            await run_local_check(verify)
+            reservations = []
+            for path in (work / "judgment-batches").glob(f"{group_id}-a*.json"):
+                match = re.fullmatch(re.escape(group_id) + r"-a([1-9]\d*)\.json", path.name)
+                if match:
+                    reservations.append((int(match[1]), path))
+            for sequence, path in sorted(reservations):
+                if sequence != len([n for n, _ in reservations if n <= sequence]):
+                    raise ValueError("Retained batch sequence has a gap")
+                replay(read(path), path.relative_to(work).as_posix())
+            for name, old in saved.items():
+                if old["judgment_completed"] and old.get("batch_attempt"):
+                    if any(old.get(field) != states[name].get(field) for field in (
+                            "verdict", "judgment_completed", "accepted_attempt", "process", "judgment",
+                            "first_attempt", "batch_attempt", "attempts_used")):
+                        raise ValueError("Cached batch slot differs from its original invocation")
+            sequence = len(reservations)
+            while not interruption:
+                pending = [name for name, slot in states.items() if not slot["judgment_completed"]
+                           and name not in terminal and slot["attempts_used"] < limits[name]]
+                if not pending:
+                    break
+                tokens = states[pending[0]].get("output_budget_pending", initial_tokens)
+                selected = [name for name in pending
+                            if states[name].get("output_budget_pending", initial_tokens) == tokens]
+                prompt = judge_prompt
+                messages = [feedback[name] for name in selected if name in feedback]
+                if messages:
+                    prompt = judgment_retry_prompt("\n".join(dict.fromkeys(messages)), base_prompt=judge_prompt)
+                # Measure the final complete payload before spending any member attempt.
+                while selected:
+                    scope = [(s.id, b.atom_id, b.case_id) for name in selected for _, s, b, _ in [indexed[name]]]
+                    try:
+                        prepared = await invoke_json(work, prompt, "judgment-prepare", policy["harness"],
+                                                     policy["timeout_seconds"], scenario_ids=[scope[0][0]],
+                                                     check_scope=scope, prepare_only=True)
+                    except InvalidAttempt as error:
+                        for name in selected:
+                            states[name]["preflight_error"] = str(error)
+                            terminal.add(name)
+                        selected = []
+                        break
+                    if (prepared["prompt_chars"] <= max_chars
+                            and len(prepared["images"]) <= prepared["image_limit"]):
+                        break
+                    if len(selected) > 1:
+                        selected = selected[:max(1, len(selected) // 2)]
+                        continue
+                    name = selected.pop()
+                    states[name]["preflight_error"] = (
+                        f"Complete scene evidence exceeds grouped-call capacity: "
+                        f"{prepared['prompt_chars']} characters, {len(prepared['images'])} images")
+                    terminal.add(name)
+                if not selected:
+                    continue
+                await run_local_check(verify)
+                before_dispatch = getattr(limiter, "before_dispatch", None)
+                if before_dispatch is not None:
+                    await before_dispatch()
+                if interruption:
+                    break
+                sequence += 1
+                call_name = f"judgment-{group_id}-a{sequence}"
+                relative = f"judgment-batches/{group_id}-a{sequence}.json"
+                reservation = {"schema": "atomic-judge-batch/v1", "name": call_name, "group_id": group_id,
+                               "inputs": protected, "max_output_tokens": tokens,
+                               "prompt_sha256": hashlib.sha256(prepared["prompt"].encode()).hexdigest(),
+                               "members": [{"slot": name, "scenario_id": s.id, "atom_id": b.atom_id,
+                                            "case_id": b.case_id, "repeat": repeat,
+                                            "attempt": states[name]["attempts_used"] + 1,
+                                            "attempt_limit": limits[name]}
+                                           for name in selected for _, s, b, repeat in [indexed[name]]]}
+                (work / "judgment-batches").mkdir(exist_ok=True)
+                atomic_write_json(work / relative, reservation, exclusive=True)
+                dispatch_error = None
+                try:
+                    with output_token_budget(tokens):
+                        invocation = asyncio.create_task(invoke_json(
+                            work, prompt, call_name, policy["harness"], policy["timeout_seconds"],
+                            scenario_ids=[scope[0][0]], check_scope=scope))
+                    try:
+                        await asyncio.shield(invocation)
+                    except asyncio.CancelledError:
+                        await asyncio.gather(invocation, return_exceptions=True)
+                        raise
+                except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
+                    dispatch_error = error
+                finally:
+                    await run_local_check(verify)
+                kind = replay(reservation, relative)
+                if dispatch_error is not None and not (work / f"{call_name}-process.json").exists():
+                    if isinstance(dispatch_error, InvalidAttempt):
+                        for name in selected:
+                            states[name]["preflight_error"] = str(dispatch_error)
+                            terminal.add(name)
+                    elif isinstance(dispatch_error, JudgeUnmeasurable):
+                        kind = dispatch_error.kind
+                for name in selected:
+                    commit(name)
+                if kind in global_failures:
+                    if kind == "rate_limit" and getattr(limiter, "on_rate_limit", None):
+                        limiter.on_rate_limit()
+                    if (isinstance(dispatch_error, JudgeUnmeasurable) and not dispatch_error.retryable
+                            or all(states[name]["attempts_used"] >= limits[name] for name in selected)):
+                        interruption.update(kind=kind, slot=selected[0])
+                    else:
+                        await asyncio.sleep(min(2 ** (max(states[name]["attempts_used"] for name in selected) - 1), 8))
+            return [commit(name) for name in indexed]
+
+    if grouping == "scene":
+        max_cases = policy.get("judgment_group_max_cases", 4)
+        max_chars = policy.get("judgment_group_max_prompt_chars", 950_000)
+        if (type(max_cases) is not int or max_cases < 1
+                or type(max_chars) is not int or not 1 <= max_chars <= 950_000):
+            raise ValueError("Grouped calls require positive max_cases and max_prompt_chars <= 950000")
+        buckets = {}
+        for index, scenario, binding, repeat in active_jobs:
+            atom = atoms[binding.atom_id, binding.case_id]
+            selection = evidence_selection(atom)
+            complex_case = (atom["template"].get("temporal_mode") or atom["template"].get("throughout")
+                            or binding.input_duration or binding.action_response or binding.prerequisites
+                            or binding.navigation_deadline_ms or scenario.depends_on)
+            compatibility = canonical_hash({
+                "parent": binding.criterion_id or scenario.criterion_id, "scenario": scenario.id,
+                "evidence": selection["selected_evidence"], "route": selection["selected_evidence_route"],
+                "binding": binding.model_dump(mode="json", exclude={"atom_id", "case_id"}),
+                "independent_case": index if complex_case else None, "repeat": repeat})
+            buckets.setdefault(compatibility, []).append((index, scenario, binding, repeat))
+        groups = [rows[start:start + max_cases] for rows in buckets.values()
+                  for start in range(0, len(rows), max_cases)]
+        group_ids = [f"g{index:04d}-r{rows[0][3]}" for index, rows in enumerate(groups, 1)]
+        manifest = {"schema": "atomic-judge-groups/v1", "inputs": protected, "max_cases": max_cases,
+                    "max_prompt_chars": max_chars, "groups": [
+                        {"id": group_id, "slots": [f"{index:04d}-r{repeat}.json" for index, _, _, repeat in rows]}
+                        for group_id, rows in zip(group_ids, groups, strict=True)]}
+        group_path = work / "judgment-groups.json"
+        if group_path.exists() and read(group_path) != manifest:
+            raise ValueError("Retained judgment grouping changed")
+        if not group_path.exists():
+            write(group_path, manifest)
+        for path in (work / "judgment-batches").glob("*.json"):
+            if not any(re.fullmatch(re.escape(group_id) + r"-a[1-9]\d*\.json", path.name)
+                       for group_id in group_ids):
+                raise ValueError("Retained batch belongs to an unknown group")
+        tasks = [asyncio.create_task(call_group(group_id, rows, max_chars))
+                 for group_id, rows in zip(group_ids, groups, strict=True)]
+    else:
+        tasks = [asyncio.create_task(call(*job)) for job in active_jobs]
     try:
         slots = await asyncio.gather(*tasks)
     except BaseException:
@@ -478,18 +1253,33 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
-    build_result(work, spec, plan, runtime, slots, policy["harness"])
-    write(work / "evaluation-record.json", summarize_evaluation(work, verify=True))
+    if grouping == "scene":
+        by_slot = {(slot["atom_id"], slot["case_id"], slot["repeat"]): slot
+                   for rows in slots for slot in rows}
+        slots = [by_slot[binding.atom_id, binding.case_id, repeat] for _, _, binding, repeat in active_jobs]
+    if capture_scope is not None:
+        by_slot = {(slot["atom_id"], slot["case_id"], slot["repeat"]): slot for slot in slots}
+        slots = [by_slot.get((binding.atom_id, binding.case_id, repeat), {
+            "atom_id": binding.atom_id, "case_id": binding.case_id, "scenario_id": scenario.id,
+            "repeat": repeat, "verdict": "UNKNOWN", "judgment_completed": False,
+            "accepted_attempt": None, "first_attempt": {"valid": False},
+            "resume_state": "capture_unavailable",
+        }) for _, scenario, binding, repeat in jobs]
+    build_result(work, spec, plan, runtime, slots, policy["harness"], capture_scope=capture_scope)
+    write(work / "evaluation-record.json", await run_local_check(summarize_evaluation, work, verify=True))
     write(work / "resume-status.json", {
-        "status": "PAUSED" if interruption else "FINISHED",
+        "status": ("PAUSED" if interruption else "NEEDS_ATTENTION"
+                   if blocked or any(not slot["judgment_completed"] for slot in slots) else "FINISHED"),
         "planned_slots": len(jobs),
         "completed_slots": sum(slot["judgment_completed"] for slot in slots),
+        **({"blocked_adapter_cases": len(blocked)} if blocked else {}),
+        **({"capture_availability": capture_scope} if capture_scope is not None else {}),
         "unsent_slots": [f"{index:04d}-r{repeat}.json" for index, _, _, repeat in jobs
                          if not (work / "slots" / f"{index:04d}-r{repeat}.json").exists()],
         "interruption": interruption or None,
     })
     if interruption:
-        raise EvaluationInterrupted(f"Judge infrastructure interrupted: {interruption}")
+        raise JudgeInfrastructureInterrupted(interruption)
     return slots
 
 
@@ -514,9 +1304,26 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
     sources = {str(row["checkpoint"]): files(Path(row["source"])) for row in manifest["checkpoints"]}
     inputs = {str(Path(row[field]).resolve()): file_sha256(row[field])
               for row in manifest["checkpoints"] for field in ("specification", "plan", "review")}
+    plugin_starts, plugin_contexts, games = {}, {}, {}
+    for item in manifest["checkpoints"]:
+        if "atomic_start" not in item:
+            continue
+        cp = str(item["checkpoint"])
+        source, entry = Path(item["source"]), item.get("entry", "index.html")
+        saved, context, plugin_inputs = load_atomic_start(
+            Path(manifest_path).resolve().parent / item["atomic_start"],
+            validate_rubric_specification(read(item["specification"])), source, entry)
+        _check_atomic_plugin_plan(context, Plan.model_validate(read(item["plan"])))
+        plugin_starts[cp], plugin_contexts[cp] = saved, context
+        inputs.update(plugin_inputs)
+        overlay = install_plugin(source, context.package) if context.package is not None else {}
+        games[cp] = {**sources[cp], **{name: hashlib.sha256(body).hexdigest()
+                                      for name, body in overlay.items()}}
     frozen = {"manifest": manifest, "manifest_sha256": file_sha256(manifest_path), "sources": sources,
               "inputs": inputs, "driver_sha256": file_sha256(__file__),
               "evaluator_code_sha256": evaluator_fingerprint()[1]}
+    if plugin_contexts:
+        frozen.update(games=games, atomic_plugin_code=atomic_plugin_code_hashes())
     if frozen_path.exists():
         previous = read(frozen_path)
         if previous != frozen:
@@ -544,12 +1351,25 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
     if checkpoints and (set(checkpoints) - set(expected) or len(set(checkpoints)) != len(checkpoints)):
         raise ValueError("Selected checkpoints must exist exactly once in the manifest")
     if not capture_only:
-        if not os.environ.get("JUDGE_API_KEY"):
-            os.environ["JUDGE_API_KEY"] = getpass.getpass("Step-5 credential (not echoed): ")
-        os.environ.update(JUDGE_BASE_URL=policy["base_url"], JUDGE_TRANSPORT="stepfun-openai-chat",
+        model = policy["harness"].split("+", 1)[-1]
+        if (policy["harness"].startswith("deepseek-api+") and model != "step-5-preview"
+                and not {"api_protocol", "transport"} <= policy.keys()):
+            raise ValueError("Non-Step judge requires explicit policy.api_protocol and policy.transport")
+        protocol = policy.get("api_protocol", "openai")
+        transport = policy.get("transport", "stepfun-openai-chat")
+        if protocol not in {"openai", "anthropic"} or not isinstance(transport, str) or not transport.strip():
+            raise ValueError("Judge policy requires a supported api_protocol and nonempty transport")
+        os.environ.update(JUDGE_BASE_URL=policy["base_url"], JUDGE_TRANSPORT=transport,
+                          JUDGE_API_PROTOCOL=protocol,
                           JUDGE_MAX_OUTPUT_TOKENS=str(policy["max_output_tokens"]), JUDGE_USE_CURL="1",
                           JUDGE_DISABLE_THINKING="0")
-        os.environ.pop("JUDGE_REASONING_EFFORT", None)
+        if policy.get("reasoning_effort") is None:
+            os.environ.pop("JUDGE_REASONING_EFFORT", None)
+        else:
+            os.environ["JUDGE_REASONING_EFFORT"] = policy["reasoning_effort"]
+        generation_request_parameters(model)
+        if not os.environ.get("JUDGE_API_KEY"):
+            os.environ["JUDGE_API_KEY"] = getpass.getpass(f"{model} credential (not echoed): ")
     limiter = asyncio.Semaphore(policy["concurrency"])
     started = time.monotonic()
     bundles = []
@@ -562,6 +1382,7 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         work.mkdir(exist_ok=True)
         spec = validate_rubric_specification(read(item["specification"]))
         plan = Plan.model_validate(read(item["plan"]))
+        plugin_context = plugin_contexts.get(str(cp))
         criteria = [{"id": r["id"], "description": r["text"], "weight": r.get("weight", 1)}
                     for r in spec["input"]["rubrics"]]
         plan.check_coverage(criteria, spec)
@@ -573,28 +1394,52 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         if not (work / "request.json").exists():
             shutil.copytree(item["source"], work / "source")
             shutil.copytree(item["source"], work / "game")
-            write(work / "request.json", {"entry": item.get("entry", "index.html"),
+            request = {"entry": item.get("entry", "index.html"),
                   "checkpoint": cp, "task_prompt": spec["input"]["task_prompt"], "criteria": criteria,
                   "rubric_specification": spec, "judge_harness": policy["harness"], "progress_harness": policy["harness"],
-                  "record_video": record_video})
+                  "record_video": record_video}
+            if plugin_context is not None:
+                request["atomic_plugin"] = _atomic_plugin_material(plugin_context)
+                write(work / "atomic-start.json", plugin_starts[str(cp)])
+                write(work / "atomic-plugin-overlay.json",
+                      install_atomic_overlay((work / "source").resolve(), (work / "game").resolve(), plugin_context))
+            write(work / "request.json", request)
             write(work / "plan.json", plan.model_dump(mode="json"))
             write(work / "review.json", read(item["review"]))
             write(work / "interventions.json", [])
+        if plugin_context is not None:
+            if (read(work / "atomic-start.json") != plugin_starts[str(cp)]
+                    or read(work / "request.json").get("atomic_plugin") != _atomic_plugin_material(plugin_context)
+                    or files(work / "source") != sources[str(cp)] or files(work / "game") != games[str(cp)]
+                    or any(file_sha256(path) != digest for path, digest in inputs.items())):
+                raise ValueError("Frozen atomic plugin inputs or installed game changed")
         if not (work / "capture-completed.json").exists():
             if (work / "runtime.json").exists():
                 raise ValueError("Incomplete capture retained; correct acquisition in a new frozen run")
             runtime = await execute_plan(
-                work / "game", item.get("entry", "index.html"), plan, work, record_video=record_video)
+                work / "game", item.get("entry", "index.html"), plan, work, record_video=record_video,
+                judge_harness=policy["harness"],
+                **({"atomic_plugin_context": plugin_context,
+                    "plugin_epoch_ledger": PluginEpochLedger(work, plugin_context)}
+                   if plugin_context is not None else {}))
             validate_captured_runtime(plan, runtime, work, record_video=record_video)
+            if plugin_context is not None:
+                validate_plugin_capture(work, read(work / "request.json"), plan, runtime)
+                if (files(work / "game") != games[str(cp)] or files(work / "source") != sources[str(cp)]
+                        or any(file_sha256(path) != digest for path, digest in inputs.items())
+                        or atomic_plugin_code_hashes() != frozen["atomic_plugin_code"]):
+                    raise ValueError("Atomic plugin capture changed frozen inputs or code")
             write(work / "capture-completed.json", {
                 "files": files(work), "judge_calls": 0, "record_video": record_video})
         else:
             for name, digest in read(work / "capture-completed.json")["files"].items():
                 if file_sha256(work / name) != digest:
                     raise ValueError("Retained capture changed")
+            if plugin_context is not None:
+                validate_plugin_capture(work, read(work / "request.json"), plan, read(work / "runtime.json"))
         if evidence_only:
             if acquire_only:
-                write(work / "evaluation-record.json", summarize_evaluation(work, verify=True))
+                write(work / "evaluation-record.json", await run_local_check(summarize_evaluation, work, verify=True))
             continue
         try:
             slots = await judge_checkpoint(work, frozen, limiter,
@@ -608,8 +1453,7 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         bundles.append({"checkpoint": cp, "specification": reference(item["specification"]),
                         "candidate": {"id": f'{manifest["task"]}-cp{cp}', "model": manifest["model"],
                                       "directory": str(work.resolve()), "files": files(work),
-                                      "repeats": [{"judgment": s["judgment"], "process": s["process"]}
-                                                  for s in slots if s["judgment_completed"]]}})
+                                      "repeats": repeat_descriptors(slots)}})
         write(output / "progress.json", {"finished_checkpoint": cp, "wall_seconds": time.monotonic() - started})
     if not evidence_only and len(bundles) == manifest["final_checkpoint"]:
         document = {"task": manifest["task"], "final_checkpoint": manifest["final_checkpoint"],
@@ -617,7 +1461,7 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         write(output / "release-input.json", document)
         report = evaluate(document, sota_model=manifest["model"], base_dir=output)
         write(output / "release-report.json", report)
-        write(output / "evaluation-record.json", summarize_evaluation(output, verify=True))
+        write(output / "evaluation-record.json", await run_local_check(summarize_evaluation, output, verify=True))
         print(json.dumps({"status": report["status"], "failed_reasons": report["failed_reasons"]}), flush=True)
     status = {"status": "ACQUIRED" if acquire_only else "CAPTURED" if capture_only else "NEEDS_RETRY" if missing_slots else "COMPLETED",
               "completed_slots": completed_slots, "missing_slots": missing_slots,

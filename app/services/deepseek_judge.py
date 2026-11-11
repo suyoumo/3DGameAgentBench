@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import base64
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import partial
 import hashlib
 import io
 import json
@@ -26,8 +31,52 @@ from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
 TRANSPORT = "deepseek-openai-chat"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 MAX_OUTPUT_TOKENS = 4096
+MINIMAX_MODEL = "MiniMax-M3.1-Flash"
+MINIMAX_MESSAGES_URL = "https://api.minimax.cn/anthropic/v1/messages"
+MINIMAX_CONTEXT_TOKENS = 1_000_000
+MINIMAX_OUTPUT_RESERVE = 65_536
+MINIMAX_MAX_BODY_BYTES = 64_000_000
+MINIMAX_MAX_IMAGE_BYTES = 10_000_000
+_OUTPUT_TOKEN_BUDGET: ContextVar[int | None] = ContextVar("judge_output_token_budget", default=None)
+_API_EXECUTOR: ContextVar[ThreadPoolExecutor | None] = ContextVar("judge_api_executor", default=None)
+_RATE_LIMIT_OBSERVER: ContextVar = ContextVar("judge_rate_limit_observer", default=None)
 SYSTEM_PROMPT = ("You are a strict evaluation worker. Return exactly one complete JSON object "
                  "matching the supplied schema. Do not include markdown or explanatory text.")
+
+
+@contextmanager
+def judge_api_executor(max_workers: int, *, on_rate_limit=None):
+    """Keep API transports independent of browser cleanup's default executor."""
+    loop = asyncio.get_running_loop() if on_rate_limit is not None else None
+    with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="judge-api") as executor:
+        token = _API_EXECUTOR.set(executor)
+        observer = _RATE_LIMIT_OBSERVER.set(
+            (lambda: loop.call_soon_threadsafe(on_rate_limit)) if on_rate_limit is not None else None)
+        try:
+            yield
+        finally:
+            _RATE_LIMIT_OBSERVER.reset(observer)
+            _API_EXECUTOR.reset(token)
+
+
+async def run_judge_api(function, *args):
+    executor = _API_EXECUTOR.get()
+    if executor is None:
+        return await asyncio.to_thread(function, *args)
+    return await asyncio.get_running_loop().run_in_executor(
+        executor, partial(copy_context().run, function, *args))
+
+
+@contextmanager
+def output_token_budget(tokens: int | None):
+    """Override this task's budget through asyncio.to_thread; None uses normal configuration."""
+    if tokens is not None and (type(tokens) is not int or tokens <= 0):
+        raise ValueError("output token budget must be a positive integer")
+    token = _OUTPUT_TOKEN_BUDGET.set(tokens)
+    try:
+        yield
+    finally:
+        _OUTPUT_TOKEN_BUDGET.reset(token)
 
 
 def api_protocol() -> str:
@@ -39,16 +88,17 @@ def api_protocol() -> str:
 
 def generation_request_parameters(model: str) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
+    budget = _OUTPUT_TOKEN_BUDGET.get()
     if api_protocol() == "anthropic":
         if os.environ.get("JUDGE_DISABLE_THINKING") == "1":
             raise ValueError("Anthropic judge requires adaptive thinking; unset JUDGE_DISABLE_THINKING")
         effort = os.environ.get("JUDGE_REASONING_EFFORT") or "max"
         if effort not in {"low", "medium", "high", "xhigh", "max"}:
             raise ValueError("Anthropic judge effort must be low, medium, high, xhigh or max")
-        return {"max_tokens": int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768)),
+        return {"max_tokens": budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768)),
                 "thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, "stream": False}
     parameters = {"temperature": 0.0,
-                  "max_tokens": int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)),
+                  "max_tokens": budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)),
                   "response_format": {"type": "json_object"}, "stream": False}
     if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
         parameters["thinking"] = {"type": "disabled"}
@@ -68,6 +118,34 @@ def _request_url(base_url: str, protocol: str = "openai") -> str:
             return base_url
         return base_url + ("/messages" if base_url.endswith("/v1") else "/v1/messages")
     return base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
+
+
+def supports_minimax_token_capacity(model: str, *, protocol=None, base_url=None) -> bool:
+    """Only the verified CN Anthropic endpoint/model can replace the character gate."""
+    protocol = api_protocol() if protocol is None else protocol
+    base_url = base_url if base_url is not None else (
+        os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL))
+    return (protocol == "anthropic" and model == MINIMAX_MODEL
+            and _request_url(base_url, protocol) == MINIMAX_MESSAGES_URL)
+
+
+class _CapacityExceeded(JudgeUnmeasurable):
+    def __init__(self, detail):
+        super().__init__("capacity", detail)
+
+    @property
+    def retryable(self):
+        return False
+
+
+class _CapacityNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, newurl):
+        raise urllib.error.HTTPError(request.full_url, code, "Capacity redirects are forbidden",
+                                     headers, response)
+
+
+def _capacity_urlopen(request, timeout):
+    return urllib.request.build_opener(_CapacityNoRedirect()).open(request, timeout=timeout)
 
 
 class _WireResponse(bytes):
@@ -109,12 +187,42 @@ def _retry_after_seconds(headers, *, now=None):
     return min(60.0, max(0.0, delay)) if math.isfinite(delay) else 2.0
 
 
+def _http_failure(status, headers, raw, record):
+    """Keep generation and capacity errors on the same auth/quota/rate-limit path."""
+    detail = raw.decode("utf-8", errors="replace")
+    try:
+        document = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        document = None
+    infra = detect_infra_failure(json.dumps(document, ensure_ascii=False)
+                                 if isinstance(document, dict) else detail)
+    if status in {401, 402}:
+        kind = "auth" if status == 401 else "quota"
+    elif infra and infra[0] in {"auth", "quota", "access_denied"}:
+        kind = infra[0]
+    elif status == 429:
+        kind = "rate_limit"
+    else:
+        kind = infra[0] if infra else "auth" if status == 403 else "service"
+    failure = JudgeUnmeasurable(kind, f"Judge HTTP {status}: {detail[:4000]}")
+    record.update(error_kind=kind, retryable=failure.retryable)
+    if kind == "rate_limit":
+        record["retry_delay_seconds"] = _retry_after_seconds(headers)
+        observer = _RATE_LIMIT_OBSERVER.get()
+        if observer is not None:
+            observer()
+            record["rate_limit_wait_managed_by"] = "shared_dispatch_gate"
+    return failure
+
+
 def _curl_response(url: str, body: bytes, api_key: str, timeout: int):
     command = ["curl", "-sS", "--max-time", str(max(1, int(timeout))),
                "--connect-timeout", str(min(30, max(1, int(timeout)))),
                "-X", "POST", url,
                "-H", "Content-Type: application/json", "--data-binary", "@-",
                "-w", "\n%{http_code}"]
+    if url == MINIMAX_MESSAGES_URL + "/count_tokens":
+        command.extend(["-H", "Anthropic-Version: 2023-06-01"])
     with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as authorization, \
             tempfile.NamedTemporaryFile() as response_headers:
         # Keep credentials out of process listings; both temporary files are mode 0600.
@@ -146,6 +254,81 @@ def _curl_response(url: str, body: bytes, api_key: str, timeout: int):
     return _WireResponse(raw_response, status_code, headers, result.stderr)
 
 
+def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process):
+    """Count complete native input in this invocation, before its single generation."""
+    count_payload = {key: payload[key] for key in ("model", "system", "messages", "thinking")}
+    count_body = json.dumps(count_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    record = {
+        "schema": "judge-capacity-check/v1", "purpose": "capacity_only_not_judgment",
+        "model": payload["model"], "provider_base_url": base_url,
+        "endpoint": MINIMAX_MESSAGES_URL + "/count_tokens",
+        "generation_request_sha256": hashlib.sha256(body).hexdigest(),
+        "request_sha256": hashlib.sha256(count_body).hexdigest(), "request_bytes": len(count_body),
+        "context_tokens": MINIMAX_CONTEXT_TOKENS,
+        "output_reserve_tokens": max(MINIMAX_OUTPUT_RESERVE, payload["max_tokens"]),
+        "status": "running", "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    process["capacity_check"] = record
+    atomic_write_bytes(invocation / "capacity-request.json", count_body)
+    _write(invocation / "capacity-check.json", record)
+    started = time.monotonic()
+
+    def retain(raw, status=None, headers=None):
+        atomic_write_bytes(invocation / "capacity-response-wire.bin", bytes(raw))
+        record.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
+                      response_headers=_safe_headers(headers))
+
+    try:
+        try:
+            request = urllib.request.Request(record["endpoint"], data=count_body, method="POST", headers={
+                "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+                "Anthropic-Version": "2023-06-01"})
+            if use_curl:
+                raw = _curl_response(request.full_url, count_body, api_key, timeout)
+                retain(raw, raw.status, raw.headers)
+            else:
+                with _capacity_urlopen(request, timeout) as response:
+                    raw = response.read()
+                    retain(raw, getattr(response, "status", 200), getattr(response, "headers", {}))
+        except urllib.error.HTTPError as error:
+            raw = error.read()
+            retain(raw, error.code, error.headers)
+            raise _http_failure(error.code, error.headers, raw, record) from error
+        except _TransportFailure as error:
+            retain(error.raw, headers=error.headers)
+            atomic_write_bytes(invocation / "capacity-transport-stderr.txt", error.stderr)
+            raise JudgeUnmeasurable("service", f"Capacity transport failed: {error}") from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise JudgeUnmeasurable("service", f"Capacity transport failed: {error}") from error
+        try:
+            document = json.loads(raw)
+        except (ValueError, UnicodeDecodeError) as error:
+            raise JudgeUnmeasurable("service", "Capacity endpoint returned invalid JSON") from error
+        if (record["http_status"] != 200 or not isinstance(document, dict)
+                or type(document.get("input_tokens")) is not int or document["input_tokens"] <= 0):
+            if isinstance(document, dict) and "error" in document:
+                raise _http_failure(record["http_status"], record["response_headers"], raw, record)
+            raise JudgeUnmeasurable("service", "Capacity endpoint returned no positive input token count")
+        if document.get("model", payload["model"]) != payload["model"]:
+            raise JudgeUnmeasurable("model_mismatch", "Capacity endpoint returned a different model")
+        record["input_tokens"] = document["input_tokens"]
+        if record["input_tokens"] + record["output_reserve_tokens"] > MINIMAX_CONTEXT_TOKENS:
+            raise _CapacityExceeded("Complete input tokens plus output reserve exceed the model context")
+        record["status"] = "passed"
+    except JudgeUnmeasurable as error:
+        record.update(status="failed", error_kind=error.kind, retryable=error.retryable, error=str(error))
+        process.update(error_kind=error.kind, retryable=error.retryable)
+        raise
+    finally:
+        if record["status"] == "running":
+            record["status"] = "failed"
+        record.update(finished_at=datetime.now(timezone.utc).isoformat(),
+                      duration_seconds=time.monotonic() - started)
+        _write(invocation / "capacity-check.json", record)
+        if record.get("retry_delay_seconds", 0) and not record.get("rate_limit_wait_managed_by"):
+            time.sleep(record["retry_delay_seconds"])
+
+
 def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout: int,
                          image_paths: list[Path]) -> dict:
     work = Path(work)
@@ -156,12 +339,15 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         raise JudgeUnmeasurable("auth", "JUDGE_API_KEY or DEEPSEEK_API_KEY is required for judgment")
     protocol = api_protocol()
     base_url = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
+    token_capacity = supports_minimax_token_capacity(model, protocol=protocol, base_url=base_url)
     use_curl = os.environ.get("JUDGE_USE_CURL") == "1"
     content = [{"type": "text", "text": prompt}]
     images = []
     for index, path in enumerate(image_paths):
         path = Path(path).resolve()
         raw = path.read_bytes()
+        if token_capacity and len(raw) > MINIMAX_MAX_IMAGE_BYTES:
+            raise _CapacityExceeded("An original image exceeds the 10MB provider transport limit")
         mime = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
         images.append({"index": index, "path": str(path), "name": path.name,
                        "mime": mime, "sha256": hashlib.sha256(raw).hexdigest()})
@@ -178,6 +364,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                    "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}],
                    **parameters}
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if token_capacity and len(body) > MINIMAX_MAX_BODY_BYTES:
+        raise _CapacityExceeded("Complete request exceeds the 64MB provider transport limit")
     invocation_id = uuid4().hex
     invocation = work / "invocations" / invocation_id
     invocation.mkdir(parents=True, exist_ok=False)
@@ -229,6 +417,9 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     request = urllib.request.Request(_request_url(base_url, protocol), data=body,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
     try:
+        if token_capacity and len(prompt) > 950_000:
+            _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process)
+            save_json("process", process)
         if use_curl:
             raw_response = _curl_response(request.full_url, body, api_key, timeout)
             retain_response(raw_response, getattr(raw_response, "status", 200), getattr(raw_response, "headers", {}))
@@ -285,25 +476,12 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                 process["actual_model"] = document["model"]
             if "usage" in document:
                 process["usage"] = document["usage"]
-        detail = raw.decode("utf-8", errors="replace")
-        infra = detect_infra_failure(detail)
-        if error.code in {401, 402}:
-            kind = "auth" if error.code == 401 else "quota"
-        elif infra and infra[0] in {"auth", "quota", "access_denied"}:
-            kind = infra[0]
-        elif error.code == 429:
-            kind = "rate_limit"
-        else:
-            kind = infra[0] if infra else "auth" if error.code == 403 else "service"
-        failure = JudgeUnmeasurable(kind, f"Judge HTTP {error.code}: {detail[:4000]}")
-        process.update(error_kind=kind, retryable=failure.retryable)
-        if kind == "rate_limit":
-            process["retry_delay_seconds"] = _retry_after_seconds(error.headers)
+        failure = _http_failure(error.code, error.headers, raw, process)
         failed(error)
         # Writers own the bounded attempt budget. Retain this as a failed HTTP
         # invocation, then back off before the caller can retry the same slot.
         # duration_seconds ends with finished_at; this separate wait is excluded.
-        if process.get("retry_delay_seconds", 0):
+        if process.get("retry_delay_seconds", 0) and not process.get("rate_limit_wait_managed_by"):
             time.sleep(process["retry_delay_seconds"])
         raise failure from error
     except _TransportFailure as error:

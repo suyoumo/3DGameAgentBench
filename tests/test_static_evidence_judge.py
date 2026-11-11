@@ -27,6 +27,20 @@ def test_aggregate_keeps_unknown_out_of_measured_and_reports_stability():
     assert result["all_state_agreement"] is False
 
 
+@pytest.mark.parametrize("unresolved", [[], ["ambiguous original requirement"]])
+def test_completed_unknown_scores_zero_only_with_a_resolved_specification(unresolved):
+    document = spec()
+    document["detailed_rubrics"]["rubrics"] = document["detailed_rubrics"]["rubrics"][:1]
+    document["detailed_rubrics"]["rubrics"][0]["unresolved"] = unresolved
+    row = {"verdict": "UNKNOWN", "judgment_completed": True}
+    result = aggregate_results(document, [{"a1": row, "a2": row}] * 2)
+    assert result["score"] == (None if unresolved else 0)
+    assert result["score_available"] is (not unresolved)
+    assert result["score_exact"] is False
+    assert result["grading_policy"] == "pass_only_unknown_zero"
+    assert result["counts"] == {"UNKNOWN": 1}
+
+
 def test_failed_parent_does_not_hide_missing_or_flipped_siblings():
     document = spec()
     document["detailed_rubrics"]["rubrics"] = document["detailed_rubrics"]["rubrics"][:1]

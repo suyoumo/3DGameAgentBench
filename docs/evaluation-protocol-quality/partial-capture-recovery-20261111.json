@@ -1,0 +1,151 @@
+{
+  "schema": "portable-partial-capture-recovery/v1",
+  "generated_at": "2026-11-11T10:05:31.366348+00:00",
+  "new_valid_slots": 52,
+  "verdicts": {
+    "PASS": 45,
+    "UNKNOWN": 7
+  },
+  "pairs": 26,
+  "agreeing_pairs": 25,
+  "first_attempt_complete_pairs": 20,
+  "first_attempt_agreeing_pairs": 20,
+  "new_calls": 62,
+  "calls_status": {
+    "completed": 61,
+    "failed": 1
+  },
+  "tokens": {
+    "prompt_tokens": {
+      "known": 16314095,
+      "reported_calls": 62,
+      "unavailable_calls": 0
+    },
+    "completion_tokens": {
+      "known": 248632,
+      "reported_calls": 62,
+      "unavailable_calls": 0
+    },
+    "total_tokens": {
+      "known": 16562727,
+      "reported_calls": 62,
+      "unavailable_calls": 0
+    }
+  },
+  "record_issues": [],
+  "parents": [
+    {
+      "parent": "T086.cp9.r6",
+      "key": 1,
+      "planned_slots": 4,
+      "new_valid_slots": 2,
+      "pairs": 1,
+      "agreeing_pairs": 1,
+      "first_attempt_complete_pairs": 1,
+      "first_attempt_agreeing_pairs": 1,
+      "remaining_slots": 2,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T052.cp7.r8",
+      "key": 1,
+      "planned_slots": 18,
+      "new_valid_slots": 2,
+      "pairs": 1,
+      "agreeing_pairs": 1,
+      "first_attempt_complete_pairs": 1,
+      "first_attempt_agreeing_pairs": 1,
+      "remaining_slots": 16,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T086.cp9.r11",
+      "key": 1,
+      "planned_slots": 10,
+      "new_valid_slots": 4,
+      "pairs": 2,
+      "agreeing_pairs": 2,
+      "first_attempt_complete_pairs": 1,
+      "first_attempt_agreeing_pairs": 1,
+      "remaining_slots": 6,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T075.cp9.r8",
+      "key": 1,
+      "planned_slots": 24,
+      "new_valid_slots": 18,
+      "pairs": 9,
+      "agreeing_pairs": 9,
+      "first_attempt_complete_pairs": 6,
+      "first_attempt_agreeing_pairs": 6,
+      "remaining_slots": 6,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T075.cp9.r2",
+      "key": 2,
+      "planned_slots": 12,
+      "new_valid_slots": 2,
+      "pairs": 1,
+      "agreeing_pairs": 1,
+      "first_attempt_complete_pairs": 1,
+      "first_attempt_agreeing_pairs": 1,
+      "remaining_slots": 10,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T052.cp7.r1",
+      "key": 2,
+      "planned_slots": 12,
+      "new_valid_slots": 10,
+      "pairs": 5,
+      "agreeing_pairs": 5,
+      "first_attempt_complete_pairs": 4,
+      "first_attempt_agreeing_pairs": 4,
+      "remaining_slots": 2,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T033.cp7.r8",
+      "key": 2,
+      "planned_slots": 22,
+      "new_valid_slots": 4,
+      "pairs": 2,
+      "agreeing_pairs": 2,
+      "first_attempt_complete_pairs": 2,
+      "first_attempt_agreeing_pairs": 2,
+      "remaining_slots": 18,
+      "all_original_siblings_complete": false
+    },
+    {
+      "parent": "T074.cp7.r1",
+      "key": 2,
+      "planned_slots": 14,
+      "new_valid_slots": 10,
+      "pairs": 5,
+      "agreeing_pairs": 4,
+      "first_attempt_complete_pairs": 4,
+      "first_attempt_agreeing_pairs": 4,
+      "remaining_slots": 4,
+      "all_original_siblings_complete": false
+    }
+  ],
+  "new_build_calls": 0,
+  "new_review_calls": 0,
+  "new_browser_calls": 0,
+  "complete_parents_added": 0,
+  "complete_tasks_added": 0,
+  "pool_wall_seconds": {
+    "1": 673.4995326670178,
+    "2": 181.24636420799652
+  },
+  "scope": "Only explicitly available independent scenes. Full original plans and missing siblings retained.",
+  "quality_limit": "Source and host validity plus label repeat agreement are not semantic accuracy certification.",
+  "frozen_evaluator_code_sha256": "750894eb3ae53d58015a96ba93fa4cc0b988a53e185cfc7c26141ded5266c414",
+  "frozen_judgment_driver_sha256": "90194f4d5c455014dec9ba65113d57e34b648d23471fd82d8385b21bd123d0f6",
+  "raw_increment_audit_sha256": "1fc6297b58435d21e48d746d33d8c3e91ff14563cbc79d1566f204db72216a70",
+  "first_attempt_valid_slots": 45,
+  "raw_artifacts": "Local authorized evidence package: partial-capture-recovery-20261111; not bundled in Git",
+  "global_baseline": "handoff-latest-progress-20261111.json v3; this increment is separately reported pending whole-scope reconciliation"
+}

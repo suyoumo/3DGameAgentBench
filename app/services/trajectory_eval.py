@@ -216,7 +216,8 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
             completed = _judgments_completed(row, verdict)
             parent = {"criterion_id": cid, "weight": _criterion(criterion)["weight"],
                       "rubric_track": tracks[cid], "verdict": verdict,
-                      "judgments_completed": completed, "processing_completed": completed}
+                      "judgments_completed": completed, "processing_completed": completed,
+                      "score_eligible": row.get("score_eligible", True)}
             parents.append(parent)
             outcomes.append({**parent, "status": verdict.lower(),
                              "cause": "spec_unavailable" if spec_unavailable else None,
@@ -237,6 +238,7 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
                        "status": item.get("task_status", "queued"), "run_status": run.get("status"),
                        "score": combined["score"], "score_lower": combined["score_lower"],
                        "score_upper": combined["score_upper"], "score_exact": combined["score_exact"],
+                       "score_available": combined["score_available"], "grading_policy": combined["grading_policy"],
                        "measured_score": combined["measured_score"], "score_tracks": scores,
                        "evaluation_completed": combined["processing_completed"], "coverage": coverage,
                        "weighted_coverage": denominator / total_weight if total_weight else 0,
@@ -261,7 +263,8 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
         return sum(vals) / len(vals) if vals else None
     final = summary["final_scores"]
     return {**summary, "scoring_protocol": RUBRIC_CP_PROTOCOL,
-            "complete": summary["trajectory_scores"]["combined"]["score_exact"],
+            "complete": summary["trajectory_scores"]["combined"]["score_available"],
+            "grading_policy": summary["trajectory_scores"]["combined"]["grading_policy"],
             "finished": finished, "trajectory": summary["trajectory_scores"]["combined"]["score"],
             "final": final["combined"]["score"] if final else None,
             "per_checkpoint": [r["score"] for r in summary["rounds"]],
@@ -270,7 +273,7 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
             "end_to_end_coverage": _avg("end_to_end_coverage"),
             "spec_unavailable_weight": sum(r["spec_unavailable_weight"] for r in report),
             "missing_checkpoints": sorted(set(summary["missing_checkpoints"]) | {
-                r["checkpoint"] for r in report if not r["score_exact"]}),
+                r["checkpoint"] for r in report if not r["score_available"]}),
             "score_use": "diagnostic", "formal_ranking": False}
 
 
@@ -289,7 +292,7 @@ def invalidate_rubric_summary(summary, reason):
                         score[key] = None
                 if "score_bounds" in score:
                     score["score_bounds"] = {"lower": None, "upper": None}
-                score.update(score_exact=False, provenance_valid=False, integrity_error=reason)
+                score.update(score_exact=False, score_available=False, provenance_valid=False, integrity_error=reason)
         summary[field] = tracks
     for row in summary["rounds"]:
         row.update(provenance_valid=False, integrity_error=reason,

@@ -128,13 +128,17 @@ def aggregate_atom_summaries(spec, atom_rows):
     measured = sum(row["weight"] for row in parent_rows if row["status"] in {"PASS", "FAIL"})
     passed = sum(row["weight"] for row in parent_rows if row["status"] == "PASS")
     statistics = score_tracks([{**row, "verdict": row["status"],
-                                "processing_completed": row["judgments_completed"]} for row in parent_rows])
+                                "processing_completed": row["judgments_completed"],
+                                "score_eligible": not row["unresolved_requirement_count"]}
+                               for row in parent_rows])
     return {
         "score_tracks": statistics,
         "score": statistics["combined"]["score"],
         "score_lower": statistics["combined"]["score_lower"],
         "score_upper": statistics["combined"]["score_upper"],
         "score_exact": statistics["combined"]["score_exact"],
+        "score_available": statistics["combined"]["score_available"],
+        "grading_policy": statistics["combined"]["grading_policy"],
         "score_scope": "original_parent_rubrics" if "rubrics" in (spec.get("input") or {}) else "declared_detailed_rubrics",
         "score_on_measured_parents": passed / measured if measured else None,
         "weighted_coverage": measured / total if total else 0,

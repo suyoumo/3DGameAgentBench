@@ -38,7 +38,8 @@ def evidence_semantics_gap(atom, selected_evidence):
     template = atom.get("template") or {}
     if kinds and kinds <= {"source", "code"}:
         if (claim not in {"static_fact", "declared_evidence"}
-                or template.get("throughout") or template.get("temporal_mode") is not None):
+                or (claim == "declared_evidence"
+                    and (template.get("throughout") or template.get("temporal_mode") is not None))):
             return "Source-only evidence cannot establish rendered or runtime behavior declared by the specification."
     if claim == "visual_appearance" and not kinds & {"image", "video"}:
         return "Declared rendered appearance requires image/video evidence."

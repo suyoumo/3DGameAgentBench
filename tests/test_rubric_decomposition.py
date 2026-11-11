@@ -43,6 +43,38 @@ def review_data():
     return {"rubrics": [{"criterion_id": "r1", "issues": []}]}
 
 
+def test_optional_acquisition_examples_do_not_create_scored_case_obligations():
+    from app.services.atomic_scene import atomic_cases
+
+    candidate = response_data()
+    contract = candidate["rubrics"][0]["atoms"][0]["contract"]
+    contract["suggested_cases"] = ["可在两个不同位置各点击一次，作为取证参考。"]
+    parsed = DetailedRubrics.model_validate(candidate)
+    parsed.validate_against(DecompositionRequest.model_validate(request_data()))
+    specification = {"detailed_rubrics": parsed.model_dump(mode="json")}
+    cases = atomic_cases(specification)
+    assert [(case["case_id"], case["case_text"]) for case in cases] == [("default", None)]
+    contract["cases"] = ["从左侧发射", "从右侧发射"]
+    specification["detailed_rubrics"] = DetailedRubrics.model_validate(candidate).model_dump(mode="json")
+    cases = atomic_cases(specification)
+    assert [(case["case_id"], case["case_text"]) for case in cases] == [
+        ("case-1", "从左侧发射"), ("case-2", "从右侧发射")]
+    assert candidate["rubrics"][0]["atoms"][0]["contract"]["suggested_cases"]
+
+
+def test_legacy_contract_serialization_keeps_all_existing_case_obligations():
+    from app.services.atomic_scene import atomic_cases
+
+    candidate = response_data()
+    candidate["rubrics"][0]["atoms"][0]["contract"]["cases"] = ["建议性示例：点击一次"]
+    dumped = DetailedRubrics.model_validate(candidate).model_dump(mode="json")
+    assert dumped == candidate
+    # Old text is never silently classified or removed by matching "建议".
+    cases = atomic_cases({"detailed_rubrics": dumped})
+    assert [(case["case_id"], case["case_text"]) for case in cases] == [
+        ("case-1", "建议性示例：点击一次")]
+
+
 def test_omitted_parent_does_not_discard_reviewable_sibling_and_is_targeted_next(tmp_path):
     request = request_data()
     request["rubrics"].append({**request["rubrics"][0], "id": "r2"})

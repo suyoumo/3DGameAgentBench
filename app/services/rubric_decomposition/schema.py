@@ -25,13 +25,23 @@ class CheckpointContext(Strict):
     checkpoint: int = Field(ge=1)
     task_prompt: str = ""
     rubrics: list[HumanRubric] = Field(default_factory=list)
+    reference_rubrics: list[HumanRubric] = Field(
+        default_factory=list,
+        description="Original non-scoring sources for definition or role context only; weights are retained as source metadata.")
 
     @model_validator(mode="after")
     def unique_ids(self):
-        ids = [r.id for r in self.rubrics]
+        ids = [r.id for r in [*self.rubrics, *self.reference_rubrics]]
         if len(set(ids)) != len(ids):
             raise ValueError("rubric IDs must be unique within a checkpoint")
         return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if not self.reference_rubrics:
+            data.pop("reference_rubrics", None)
+        return data
 
 
 class DecompositionRequest(CheckpointContext):
@@ -115,7 +125,11 @@ class Contract(Strict):
                     "PASS additionally requires every item in one explicitly selected route.")
     observation: Observation
     tolerance: Tolerance
-    cases: list[Text]
+    cases: list[Text] = Field(description="Required behavioral branches authorized by the original rubric; each becomes a scored case.")
+    suggested_cases: list[Text] = Field(
+        default_factory=list,
+        description="Optional acquisition examples, not required scored branches or pass conditions. "
+                    "Do not move an original requirement here.")
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):
@@ -123,6 +137,8 @@ class Contract(Strict):
         # Preserve the serialized shape and fingerprints of all old contracts.
         if not self.evidence_any_of:
             data.pop('evidence_any_of', None)
+        if not self.suggested_cases:
+            data.pop('suggested_cases', None)
         return data
 
 
@@ -239,7 +255,8 @@ class RubricBreakdown(Strict):
                         raise ValueError("task prompt references cannot name a rubric")
                     source = context.task_prompt
                 else:
-                    source = next((r.text for r in context.rubrics if r.id == ref.criterion_id), "")
+                    source = next((r.text for r in [*context.rubrics, *context.reference_rubrics]
+                                   if r.id == ref.criterion_id), "")
                 if ref.quote not in source:
                     raise ValueError("source quote not found in the referenced input")
         return self

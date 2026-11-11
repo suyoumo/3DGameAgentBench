@@ -21,7 +21,9 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters
+from app.services.deepseek_judge import (
+    DEFAULT_BASE_URL, api_protocol, generation_request_parameters, output_token_budget,
+)
 from app.services.evidence_contract import canonical_hash
 from app.services.judge_provenance import InvocationResult, verify_invocation
 from app.services.judge_request_parameters import generation_parameters
@@ -33,6 +35,29 @@ from app.services.rubric_decomposition.service import _validate_candidate_rows, 
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.scene_harness import invoke_json
 from app.services.scoring import JudgeUnmeasurable
+
+
+SOURCE_REFERENCE_RULES = """
+[本次恢复的引用与输出约束]
+只输出 pending_parent_ids 指定的父项；original_request 的完整题面、历史和其他父项仅作上下文。
+source_refs 中 kind=task_prompt 时 criterion_id 必须为 null；引用某个评分点时使用 kind=rubric
+及该来源实际的 criterion_id/checkpoint。只有当前父项的 rubric 引用可以授权 requirement，
+task_prompt/history 仅补定义和沿革。引用必须是对应原文的逐字连续片段，不编造或改写原文。
+每个 atom.template.observable 必须与其 requirement_id 对应的 requirements.observable 完全一致。
+evidence.temporal_role 只允许用于 kind=image；其他 evidence 不填该字段。
+只输出 schema.json 定义的一个 JSON 对象，不输出分析、解释或 markdown。
+以上约束不允许删除原义务、改变已有有效行或把语义拒绝当成格式问题绕过。
+"""
+RECOVERY_PROMPT = PROMPT + SOURCE_REFERENCE_RULES
+RECOVERY_REVISE_PROMPT = REVISE_PROMPT + SOURCE_REFERENCE_RULES
+RECOVERY_REVIEW_PROMPT = REVIEW_PROMPT + """
+[本次独立复核范围]
+review_parent_ids 与 candidate.rubrics 是本次唯一待审父项集合。上文“每个父评分点”仅指该集合：
+每个 candidate 父项恰好输出一条 review，不得输出其他父项，即使 original_request 中包含它们。
+original_request 保留完整原题和历史，仅用于语义上下文及逐字引用；未提供候选的父项不是遗漏，
+不得因为本次未审它们而输出 OMITTED_REQUIREMENT，也不得重审或覆盖已冻结的有效行。
+validation_feedback 是上次响应的范围/格式诊断，不是期望结论；仍须独立判断本次候选的全部原义务。
+"""
 
 
 class RecoveryPaused(RuntimeError):
@@ -62,7 +87,7 @@ def provider_identity(harness):
     if (parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username
             or parsed.password or parsed.query or parsed.fragment):
         raise ValueError("provider endpoint must be HTTP(S) without credentials/query/fragment")
-    return {"harness": harness, "endpoint": endpoint,
+    return {"harness": harness, "endpoint": endpoint, "api_protocol": api_protocol(),
             "parameters": generation_request_parameters(harness.split("+", 1)[1]),
             "use_curl": os.environ.get("JUDGE_USE_CURL") == "1",
             "transport_label": os.environ.get("JUDGE_TRANSPORT")}
@@ -124,8 +149,8 @@ class Recovery:
             if path.is_file():
                 self.track(path)
 
-    def retained_response(self, record):
-        """Reparse the provider wire, including calls interrupted before response.json."""
+    def retained_invocation(self, record):
+        """Verify retained settings and wire bytes, including failed/interrupted calls."""
         work = self.output / record["directory"]
         processes = list((work / "invocations").glob("*/process.json"))
         if not processes:
@@ -138,8 +163,14 @@ class Recovery:
         checked = verify_invocation(invocation, require_completed=False)
         process = checked["process"]
         provider = self.identity["provider"]
-        expected_parameters = generation_parameters(provider["parameters"], source="api_request")["sent"]
+        initial = provider["parameters"]["max_tokens"]
+        budget = record.get("max_output_tokens", initial)
+        if budget not in {initial, self.identity["max_output_tokens_ceiling"]}:
+            raise ValueError("attempt output budget exceeds the frozen policy")
+        expected_parameters = generation_parameters(
+            {**provider["parameters"], "max_tokens": budget}, source="api_request")["sent"]
         expected_transport = provider["transport_label"] or (
+            "anthropic-messages" if provider["api_protocol"] == "anthropic" else
             "stepfun-openai-chat" if "stepfun" in provider["endpoint"] else "deepseek-openai-chat")
         if provider["use_curl"]:
             expected_transport += "-hard-timeout"
@@ -158,11 +189,59 @@ class Recovery:
         if record.get("invocation", relative) != relative:
             raise ValueError("provider invocation path changed")
         record.update(invocation=relative, budget_consumed=True)
+        return checked
+
+    def retained_response(self, record):
+        """Reparse the provider wire, including calls interrupted before response.json."""
+        checked = self.retained_invocation(record)
+        if checked is None:
+            return None
+        process = checked["process"]
         if process["status"] != "completed":
             return None
+        work = self.output / record["directory"]
         if (work / "response.json").exists() and read(work / "response.json") != checked["parsed"]:
             raise ValueError("saved response differs from verified provider wire")
-        return InvocationResult(checked["parsed"], relative)
+        return InvocationResult(checked["parsed"], record["invocation"])
+
+    def next_output_budget(self, attempts):
+        """A verified provider stop may use the remaining attempt budget at 64K."""
+        initial = self.identity["provider"]["parameters"]["max_tokens"]
+        ceiling = self.identity["max_output_tokens_ceiling"]
+        budget, upgrade = initial, None
+        for record in attempts:
+            if (record.get("max_output_tokens", initial) != budget
+                    or record.get("output_budget_upgrade_from") != upgrade):
+                raise ValueError("attempt output budget lacks its preceding truncation proof")
+            checked = self.retained_invocation(record)
+            if checked is None:
+                continue
+            process = checked["process"]
+            if process["status"] == "completed" or not process.get("response_sha256"):
+                continue
+            work = self.output / record["directory"]
+            try:
+                wire = read(work / record["invocation"] / "response-wire.bin")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(wire, dict) or wire.get("model") != process["model"]:
+                continue
+            if process.get("api_protocol") == "anthropic":
+                truncated = (wire.get("type") == "message" and wire.get("role") == "assistant"
+                             and isinstance(wire.get("content"), list)
+                             and wire.get("stop_reason") == "max_tokens")
+            else:
+                choices = wire.get("choices")
+                truncated = bool(isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                                 and isinstance(choices[0].get("message"), dict)
+                                 and choices[0].get("finish_reason") == "length")
+            if not truncated:
+                continue
+            if budget == ceiling:
+                return None, None
+            budget = ceiling
+            upgrade = {"directory": record["directory"], "response_sha256": process["response_sha256"]}
+        return budget, upgrade
 
     def retain_response(self, record, response):
         work = self.output / record["directory"]
@@ -195,6 +274,7 @@ class Recovery:
 
     async def call(self, round_, phase, material, prompt, name, folder):
         attempts = round_[phase]
+        token_budget, upgrade = self.next_output_budget(attempts)
         # The transport can finish before this wrapper saves its response/slot.
         if attempts and attempts[-1]["status"] == "RUNNING":
             record = attempts[-1]
@@ -206,11 +286,13 @@ class Recovery:
                           error="Interrupted without a completed provider response.")
             self.track_call(record)
             self.persist()
-        if sum(record["budget_consumed"] for record in attempts) >= self.identity["max_transport_attempts"]:
+        if (token_budget is None
+                or sum(record["budget_consumed"] for record in attempts) >= self.identity["max_transport_attempts"]):
             return None, None
         work = folder / phase / f"attempt-{len(attempts) + 1:02d}"
         record = {"directory": str(work.relative_to(self.output)), "status": "RUNNING",
-                  "name": name, "harness": self.identity["provider"]["harness"], "budget_consumed": False}
+                  "name": name, "harness": self.identity["provider"]["harness"], "budget_consumed": False,
+                  "max_output_tokens": token_budget, "output_budget_upgrade_from": upgrade}
         attempts.append(record)
         self.state.pop("pause", None)
         self.persist()
@@ -222,8 +304,9 @@ class Recovery:
         self.track(work / "prompt.txt")
         self.persist()
         try:
-            raw = await self.model_call(work, prompt, name, record["harness"],
-                                        self.identity["timeout"], data_only=True)
+            with output_token_budget(token_budget):
+                raw = await self.model_call(work, prompt, name, record["harness"],
+                                            self.identity["timeout"], data_only=True)
         except BaseException as error:
             completed = self.retained_response(record)
             record["error"] = f"{type(error).__name__}: {error}"
@@ -257,7 +340,8 @@ class Recovery:
 
     def origin(self, record):
         return {key: record[key] for key in
-                ("directory", "name", "harness", "response_sha256", "invocation") if key in record}
+                ("directory", "name", "harness", "response_sha256", "invocation",
+                 "max_output_tokens", "output_budget_upgrade_from") if key in record}
 
     async def generate(self, round_, previous, folder):
         parents = {r["id"]: r for r in self.original["input"]["rubrics"]}
@@ -281,7 +365,7 @@ class Recovery:
                                "rubrics": [previous["rows"][cid] for cid in missing]},
                     review_issues=[previous["reviews"][cid] for cid in missing])
             raw, record = await self.call(round_, "generation", material,
-                REVISE_PROMPT if previous is not None else PROMPT,
+                RECOVERY_REVISE_PROMPT if previous is not None else RECOVERY_PROMPT,
                 "revision" if previous is not None else "decomposition", folder)
             if record is None:
                 break
@@ -322,9 +406,11 @@ class Recovery:
             rows = {cid: RubricBreakdown.model_validate(round_["rows"][cid]) for cid in pending}
             raw, record = await self.call(round_, "review", {
                 "original_request": self.original["input"],
+                "review_parent_ids": pending,
+                "validation_feedback": {cid: self.state["parent_status"].get(cid) for cid in pending},
                 "candidate": {"checkpoint": self.request.checkpoint,
                               "rubrics": [round_["rows"][cid] for cid in pending]},
-            }, REVIEW_PROMPT, "review", folder)
+            }, RECOVERY_REVIEW_PROMPT, "review", folder)
             if record is None:
                 break
             if raw is None:
@@ -389,9 +475,9 @@ class Recovery:
         artifact.update(
             harness="mixed/import", review_mode="strict", assurance_mode="independent_review",
             publication="full" if len(self.original_rows) + len(new) == len(order) else "partial",
-            prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest(),
-            review_prompt_sha256=hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest(),
-            revision_prompt_sha256=hashlib.sha256(REVISE_PROMPT.encode()).hexdigest(),
+            prompt_sha256=hashlib.sha256(RECOVERY_PROMPT.encode()).hexdigest(),
+            review_prompt_sha256=hashlib.sha256(RECOVERY_REVIEW_PROMPT.encode()).hexdigest(),
+            revision_prompt_sha256=hashlib.sha256(RECOVERY_REVISE_PROMPT.encode()).hexdigest(),
             parent_status=[self.state["parent_status"][cid] for cid in order],
             parent_provenance=provenance,
             recovery={"schema": "dataset-publication-recovery/v1",
@@ -439,6 +525,7 @@ class Recovery:
 
 async def recover_publication(source, output, *, harness="deepseek-api+step-5-preview",
                               timeout=180, batch_size=3, max_transport_attempts=3,
+                              max_output_tokens_ceiling=None,
                               source_provenance=None, resume=False, prepare_only=False,
                               model_call=None):
     if not 1 <= batch_size <= 3 or not 1 <= max_transport_attempts <= 3 or timeout <= 0:
@@ -451,11 +538,20 @@ async def recover_publication(source, output, *, harness="deepseek-api+step-5-pr
         raise ValueError("source must have genuine strict independent reviews")
     pending = [r["id"] for r in original["input"]["rubrics"]
                if r["id"] not in {row["criterion_id"] for row in original["detailed_rubrics"]["rubrics"]}]
+    provider = provider_identity(harness)
+    initial_tokens = provider["parameters"]["max_tokens"]
+    if max_output_tokens_ceiling is None:
+        max_output_tokens_ceiling = 65536 if initial_tokens == 32768 else initial_tokens
+    if (type(max_output_tokens_ceiling) is not int or initial_tokens <= 0
+            or not (max_output_tokens_ceiling == initial_tokens
+                    or (initial_tokens, max_output_tokens_ceiling) == (32768, 65536))):
+        raise ValueError("output ceiling must retain the initial budget or allow only 32768 -> 65536")
     identity = {
         "schema": "dataset-publication-recovery/v1", "source": str(source), "source_sha256": sha(source),
         "original_request_sha256": canonical_hash(original["input"]),
         "source_provenance": source_provenance,
-        "provider": provider_identity(harness), "timeout": timeout, "batch_size": batch_size,
+        "provider": provider, "timeout": timeout, "batch_size": batch_size,
+        "max_output_tokens_ceiling": max_output_tokens_ceiling,
         "max_transport_attempts": max_transport_attempts, "max_semantic_revisions": 1,
         "pending_parent_ids": pending, "code": code_identity(),
     }
@@ -502,12 +598,15 @@ def main():
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--batch-size", type=int, default=3)
     parser.add_argument("--max-transport-attempts", type=int, default=3)
+    parser.add_argument("--max-output-tokens-ceiling", type=int,
+                        help="Frozen ceiling: default permits only verified 32768 -> 65536 truncation upgrade; no extra attempts")
     parser.add_argument("--prepare-only", action="store_true", help="Freeze inputs/identity without model calls")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     try:
         artifact = asyncio.run(recover_publication(args.source, args.output, harness=args.harness,
             timeout=args.timeout, batch_size=args.batch_size, max_transport_attempts=args.max_transport_attempts,
+            max_output_tokens_ceiling=args.max_output_tokens_ceiling,
             source_provenance=({"path": str(args.source_provenance.resolve()), "sha256": sha(args.source_provenance),
                                 "content": read(args.source_provenance)} if args.source_provenance else None),
             resume=args.resume, prepare_only=args.prepare_only))

@@ -6,7 +6,7 @@ import shutil
 import pytest
 
 from app.services.evidence_contract import attach_evidence_contracts, canonical_hash, file_sha256
-from app.services.release_artifacts import _parent_scores
+from app.services.release_artifacts import _ineligible_score_cases, _parent_scores
 from scripts.release_readiness import evaluate, main
 from test_atomic_scene import failure_evidence
 from test_release_readiness import (
@@ -206,16 +206,22 @@ def test_stable_fail_and_completed_unknown_sibling_produce_exact_zero(tmp_path):
 
 
 @pytest.mark.parametrize("first", ["PASS", "UNKNOWN"])
-def test_completed_unknown_without_fail_keeps_interval_and_no_point_score(tmp_path, first):
+def test_completed_unknown_earns_zero_without_becoming_a_confirmed_failure(tmp_path, first):
     data = document(tmp_path)
     votes(tmp_path, data, {"C1.a1": [first, first], "C1.a2": ["UNKNOWN", "UNKNOWN"]})
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == ("READY" if first == "PASS" else "INCONCLUSIVE"), report["failed_reasons"]
     assert report["usable_signal"] is (first == "PASS")
     assert report["result_status"] == "COMPLETED"
-    assert report["candidate_score"] is None
+    assert report["candidate_score"] == 0
+    assert report["candidate_score_available"] is True
+    assert report["candidate_score_exact"] is False
+    assert report["grading_policy"] == "pass_only_unknown_zero"
     assert (report["candidate_score_lower"], report["candidate_score_upper"]) == (0, 1)
-    assert report["score_status"] == "INTERVAL" and report["formal_ranking"] is False
+    assert report["score_status"] == "SCORED_WITH_UNKNOWN"
+    assert report["formal_ranking"] is (first == "PASS")
+    assert report["verified_checkpoints"][0]["parents"][0]["verdict"] == "UNKNOWN"
+    assert report["final_scores"]["combined"]["failed"] == 0
     if first == "UNKNOWN":
         assert report["task_status"] == "INCONCLUSIVE" and report["infrastructure_ready"] is True
         assert report["recommended_action"] == "COLLECT_EVIDENCE"
@@ -231,7 +237,7 @@ def test_flip_is_unknown_and_never_a_majority_vote_or_automatic_task_failure(tmp
     assert report["repeatability"]["flipped_pairs"] == 1
     case = report["verified_checkpoints"][0]["candidate"]["cases"][1]
     assert case["verdict"] == "UNKNOWN" and case["verdicts"] == ["PASS", "FAIL"]
-    assert report["candidate_score"] == (0 if sibling == "FAIL" else None)
+    assert report["candidate_score"] == 0
 
 
 def test_one_extra_independent_repeat_does_not_require_rerunning_other_atoms(tmp_path):
@@ -327,7 +333,7 @@ def test_decisive_dependent_requires_a_passed_prerequisite(tmp_path, prerequisit
     assert report["result_status"] == "COMPLETED"
     if prerequisite == "UNKNOWN":
         assert report["status"] == "INCONCLUSIVE" and report["usable_signal"] is False
-        assert report["candidate_score"] is None and report["formal_ranking"] is False
+        assert report["candidate_score"] == 0 and report["formal_ranking"] is False
     else:
         assert report["status"] == "READY" and report["candidate_score"] == 0
 
@@ -435,6 +441,38 @@ def test_known_accepted_misjudgment_is_visible_and_cannot_publish_a_trusted_poin
     assert checkpoint["score_exclusions"][0]["reason"] == issue
 
 
+def test_known_false_unknown_cannot_be_awarded_zero_as_a_valid_unknown(tmp_path):
+    data = document(tmp_path)
+    votes(tmp_path, data, {"C1.a1": ["UNKNOWN"] * 2, "C1.a2": ["PASS"] * 2})
+    data["known_judgment_errors"] = [{"atom_id": "C1.a1", "type": "false_unknown"}]
+    report = evaluate(data, base_dir=tmp_path)
+    assert report["candidate_score"] is None and not report["candidate_score_available"]
+    checkpoint = report["verified_checkpoints"][0]
+    assert checkpoint["candidate"]["statuses"]["C1.a1"] == "UNKNOWN"
+    assert checkpoint["score_exclusions"][0]["original_verdict"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_unreliable_prerequisite_does_not_become_a_zero_in_another_parent(unavailable):
+    cases = [
+        {"atom_id": "a", "case_id": "default", "judgment_completed": not unavailable, "prerequisites": []},
+        {"atom_id": "c", "case_id": "default", "judgment_completed": True, "prerequisites": []},
+        {"atom_id": "b", "case_id": "default", "judgment_completed": True,
+         "prerequisites": [{"atom_id": "a", "case_id": "default"}]},
+    ]
+    invalid = _ineligible_score_cases(cases, set() if unavailable else {("a", "default")})
+    spec = {"input": {"rubrics": [{"id": "P1"}, {"id": "P2"}]},
+            "detailed_rubrics": {"rubrics": [
+                {"criterion_id": "P1", "atoms": [{"id": "a"}, {"id": "c"}]},
+                {"criterion_id": "P2", "atoms": [{"id": "b"}]}]}}
+    result = _parent_scores(spec, {
+        "statuses": {"a": "UNKNOWN", "c": "FAIL", "b": "UNKNOWN"}, "cases": cases,
+        "ineligible_score_atoms": [aid for aid, _ in invalid]}, {"a", "b", "c"})
+    assert result["parents"][0]["verdict"] == "FAIL"  # The independent error still counts.
+    assert result["parents"][1]["score_eligible"] is False
+    assert result["score"] is None and not result["score_available"]
+
+
 def test_known_false_pass_already_quarantined_by_repeat_disagreement_does_not_block_parent_zero(tmp_path):
     data = document(tmp_path, failing=True)
     votes(tmp_path, data, {"C1.a1": ["FAIL", "FAIL"], "C1.a2": ["PASS", "UNKNOWN"]})
@@ -443,7 +481,9 @@ def test_known_false_pass_already_quarantined_by_repeat_disagreement_does_not_bl
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == "READY" and report["candidate_score"] == 0
     assert report["evaluation_issues"] and report["repeatability"]["flipped_pairs"] == 1
-    assert report["verified_checkpoints"][0]["score_exclusions"] == []
+    exclusion, = report["verified_checkpoints"][0]["score_exclusions"]
+    assert exclusion["atom_id"] == "C1.a2"
+    assert exclusion["original_verdict"] == exclusion["score_verdict"] == "UNKNOWN"
 
 
 def test_known_control_misjudgment_does_not_relabel_correct_candidate_result(tmp_path):
@@ -495,6 +535,7 @@ def test_weighted_bounds_keep_unknown_weight_in_original_denominator():
     ]}}
     result = _parent_scores(spec, {"statuses": {"a": "PASS", "b": "PASS", "c": "UNKNOWN"}}, {"a", "b", "c"})
     assert result["score"] is None
+    assert result["score_available"] is False  # No completed case records were supplied.
     assert result["score_lower"] == 2 / 3 and result["score_upper"] == 1
 
 
@@ -511,7 +552,8 @@ def test_parent_exactness_does_not_use_rounded_interval_equality(sibling_status,
     assert result["score_lower"] == result["score_upper"] == 1  # Tiny weight rounds away.
     assert result["parents"][1]["verdict"] == ("FAIL" if expected_exact else "UNKNOWN")
     assert result["score_exact"] is expected_exact
-    assert result["score"] == (1 if expected_exact else None)
+    assert result["score"] == 1
+    assert result["score_available"] is True
 
 
 @pytest.mark.parametrize("scope", ["task", "pilot"])
@@ -543,7 +585,7 @@ def test_omitted_original_parent_keeps_its_weight_and_explicit_scoped_results(tm
     assert report["scoped_parent_scores"][0]["verdict"] == "PASS"
 
 
-def test_exact_final_checkpoint_does_not_hide_earlier_score_interval(monkeypatch):
+def test_exact_final_checkpoint_keeps_earlier_unknown_and_its_zero_award(monkeypatch):
     from app.services.score_statistics import score_tracks
 
     def tracks(verdict):
@@ -553,7 +595,8 @@ def test_exact_final_checkpoint_does_not_hide_earlier_score_interval(monkeypatch
     monkeypatch.setattr("app.services.release_artifacts.verify_release_artifacts", lambda *a, **k: {
         "ready": True, "full_task": True, "failed_reasons": [], "scope": {"kind": "task"},
         "checkpoints": [
-            {"checkpoint": 1, "score_exact": False, "usable_signal": True, "candidate": {"cases": []},
+            {"checkpoint": 1, "score_exact": False, "score_available": True,
+             "usable_signal": True, "candidate": {"cases": []},
              "score_tracks": tracks("UNKNOWN")},
             {"checkpoint": 2, "score_exact": True, "score_valid": True, "score": 1,
              "score_lower": 1, "score_upper": 1, "usable_signal": True,
@@ -563,9 +606,10 @@ def test_exact_final_checkpoint_does_not_hide_earlier_score_interval(monkeypatch
     report = evaluate({"task": "T001", "final_checkpoint": 2})
     assert report["status"] == "READY"
     assert report["candidate_score"] == 1 and report["candidate_score_exact"] is True
-    assert report["full_score_exact"] is False and report["formal_ranking"] is False
+    assert report["full_score_exact"] is False and report["formal_ranking"] is True
     assert report["final_scores"]["combined"]["score"] == 1
-    assert report["trajectory_scores"]["combined"]["score"] is None
+    assert report["trajectory_scores"]["combined"]["score"] == .5
+    assert report["trajectory_scores"]["combined"]["score_exact"] is False
 
 
 def test_unsupported_evidence_can_remain_completed_unknown(tmp_path):
@@ -584,7 +628,7 @@ def test_unsupported_evidence_can_remain_completed_unknown(tmp_path):
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == "INCONCLUSIVE", report["failed_reasons"]
     assert report["result_status"] == "COMPLETED" and report["usable_signal"] is False
-    assert report["candidate_score"] is None
+    assert report["candidate_score"] == 0
     assert report["judgment_completed"] is True and report["capability_unavailable_cases"] == 0
     assert report["repeatability"]["completed_pairs"] == report["repeatability"]["stable_unknown_pairs"] == 1
     case = report["verified_checkpoints"][0]["candidate"]["cases"][0]

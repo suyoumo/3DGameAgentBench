@@ -72,6 +72,52 @@ def _raw_checks(raw):
     return checks
 
 
+def _repeat_checks(raw, repeat, verified):
+    """A partial batch contributes only its host-accepted original checks."""
+    if "case_keys" not in repeat:
+        return _raw_checks(raw)
+
+    def keys(rows):
+        _require(isinstance(rows, list) and rows, "batch case keys must be a nonempty list")
+        _require(all(isinstance(row, (list, tuple)) and len(row) == 3
+                     and all(isinstance(value, str) and value for value in row) for row in rows),
+                 "batch case keys require scenario/atom/case triples")
+        result = [tuple(row) for row in rows]
+        _require(len(result) == len(set(result)), "duplicate batch case key")
+        return set(result)
+
+    selected = keys(repeat["case_keys"])
+    validation = verified.get("host_validation") or {}
+    table = validation.get("normalized") or {}
+    _require(isinstance(table, dict) and table.get("schema") == "atomic-judge-batch-validation/v1",
+             "batch repeat requires retained per-case host validation")
+    requested = keys(table.get("case_keys"))
+    accepted = table.get("accepted")
+    _require(isinstance(accepted, list), "batch accepted checks must be a list")
+    accepted_keys = keys([[row.get("scenario_id"), row.get("atom_id"), row.get("case_id")]
+                          for row in accepted if isinstance(row, dict)])
+    _require(len(accepted_keys) == len(accepted) and accepted_keys <= requested,
+             "batch host acceptance has invalid membership")
+    _require(selected <= accepted_keys, "batch repeat includes an unaccepted case")
+    _require(isinstance(raw, dict) and raw.get("valid") is True
+             and isinstance(raw.get("scenarios"), list), "raw judgment is not a valid scene judgment")
+    result = {}
+    for sid, aid, cid in selected:
+        rows = [row for row in raw["scenarios"] if isinstance(row, dict) and row.get("id") == sid]
+        _require(len(rows) == 1 and isinstance(rows[0].get("checks"), list),
+                 "missing or duplicate accepted batch scenario")
+        matches = [check for check in rows[0]["checks"] if isinstance(check, dict)
+                   and (check.get("atom_id"), check.get("case_id")) == (aid, cid)]
+        _require(len(matches) == 1, "missing or duplicate accepted original batch check")
+        check = {**matches[0], "scenario_id": sid}
+        normalized = next(row for row in accepted
+                          if (row["scenario_id"], row["atom_id"], row["case_id"]) == (sid, aid, cid))
+        _require(check == normalized, "batch host acceptance differs from original check")
+        _require((aid, cid) not in result, "duplicate selected batch case across scenarios")
+        result[aid, cid] = check
+    return result
+
+
 def _verify_task_scope(document, base, checkpoints, trusted_sha256):
     """An out-of-band reviewed inventory is required to claim the whole task."""
     scope = document.get("scope") or {}
@@ -343,7 +389,10 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             response_key = ("provider_response", process["endpoint_sha256"], process["model"], response_id)
             _require(response_key not in seen_judgments, "reused provider response cannot count as an independent judgment")
             seen_judgments.add(response_key)
-        checks = _raw_checks(accepted)
+        if "case_keys" in repeat:
+            host_path = (process_file.parent / process["invocation"] / "host-validation.json").relative_to(directory)
+            _require(str(host_path) in files, "batch host validation not in manifest")
+        checks = _repeat_checks(accepted, repeat, verified)
         _require(set(checks) <= set(planned), "raw judgment contains unplanned cases")
         selected_checks = expected_cases & set(checks)
         _require(selected_checks, "raw judgment has no selected cases")
@@ -576,8 +625,21 @@ def _exclude_unmet_prerequisites(cases, scoring_cases):
             return exclusions
 
 
+def _ineligible_score_cases(cases, invalid):
+    """Unreliable judgments and unavailable prerequisites cannot earn a zero."""
+    invalid = set(invalid) | {(row["atom_id"], row["case_id"]) for row in cases
+                              if not row["judgment_completed"]}
+    while True:
+        dependent = {(row["atom_id"], row["case_id"]) for row in cases
+                     if any((ref["atom_id"], ref["case_id"]) in invalid
+                            for ref in row["prerequisites"])}
+        if dependent <= invalid:
+            return invalid
+        invalid.update(dependent)
+
+
 def _parent_scores(spec, candidate, selected):
-    """Keep the original denominator; UNKNOWN is an interval, never a zero verdict."""
+    """Award only confirmed passes, retaining the original verdicts and bounds."""
     parents, selected_parents = [], set()
     detailed = {parent["criterion_id"]: parent for parent in spec["detailed_rubrics"]["rubrics"]}
     tracks = criterion_tracks(spec["input"]["rubrics"], spec)
@@ -591,11 +653,14 @@ def _parent_scores(spec, candidate, selected):
         verdict = _and_status(values)
         if ids & selected:
             selected_parents.add(original["id"])
-        judged = complete and all(row["judgment_completed"] for row in candidate.get("cases", [])
-                                  if row["atom_id"] in ids)
+        cases = [row for row in candidate.get("cases", []) if row["atom_id"] in ids]
+        judged = (complete and {row["atom_id"] for row in cases} == ids
+                  and all(row["judgment_completed"] for row in cases))
         parents.append({"criterion_id": original["id"], "weight": effective_weight(original.get("weight")),
                         "rubric_track": tracks[original["id"]],
                         "verdict": verdict, "processing_completed": complete, "judgments_completed": judged,
+                        "score_eligible": not parent.get("unresolved") and not (
+                            ids & set(candidate.get("ineligible_score_atoms", []))),
                         "missing_decomposition": original["id"] not in detailed,
                         "missing_atom_ids": sorted(ids - selected),
                         "score_lower": int(verdict == "PASS"),
@@ -604,7 +669,8 @@ def _parent_scores(spec, candidate, selected):
     combined = statistics["combined"]
     _require(combined["total_weight"] > 0, "score has no positive parent weights")
     return {"parents": parents,
-            **{key: combined[key] for key in ("score", "score_lower", "score_upper", "score_exact")},
+            **{key: combined[key] for key in ("score", "score_lower", "score_upper", "score_exact",
+                                            "score_available", "grading_policy")},
             "score_scope_complete": combined["processing_completed"], "score_tracks": statistics,
             "score_scope": "original_parent_rubrics",
             "scoped_parent_scores": [row for row in parents if row["criterion_id"] in selected_parents]}
@@ -778,6 +844,7 @@ def _verify_practical_track_artifacts(document, base, sota_model):
                     statistics[name].update(
                         applicable=True, score=None, score_lower=0.0, score_upper=1.0,
                         score_bounds={"lower": 0.0, "upper": 1.0}, score_exact=False,
+                        score_available=False,
                         processing_completed=False, judgments_completed=False, missing_track=True,
                         declared=None, total_weight=None, unknown_weight=None, status="MISSING_TABLE",
                         coverage=None, unknown=None)
@@ -795,7 +862,8 @@ def _verify_practical_track_artifacts(document, base, sota_model):
                 "score_scope": "original_parent_rubrics",
                 "scoped_parent_scores": [parent for row in rows.values() for parent in row["scoped_parent_scores"]],
                 "score_scope_complete": combined["processing_completed"],
-                **{key: combined[key] for key in ("score", "score_lower", "score_upper", "score_exact")},
+                **{key: combined[key] for key in ("score", "score_lower", "score_upper", "score_exact",
+                                                "score_available", "grading_policy")},
             })
         except (OSError, ValueError, TypeError, KeyError, InvalidAttempt) as error:
             reasons.append(f"artifacts:cp{cp}:{error}")
@@ -850,18 +918,20 @@ def _verify_practical_release_artifacts(document, base, sota_model, *, _seen_jud
             # An identified misjudgment cannot contribute a binary score. Keep the
             # original verdict and quarantine only its scoring effect, not the task.
             scoring_cases = {(row["atom_id"], row["case_id"]): row["verdict"] for row in candidate["cases"]}
-            exclusions = []
+            exclusions, invalid_cases = [], set()
             for error in known_errors:
                 if (not isinstance(error, dict) or error.get("atom_id") not in selected
                         or error.get("checkpoint", cp) != cp
                         or error.get("run_id", candidate["run_id"]) != candidate["run_id"]):
                     continue
                 for key, status in scoring_cases.items():
-                    if key[0] == error["atom_id"] and error.get("case_id", key[1]) == key[1] and status != "UNKNOWN":
+                    if key[0] == error["atom_id"] and error.get("case_id", key[1]) == key[1]:
+                        invalid_cases.add(key)
                         exclusions.append({"atom_id": key[0], "case_id": key[1], "original_verdict": status,
                                            "score_verdict": "UNKNOWN", "reason": error})
                         scoring_cases[key] = "UNKNOWN"
             dependency_exclusions = _exclude_unmet_prerequisites(candidate["cases"], scoring_cases)
+            invalid_cases = _ineligible_score_cases(candidate["cases"], invalid_cases)
             exclusions.extend(dependency_exclusions)
             issues.extend({"checkpoint": cp, "kind": "unmet_prerequisite", **row}
                           for row in dependency_exclusions)
@@ -870,7 +940,10 @@ def _verify_practical_release_artifacts(document, base, sota_model, *, _seen_jud
             checked.append({"checkpoint": cp, "atoms": sorted(selected), "candidate": candidate,
                             "scoring_statuses": scoring_statuses, "score_exclusions": exclusions,
                             "usable_signal": any(value in {"PASS", "FAIL"} for value in scoring_statuses.values()),
-                            **_parent_scores(spec, {"statuses": scoring_statuses, "cases": candidate["cases"]}, selected)})
+                            **_parent_scores(spec, {
+                                "statuses": scoring_statuses, "cases": candidate["cases"],
+                                "ineligible_score_atoms": [aid for aid, _ in invalid_cases],
+                            }, selected)})
             audit = spec.get("joint_audit") or spec.get("semantic_review")
             if audit and (spec.get("joint_audit") or any(row.get("issues") for row in audit.get("rubrics", []))):
                 notes.append({"checkpoint": cp, "kind": "specification_audit", "status": "reported", "report": audit})

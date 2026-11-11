@@ -16,6 +16,59 @@ from app.services.judge_provenance import (atomic_write_json, bind_accepted, obj
 from app.services.scoring import JudgeUnmeasurable
 
 
+@pytest.mark.parametrize("behavior", ["success", "missing_tool", "timeout", "changed_bytes"])
+def test_optional_native_compression_preserves_published_bytes(tmp_path, monkeypatch, behavior):
+    from app.services import judge_provenance as provenance
+
+    raw = b"complete retained provider bytes\n" * 4096
+    path = tmp_path / "request.json"
+    monkeypatch.setenv("JUDGE_RECORD_COMPRESSION_TOOL", "/trusted/applesauce")
+    monkeypatch.setattr(provenance.sys, "platform", "darwin")
+    calls = []
+
+    def compress(command, **kwargs):
+        calls.append(command)
+        assert command[:3] == ["/trusted/applesauce", "compress", "--verify"]
+        assert not path.exists()
+        temporary = tmp_path / command[-1]
+        assert temporary.read_bytes() == raw
+        if behavior == "missing_tool":
+            raise FileNotFoundError("tool unavailable")
+        if behavior == "timeout":
+            raise subprocess.TimeoutExpired(command, 60)
+        if behavior == "changed_bytes":
+            temporary.write_bytes(b"corrupted")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(provenance.subprocess, "run", compress)
+    if behavior == "success":
+        provenance.atomic_write_bytes(path, raw)
+    else:
+        with pytest.warns(RuntimeWarning, match="retained complete"):
+            provenance.atomic_write_bytes(path, raw)
+    assert len(calls) == 1
+    assert path.read_bytes() == raw
+    assert not list(tmp_path.glob(".request.json.*"))
+
+
+@pytest.mark.parametrize("small,platform,configured", [
+    (True, "darwin", True), (False, "linux", True), (False, "darwin", False)])
+def test_native_compression_is_optional_and_skips_small_records(
+        tmp_path, monkeypatch, small, platform, configured):
+    from app.services import judge_provenance as provenance
+
+    monkeypatch.setattr(provenance.sys, "platform", platform)
+    monkeypatch.delenv("JUDGE_RECORD_COMPRESSION_TOOL", raising=False)
+    if configured:
+        monkeypatch.setenv("JUDGE_RECORD_COMPRESSION_TOOL", "/trusted/applesauce")
+    monkeypatch.setattr(provenance.subprocess, "run",
+                        lambda *a, **kw: pytest.fail("No compressor process should start"))
+    raw = b"x" * (10 if small else 128 * 1024)
+    path = tmp_path / "request.json"
+    provenance.atomic_write_bytes(path, raw)
+    assert path.read_bytes() == raw
+
+
 def provider(value, model="deepseek-flash"):
     return json.dumps({"model": model, "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}],
                        "usage": {"total_tokens": 23}}, ensure_ascii=False).encode()
@@ -258,7 +311,8 @@ def test_parser_and_validation_helpers_change_evaluator_fingerprint(tmp_path, mo
         target.parent.mkdir(parents=True, exist_ok=True)
         copyfile(contract.REPOSITORY / name, target)
     monkeypatch.setattr(contract, "REPOSITORY", tmp_path)
-    for name in ("model_json_envelope.py", "judge_provenance.py", "diagnostic_coverage.py", "judge_repeat_metrics.py"):
+    for name in ("model_json_envelope.py", "judge_provenance.py", "diagnostic_coverage.py",
+                 "judge_repeat_metrics.py", "scene_checkpoint.py"):
         old = contract.evaluator_fingerprint()[1]
         path = tmp_path / "app/services" / name
         path.write_text(path.read_text() + "\n# fingerprint probe\n")

@@ -97,7 +97,8 @@ def test_native_aggregation_publication_distinguishes_completion_from_decisivene
         assert metrics["scoring"]["judgment_coverage"] == 0.5  # One supported sibling still needs judging.
     elif case == "valid_unknown":
         assert run_status == task_status == "completed"
-        assert score is None and summary["avg_score"] is None
+        assert score == 0 and summary["avg_score"] is None
+        assert metrics["scoring"]["grading_policy"] == "pass_only_unknown_zero"
         assert metrics["scoring"]["evaluation_completed"] is True
         assert metrics["scoring"]["score_lower"] == 0 and metrics["scoring"]["score_upper"] == 1
     else:
@@ -223,7 +224,7 @@ def test_formal_dependency_keeps_raw_pass_but_excludes_its_weight(tmp_path, depe
     save_result(tmp_path, run, {"results": rows, "source_sha256": source, **metadata})
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == "READY", report["failed_reasons"]
-    assert report["formal_ranking"] is False and report["candidate_score"] is None
+    assert report["formal_ranking"] is True and report["candidate_score"] == 0
     assert (report["candidate_score_lower"], report["candidate_score_upper"]) == (0, 0.5)
     checkpoint = report["verified_checkpoints"][0]
     assert checkpoint["candidate"]["statuses"]["C1.a2"] == "PASS"

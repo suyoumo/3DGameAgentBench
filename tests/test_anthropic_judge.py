@@ -3,6 +3,7 @@ import base64
 import io
 import json
 from types import SimpleNamespace
+import urllib.error
 
 import pytest
 
@@ -45,6 +46,83 @@ def mock_response(monkeypatch, document):
     raw = json.dumps(document, ensure_ascii=False).encode()
     monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: io.BytesIO(raw))
     return raw
+
+
+@pytest.mark.parametrize("message,request_id,kind,retryable", [
+    ("已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)",
+     "07425b76c6701fcbb43f3f21beb503a4", "quota", False),
+    ("已达到 Token Plan 速率限制：请升级 Token Plan 套餐或切换为按量付费 API 使用。 (2062)",
+     "07424eadc2c19bcce857642bb7057665", "rate_limit", True),
+], ids=["quota-2056", "rate-2062"])
+@pytest.mark.parametrize("escaped", [False, True])
+@pytest.mark.parametrize("use_curl", [False, True])
+def test_minimax_token_plan_native_429_receipts_distinguish_exhaustion_from_rate_limit(
+        tmp_path, monkeypatch, message, request_id, kind, retryable, escaped, use_curl):
+    # Retained native envelopes from the evaluation and its capacity probe.
+    document = {"type": "error", "error": {"type": "rate_limit_error", "message": message},
+                "request_id": request_id}
+    raw = json.dumps(document, ensure_ascii=escaped, separators=(",", ":")).encode()
+    waits = []
+    monkeypatch.setenv("JUDGE_USE_CURL", "1" if use_curl else "0")
+    monkeypatch.setattr("app.services.deepseek_judge.time.sleep", waits.append)
+
+    def rejected(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.minimax.cn/anthropic/v1/messages", 429, "limited",
+                                     {"Retry-After": "60"}, io.BytesIO(raw))
+
+    def curl(command, **kwargs):
+        from pathlib import Path
+        Path(command[command.index("--dump-header") + 1]).write_text("HTTP/2 429\nRetry-After: 60\n")
+        return SimpleNamespace(returncode=0, stdout=raw + b"\n429", stderr=b"")
+
+    monkeypatch.setattr("urllib.request.urlopen", rejected)
+    monkeypatch.setattr("subprocess.run", curl)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, PROMPT, "judgment", MODEL, 30, [])
+    assert caught.value.kind == kind and caught.value.retryable is retryable
+    assert waits == ([60] if retryable else [])
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["http_status"] == 429
+    assert process["error_kind"] == kind and process["retryable"] is retryable
+    assert ("retry_delay_seconds" in process) is retryable
+    invocation = tmp_path / process["invocation"]
+    assert (invocation / "response-wire.bin").read_bytes() == raw
+    assert json.loads((invocation / "api-response.json").read_text()) == document
+    assert verify_invocation(invocation, require_completed=False)["parsed"] is None
+    assert not list(tmp_path.rglob("accepted.json"))
+
+
+def test_minimax_token_plan_exhaustion_stops_pool_after_one_request(tmp_path, monkeypatch):
+    from scripts import run_artifact_validation as driver
+
+    raw = json.dumps({"type": "error", "error": {"type": "rate_limit_error",
+        "message": "已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)"}}).encode()
+    calls = []
+
+    def rejected(*args, **kwargs):
+        calls.append(1)
+        raise urllib.error.HTTPError("https://api.minimax.cn/anthropic/v1/messages", 429, "limited",
+                                     {"Retry-After": "60"}, io.BytesIO(raw))
+
+    async def invoke():
+        return await asyncio.to_thread(invoke_deepseek_json, tmp_path, PROMPT, "build-1", MODEL, 30, [])
+
+    monkeypatch.setattr("urllib.request.urlopen", rejected)
+    monkeypatch.setattr("app.services.deepseek_judge.time.sleep",
+                        lambda _: pytest.fail("Quota exhaustion must not wait for another retry"))
+    monkeypatch.setattr(driver, "invoke_json", invoke)
+
+    async def run():
+        pool = driver.Pool(10, requests_per_minute=120)
+        with pytest.raises(JudgeUnmeasurable) as caught:
+            await pool.call()
+        assert caught.value.kind == "quota" and not caught.value.retryable
+        assert pool.stopped == "quota"
+        with pytest.raises(driver.EvaluationInterrupted):
+            await pool.call()
+        assert calls == [1]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("use_curl", [False, True])
@@ -119,6 +197,23 @@ def test_anthropic_accepted_receipt_is_bound_to_native_text_and_envelope(tmp_pat
     atomic_write_json(path / "api-response.json", document)
     with pytest.raises(ValueError, match="API envelope mismatch"):
         verify_accepted(tmp_path, accepted)
+
+
+def test_resume_recognizes_original_anthropic_truncation(tmp_path, monkeypatch):
+    from scripts.run_full_task_evaluation import retained_truncation
+    document = provider()
+    document["stop_reason"] = "max_tokens"
+    mock_response(monkeypatch, document)
+    name = "judgment-0001-r1-a1"
+    atomic_write_json(tmp_path / f"{name}-request.json", {"model": MODEL, "prompt": PROMPT})
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, PROMPT, name, MODEL, 180, [])
+    assert caught.value.kind == "truncated"
+    assert retained_truncation(tmp_path, name) is True
+    # Detect changes before allowing a resumed caller to classify or reuse it.
+    atomic_write_json(tmp_path / f"{name}-request.json", {"model": MODEL, "prompt": "Changed"})
+    with pytest.raises(ValueError, match="bindings changed"):
+        retained_truncation(tmp_path, name)
 
 
 @pytest.mark.parametrize("failure", ["truncated", "thinking_only", "model_mismatch", "openai_envelope"])

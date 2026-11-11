@@ -41,6 +41,32 @@ def test_legacy_visual_video_contract_still_needs_judged_rendered_frames():
     assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'PASS'
 
 
+@pytest.mark.parametrize('defect', ['one_image', 'same_image_twice', 'same_time'])
+def test_non_temporal_video_pass_requires_distinct_cited_frames_with_actionable_feedback(defect):
+    spec, raw, runtime = temporal_case('rendered_sequence', mode=None)
+    atom = spec['detailed_rubrics']['rubrics'][0]['atoms'][0]
+    atom['dimension'] = 'VISUAL'
+    atom['contract']['evidence'] = [{'kind': 'video', 'requirement': 'Actual rendered process'}]
+    check = raw['scenarios'][0]['checks'][0]
+    check.pop('temporal_evidence')
+    check['evidence_refs'] = [{'kind': 'image', 'event_index': i} for i in (0, 1)]
+    if defect == 'one_image':
+        check['evidence_refs'].pop(0)
+    elif defect == 'same_image_twice':
+        check['evidence_refs'][0] = dict(check['evidence_refs'][1])
+    else:
+        runtime[0]['events'][0]['t_ms'] = runtime[0]['events'][1]['t_ms']
+    with pytest.raises(InvalidAttempt, match='Video contract requires a judged sequence') as error:
+        evaluate(spec, raw, runtime)
+    assert all(text in str(error.value) for text in ('>=2', 'event_index', 'evidence_refs', 'UNKNOWN'))
+    check.update(status='UNKNOWN', unknown_reason='insufficient_evidence')
+    assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'UNKNOWN'
+    runtime[0]['events'][0]['t_ms'] = 0
+    check.update(status='PASS', unknown_reason=None,
+                 evidence_refs=[{'kind': 'image', 'event_index': i} for i in (0, 1)])
+    assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'PASS'
+
+
 @pytest.mark.parametrize('mode', ['duration', 'response_delay', 'interval', 'sequence'])
 def test_rendered_temporal_route_cannot_pass_with_zero_image_references(mode):
     spec, raw, runtime = temporal_case('rendered_sequence', mode=mode)
