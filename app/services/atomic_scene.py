@@ -1008,6 +1008,56 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         return "Runtime obligations require genuine observations or contract-required rendered measurements."
     kinds = {ref["kind"] for ref, event in resolved
              if ref["kind"] == "image" or event.get("state") not in (None, {}, [], "")}
+    event_refs = [(ref, event) for ref, event in resolved if ref["kind"] == "event"]
+    if "event" in required and event_refs:
+        native_events = [event for _, event in event_refs
+                         if event.get("stage") == "host_record"
+                         or (isinstance(event.get("state"), dict)
+                             and any(isinstance(event["state"].get(key), list) and event["state"][key]
+                                     for key in ("events", "native_history")))]
+        event_requirements = [entry for entry in requirements if entry["kind"] == "event"]
+        event_requirement = " ".join(str(entry.get("requirement", ""))
+                                     for entry in event_requirements).casefold()
+        native_result_terms = (
+            "native game", "game-internal", "game internal", "caused by", "triggered by",
+            "原生游戏", "游戏内", "游戏结果", "导致", "引发", "对应")
+        driver_input_terms = (
+            "driver input", "driver action", "driver receipt", "input receipt", "input edge",
+            "input dispatch", "input event", "keyboard input", "keyboard event", "key event",
+            "key press", "key release", "keydown", "key down", "keyup", "key up",
+            "mouse input", "mouse event", "click event", "dispatch bound", "dispatch receipt",
+            "dispatch time", "browser input", "native input", "输入回执", "输入边界", "输入事件",
+            "输入分发", "输入记录", "输入及其发生时刻", "分发边界", "分发回执", "分发时刻",
+            "按键事件", "按键回执", "原生输入", "真实输入", "浏览器输入")
+        residual_requirement = event_requirement
+        for term in driver_input_terms:
+            residual_requirement = residual_requirement.replace(term, " ")
+        structured_native = any(entry.get("event_source") == "native_game"
+                                for entry in event_requirements)
+        structured_driver = bool(event_requirements) and all(
+            entry.get("event_source") == "driver_input" for entry in event_requirements)
+        bound_input_contract = (binding is not None
+                                and (binding.input_duration is not None or binding.action_response is not None)
+                                and not any(term in event_requirement for term in native_result_terms))
+        input_event_contract = not structured_native and (
+            structured_driver or bound_input_contract or (
+                not any(term in event_requirement for term in native_result_terms)
+                and residual_requirement != event_requirement
+                and "event" not in residual_requirement
+                and "事件" not in residual_requirement))
+        driver_inputs = []
+        if input_event_contract:
+            actions = (runtime or {}).get("actions", [])
+            driver_inputs = [event for _, event in event_refs
+                             if event.get("stage") == "action"
+                             and type(event.get("action_index")) is int
+                             and 0 <= event["action_index"] < len(actions)
+                             and actions[event["action_index"]].get("action") == event.get("action")
+                             and event["action"].get("kind") != "wait"
+                             and actions[event["action_index"]].get("input_edges")]
+        if not native_events and not driver_inputs:
+            return ("Native game event evidence requires an actual native game event record; "
+                    "driver input/action records, state and screenshots do not satisfy this modality; use UNKNOWN.")
     if source_refs:
         kinds.add('source')
     if required - {"video"} - kinds:

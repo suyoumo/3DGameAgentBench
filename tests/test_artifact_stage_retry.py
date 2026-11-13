@@ -81,3 +81,60 @@ def test_recovery_rechecks_failure_and_rejects_changed_receipt_identity(stage):
     path.write_text(json.dumps({"status": "completed"}))
     with pytest.raises(ValueError, match="evidence changed"):
         allowance(session="network")
+
+
+def test_non_reused_running_attempt_does_not_receive_recovery(stage):
+    work, _, _, allowance = stage
+    (work / "build-3-process.json").write_text(json.dumps({"status": "running"}))
+    assert allowance(session="orphan-recovery") == 3
+    receipt = json.loads((work / "stage-retry-budgets/build-orphan-recovery.json").read_text())
+    assert receipt["failed_process"] is None and receipt["interrupted_reused_call"] is None
+    assert allowance() == 3
+
+
+def test_verified_interrupted_reuse_is_repeatable_and_hash_bound(stage):
+    import hashlib
+
+    work, _, _, allowance = stage
+    process = work / "build-3-process.json"
+    reuse = work / "build-reuse.json"
+    process.write_text(json.dumps({"status": "running"}))
+    reuse.write_text(json.dumps({"schema": "artifact-stage-reuse/v2"}))
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def verify_reuse():
+        return [{"files": {"build-3-process.json": digest(process), "build-reuse.json": digest(reuse)}}]
+
+    assert allowance(verify_reuse=verify_reuse) == 3
+    assert not (work / "stage-retry-budgets").exists()
+    assert allowance(session="interrupted-reuse", verify_reuse=verify_reuse) == 6
+    receipt = json.loads((work / "stage-retry-budgets/build-interrupted-reuse.json").read_text())
+    evidence = receipt["interrupted_reused_call"]
+    assert evidence == {"name": "build-3", "sha256": digest(process),
+                        "stage_reuse_sha256": digest(reuse)}
+    assert allowance(session="interrupted-reuse", verify_reuse=verify_reuse) == 6
+    reuse.write_text(json.dumps({"schema": "artifact-stage-reuse/v2", "tampered": True}))
+    with pytest.raises(ValueError, match="interruption evidence changed"):
+        allowance(session="interrupted-reuse", verify_reuse=verify_reuse)
+
+
+def test_named_stage_recovery_allows_only_32k_to_64k_token_migration(stage, tmp_path):
+    work, identity, checked, allowance = stage
+    identity["policy"]["max_output_tokens"] = 32768
+    (work / "build-3-process.json").write_text(json.dumps({"status": "failed", "error_kind": "service"}))
+    assert allowance(session="network-restored") == 6
+    changed = deepcopy(identity)
+    changed["policy"]["max_output_tokens"] = 65536
+    changed["parameters"]["max_tokens"] = 65536
+    migrated = tmp_path / "migrated"
+    migrated.mkdir()
+    shutil.copytree(work / "stage-retry-budgets", migrated / "stage-retry-budgets")
+    shutil.copyfile(work / "build-3-process.json", migrated / "build-3-process.json")
+    assert allowance(migrated, changed, session="network-restored") == 6
+    assert checked and set(checked) == {"build-3"}
+    assert allowance(migrated, changed) == 6
+    changed["parameters"]["max_tokens"] = 32769
+    with pytest.raises(ValueError, match="different inputs or budget"):
+        allowance(migrated, changed, session="network-restored")

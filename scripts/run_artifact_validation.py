@@ -39,6 +39,7 @@ from app.services.scene_checkpoint import ContinuationRefused, SceneCheckpointSt
 from app.services.scene_source_acquisition import SOURCE_ACQUISITION_RULES
 from app.services.saturated_parent_scope import load_saturated_parent_scope, validate_saturated_parent_tasks
 from app.services.rubric_specification import validate_rubric_specification
+from app.services.scene_syntax import check_plan_javascript
 from app.services.scene_advisory import (
     AUDIT_PROMPT, SceneAdvisoryAudit, adapter_findings, prepare_missing_overlap_recovery,
     safe_subplan, validate_scene_audit,
@@ -73,6 +74,159 @@ class CandidateFailure(InvalidAttempt):
         self.original_type = type(error).__name__
         self.original_error = str(error)
         super().__init__(f"{phase}: {error}")
+
+
+def bind_plan_protocol(candidate):
+    if not isinstance(candidate, dict):
+        raise ValueError("Acquisition candidate must be a JSON object")
+    original = candidate.get("version")
+    if original == 1:
+        return candidate, None
+    plan = deepcopy(candidate)
+    plan["version"] = 1
+    return plan, {"field": "version", "from": original, "to": 1,
+                  "reason": "Plan version is the host protocol constant, not a candidate revision number"}
+
+
+def json_file_sha256(value):
+    raw = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def require_sha256(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
+
+
+def verify_prebuilt_material(descriptor):
+    paths = [(Path(descriptor["plan_path"]), descriptor["plan_sha256"])]
+    paths.extend((Path(path), digest) for path, digest in descriptor["provenance_files"].items())
+    if descriptor["judgment_gate"] is not None:
+        gate = descriptor["judgment_gate"]
+        paths.append((Path(gate["path"]), gate["sha256"]))
+    for path, expected in paths:
+        if not path.is_file() or file_sha256(path) != expected:
+            raise IntegrityError(f"Prebuilt candidate material changed or is missing: {path}")
+
+
+def load_prebuilt_candidates(path, tasks, specifications, policy):
+    path = Path(path).resolve()
+    payload = read(path)
+    rows = payload if isinstance(payload, list) else payload.get("candidates") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("Prebuilt candidates must be an array or an object containing candidates")
+    available = {(task["id"], parent): task for task in tasks for parent in task["parent_ids"]}
+    required = {"task_id", "parent_id", "plan_path", "plan_sha256", "expected_reviewed_plan_sha256",
+                "source_index_sha256", "recovery_id", "provenance_files", "judgment_gate"}
+    result = {}
+
+    def resolve(value):
+        if not isinstance(value, str) or not value:
+            raise ValueError("Prebuilt candidate paths must be nonempty strings")
+        candidate = Path(value)
+        return (candidate if candidate.is_absolute() else path.parent / candidate).resolve()
+
+    for original in rows:
+        if not isinstance(original, dict) or set(original) != required:
+            raise ValueError(f"Prebuilt candidate descriptor must contain exactly {sorted(required)}")
+        key = original["task_id"], original["parent_id"]
+        if key not in available:
+            raise ValueError(f"Prebuilt candidate does not belong to the manifest: {key}")
+        if key in result:
+            raise ValueError(f"Manifest parent has more than one prebuilt candidate: {key}")
+        if not isinstance(original["recovery_id"], str) or not original["recovery_id"]:
+            raise ValueError("Prebuilt candidate recovery_id must be a nonempty string")
+        for name in ("plan_sha256", "expected_reviewed_plan_sha256", "source_index_sha256"):
+            require_sha256(original[name], name)
+        if not isinstance(original["provenance_files"], dict):
+            raise ValueError("provenance_files must map paths to SHA-256 digests")
+        descriptor = deepcopy(original)
+        descriptor["plan_path"] = str(resolve(original["plan_path"]))
+        descriptor["provenance_files"] = {str(resolve(name)): digest
+                                          for name, digest in original["provenance_files"].items()}
+        for name, digest in descriptor["provenance_files"].items():
+            require_sha256(digest, f"provenance_files[{name}]")
+        gate = original["judgment_gate"]
+        if gate is not None:
+            if (not isinstance(gate, dict) or set(gate) != {"path", "sha256"}
+                    or Path(gate["path"]).name != "judgment-gate.json"):
+                raise ValueError("judgment_gate must be null or {path: judgment-gate.json, sha256: ...}")
+            require_sha256(gate["sha256"], "judgment_gate.sha256")
+            descriptor["judgment_gate"] = {"path": str(resolve(gate["path"])), "sha256": gate["sha256"]}
+        task = available[key]
+        index = Path(task["source"]) / task["entry"]
+        if descriptor["source_index_sha256"] != file_sha256(index):
+            raise ValueError(f"Prebuilt candidate source index differs for {key}")
+        verify_prebuilt_material(descriptor)
+        candidate_plan, _ = bind_plan_protocol(read(descriptor["plan_path"]))
+        plan = Plan.model_validate(candidate_plan)
+        check_plan_javascript(plan)
+        bind_plan_actor(plan, {"progress_harness": policy["harness"]})
+        if json_file_sha256(plan.model_dump(mode="json")) != descriptor["expected_reviewed_plan_sha256"]:
+            raise ValueError(f"Prebuilt reviewed plan hash differs for {key}")
+        projected = project_parent(specifications[task["id"]], key[1], file_sha256(task["specification"]))
+        selected = set(projected["selected_parent_validation"]["selected_parent_ids"])
+        criteria = [{"id": row["id"], "description": row["text"], "weight": row.get("weight", 1)}
+                    for row in projected["input"]["rubrics"] if row["id"] in selected]
+        plan.check_coverage(criteria, projected)
+        validate_plan_actor_binding(plan, {"progress_harness": policy["harness"]})
+        validate_plan_image_budget(plan, harness_id=policy["harness"])
+        reviewed_bridge(Path(task["source"]), plan)
+        result[key] = descriptor
+    missing = set(available) - set(result)
+    if missing:
+        raise ValueError(f"Prebuilt candidates are missing manifest parents: {sorted(missing)}")
+    return result
+
+
+def import_prebuilt_candidate(work, descriptor):
+    verify_prebuilt_material(descriptor)
+    if (work / "build-identity.json").exists() or list(work.glob("build-*-process.json")):
+        raise IntegrityError("Prebuilt candidate cannot reuse a builder work directory")
+    copies = {"candidate.json": (Path(descriptor["plan_path"]), descriptor["plan_sha256"])}
+    for index, (source, digest) in enumerate(descriptor["provenance_files"].items()):
+        copies[f"prebuilt-provenance/{index:03d}-{Path(source).name}"] = (Path(source), digest)
+    if descriptor["judgment_gate"] is not None:
+        gate = descriptor["judgment_gate"]
+        copies["judgment-gate.json"] = (Path(gate["path"]), gate["sha256"])
+    retained = {}
+    for name, (source, digest) in copies.items():
+        target = work / name
+        if target.exists():
+            if file_sha256(target) != digest:
+                raise IntegrityError(f"Retained prebuilt candidate file changed: {name}")
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copy_evaluation_file(source, target)
+        retained[name] = digest
+    receipt = {"schema": "artifact-prebuilt-candidate/v1", "descriptor": descriptor, "files": retained}
+    path = work / "prebuilt-candidate.json"
+    if path.exists() and read(path) != receipt:
+        raise IntegrityError("Retained prebuilt candidate identity changed")
+    write(path, receipt)
+    return read(work / "candidate.json")
+
+
+def judgment_gate_error(work, descriptor):
+    requirement = descriptor["judgment_gate"]
+    if requirement is None:
+        return None
+    path = work / "judgment-gate.json"
+    try:
+        if not path.is_file() or file_sha256(path) != requirement["sha256"]:
+            return "judgment-gate.json changed or is missing"
+        gate = read(path)
+    except (OSError, ValueError) as error:
+        return f"judgment-gate.json is invalid: {error}"
+    if not isinstance(gate, dict) or gate.get("ready") is not True:
+        return "judgment-gate.json ready is not true"
+    expected = {"task_id": descriptor["task_id"], "parent_id": descriptor["parent_id"],
+                "recovery_id": descriptor["recovery_id"], "plan_sha256": descriptor["plan_sha256"],
+                "reviewed_plan_sha256": descriptor["expected_reviewed_plan_sha256"],
+                "source_index_sha256": descriptor["source_index_sha256"]}
+    if any(gate.get(name) != value for name, value in expected.items()):
+        return "judgment-gate.json binding hashes or identity differ"
+    return None
 
 
 def project_parent(original, parent_id, original_sha):
@@ -217,7 +371,7 @@ def stage_identity(work, prompt, stage, policy):
     }
 
 
-def retained_stage(work, name, identity, *, require_completed=True):
+def retained_stage(work, name, identity, *, require_completed=True, historical_budgets=()):
     try:
         process = read(work / f"{name}-process.json")
         invocation = (work / process["invocation"]).resolve()
@@ -227,6 +381,7 @@ def retained_stage(work, name, identity, *, require_completed=True):
         request = read(work / f"{name}-request.json")
         full_prompt = (invocation / "prompt.txt").read_text()
         policy = identity["policy"]
+        budgets = (*token_budgets(policy), *historical_budgets)
         budget = process.get("request_parameters", {}).get("sent", {}).get("max_tokens")
         expected_parameters = {**identity["parameters"], "max_tokens": budget}
         if (checked["process"] != process or request != {
@@ -236,7 +391,7 @@ def retained_stage(work, name, identity, *, require_completed=True):
                 or process.get("model") != request["model"]
                 or process.get("api_protocol", "openai") != policy["api_protocol"]
                 or process.get("endpoint_sha256") != hashlib.sha256(policy["base_url"].encode()).hexdigest()
-                or budget not in token_budgets(policy)
+                or budget not in budgets
                 or process.get("request_parameters", {}).get("sent") != expected_parameters):
             raise IntegrityError("Retained stage model, parameters, endpoint or aliases changed")
         prefix = identity["prompt"] + MODEL_DATA_NOTE
@@ -248,7 +403,7 @@ def retained_stage(work, name, identity, *, require_completed=True):
         if any(identity["source"].get(key) != digest
                for key, digest in material.get("source_file_sha256", {}).items()):
             raise IntegrityError("Retained stage source changed")
-        if budget > token_budgets(policy)[0]:
+        if budget > budgets[0]:
             stage, attempt = name.rsplit("-", 1)
             prior_truncation = False
             for index in range(1, int(attempt)):
@@ -260,7 +415,8 @@ def retained_stage(work, name, identity, *, require_completed=True):
                 if retained_truncation(work, previous):
                     if previous_budget >= budget:
                         raise IntegrityError("Retained stage continued after ceiling truncation")
-                    retained_stage(work, previous, identity, require_completed=False)
+                    retained_stage(work, previous, identity, require_completed=False,
+                                   historical_budgets=historical_budgets)
                     prior_truncation = True
             if not prior_truncation:
                 raise IntegrityError("Escalated stage lacks an earlier verified provider truncation")
@@ -271,14 +427,38 @@ def retained_stage(work, name, identity, *, require_completed=True):
         raise IntegrityError(f"Retained stage receipt invalid: {error}") from error
 
 
-def compatible_stage(original, identity):
-    mutable = {"timeout_seconds", "max_output_tokens_ceiling", "concurrency",
-               "browser_concurrency", "reasoning_effort", "parent_concurrency", "requests_per_minute"}
-    efforts = original["policy"].get("reasoning_effort"), identity["policy"].get("reasoning_effort")
+CAPTURE_REUSE_JUDGE_KEYS = ("harness", "base_url", "api_protocol", "transport")
 
-    def without_effort(parameters):
+
+def compatible_stage(original, identity):
+    mutable = {"timeout_seconds", "max_output_tokens", "max_output_tokens_ceiling", "concurrency",
+               "browser_concurrency", "reasoning_effort", "parent_concurrency", "requests_per_minute",
+               "judgment_grouping", "allow_capture_reuse_with_judge_change"}
+    judge_change = identity["policy"].get("allow_capture_reuse_with_judge_change") is True
+    if judge_change:
+        mutable.update(CAPTURE_REUSE_JUDGE_KEYS)
+    efforts = original["policy"].get("reasoning_effort"), identity["policy"].get("reasoning_effort")
+    original_inputs = original["inputs"]
+    requested_inputs = identity["inputs"]
+    if judge_change:
+        original_request = original_inputs["request.json"]
+        requested_request = requested_inputs["request.json"]
+        requested_inputs = {**requested_inputs, "request.json": {
+            **requested_request,
+            "judge_harness": original_request["judge_harness"],
+            "progress_harness": original_request["progress_harness"],
+        }}
+        if "plan.json" in requested_inputs:
+            original_plan = deepcopy(original_inputs["plan.json"])
+            for scenario in original_plan["scenarios"]:
+                if scenario.get("acquisition_mode") == "adaptive":
+                    scenario["adaptive_policy"]["harness_id"] = requested_request["progress_harness"]
+            original_inputs = {**original_inputs, "plan.json": original_plan}
+
+    def without_mutable(parameters):
         value = deepcopy(parameters)
         value.pop("reasoning_effort", None)
+        value.pop("max_tokens", None)
         if "output_config" in value:
             value["output_config"].pop("effort", None)
         return value
@@ -286,13 +466,14 @@ def compatible_stage(original, identity):
     if (efforts[0] != efforts[1] and efforts != ("max", "high")
             or {k: v for k, v in original["policy"].items() if k not in mutable}
             != {k: v for k, v in identity["policy"].items() if k not in mutable}
-            or any(original[key] != identity[key] for key in ("prompt", "inputs", "source"))
+            or any(original[key] != identity[key] for key in ("prompt", "source"))
+            or original_inputs != requested_inputs
             # Early identities recorded only the parameters actually sent.
             # Use that verified value for their absent environment snapshot;
             # retained_stage still checks every original provider request.
-            or any(without_effort(original.get(key, original["parameters"]))
-                   != without_effort(identity.get(key, identity["parameters"]))
-                   for key in ("parameters", "configured_parameters"))):
+            or not judge_change and any(without_mutable(original.get(key, original["parameters"]))
+                                        != without_mutable(identity.get(key, identity["parameters"]))
+                                        for key in ("parameters", "configured_parameters"))):
         raise IntegrityError("Acquisition reuse changed model, endpoint, prompt, specification or source")
 
 
@@ -323,21 +504,10 @@ def stage_history(origin, stage, seen=()):
         references[path.name] = file_sha256(path)
     for path in sorted((origin / "stage-retry-budgets").glob(f"{stage}-*.json")):
         references[path.relative_to(origin).as_posix()] = file_sha256(path)
-    completed = []
-    for path in sorted(origin.glob(f"{stage}-*-process.json")):
-        name = path.name.removesuffix("-process.json")
-        if not re.fullmatch(re.escape(stage) + r"-\d+", name):
-            raise IntegrityError("Unsupported original acquisition attempt name")
-        process = read(path)
-        parsed = retained_stage(origin, name, original, require_completed=False)
-        references.update({f"{process['invocation']}/{filename}": digest
-                           for filename, digest in files(origin / process["invocation"]).items()})
-        if process.get("status") == "completed":
-            completed.append((parsed, {"name": name, "invocation": process["invocation"]}))
-    if len(completed) > 1:
-        raise IntegrityError("Acquisition reuse requires one unambiguous completed stage")
+    completed, historical_budgets = [], []
     chain = [{"origin": str(origin), "files": references}]
     reuse_path = origin / f"{stage}-reuse.json"
+    old_parsed = None
     if reuse_path.exists():
         receipt = read(reuse_path)
         ancestor = Path(receipt["origin"])
@@ -348,43 +518,66 @@ def stage_history(origin, stage, seen=()):
                 or canonical_hash(receipt["receipt_files"]) != receipt["receipt_sha256"]):
             raise IntegrityError("Acquisition reuse link identity changed")
         verify_references(ancestor, receipt["receipt_files"])
-        ancestor_identity, old_parsed, old_invocation, old_chain = stage_history(ancestor, stage, (*seen, origin))
+        ancestor_identity, old_parsed, old_invocation, old_chain, ancestor_budgets = stage_history(
+            ancestor, stage, (*seen, origin))
         compatible_stage(ancestor_identity, original)
         if (receipt["original_policy"] != ancestor_identity["policy"]
                 or receipt["original_parameters"] != ancestor_identity["parameters"]
                 or receipt.get("chain", old_chain) != old_chain
                 or receipt.get("completed_invocation") != old_invocation):
             raise IntegrityError("Acquisition reuse ancestor changed")
+        historical_budgets = [*token_budgets(receipt["original_policy"]), *ancestor_budgets]
         references[reuse_path.name] = file_sha256(reuse_path)
         chain.extend(old_chain)
-        if old_parsed is not None:
-            if completed:
-                raise IntegrityError("Acquisition stage has both reused and local completed calls")
-            return original, old_parsed, old_invocation, chain
+    for path in sorted(origin.glob(f"{stage}-*-process.json")):
+        name = path.name.removesuffix("-process.json")
+        if not re.fullmatch(re.escape(stage) + r"-\d+", name):
+            raise IntegrityError("Unsupported original acquisition attempt name")
+        process = read(path)
+        parsed = retained_stage(origin, name, original, require_completed=False,
+                                historical_budgets=historical_budgets)
+        references.update({f"{process['invocation']}/{filename}": digest
+                           for filename, digest in files(origin / process["invocation"]).items()})
+        if process.get("status") == "completed":
+            completed.append((parsed, {"name": name, "invocation": process["invocation"]}))
+    if len(completed) > 1:
+        raise IntegrityError("Acquisition reuse requires one unambiguous completed stage")
+    if old_parsed is not None:
+        if completed:
+            raise IntegrityError("Acquisition stage has both reused and local completed calls")
+        return original, old_parsed, old_invocation, chain, historical_budgets
     if completed:
-        return original, *completed[0], chain
-    return original, None, None, chain
+        return original, *completed[0], chain, historical_budgets
+    return original, None, None, chain, historical_budgets
 
 
 def stage_reuse(work, origin, stage, identity):
     """Verify successful reuse and preserve same-condition failed-call budgets."""
     policy = identity["policy"]
-    default = (None, token_budgets(policy)[0], policy["max_attempts"])
-    if origin is None:
+    default = (None, token_budgets(policy)[0], policy["max_attempts"], ())
+    resume_reuse = origin is None and (work / f"{stage}-reuse.json").exists()
+    if origin is None and not resume_reuse:
         return default
+    if resume_reuse:
+        origin = work
     if not (origin / f"{stage}-identity.json").exists():
         if (list(origin.glob(f"{stage}-*-request.json")) or (origin / f"{stage}-reuse.json").exists()
                 or (origin / "capture-completed.json").exists()):
             raise IntegrityError("Original acquisition stage has no frozen identity")
         return default
     try:
-        original, parsed, invocation, chain = stage_history(origin, stage)
+        original, parsed, invocation, chain, historical_budgets = stage_history(origin, stage)
     except (ValueError, OSError, KeyError) as error:
         if isinstance(error, IntegrityError):
             raise
         raise IntegrityError(f"Acquisition reuse receipt invalid: {error}") from error
     compatible_stage(original, identity)
-    same_condition = original["policy"].get("reasoning_effort") == policy.get("reasoning_effort")
+    historical_budgets = (*token_budgets(original["policy"]), *historical_budgets)
+    if resume_reuse:
+        return None, default[1], default[2], historical_budgets
+    same_condition = (original["policy"].get("reasoning_effort") == policy.get("reasoning_effort")
+                      and all(original["policy"].get(key) == policy.get(key)
+                              for key in CAPTURE_REUSE_JUDGE_KEYS))
     if parsed is None and not same_condition:
         return default
     references = chain[0]["files"]
@@ -416,7 +609,7 @@ def stage_reuse(work, origin, stage, identity):
                 copy_evaluation_file(origin / name, target)
     if not path.exists():
         write(path, receipt)
-    return parsed, default[1], default[2]
+    return parsed, default[1], default[2], historical_budgets
 
 
 async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reuse_only=False,
@@ -432,7 +625,7 @@ async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reus
     if retain_completed_protocol:
         if reuse_from is None:
             raise IntegrityError("Retained planning protocol requires an original candidate")
-        original, parsed, _, _ = await run_local_check(stage_history, reuse_from, stage)
+        original, parsed, _, _, _ = await run_local_check(stage_history, reuse_from, stage)
         if parsed is None:
             raise IntegrityError("Retained planning protocol requires a completed original response")
         retained_identity = {**identity, "prompt": original["prompt"]}
@@ -459,7 +652,8 @@ async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reus
         if list(work.glob(f"{stage}-*-request.json")) or list(work.glob(f"{stage}-*-process.json")):
             raise IntegrityError("Retained acquisition stage has no frozen identity")
         write(identity_path, identity)
-    reused, budget, allowance = await run_local_check(stage_reuse, work, reuse_from, stage, identity)
+    reused, budget, allowance, historical_budgets = await run_local_check(
+        stage_reuse, work, reuse_from, stage, identity)
     if reused is not None:
         return reused
     if reuse_only:
@@ -467,7 +661,9 @@ async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reus
     allowance = await run_local_check(
         stage_attempt_limits, work, stage, identity, session=pool.retry_infrastructure,
         extra_attempts=pool.extra_attempts,
-        verify_attempt=lambda name: retained_stage(work, name, identity, require_completed=False))
+        verify_attempt=lambda name: retained_stage(
+            work, name, identity, require_completed=False, historical_budgets=historical_budgets),
+        verify_reuse=lambda: stage_history(work, stage)[3])
     preflight_path = work / f"{stage}-preflight-failure.json"
     if preflight_path.exists():
         raise LocalPreflightError(read(preflight_path)["error"])
@@ -479,8 +675,9 @@ async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reus
         if process_path.exists():
             process = read(process_path)
             if process.get("status") == "completed":
-                return await run_local_check(retained_stage, work, name, identity)
-            await run_local_check(retained_stage, work, name, identity, require_completed=False)
+                return await run_local_check(retained_stage, work, name, identity, historical_budgets=historical_budgets)
+            await run_local_check(retained_stage, work, name, identity, require_completed=False,
+                                historical_budgets=historical_budgets)
             if retained_truncation(work, name):
                 larger = [value for value in token_budgets(policy)
                           if value > process["request_parameters"]["sent"]["max_tokens"]]
@@ -504,7 +701,7 @@ async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reus
                     _attempt_record={"max_output_tokens": budget, "attempt": attempt})
             if await run_local_check(stage_identity, work, prompt, stage, policy) != identity:
                 raise IntegrityError("Frozen acquisition inputs changed during stage")
-            return await run_local_check(retained_stage, work, name, identity)
+            return await run_local_check(retained_stage, work, name, identity, historical_budgets=historical_budgets)
         except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
             if isinstance(error, IntegrityError):
                 raise
@@ -518,7 +715,8 @@ async def stage_call(pool, work, prompt, stage, policy, *, reuse_from=None, reus
             if isinstance(error, JudgeUnmeasurable) and error.kind == "truncated":
                 if not retained_truncation(work, name):
                     raise
-                await run_local_check(retained_stage, work, name, identity, require_completed=False)
+                await run_local_check(retained_stage, work, name, identity, require_completed=False,
+                                historical_budgets=historical_budgets)
                 larger = [value for value in token_budgets(policy) if value > budget]
                 if not larger:
                     raise
@@ -590,8 +788,20 @@ def scene_capture_identity(work, policy):
         generation_request_parameters(policy["harness"].split("+", 1)[-1]),
         source="api_request")["sent"]
     stages = {}
+    prebuilt_path = work / "prebuilt-candidate.json"
     for stage, filename in (("build", "candidate.json"), ("review", "review.json")):
-        identity, parsed, invocation, chain = stage_history(work, stage)
+        if stage == "build" and prebuilt_path.exists():
+            receipt = read(prebuilt_path)
+            descriptor = receipt["descriptor"]
+            reviewed = work / ("candidate-plan.json" if (work / "candidate-plan.json").exists() else "plan.json")
+            if (receipt.get("schema") != "artifact-prebuilt-candidate/v1"
+                    or file_sha256(work / "candidate.json") != descriptor["plan_sha256"]
+                    or file_sha256(reviewed) != descriptor["expected_reviewed_plan_sha256"]):
+                raise IntegrityError("Scene capture requires unchanged prebuilt candidate material")
+            verify_references(work, receipt["files"])
+            stages[stage] = {"prebuilt": receipt}
+            continue
+        identity, parsed, invocation, chain, _ = stage_history(work, stage)
         if (parsed is None or parsed != read(work / filename) or identity["policy"] != policy
                 or any(identity[key] != value for key, value in code.items())
                 or identity.get("configured_parameters", identity["parameters"]) != configured):
@@ -674,8 +884,10 @@ def reuse_capture(work, origin, plan, review, game_hashes, interventions):
 
 async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_from=None, request_extras=None,
                               atomic_start=None, plugin_epoch_ledger=None, retain_safe_subplan=False,
-                              reuse_only=False, missing_overlap_recovery=None):
-    """Build and independently review one immutable acquisition candidate."""
+                              reuse_only=False, missing_overlap_recovery=None, prebuilt=None):
+    """Build or import and independently review one immutable acquisition candidate."""
+    if prebuilt is not None and reuse_from is not None:
+        raise IntegrityError("Prebuilt candidates require fresh review and capture, not acquisition reuse")
     if (work / "actor-binding.json").exists():
         saved_candidate = read(work / "candidate.json")
         saved_plan = Plan.model_validate(saved_candidate)
@@ -712,6 +924,14 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
         if saved_path.exists() and read(saved_path) != atomic_start:
             raise IntegrityError("Frozen progress plugin binding or policies changed")
         write(saved_path, atomic_start)
+    if (reuse_from is not None and (reuse_from / "capture-completed.json").exists()
+            and policy.get("allow_capture_reuse_with_judge_change") is True):
+        original_request = read(reuse_from / "request.json")
+        if original_request != {
+                **request, "judge_harness": original_request["judge_harness"],
+                "progress_harness": original_request["progress_harness"]}:
+            raise IntegrityError("Capture reuse changed prompt, input or contract")
+        request = original_request
     if (work / "request.json").exists():
         if read(work / "request.json") != request:
             raise IntegrityError("Frozen acquisition request changed")
@@ -738,18 +958,30 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
                          "a game verdict from an acquisition failure. The new plan receives independent review.\n")
     retain_protocol = reuse_only or (
         reuse_from is not None and (reuse_from / "capture-completed.json").exists())
-    candidate = (read(work / "candidate.json") if scene_checkpoints is not None else
-                 await stage_call(pool, work, build_prompt, "build", policy,
-                                  reuse_from=reuse_from, reuse_only=reuse_only,
-                                  retain_completed_protocol=(
-                                      retain_protocol or missing_overlap_recovery is not None)))
+    if prebuilt is not None:
+        candidate = await run_local_check(import_prebuilt_candidate, work, prebuilt)
+    else:
+        candidate = (read(work / "candidate.json") if scene_checkpoints is not None else
+                     await stage_call(pool, work, build_prompt, "build", policy,
+                                      reuse_from=reuse_from, reuse_only=reuse_only,
+                                      retain_completed_protocol=(
+                                          retain_protocol or missing_overlap_recovery is not None)))
     if (work / "candidate.json").exists() and read(work / "candidate.json") != candidate:
-        raise IntegrityError("Saved candidate differs from the original builder response")
-    write(work / "candidate.json", candidate)
+        raise IntegrityError("Saved candidate differs from the original candidate")
+    if prebuilt is None:
+        write(work / "candidate.json", candidate)
     retained_capture = any(path is not None and (path / "capture-completed.json").exists()
                            for path in (work, reuse_from))
     try:
-        plan = Plan.model_validate(candidate)
+        candidate_plan, protocol_change = bind_plan_protocol(candidate)
+        if protocol_change:
+            binding = {**protocol_change, "candidate_sha256": file_sha256(work / "candidate.json")}
+            path = work / "protocol-binding.json"
+            if path.exists() and read(path) != binding:
+                raise IntegrityError("Retained protocol binding changed")
+            write(path, binding)
+        plan = Plan.model_validate(candidate_plan)
+        check_plan_javascript(plan)
         binding_paths = [path / "actor-binding.json" for path in (work, reuse_from) if path is not None]
         if not retained_capture or any(path.exists() for path in binding_paths):
             changes = bind_plan_actor(plan, request)
@@ -761,6 +993,9 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
                 write(work / "actor-binding.json", binding)
             elif any(path.exists() for path in binding_paths):
                 raise IntegrityError("Retained host actor binding no longer matches the builder")
+        if (prebuilt is not None
+                and json_file_sha256(plan.model_dump(mode="json")) != prebuilt["expected_reviewed_plan_sha256"]):
+            raise IntegrityError("Prebuilt reviewed plan hash differs from its descriptor")
         # A retained advisory capture may have already withheld a bad scene.
         # Reconstruct and verify that exact safe subset before checking its
         # actors; an unused historical scene must not invalidate valid siblings.
@@ -987,7 +1222,7 @@ def reuse_plugin_ledger(work, origin):
 
 
 async def acquire(work, spec, source, entry, policy, pool, *, reuse_from=None,
-                  atomic_start=None, plugin_epoch_ledger=None):
+                  atomic_start=None, plugin_epoch_ledger=None, prebuilt=None):
     """One initial candidate and at most two repairs; resume never refills either budget."""
     ledger = acquisition_history(work)
     ledger_path = work / "acquisition-attempts.json"
@@ -1038,7 +1273,7 @@ async def acquire(work, spec, source, entry, policy, pool, *, reuse_from=None,
             await _acquire_candidate(candidate_work, spec, source, entry, policy, pool,
                                      reuse_from=origin, request_extras=extras,
                                      retain_safe_subplan=index == 3,
-                                     reuse_only=projection_recovery,
+                                     reuse_only=projection_recovery, prebuilt=prebuilt,
                                      **({"atomic_start": atomic_start,
                                          "plugin_epoch_ledger": plugin_epoch_ledger}
                                         if atomic_start is not None else {}))
@@ -1056,7 +1291,7 @@ async def acquire(work, spec, source, entry, policy, pool, *, reuse_from=None,
             recovery = (local and origin is not None and (origin / "build-identity.json").exists()
                         and read(origin / "build-identity.json")["driver_sha256"] != file_sha256(__file__))
             record.update(status="failed", failure_sha256=file_sha256(candidate_work / "candidate-failure.json"),
-                          terminal=local and not recovery)
+                          terminal=(local and not recovery) or prebuilt is not None)
             write(ledger_path, ledger)
             if record["terminal"]:
                 raise
@@ -1082,6 +1317,8 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                     or await run_local_check(digest_files, Path(task["source"])) != identity["sources"][task["id"]]):
                 raise IntegrityError("Original task changed after batch preflight")
             spec = project_parent(read(task["specification"]), parent_id, file_sha256(task["specification"]))
+            prebuilt = identity.get("prebuilt_candidates", {}).get("descriptors", {}).get(
+                f'{task["id"]}/{parent_id}')
             frozen_path = work / "frozen-parent.json"
             parent_identity = {"batch": identity, "task": task, "parent_id": parent_id,
                                "specification_sha256": canonical_hash(spec)}
@@ -1107,7 +1344,7 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                 await run_local_check(reuse_plugin_ledger, work, origin)
                 plugin_ledger = PluginEpochLedger(work, context)
             selected_work = await acquire(work, spec, Path(task["source"]), task["entry"], policy, pool,
-                                          reuse_from=origin,
+                                          reuse_from=origin, prebuilt=prebuilt,
                                           **({"atomic_start": atomic_start,
                                               "plugin_epoch_ledger": plugin_ledger}
                                              if atomic_start is not None else {}))
@@ -1125,36 +1362,46 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                       "evaluator_code_sha256": identity["evaluator_code_sha256"]}
             if atomic_start is not None:
                 frozen["inputs"] = identity["atomic_start_inputs"][task["id"]]
-            # Only the exact selected capture can receive old judgment slots.
-            capture_origin = (read(selected_work / "capture-reuse.json")["origin"]
-                              if (selected_work / "capture-reuse.json").exists() else None)
-            if (capture_origin and read(selected_work / "build-reuse.json")["original_policy"]["reasoning_effort"]
-                    != policy["reasoning_effort"]):
-                capture_origin = None
-            try:
-                migration = await run_local_check(migrate_judgments, selected_work, capture_origin, frozen)
-                kwargs = ({"retry_failed": pool.retry_infrastructure, "retry_infrastructure_only": True,
-                           "extra_attempts": pool.extra_attempts} if pool.retry_infrastructure else
-                          {"retry_failed": retry_failed, "extra_attempts": extra_attempts} if retry_failed else {})
-                slots = await judge_checkpoint(selected_work, frozen, pool.limiter, **kwargs)
-            except ValueError as error:
-                raise IntegrityError(f"Frozen judgment identity or evidence changed: {error}") from error
-            result_path = selected_work / "result.json"
-            report = read(result_path)
-            report["results"] = [r for r in report["results"] if r["criterion_id"] == parent_id]
-            report["selected_parent_validation"] = spec["selected_parent_validation"]
-            write(result_path, report)
-            unplannable = len(read(selected_work / "plan.json").get("unplannable", []))
-            blocked = len(advisory_blocked_cases(selected_work))
-            result = {"status": ("NEEDS_ATTENTION" if unplannable or blocked else
-                                 "COMPLETED" if all(s["judgment_completed"] for s in slots) else "NEEDS_RETRY"),
-                      "parent_id": parent_id, "planned_slots": len(slots),
-                      "completed_slots": sum(s["judgment_completed"] for s in slots),
-                      "unplannable_cases": unplannable,
-                      **({"blocked_adapter_cases": blocked} if blocked else {}),
-                      "selected_attempt": selected_work.relative_to(work).as_posix()}
-            if migration:
-                result["judgment_migration"] = (selected_work / "judgment-migration.json").relative_to(work).as_posix()
+            gate_error = judgment_gate_error(selected_work, prebuilt) if prebuilt is not None else None
+            if gate_error is not None:
+                result = {"status": "INCOMPLETE_DO_NOT_JUDGE", "judgment_status": "NOT_JUDGED",
+                          "parent_id": parent_id, "planned_slots": 0, "completed_slots": 0,
+                          "selected_attempt": selected_work.relative_to(work).as_posix(),
+                          "gate_error": gate_error}
+            else:
+                # Only the exact selected capture can receive old judgment slots.
+                capture_origin = (read(selected_work / "capture-reuse.json")["origin"]
+                                  if (selected_work / "capture-reuse.json").exists() else None)
+                if capture_origin:
+                    original_policy = read(selected_work / "build-reuse.json")["original_policy"]
+                    if (original_policy.get("reasoning_effort") != policy.get("reasoning_effort")
+                            or any(original_policy.get(key) != policy.get(key)
+                                   for key in CAPTURE_REUSE_JUDGE_KEYS)):
+                        capture_origin = None
+                try:
+                    migration = await run_local_check(migrate_judgments, selected_work, capture_origin, frozen)
+                    kwargs = ({"retry_failed": pool.retry_infrastructure, "retry_infrastructure_only": True,
+                               "extra_attempts": pool.extra_attempts} if pool.retry_infrastructure else
+                              {"retry_failed": retry_failed, "extra_attempts": extra_attempts} if retry_failed else {})
+                    slots = await judge_checkpoint(selected_work, frozen, pool.limiter, **kwargs)
+                except ValueError as error:
+                    raise IntegrityError(f"Frozen judgment identity or evidence changed: {error}") from error
+                result_path = selected_work / "result.json"
+                report = read(result_path)
+                report["results"] = [r for r in report["results"] if r["criterion_id"] == parent_id]
+                report["selected_parent_validation"] = spec["selected_parent_validation"]
+                write(result_path, report)
+                unplannable = len(read(selected_work / "plan.json").get("unplannable", []))
+                blocked = len(advisory_blocked_cases(selected_work))
+                result = {"status": ("NEEDS_ATTENTION" if unplannable or blocked else
+                                     "COMPLETED" if all(s["judgment_completed"] for s in slots) else "NEEDS_RETRY"),
+                          "parent_id": parent_id, "planned_slots": len(slots),
+                          "completed_slots": sum(s["judgment_completed"] for s in slots),
+                          "unplannable_cases": unplannable,
+                          **({"blocked_adapter_cases": blocked} if blocked else {}),
+                          "selected_attempt": selected_work.relative_to(work).as_posix()}
+                if migration:
+                    result["judgment_migration"] = (selected_work / "judgment-migration.json").relative_to(work).as_posix()
         except asyncio.CancelledError as error:
             cancelled = error
             pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
@@ -1191,9 +1438,17 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
         return result
 
 
+def compatible_batch_inputs(original, identity):
+    return all(original[key].get(task_id) == digest
+               for key in ("sources", "specifications")
+               for task_id, digest in identity[key].items())
+
+
 async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, stop_file=None,
-              retry_failed=None, retry_infrastructure=None, extra_attempts=3):
+              retry_failed=None, retry_infrastructure=None, extra_attempts=3, prebuilt_candidates=None):
     started, started_at = time.monotonic(), datetime.now(timezone.utc).isoformat()
+    if prebuilt_candidates is not None and reuse_from is not None:
+        raise ValueError("Prebuilt candidates require fresh review and capture; --reuse-from is incompatible")
     manifest_path, output = Path(manifest_path).resolve(), Path(output).resolve()
     manifest = read(manifest_path)
     policy, tasks = manifest["policy"], deepcopy(manifest["tasks"])
@@ -1212,11 +1467,12 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
     ids = [t["id"] for t in tasks]
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("Expected unique nonempty task IDs")
-    atomic_start_inputs = {}
+    atomic_start_inputs, specifications = {}, {}
     for task in tasks:
         if not task["id"] or task["id"] in {".", ".."} or "/" in task["id"]:
             raise ValueError("Unsafe task ID")
         spec = validate_rubric_specification(read(task["specification"]))
+        specifications[task["id"]] = spec
         if "atomic_start" in task:
             task["atomic_start"] = str((manifest_path.parent / task["atomic_start"]).resolve())
             saved, _, inputs = load_atomic_start(
@@ -1226,13 +1482,16 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
         if not (Path(task["source"]) / task["entry"]).is_file():
             raise ValueError(f"{task['id']}: missing actual game entry")
         published = {p["criterion_id"] for p in spec["detailed_rubrics"]["rubrics"]}
-        if set(task["parent_ids"]) != published or len(task["parent_ids"]) != len(published):
-            raise ValueError("Validation must visit every published parent of the selected checkpoint")
+        if (not task["parent_ids"] or len(set(task["parent_ids"])) != len(task["parent_ids"])
+                or not set(task["parent_ids"]) <= published):
+            raise ValueError("Validation parents must be a nonempty unique subset of the selected checkpoint")
         for parent_id in task["parent_ids"]:
             if not parent_id or parent_id in {".", ".."} or "/" in parent_id:
                 raise ValueError("Unsafe parent ID")
             project_parent(spec, parent_id, file_sha256(task["specification"]))
     validate_saturated_parent_tasks(saturated_scope, tasks)
+    prebuilt = (load_prebuilt_candidates(prebuilt_candidates, tasks, specifications, policy)
+                if prebuilt_candidates is not None else {})
     identity = {
         "manifest_sha256": file_sha256(manifest_path), "driver_sha256": file_sha256(__file__),
         "judgment_runner_sha256": file_sha256(sys.modules[judge_checkpoint.__module__].__file__),
@@ -1241,6 +1500,11 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
         "sources": {t["id"]: digest_files(Path(t["source"])) for t in tasks},
         "specifications": {t["id"]: file_sha256(t["specification"]) for t in tasks},
     }
+    if prebuilt_candidates is not None:
+        identity["prebuilt_candidates"] = {
+            "path": str(Path(prebuilt_candidates).resolve()), "sha256": file_sha256(prebuilt_candidates),
+            "descriptors": {f"{task_id}/{parent_id}": descriptor
+                            for (task_id, parent_id), descriptor in prebuilt.items()}}
     if saturated_scope["parents"]:
         identity["saturated_parent_scope"] = {
             "path": saturated_scope["path"], "sha256": saturated_scope["sha256"]}
@@ -1253,7 +1517,7 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
         if output.is_relative_to(reuse_from) or reuse_from.is_relative_to(output):
             raise ValueError("Acquisition migration requires separate output directories")
         original = read(reuse_from / "frozen-batch.json")
-        if any(original[key] != identity[key] for key in ("sources", "specifications")):
+        if not compatible_batch_inputs(original, identity):
             raise ValueError("Original batch sources or specifications differ")
         identity["reuse_from"] = {"path": str(reuse_from),
                                  "frozen_batch_sha256": file_sha256(reuse_from / "frozen-batch.json")}
@@ -1261,7 +1525,7 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
         if reuse_from:
             handle = locks.enter_context((reuse_from / ".evaluation.lock").open("r"))
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise ValueError("Original acquisition batch is still running") from error
         locks.enter_context(output_lock(output))
@@ -1415,6 +1679,8 @@ if __name__ == "__main__":
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--prebuilt-candidates", type=Path, metavar="PREBUILT.json",
+                        help="Import hashed plans without builder calls; retain fresh review and capture")
     parser.add_argument("--reuse-from", type=Path, help="Verify and reuse acquisition and same-condition judge receipts")
     parser.add_argument("--stop-file", type=Path, help="Stop new dispatches when this file exists; drain in-flight calls")
     retries = parser.add_mutually_exclusive_group()
@@ -1426,4 +1692,4 @@ if __name__ == "__main__":
     asyncio.run(run(args.manifest, args.output, prepare_only=args.prepare_only,
                     reuse_from=args.reuse_from, stop_file=args.stop_file,
                     retry_failed=args.retry_failed, retry_infrastructure=args.retry_infrastructure,
-                    extra_attempts=args.extra_attempts))
+                    extra_attempts=args.extra_attempts, prebuilt_candidates=args.prebuilt_candidates))

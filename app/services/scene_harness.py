@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serial
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
 from app.services.scoring import JudgeUnmeasurable
-from app.services.scene_syntax import check_inserted_javascript
+from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scene_payload import (
     compact_judgment_material, compact_request_material, compact_source_inventory,
     judgment_image_material, project_single_image_material,
@@ -2607,6 +2607,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                          await model_call(work, build_prompt, "build", progress_harness, timeout))
             check_request()
             plan = Plan.model_validate(candidate)
+            check_plan_javascript(plan)
             actor_changes = bind_plan_actor(plan, request)
             if actor_changes:
                 write_json(work / "actor-binding.json", plan_actor_binding_record(candidate, actor_changes))
