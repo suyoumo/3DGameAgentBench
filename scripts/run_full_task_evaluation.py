@@ -632,6 +632,13 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     protected.update(advisory_input_hashes(work))
     if (work / "actor-binding.json").exists():
         protected["actor-binding.json"] = file_sha256(work / "actor-binding.json")
+    if (work / "prebuilt-candidate.json").exists():
+        protected.update({name: file_sha256(work / name) for name in
+                          ("candidate.json", "prebuilt-candidate.json")})
+        protected.update({f"prebuilt-provenance/{name}": digest
+                          for name, digest in files(work / "prebuilt-provenance").items()})
+        if (work / "judgment-gate.json").exists():
+            protected["judgment-gate.json"] = file_sha256(work / "judgment-gate.json")
     judge_prompt = JUDGE_PROMPT
     plugin_context = None
     if "atomic_plugin" in request:

@@ -1,8 +1,10 @@
+import asyncio
 import shutil
 
 import pytest
 
-from app.services.scene_syntax import check_inserted_javascript
+from app.services.scene_harness import InvalidAttempt, Plan, evaluate_scenes
+from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 
 
 @pytest.fixture
@@ -12,6 +14,64 @@ def roots(tmp_path):
     before, after = tmp_path / 'source', tmp_path / 'game'
     before.mkdir(); after.mkdir()
     return before, after
+
+
+def candidate(field, value):
+    scenario = {
+        'id': 'look', 'criterion_id': 'C1', 'goal': 'Observe native state',
+        'tests': 'Read state after a native wait', 'forbidden': ['write game state'],
+        'source_evidence': ['index.html'], 'actions': [{'kind': 'wait', 'ms': 100}],
+    }
+    if field == 'until_js':
+        scenario['actions'][0]['until_js'] = value
+    else:
+        scenario[field] = value
+    return {'summary': 'fixture', 'scenarios': [scenario]}
+
+
+@pytest.mark.parametrize('field', [
+    'boot_js', 'prepare_js', 'ready_js', 'observe_js', 'sample_observe_js', 'until_js',
+])
+def test_top_level_return_is_rejected_in_evaluated_plan_fields(roots, field):
+    plan = Plan.model_validate(candidate(field, 'return true'))
+    with pytest.raises(ValueError, match=field) as error:
+        check_plan_javascript(plan)
+    assert 'Illegal return statement' in str(error.value)
+
+
+def test_legal_expressions_iifes_and_function_expressions_pass(roots):
+    raw = candidate('ready_js', 'window.__arena_state.ready === true')
+    raw['scenarios'][0].update(
+        boot_js='document.readyState === "complete"',
+        prepare_js='(() => { const state = window.__arena_state; return state; })()',
+        observe_js='({...window.__arena_state})',
+        sample_observe_js='() => ({ready: window.__arena_state.ready})',
+    )
+    raw['scenarios'][0]['actions'][0]['until_js'] = '(() => window.__arena_state.ready)'
+    check_plan_javascript(Plan.model_validate(raw))
+
+
+def test_t035_until_syntax_is_rejected_before_expensive_review(tmp_path):
+    if not shutil.which('node'):
+        pytest.skip('Node parser unavailable')
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'index.html').write_text('<html>original game</html>')
+    calls = []
+
+    async def model(work, prompt, name, harness, timeout):
+        calls.append(name)
+        if name == 'build':
+            return candidate('until_js', 'return window.native.ready')
+        raise AssertionError('invalid expression must not reach review')
+
+    with pytest.raises(InvalidAttempt, match='until_js') as error:
+        asyncio.run(evaluate_scenes(
+            source=source, entry='index.html', criteria=[{'id': 'C1'}], prompt='Observe native state',
+            destination=tmp_path / 'evaluation', harness_id='offline-judge',
+            progress_harness='offline-builder', model_call=model, max_attempts=1))
+    assert 'Illegal return statement' in str(error.value)
+    assert calls == ['build']
 
 
 @pytest.mark.parametrize('kind', ['', ' type="module"'])

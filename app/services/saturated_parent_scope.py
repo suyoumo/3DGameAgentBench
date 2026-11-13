@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 
 SCHEMA = "golden20-combined-five-model-parent-scope/v1"
+HARD_BENCH_SCHEMA = "hardbench-three-model-saturated-parent-scope/v1"
 MODELS = {"gpt5.6", "gpt6astra", "opus5.5", "opus5", "kimik3"}
+HARD_BENCH_MODELS = {"gpt6astra", "opus5.5", "opus5"}
 TREATMENT = "EXCLUDED_FROM_PRE_FROZEN_HARD_SUBSET_NOT_AUTO_PASS"
 
 
@@ -23,8 +25,12 @@ def load_saturated_parent_scope(manifest_path, manifest):
     path = (Path(manifest_path).parent / configured).resolve()
     document = json.loads(path.read_text())
     policy = document.get("policy", {})
-    if (document.get("schema") != SCHEMA or set(document.get("required_models", [])) != MODELS
-            or len(document.get("required_models", [])) != len(MODELS)
+    schema = document.get("schema")
+    if schema not in {SCHEMA, HARD_BENCH_SCHEMA}:
+        raise ValueError("Saturated parent scope has an unsafe schema or scoring policy")
+    expected_models = MODELS if schema == SCHEMA else HARD_BENCH_MODELS
+    if (set(document.get("required_models", [])) != expected_models
+            or len(document.get("required_models", [])) != len(expected_models)
             or policy.get("purpose") != "pre-frozen common hard subset only"
             or policy.get("auto_pass") is not False
             or policy.get("unknown_or_missing_is_full") is not False
@@ -43,8 +49,8 @@ def load_saturated_parent_scope(manifest_path, manifest):
                 or review.get("current_standard_text_equal") is not True
                 or review.get("current_standard_atom_ids_equal") is not True
                 or row.get("score_treatment") != TREATMENT
-                or set(verdicts) != MODELS
-                or any("PASS" not in values or any(v in {"FAIL", "PARTIAL"} for v in values)
+                or set(verdicts) != expected_models
+                or any(not values or any(v != "PASS" for v in values)
                        for values in verdicts.values())
                 or not isinstance(row.get("specification_sha256"), str)
                 or len(row["specification_sha256"]) != 64):

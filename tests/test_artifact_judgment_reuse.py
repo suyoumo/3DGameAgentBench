@@ -32,6 +32,97 @@ def safe_subplan_destination(tmp_path, origin):
     return work
 
 
+PREBUILT_INPUTS = (
+    "candidate.json", "prebuilt-candidate.json",
+    "prebuilt-provenance/000-provenance.json", "judgment-gate.json",
+)
+
+
+def add_prebuilt_identity_inputs(work):
+    driver.write(work / "candidate.json", driver.read(work / "plan.json"))
+    driver.write(work / "prebuilt-candidate.json", {"schema": "artifact-prebuilt-candidate/v1"})
+    driver.write(work / "prebuilt-provenance/000-provenance.json", {"builder": "offline-prebuilt"})
+    driver.write(work / "judgment-gate.json", {"ready": True})
+
+
+def prebuilt_destination(tmp_path, origin):
+    work = destination(tmp_path, origin)
+    for name in PREBUILT_INPUTS:
+        target = work / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(origin / name, target)
+    return work
+
+
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_prebuilt_identity_fields_migrate_without_new_calls(tmp_path, monkeypatch, prebuilt):
+    old, spec, frozen, _ = checkpoint(tmp_path)
+    if prebuilt:
+        add_prebuilt_identity_inputs(old)
+    calls = provider_replies(monkeypatch, spec)
+    slots = judge(old, frozen)
+    work = prebuilt_destination(tmp_path, old) if prebuilt else destination(tmp_path, old)
+    receipt = reuse.migrate_judgments(work, old, frozen)
+    inputs = receipt["current_identity"]["inputs"]
+    if prebuilt:
+        assert {name: inputs[name] for name in PREBUILT_INPUTS} == {
+            name: driver.file_sha256(old / name) for name in PREBUILT_INPUTS}
+    else:
+        assert not set(PREBUILT_INPUTS) & inputs.keys()
+    assert judge(work, frozen) == slots
+    assert len(calls) == 4
+    assert not (work / "build-identity.json").exists()
+
+
+@pytest.mark.parametrize("changed", PREBUILT_INPUTS)
+def test_prebuilt_input_change_is_rejected_before_import(tmp_path, monkeypatch, changed):
+    old, spec, frozen, _ = checkpoint(tmp_path)
+    add_prebuilt_identity_inputs(old)
+    calls = provider_replies(monkeypatch, spec)
+    judge(old, frozen)
+    work = prebuilt_destination(tmp_path, old)
+    value = driver.read(work / changed)
+    value["changed"] = True
+    driver.write(work / changed, value)
+    with pytest.raises(ValueError, match="Judgment migration changed evidence or judge conditions"):
+        reuse.migrate_judgments(work, old, frozen)
+    assert len(calls) == 4
+    assert not (work / "judgment-migration.json").exists()
+    assert not (work / "resume-identity.json").exists()
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_actor_binding_identity_migrates_without_new_calls(tmp_path, monkeypatch, bound):
+    old, spec, frozen, _ = checkpoint(tmp_path)
+    if bound:
+        driver.write(old / "actor-binding.json", {"changes": [{"host_harness": "gpt-test"}]})
+    calls = provider_replies(monkeypatch, spec)
+    slots = judge(old, frozen)
+    work = destination(tmp_path, old)
+    if bound:
+        shutil.copyfile(old / "actor-binding.json", work / "actor-binding.json")
+    receipt = reuse.migrate_judgments(work, old, frozen)
+    expected = driver.file_sha256(old / "actor-binding.json") if bound else None
+    assert receipt["current_identity"]["inputs"].get("actor-binding.json") == expected
+    assert judge(work, frozen) == slots
+    assert len(calls) == 4
+
+
+def test_actor_binding_change_is_rejected_before_import(tmp_path, monkeypatch):
+    old, spec, frozen, _ = checkpoint(tmp_path)
+    driver.write(old / "actor-binding.json", {"changes": [{"host_harness": "gpt-test"}]})
+    calls = provider_replies(monkeypatch, spec)
+    judge(old, frozen)
+    work = destination(tmp_path, old)
+    shutil.copyfile(old / "actor-binding.json", work / "actor-binding.json")
+    driver.write(work / "actor-binding.json", {"changes": [{"host_harness": "changed"}]})
+    with pytest.raises(ValueError, match="Judgment migration changed evidence or judge conditions"):
+        reuse.migrate_judgments(work, old, frozen)
+    assert len(calls) == 4
+    assert not (work / "judgment-migration.json").exists()
+    assert not (work / "resume-identity.json").exists()
+
+
 def test_static_temporal_prompt_keeps_exact_legacy_protocol_and_shared_boundary():
     assert hashlib.sha256(LEGACY_JUDGE_PROMPT.encode()).hexdigest() == (
         "43326d3442f2dbea47849a2c29e96a14daba760dd894395366d9ee08f25ef06c")

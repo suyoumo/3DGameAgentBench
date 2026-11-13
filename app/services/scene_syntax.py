@@ -1,4 +1,4 @@
-"""Parse changed browser scripts without executing the game or its adapter."""
+"""Parse browser scripts and evaluated Plan fields without executing game code."""
 from html.parser import HTMLParser
 from pathlib import Path
 import shutil
@@ -51,6 +51,28 @@ def _parse(node, unit):
     lines = result.stderr.splitlines()
     error = next((line for line in lines if line.startswith('SyntaxError:')), None)
     return '\n'.join(dict.fromkeys([lines[0], error])) if error else result.stderr[-2000:]
+
+
+def _parse_evaluation(node, source):
+    error = _parse(node, (False, source))
+    if error is not None and _parse(node, (False, f'({source}\n)')) is not None:
+        return error
+    return None
+
+
+def check_plan_javascript(plan):
+    """Parse evaluated Plan fields without executing them or starting a browser."""
+    node = shutil.which('node')
+    if not node:
+        return
+    for scenario in plan.scenarios:
+        expressions = [(name, getattr(scenario, name)) for name in (
+            'boot_js', 'prepare_js', 'ready_js', 'observe_js', 'sample_observe_js')]
+        expressions += [(f'actions[{index}].until_js', action.until_js)
+                        for index, action in enumerate(scenario.actions)]
+        for name, source in expressions:
+            if source is not None and (error := _parse_evaluation(node, source)):
+                raise ValueError(f'{scenario.id}.{name}: JavaScript syntax error: {error}')
 
 
 def check_inserted_javascript(original_root, game_root, paths):

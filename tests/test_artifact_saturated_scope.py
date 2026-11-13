@@ -79,6 +79,7 @@ def test_saturated_scope_rejects_changed_specification(setup, tmp_path):
 
 @pytest.mark.parametrize("verdicts", [
     {model: ["PASS"] for model in sorted(MODELS)[:-1]},
+    {model: ["PASS", "UNKNOWN"] if model == "gpt6astra" else ["PASS"] for model in MODELS},
     {model: ["UNVERIFIABLE"] for model in MODELS},
     {model: ["PASS", "FAIL"] if model == "opus5.5" else ["PASS"] for model in MODELS},
 ])
@@ -94,6 +95,47 @@ def test_saturated_scope_rejects_missing_unknown_or_nonfull_history(tmp_path, ve
 def test_saturated_scope_requires_contract_review(tmp_path):
     document = scope_document("0" * 64)
     document["parents"][0]["reviewed_for_skip"] = False
+    path = tmp_path / "skip.json"
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="Invalid saturated parent"):
+        load_saturated_parent_scope(tmp_path / "manifest.json", {"saturated_parent_scope": "skip.json"})
+
+
+def test_hard_bench_three_model_parent_scope_is_accepted(tmp_path):
+    from app.services.saturated_parent_scope import HARD_BENCH_MODELS, HARD_BENCH_SCHEMA
+    document = scope_document("0" * 64)
+    document["schema"] = HARD_BENCH_SCHEMA
+    document["required_models"] = sorted(HARD_BENCH_MODELS)
+    document["parents"][0]["model_verdicts"] = {model: ["PASS"] for model in HARD_BENCH_MODELS}
+    path = tmp_path / "skip.json"
+    path.write_text(json.dumps(document))
+    scope = load_saturated_parent_scope(tmp_path / "manifest.json", {"saturated_parent_scope": "skip.json"})
+    assert set(scope["parents"]) == {("T1", "C1")}
+
+
+def test_saturated_scope_rejects_unknown_schema_with_empty_models(tmp_path):
+    document = scope_document("0" * 64)
+    document["schema"] = "unknown-schema/v999"
+    document["required_models"] = []
+    document["parents"][0]["model_verdicts"] = {}
+    path = tmp_path / "skip.json"
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="unsafe schema"):
+        load_saturated_parent_scope(tmp_path / "manifest.json", {"saturated_parent_scope": "skip.json"})
+
+
+@pytest.mark.parametrize("verdicts", [
+    {model: [] for model in ("gpt6astra", "opus5.5", "opus5")},
+    {model: ["PASS", "UNKNOWN"] for model in ("gpt6astra", "opus5.5", "opus5")},
+    {model: ["PASS", "PARTIAL"] for model in ("gpt6astra", "opus5.5", "opus5")},
+    {model: ["PASS"] for model in ("gpt6astra", "opus5.5")},
+])
+def test_hard_bench_scope_rejects_nonfull_or_missing_history(tmp_path, verdicts):
+    from app.services.saturated_parent_scope import HARD_BENCH_MODELS, HARD_BENCH_SCHEMA
+    document = scope_document("0" * 64)
+    document["schema"] = HARD_BENCH_SCHEMA
+    document["required_models"] = sorted(HARD_BENCH_MODELS)
+    document["parents"][0]["model_verdicts"] = verdicts
     path = tmp_path / "skip.json"
     path.write_text(json.dumps(document))
     with pytest.raises(ValueError, match="Invalid saturated parent"):

@@ -98,8 +98,10 @@ def test_resume_reuses_provider_receipts_and_reviewed_bridge(setup, tmp_path):
 
 def test_scheduling_policy_changes_reuse_capture_without_model_calls(setup, tmp_path, monkeypatch):
     origin, work = tmp_path / "original", tmp_path / "rescheduled"
+    setup[4]["max_output_tokens"] = 32768
     acquire(setup, origin)
-    policy = {**setup[4], "concurrency": 40, "parent_concurrency": 20, "requests_per_minute": 120}
+    policy = {**setup[4], "max_output_tokens": 65536, "concurrency": 40, "parent_concurrency": 20,
+              "requests_per_minute": 120, "judgment_grouping": "scene"}
     before = driver.files(origin)
 
     async def forbidden(*args, **kwargs):
@@ -463,6 +465,70 @@ def test_verified_truncation_escalates_once_and_resume_reuses_64k_success(setup,
     assert driver.read(work / "build-2-process.json")["request_parameters"]["sent"]["max_tokens"] == 65536
 
 
+def test_reused_32k_truncation_escalates_to_one_64k_call(setup, tmp_path, monkeypatch):
+    calls = budget_fixture(setup, monkeypatch, ["truncated", "success", "success"])
+    setup[4]["max_output_tokens_ceiling"] = 32768
+    old = tmp_path / "old"
+    with pytest.raises(JudgeUnmeasurable, match="truncat"):
+        acquire(setup, old)
+    before = driver.files(old)
+    policy = {**setup[4], "max_output_tokens": 65536, "max_output_tokens_ceiling": 65536}
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "65536")
+    work = tmp_path / "new"
+    asyncio.run(driver.acquire(work, setup[1], setup[0], "index.html", policy,
+                               driver.Pool(10), reuse_from=old))
+    assert calls == [("build", 32768), ("build", 65536), ("review", 65536)]
+    assert driver.files(old) == before
+    assert driver.read(work / "build-reuse.json")["original_policy"]["max_output_tokens"] == 32768
+    assert driver.read(work / "build-2-process.json")["request_parameters"]["sent"]["max_tokens"] == 65536
+    driver.stage_history(work, "build")
+    asyncio.run(driver.acquire(work, setup[1], setup[0], "index.html", policy, driver.Pool(10)))
+    assert len(calls) == 3
+
+
+def test_explicit_recovery_of_reused_running_build_adds_one_64k_call(setup, tmp_path, monkeypatch):
+    calls = budget_fixture(setup, monkeypatch, ["truncated", "network", "network", "success", "success"])
+    setup[4].update(max_attempts=3, max_output_tokens=32768, max_output_tokens_ceiling=65536)
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+
+    async def no_backoff(*args):
+        pass
+
+    monkeypatch.setattr(driver.asyncio, "sleep", no_backoff)
+    old = tmp_path / "old"
+    with pytest.raises(InvalidAttempt, match="transmission budget"):
+        acquire(setup, old)
+    assert calls == [("build", 32768), ("build", 65536), ("build", 65536)]
+    for attempt in (2, 3):
+        path = old / f"build-{attempt}-process.json"
+        process = driver.read(path)
+        process["status"] = "running"
+        for key in ("finished_at", "duration_seconds", "error", "error_kind", "retryable"):
+            process.pop(key, None)
+        driver.write(path, process)
+        driver.write(old / process["invocation"] / "process.json", process)
+    before = driver.files(old)
+
+    work = tmp_path / "recovered"
+    with pytest.raises(InvalidAttempt, match="transmission budget"):
+        asyncio.run(driver.acquire(work, setup[1], setup[0], "index.html", setup[4],
+                                   driver.Pool(10), reuse_from=old))
+    assert len(calls) == 3
+    assert not (work / "stage-retry-budgets").exists()
+
+    pool = driver.Pool(10, retry_infrastructure="interrupted-reuse")
+    assert asyncio.run(driver.acquire(work, setup[1], setup[0], "index.html", setup[4],
+                                      pool, reuse_from=old)) == work
+    assert calls == [("build", 32768), ("build", 65536), ("build", 65536),
+                     ("build", 65536), ("review", 32768)]
+    assert driver.read(work / "build-4-process.json")["status"] == "completed"
+    receipt = driver.read(work / "stage-retry-budgets/build-interrupted-reuse.json")
+    assert receipt["previous_allowance"] == 3 and receipt["allowance"] == 6
+    assert receipt["failed_process"] is None
+    assert receipt["interrupted_reused_call"]["name"] == "build-3"
+    assert driver.files(old) == before
+
+
 def test_ceiling_truncation_is_terminal_across_resume(setup, tmp_path, monkeypatch):
     calls = budget_fixture(setup, monkeypatch, ["truncated", "truncated"])
     work = tmp_path / "run"
@@ -815,6 +881,278 @@ def test_reuse_rejects_changed_frozen_material(setup, tmp_path, monkeypatch, cha
                                    driver.Pool(10), reuse_from=old))
 
 
+def minimax_reuse_identity(setup, old, stage="build"):
+    identity = deepcopy(driver.read(old / f"{stage}-identity.json"))
+    identity["policy"] = {
+        **setup[4], "harness": "minimax-api+MiniMax-M2.1",
+        "base_url": "https://minimax.invalid/v1", "api_protocol": "anthropic",
+        "transport": "offline-minimax", "allow_capture_reuse_with_judge_change": True,
+    }
+    identity["inputs"]["request.json"].update(
+        judge_harness=identity["policy"]["harness"], progress_harness=identity["policy"]["harness"])
+    return identity
+
+
+def adaptive_review_identities(setup, tmp_path, monkeypatch, cases=None):
+    source, spec, raw, _, policy, _, _ = setup
+    policy["harness"] = "deepseek-api+step-5-preview"
+    if cases is not None:
+        spec.clear()
+        spec.update(driver.project_parent(specification(cases=cases), "C1", "a" * 64))
+        raw.clear()
+        raw.update(candidate(spec))
+        first = raw["scenarios"][0]
+        second = deepcopy(first)
+        first["atomic_checks"] = first["atomic_checks"][:1]
+        second["atomic_checks"] = second["atomic_checks"][1:]
+        raw["scenarios"] = [first, second]
+    for index, scenario in enumerate(raw["scenarios"]):
+        scenario.update(id=f"actor-{index}", acquisition_mode="adaptive",
+                        adaptive_policy={"harness_id": policy["harness"], "max_decisions": 2}, actions=[])
+    original_provider = __import__("urllib.request", fromlist=["urlopen"]).urlopen
+
+    def step_provider(request, **kwargs):
+        document = json.loads(original_provider(request, **kwargs).read())
+        document["model"] = "step-5-preview"
+        return BytesIO(json.dumps(document).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", step_provider)
+    old = tmp_path / "old-step"
+    acquire(setup, old)
+    original = driver.read(old / "review-identity.json")
+    identity = minimax_reuse_identity(setup, old, "review")
+    harness = "deepseek-api+MiniMax-M3.1-Flash"
+    identity["policy"]["harness"] = harness
+    identity["inputs"]["request.json"].update(judge_harness=harness, progress_harness=harness)
+    plan = driver.Plan.model_validate(identity["inputs"]["plan.json"])
+    driver.bind_plan_actor(plan, identity["inputs"]["request.json"])
+    identity["inputs"]["plan.json"] = plan.model_dump(mode="json")
+    return old, original, identity
+
+
+@pytest.mark.parametrize("cases", [None, ["first input", "second input"]], ids=["single", "multiple"])
+def test_judge_change_reuses_review_with_host_rebound_actors(setup, tmp_path, monkeypatch, cases):
+    old, _, identity = adaptive_review_identities(setup, tmp_path, monkeypatch, cases)
+    monkeypatch.setattr(driver, "invoke_json", lambda *args, **kwargs: pytest.fail("No review dispatch"))
+    work = tmp_path / "new-minimax"
+    work.mkdir()
+    reused, _, _, _ = driver.stage_reuse(work, old, "review", identity)
+    assert reused == driver.read(old / "review.json")
+    assert not (work / "invocations").exists()
+
+
+@pytest.mark.parametrize("change", ["goal", "policy", "unbound_actor"])
+def test_judge_change_rejects_adaptive_plan_changes_beyond_host_rebinding(
+        setup, tmp_path, monkeypatch, change):
+    _, original, identity = adaptive_review_identities(setup, tmp_path, monkeypatch)
+    scenario = identity["inputs"]["plan.json"]["scenarios"][0]
+    if change == "goal":
+        scenario["goal"] += "changed"
+    elif change == "policy":
+        scenario["adaptive_policy"]["max_decisions"] += 1
+    else:
+        scenario["adaptive_policy"]["harness_id"] = "deepseek-api+unbound-actor"
+    with pytest.raises(driver.IntegrityError):
+        driver.compatible_stage(original, identity)
+
+
+def test_adaptive_actor_rebinding_requires_judge_change_flag(setup, tmp_path, monkeypatch):
+    _, original, identity = adaptive_review_identities(setup, tmp_path, monkeypatch)
+    identity["policy"] = deepcopy(original["policy"])
+    identity["inputs"]["request.json"] = deepcopy(original["inputs"]["request.json"])
+    with pytest.raises(driver.IntegrityError):
+        driver.compatible_stage(original, identity)
+
+
+def test_explicit_judge_change_reuses_stage_with_only_request_harness_changes(setup, tmp_path, monkeypatch):
+    old = tmp_path / "old"
+    acquire(setup, old)
+    identity = minimax_reuse_identity(setup, old)
+    monkeypatch.setattr(driver, "invoke_json", lambda *args, **kwargs: pytest.fail("No acquisition dispatch"))
+    work = tmp_path / "new"
+    work.mkdir()
+    reused, _, _, _ = driver.stage_reuse(work, old, "build", identity)
+    assert reused == driver.read(old / "candidate.json")
+    receipt = driver.read(work / "build-reuse.json")
+    assert receipt["original_policy"]["harness"] == setup[4]["harness"]
+    assert receipt["requested_policy"]["harness"] == identity["policy"]["harness"]
+    assert not (work / "invocations").exists()
+
+
+@pytest.mark.parametrize("change", ["request", "schema", "plan", "prompt", "source"])
+def test_explicit_judge_change_stage_reuse_rejects_other_material_changes(setup, tmp_path, change):
+    old = tmp_path / "old"
+    acquire(setup, old)
+    original = driver.read(old / "review-identity.json")
+    identity = minimax_reuse_identity(setup, old, "review")
+    if change == "request":
+        identity["inputs"]["request.json"]["task_prompt"] += "changed"
+    elif change == "schema":
+        identity["inputs"]["schema.json"]["title"] = "changed"
+    elif change == "plan":
+        identity["inputs"]["plan.json"]["tampered"] = True
+    elif change == "prompt":
+        identity["prompt"] += "changed"
+    else:
+        identity["source"]["index.html"] = "0" * 64
+    with pytest.raises(driver.IntegrityError):
+        driver.compatible_stage(original, identity)
+
+
+def test_request_harness_changes_require_explicit_judge_change_flag(setup, tmp_path):
+    old = tmp_path / "old"
+    acquire(setup, old)
+    original = driver.read(old / "build-identity.json")
+    identity = minimax_reuse_identity(setup, old)
+    identity["policy"] = deepcopy(original["policy"])
+    with pytest.raises(driver.IntegrityError):
+        driver.compatible_stage(original, identity)
+
+
+def test_judge_change_resets_failed_acquisition_budget_and_retry_receipts(setup, tmp_path, monkeypatch):
+    calls = budget_fixture(setup, monkeypatch, ["truncated"] + ["network"] * 5)
+    setup[4]["harness"] = "deepseek-api+step-test"
+    original_provider = __import__("urllib.request", fromlist=["urlopen"]).urlopen
+
+    def provider(request, **kwargs):
+        document = json.loads(original_provider(request, **kwargs).read())
+        document["model"] = json.loads(request.data)["model"]
+        return BytesIO(json.dumps(document).encode())
+
+    async def no_backoff(*args):
+        pass
+
+    monkeypatch.setattr("urllib.request.urlopen", provider)
+    monkeypatch.setattr(driver.asyncio, "sleep", no_backoff)
+    old = tmp_path / "old-step"
+    with pytest.raises(InvalidAttempt, match="transmission budget"):
+        acquire(setup, old)
+    pool = driver.Pool(10, retry_infrastructure="step-64k")
+    with pytest.raises(InvalidAttempt, match="transmission budget"):
+        asyncio.run(driver.acquire(old, setup[1], setup[0], "index.html", setup[4], pool))
+    retry_path = old / "stage-retry-budgets/build-step-64k.json"
+    assert driver.read(retry_path)["failed_process"]["name"] == "build-3"
+    assert driver.read(old / "build-6-process.json")["request_parameters"]["sent"]["max_tokens"] == 65536
+    before = driver.files(old)
+
+    policy = {**setup[4], "harness": "deepseek-api+MiniMax-M2.1",
+              "base_url": "https://minimax.invalid/v1", "transport": "offline-minimax"}
+    monkeypatch.setenv("JUDGE_BASE_URL", policy["base_url"])
+    monkeypatch.setenv("JUDGE_TRANSPORT", policy["transport"])
+    with pytest.raises(driver.IntegrityError):
+        asyncio.run(driver.acquire(tmp_path / "without-flag", setup[1], setup[0], "index.html", policy,
+                                   driver.Pool(10), reuse_from=old))
+    policy["allow_capture_reuse_with_judge_change"] = True
+    work = tmp_path / "new-minimax"
+    assert asyncio.run(driver.acquire(work, setup[1], setup[0], "index.html", policy,
+                                      driver.Pool(10), reuse_from=old)) == work
+    assert calls == [("build", 32768)] + [("build", 65536)] * 5 + [
+        ("build", 32768), ("review", 32768)]
+    assert len(list(work.glob("build-*-process.json"))) == 1
+    assert driver.read(work / "build-1-process.json")["request_parameters"]["sent"]["max_tokens"] == 32768
+    assert not (work / "build-reuse.json").exists()
+    assert not (work / "stage-retry-budgets").exists()
+    assert driver.files(old) == before
+
+
+def test_explicit_judge_change_reuses_identical_capture_without_calls(setup, tmp_path, monkeypatch):
+    old = tmp_path / "old"
+    acquire(setup, old)
+    before = driver.files(old)
+    policy = {**setup[4], "harness": "stepfun-api+step-test",
+              "base_url": "https://step.invalid/v1", "api_protocol": "anthropic",
+              "transport": "offline-step", "allow_capture_reuse_with_judge_change": True}
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Changed judge must reuse evidence without acquisition calls")
+
+    monkeypatch.setattr(driver, "invoke_json", forbidden)
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    work = tmp_path / "new"
+    for _ in range(2):
+        assert asyncio.run(driver.acquire(work, setup[1], setup[0], "index.html", policy,
+                                          driver.Pool(10), reuse_from=old)) == work
+    assert driver.files(old) == before
+    assert driver.files(work / "game") == driver.files(old / "game")
+    assert driver.read(work / "request.json") == driver.read(old / "request.json")
+    receipt = driver.read(work / "build-reuse.json")
+    assert receipt["original_policy"]["harness"] == setup[4]["harness"]
+    assert receipt["requested_policy"]["harness"] == policy["harness"]
+    assert not (work / "invocations").exists()
+
+
+@pytest.mark.parametrize("change", ["source", "prompt", "contract"])
+def test_explicit_judge_change_still_rejects_changed_material(setup, tmp_path, monkeypatch, change):
+    old = tmp_path / "old"
+    acquire(setup, old)
+    spec = deepcopy(setup[1])
+    if change == "source":
+        (setup[0] / "index.html").write_text("changed")
+    elif change == "prompt":
+        spec["input"]["task_prompt"] += "changed"
+    else:
+        spec["input"]["rubrics"][0]["text"] += "changed"
+    policy = {**setup[4], "harness": "stepfun-api+step-test",
+              "allow_capture_reuse_with_judge_change": True}
+    monkeypatch.setattr(driver, "invoke_json", lambda *args, **kwargs: pytest.fail("No changed-input dispatch"))
+    monkeypatch.setattr(driver, "execute_plan", lambda *args, **kwargs: pytest.fail("No changed-input capture"))
+    with pytest.raises(driver.IntegrityError):
+        asyncio.run(driver.acquire(tmp_path / "new", spec, setup[0], "index.html", policy,
+                                   driver.Pool(10), reuse_from=old))
+
+
+def test_capture_reuse_with_judge_change_never_migrates_old_votes(setup, tmp_path, monkeypatch):
+    _, tasks = manifest_fixture(setup, tmp_path, ("T1",))
+    task = tasks[0]
+    identity = {"specifications": {"T1": driver.file_sha256(task["specification"])},
+                "sources": {"T1": driver.digest_files(setup[0])},
+                "evaluator_code_sha256": driver.evaluator_fingerprint()[1]}
+    migrations, judge_models = [], []
+    original_migrate = driver.migrate_judgments
+    original_provider = __import__("urllib.request", fromlist=["urlopen"]).urlopen
+
+    def step_provider(request, **kwargs):
+        document = json.loads(original_provider(request, **kwargs).read())
+        document["model"] = "step-test"
+        return BytesIO(json.dumps(document).encode())
+
+    def migrate(work, origin, frozen):
+        migrations.append(origin)
+        return original_migrate(work, origin, frozen)
+
+    async def judge(work, frozen, limiter, **kwargs):
+        judge_models.append(frozen["manifest"]["policy"]["harness"])
+        driver.write(work / "result.json", {"results": [{"criterion_id": "C1"}]})
+        return [{"judgment_completed": True}, {"judgment_completed": True}]
+
+    monkeypatch.setattr("urllib.request.urlopen", step_provider)
+    monkeypatch.setattr(driver, "migrate_judgments", migrate)
+    monkeypatch.setattr(driver, "judge_checkpoint", judge)
+    step_policy = {**setup[4], "harness": "deepseek-api+step-test"}
+    first = asyncio.run(driver.run_parent(task, "C1", tmp_path / "first", step_policy, driver.Pool(10), identity))
+    assert first["status"] == "COMPLETED", first
+    old = tmp_path / "first" / "T1" / "C1"
+    driver.write(old / "resume-identity.json", {"old_judge": step_policy["harness"]})
+    driver.write(old / "slots" / "0001-r1.json", {"judgment_completed": True, "vote": "old"})
+    before = driver.files(tmp_path / "first")
+
+    policy = {**setup[4], "harness": "minimax-api+MiniMax-M2.1",
+              "base_url": "https://minimax.invalid/v1", "api_protocol": "anthropic",
+              "transport": "offline-minimax", "allow_capture_reuse_with_judge_change": True}
+    monkeypatch.setattr(driver, "invoke_json", lambda *args, **kwargs: pytest.fail("No acquisition dispatch"))
+    monkeypatch.setattr(driver, "execute_plan", lambda *args, **kwargs: pytest.fail("No recapture"))
+    second = asyncio.run(driver.run_parent(task, "C1", tmp_path / "second", policy, driver.Pool(10),
+                                           identity, reuse_from=tmp_path / "first"))
+    new = tmp_path / "second" / "T1" / "C1"
+    assert second["status"] == "COMPLETED" and second["completed_slots"] == 2
+    assert migrations == [None, None]
+    assert judge_models == [step_policy["harness"], policy["harness"]]
+    assert driver.files(new / "game") == driver.files(old / "game")
+    assert not (new / "slots").exists() and not (new / "resume-identity.json").exists()
+    assert not (new / "judgment-migration.json").exists()
+    assert driver.files(tmp_path / "first") == before
+
+
 def test_failed_max_truncation_is_not_imported_into_high_budget(setup, tmp_path, monkeypatch):
     calls = budget_fixture(setup, monkeypatch, ["truncated"])
     setup[4].pop("max_output_tokens_ceiling")
@@ -950,7 +1288,10 @@ def test_same_high_recursive_max_reuse_needs_no_new_calls(setup, tmp_path, monke
         driver.retained_stage(old, "build-1", altered_parameters)
 
 
-def test_same_high_failed_transmissions_are_imported_without_refund(setup, tmp_path, monkeypatch):
+@pytest.mark.parametrize("judge_change", [False, True])
+def test_same_high_failed_transmissions_are_imported_without_refund(setup, tmp_path, monkeypatch, judge_change):
+    if judge_change:
+        setup[4]["allow_capture_reuse_with_judge_change"] = True
     calls = budget_fixture(setup, monkeypatch, ["network", "network", "network"])
 
     async def no_backoff(*args):
@@ -1633,3 +1974,316 @@ def test_local_actor_timeout_drains_provider_without_stopping_other_parents(monk
 
     asyncio.run(exercise())
 
+
+
+def test_prepare_only_allows_parent_subset_without_changing_specification(setup, tmp_path):
+    source, _, _, _, policy, _, _ = setup
+    spec = specification()
+
+    def replace_id(value):
+        if isinstance(value, dict):
+            return {key: replace_id(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [replace_id(item) for item in value]
+        return value.replace("C1", "C2") if isinstance(value, str) else value
+
+    spec["input"]["rubrics"].append(replace_id(spec["input"]["rubrics"][0]))
+    spec["detailed_rubrics"]["rubrics"].append(replace_id(spec["detailed_rubrics"]["rubrics"][0]))
+    spec["semantic_review"]["rubrics"].append({"criterion_id": "C2", "issues": []})
+    spec_path = tmp_path / "spec.json"
+    driver.write(spec_path, spec)
+    manifest_path = tmp_path / "manifest.json"
+    driver.write(manifest_path, {"schema": "artifact-validation-batch/v1", "scope": "subset",
+                                "policy": policy, "tasks": [{
+                                    "id": "T1", "checkpoint": 1, "model": "fixture",
+                                    "source": str(source), "entry": "index.html",
+                                    "specification": str(spec_path), "parent_ids": ["C1"]}]})
+    output = tmp_path / "output"
+    asyncio.run(driver.run(manifest_path, output, prepare_only=True))
+    assert driver.read(output / "preflight.json")["parents"] == 1
+    assert driver.read(output / "frozen-batch.json")["specifications"]["T1"] == driver.file_sha256(spec_path)
+
+
+def test_reuse_batch_inputs_allow_only_exact_subsets():
+    original = {"sources": {"T1": "a", "T2": "b"}, "specifications": {"T1": "c", "T2": "d"}}
+    subset = {"sources": {"T1": "a"}, "specifications": {"T1": "c"}}
+    assert driver.compatible_batch_inputs(original, subset)
+    for key in ("sources", "specifications"):
+        changed = {name: dict(subset[name]) for name in ("sources", "specifications")}
+        changed[key]["T1"] = "changed"
+        assert not driver.compatible_batch_inputs(original, changed)
+    missing = {"sources": {"T3": "a"}, "specifications": {"T3": "c"}}
+    assert not driver.compatible_batch_inputs(original, missing)
+
+
+def test_candidate_protocol_version_is_normalized_without_rewriting_builder_response(setup, tmp_path):
+    setup[2]["version"] = 2
+    work = tmp_path / "run"
+    acquire(setup, work)
+    assert driver.read(work / "candidate.json")["version"] == 2
+    assert driver.read(work / "plan.json")["version"] == 1
+    binding = driver.read(work / "protocol-binding.json")
+    assert binding["from"] == 2 and binding["to"] == 1
+    acquire(setup, work)
+    assert len(setup[-2]) == 2
+    assert len(setup[-1]) == 1
+
+
+def prebuilt_bundle(setup, tmp_path, *, plan=None, gate=None):
+    bundle = tmp_path / "prebuilt"
+    bundle.mkdir()
+    plan_path = bundle / "plan.json"
+    driver.write(plan_path, deepcopy(setup[2] if plan is None else plan))
+    provenance_path = bundle / "provenance.json"
+    driver.write(provenance_path, {"builder": "offline-prebuilt"})
+    reviewed = driver.Plan.model_validate(driver.read(plan_path))
+    driver.bind_plan_actor(reviewed, {"progress_harness": setup[4]["harness"]})
+    reviewed_path = tmp_path / "expected-reviewed.json"
+    driver.write(reviewed_path, reviewed.model_dump(mode="json"))
+    descriptor = {
+        "task_id": "T1", "parent_id": "C1", "plan_path": "prebuilt/plan.json",
+        "plan_sha256": driver.file_sha256(plan_path),
+        "expected_reviewed_plan_sha256": driver.file_sha256(reviewed_path),
+        "source_index_sha256": driver.file_sha256(setup[0] / "index.html"),
+        "recovery_id": "offline-recovery-1",
+        "provenance_files": {"prebuilt/provenance.json": driver.file_sha256(provenance_path)},
+        "judgment_gate": None,
+    }
+    if gate is not None:
+        gate_record = {"ready": True, "task_id": "T1", "parent_id": "C1",
+                       "recovery_id": descriptor["recovery_id"], "plan_sha256": descriptor["plan_sha256"],
+                       "reviewed_plan_sha256": descriptor["expected_reviewed_plan_sha256"],
+                       "source_index_sha256": descriptor["source_index_sha256"], **gate}
+        gate_path = bundle / "judgment-gate.json"
+        driver.write(gate_path, gate_record)
+        descriptor["judgment_gate"] = {"path": "prebuilt/judgment-gate.json",
+                                       "sha256": driver.file_sha256(gate_path)}
+    path = tmp_path / "prebuilt.json"
+    driver.write(path, {"candidates": [descriptor]})
+    return path
+
+
+def prebuilt_identity(setup, manifest, bundle):
+    tasks = driver.read(manifest)["tasks"]
+    specifications = {task["id"]: driver.read(task["specification"]) for task in tasks}
+    descriptors = driver.load_prebuilt_candidates(bundle, tasks, specifications, setup[4])
+    task = tasks[0]
+    return task, {
+        "specifications": {"T1": driver.file_sha256(task["specification"])},
+        "sources": {"T1": driver.digest_files(setup[0])},
+        "evaluator_code_sha256": driver.evaluator_fingerprint()[1],
+        "prebuilt_candidates": {
+            "path": str(bundle.resolve()), "sha256": driver.file_sha256(bundle),
+            "descriptors": {f"{task_id}/{parent_id}": descriptor
+                            for (task_id, parent_id), descriptor in descriptors.items()}},
+    }
+
+
+def record_completed_judgments(monkeypatch):
+    calls = []
+
+    async def judge(work, *args, **kwargs):
+        calls.append(work)
+        driver.write(work / "result.json", {"results": [{"criterion_id": "C1"}]})
+        return [{"judgment_completed": True}, {"judgment_completed": True}]
+
+    monkeypatch.setattr(driver, "judge_checkpoint", judge)
+    return calls
+
+
+@pytest.mark.parametrize("gate", [None, {}])
+def test_prebuilt_skips_builder_but_reviews_captures_and_judges(setup, tmp_path, monkeypatch, gate):
+    bundle = prebuilt_bundle(setup, tmp_path, gate=gate)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    task, identity = prebuilt_identity(setup, manifest, bundle)
+    judgments = record_completed_judgments(monkeypatch)
+    output = tmp_path / "output"
+    result = asyncio.run(driver.run_parent(task, "C1", output, setup[4], driver.Pool(10), identity))
+    work = output / "T1" / "C1"
+    assert result["status"] == "COMPLETED"
+    assert len(setup[-2]) == 1 and setup[-2][0].startswith(driver.REVIEW_PROMPT)
+    assert setup[-1] == [work] and judgments == [work]
+    assert not list(work.glob("build-*"))
+    receipt = driver.read(work / "prebuilt-candidate.json")
+    assert receipt["descriptor"]["recovery_id"] == "offline-recovery-1"
+    assert driver.file_sha256(work / "candidate.json") == receipt["descriptor"]["plan_sha256"]
+    assert driver.scene_capture_identity(work, setup[4])["stages"]["build"]["prebuilt"] == receipt
+    frozen = driver.read(work / "frozen-parent.json")["batch"]["prebuilt_candidates"]
+    assert frozen["sha256"] == driver.file_sha256(bundle)
+    assert frozen["descriptors"]["T1/C1"]["provenance_files"]
+
+
+def test_prebuilt_prepare_only_freezes_bundle_without_calls(setup, tmp_path):
+    bundle = prebuilt_bundle(setup, tmp_path, gate={})
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    output = tmp_path / "output"
+    asyncio.run(driver.run(manifest, output, prepare_only=True, prebuilt_candidates=bundle))
+    frozen = driver.read(output / "frozen-batch.json")["prebuilt_candidates"]
+    descriptor = frozen["descriptors"]["T1/C1"]
+    assert frozen["sha256"] == driver.file_sha256(bundle)
+    assert descriptor["plan_sha256"] == driver.file_sha256(tmp_path / "prebuilt" / "plan.json")
+    assert descriptor["judgment_gate"]["sha256"] == driver.file_sha256(
+        tmp_path / "prebuilt" / "judgment-gate.json")
+    assert driver.read(output / "preflight.json")["status"] == "PREPARED"
+    assert not setup[-2] and not setup[-1]
+
+
+def test_prebuilt_prepare_only_rejects_candidate_hash_tampering(setup, tmp_path):
+    bundle = prebuilt_bundle(setup, tmp_path)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    plan_path = tmp_path / "prebuilt" / "plan.json"
+    plan_path.write_bytes(plan_path.read_bytes() + b"\n")
+    with pytest.raises(driver.IntegrityError, match="material changed"):
+        asyncio.run(driver.run(manifest, tmp_path / "output", prepare_only=True,
+                               prebuilt_candidates=bundle))
+    assert not setup[-2] and not setup[-1]
+
+
+@pytest.mark.parametrize("defect", ["duplicate", "outside_manifest"])
+def test_prebuilt_prepare_only_checks_manifest_ownership_and_uniqueness(setup, tmp_path, defect):
+    bundle = prebuilt_bundle(setup, tmp_path)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    payload = driver.read(bundle)
+    if defect == "duplicate":
+        payload["candidates"].append(deepcopy(payload["candidates"][0]))
+    else:
+        payload["candidates"][0]["parent_id"] = "C2"
+    driver.write(bundle, payload)
+    with pytest.raises(ValueError, match="more than one|does not belong"):
+        asyncio.run(driver.run(manifest, tmp_path / "output", prepare_only=True,
+                               prebuilt_candidates=bundle))
+    assert not setup[-2] and not setup[-1]
+
+
+@pytest.mark.parametrize("gate", [{"ready": False}, {"plan_sha256": "0" * 64}])
+def test_unsatisfied_prebuilt_gate_never_judges_or_reads_result(setup, tmp_path, monkeypatch, gate):
+    bundle = prebuilt_bundle(setup, tmp_path, gate=gate)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    task, identity = prebuilt_identity(setup, manifest, bundle)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("An unsatisfied judgment gate must not invoke the judge")
+
+    monkeypatch.setattr(driver, "judge_checkpoint", forbidden)
+    monkeypatch.setattr(driver, "migrate_judgments", forbidden)
+    output = tmp_path / "output"
+    result = asyncio.run(driver.run_parent(task, "C1", output, setup[4], driver.Pool(10), identity))
+    work = output / "T1" / "C1"
+    assert result["status"] == "INCOMPLETE_DO_NOT_JUDGE"
+    assert result["judgment_status"] == "NOT_JUDGED" and result["completed_slots"] == 0
+    assert (work / "capture-completed.json").exists()
+    assert not (work / "result.json").exists() and not (work / "judgment.json").exists()
+    assert len(setup[-2]) == 1 and setup[-1] == [work]
+
+
+def test_prebuilt_adaptive_actor_is_rebound_to_host_step(setup, tmp_path, monkeypatch):
+    plan = deepcopy(setup[2])
+    scenario = plan["scenarios"][0]
+    scenario["acquisition_mode"] = "adaptive"
+    scenario["adaptive_policy"] = {"harness_id": "deepseek-api+builder-actor"}
+    scenario["actions"] = []
+    bundle = prebuilt_bundle(setup, tmp_path, plan=plan)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    task, identity = prebuilt_identity(setup, manifest, bundle)
+    record_completed_judgments(monkeypatch)
+    output = tmp_path / "output"
+    result = asyncio.run(driver.run_parent(task, "C1", output, setup[4], driver.Pool(10), identity))
+    work = output / "T1" / "C1"
+    assert result["status"] == "COMPLETED"
+    assert driver.read(work / "candidate.json")["scenarios"][0]["adaptive_policy"]["harness_id"] == (
+        "deepseek-api+builder-actor")
+    assert driver.read(work / "plan.json")["scenarios"][0]["adaptive_policy"]["harness_id"] == setup[4]["harness"]
+    assert driver.read(work / "actor-binding.json")["changes"] == [{
+        "scenario_id": "shot", "builder_harness": "deepseek-api+builder-actor",
+        "host_harness": setup[4]["harness"]}]
+    assert len(setup[-2]) == 1 and setup[-1] == [work]
+
+
+def candidate_with_until_js(setup, expression):
+    plan = deepcopy(setup[2])
+    plan["scenarios"][0]["actions"].append({"kind": "wait", "ms": 1, "until_js": expression})
+    return plan
+
+
+def test_prebuilt_review_rejection_is_terminal_and_never_judged(setup, tmp_path, monkeypatch):
+    setup[3].update(approved=False, issues=["Reject the only prebuilt candidate"])
+    bundle = prebuilt_bundle(setup, tmp_path)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    task, identity = prebuilt_identity(setup, manifest, bundle)
+    judgments = record_completed_judgments(monkeypatch)
+    output = tmp_path / "output"
+    results = [asyncio.run(driver.run_parent(
+        task, "C1", output, setup[4], driver.Pool(10), identity)) for _ in range(2)]
+    work = output / "T1" / "C1"
+    assert [result["status"] for result in results] == ["ERROR", "ERROR"]
+    assert len(setup[-2]) == 1 and setup[-2][0].startswith(driver.REVIEW_PROMPT)
+    assert not setup[-1] and judgments == []
+    assert not (work / "result.json").exists()
+    attempts = driver.read(work / "acquisition-attempts.json")["attempts"]
+    assert len(attempts) == 1
+    assert attempts[0]["status"] == "failed" and attempts[0]["terminal"] is True
+    assert driver.read(work / "candidate-failure.json")["phase"] == "review"
+
+
+@pytest.mark.parametrize("defect", ["empty", "missing_parent"])
+def test_prebuilt_preflight_rejects_incomplete_bundle_before_builders(setup, tmp_path, defect):
+    bundle = prebuilt_bundle(setup, tmp_path)
+    if defect == "empty":
+        driver.write(bundle, {"candidates": []})
+    parent_ids = ("C1",) if defect == "empty" else ("C1", "C2")
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",), parent_ids=parent_ids)
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="missing manifest parents"):
+        asyncio.run(driver.run(manifest, output, prepare_only=True, prebuilt_candidates=bundle))
+    assert not setup[-2] and not setup[-1]
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "prebuilt"])
+def test_invalid_until_js_is_rejected_before_review(setup, tmp_path, kind):
+    invalid = candidate_with_until_js(setup, "return window.count === 0")
+    output = tmp_path / "output"
+    if kind == "prebuilt":
+        bundle = prebuilt_bundle(setup, tmp_path, plan=invalid)
+        manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+        with pytest.raises(ValueError, match="until_js"):
+            asyncio.run(driver.run(manifest, output, prepare_only=True, prebuilt_candidates=bundle))
+        assert not setup[-2] and not output.exists()
+    else:
+        setup[2].clear()
+        setup[2].update(invalid)
+        work = output / "candidate"
+        with pytest.raises(driver.CandidateFailure, match="until_js") as failure:
+            asyncio.run(driver._acquire_candidate(
+                work, setup[1], setup[0], "index.html", setup[4], driver.Pool(10)))
+        assert failure.value.phase == "schema_or_coverage"
+        assert len(setup[-2]) == 1 and setup[-2][0].startswith(driver.BUILD_PROMPT)
+        assert not (work / "review.json").exists()
+    assert not setup[-1]
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "prebuilt"])
+@pytest.mark.parametrize("expression", ["(() => window.count === 0)()", "window.count === 0"])
+def test_valid_until_js_iife_and_expression_complete_acquisition(
+        setup, tmp_path, monkeypatch, kind, expression):
+    valid = candidate_with_until_js(setup, expression)
+    manifest, _ = manifest_fixture(setup, tmp_path, ids=("T1",))
+    if kind == "prebuilt":
+        bundle = prebuilt_bundle(setup, tmp_path, plan=valid)
+        task, identity = prebuilt_identity(setup, manifest, bundle)
+    else:
+        setup[2].clear()
+        setup[2].update(valid)
+        task = driver.read(manifest)["tasks"][0]
+        identity = {"specifications": {"T1": driver.file_sha256(task["specification"])},
+                    "sources": {"T1": driver.digest_files(setup[0])},
+                    "evaluator_code_sha256": driver.evaluator_fingerprint()[1]}
+    judgments = record_completed_judgments(monkeypatch)
+    output = tmp_path / "output"
+    result = asyncio.run(driver.run_parent(task, "C1", output, setup[4], driver.Pool(10), identity))
+    work = output / "T1" / "C1"
+    assert result["status"] == "COMPLETED"
+    assert len(setup[-2]) == (1 if kind == "prebuilt" else 2)
+    assert setup[-2][-1].startswith(driver.REVIEW_PROMPT)
+    assert setup[-1] == [work] and judgments == [work]
+    assert driver.read(work / "plan.json")["scenarios"][0]["actions"][-1]["until_js"] == expression

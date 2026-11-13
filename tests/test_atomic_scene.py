@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.atomic_scene import aggregate_atomic, atomic_cases
+from app.services.atomic_scene import _evidence_gap, aggregate_atomic, atomic_cases
 from app.services.scene_harness import InvalidAttempt, Plan, evaluate_scenes, execute_plan
 
 
@@ -193,6 +193,84 @@ def test_native_complete_event_log_does_not_require_repeated_snapshots(temporal_
     result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)[0]
     assert result["scene_status"] == "PASS"
     assert result["diagnostics"][0]["temporal_evidence"] == check["temporal_evidence"]
+
+
+def native_event_case(action_kind, event_requirement="native game recovery event"):
+    spec = specification()
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    atom.update(id="a04", category="AI")
+    atom["contract"].update(expected="The actor recovers after its attack.",
+                            evidence=[{"kind": "state", "requirement": "native actor phase"},
+                                      {"kind": "event", "requirement": event_requirement}])
+    plan = candidate(spec)
+    command = {"kind": "wait", "ms": 100} if action_kind == "wait" else {"kind": "press", "key": "e"}
+    plan["scenarios"][0]["actions"] = [command]
+    runtime = records()
+    edges = [] if action_kind == "wait" else [{"kind": "press", "key": "e"}]
+    runtime[0]["actions"] = [{"action_index": 0, "action": command, "input_edges": edges}]
+    runtime[0]["events"][1].update(action_index=0, action=command,
+                                   state={"phase": "recovered", "actor": "H01"})
+    raw = verdict(spec)
+    raw["scenarios"][0]["checks"][0]["evidence_refs"] = [
+        {"kind": "state", "event_index": 1}, {"kind": "event", "event_index": 1}]
+    return spec, plan, raw, runtime
+
+
+@pytest.mark.parametrize("action_kind", ["wait", "press"])
+def test_driver_action_cannot_satisfy_native_game_event_evidence(action_kind):
+    spec, plan, raw, runtime = native_event_case(action_kind)
+    with pytest.raises(InvalidAttempt, match="Native game event evidence"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    raw["scenarios"][0]["checks"][0].update(
+        status="UNKNOWN", unknown_reason="insufficient_evidence",
+        reasoning="The driver action and state do not contain the required native game event.")
+    result = aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("event_evidence", [
+    {"kind": "event", "requirement": "native game recovery event caused by keyboard input"},
+    {"kind": "event", "requirement": "native input event", "event_source": "native_game"},
+], ids=["legacy-mixed-result", "structured-native-result"])
+def test_driver_input_cannot_satisfy_native_game_result_event(event_evidence):
+    spec, plan, raw, runtime = native_event_case("press")
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"][1] = event_evidence
+    with pytest.raises(InvalidAttempt, match="Native game event evidence"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+
+
+@pytest.mark.parametrize("event_evidence", [
+    {"kind": "event", "requirement": "recorded native driver Enter input receipt and dispatch bounds"},
+    {"kind": "event", "requirement": "真实浏览器 Enter 输入及其原生分发边界；不能调用 startMatch 或改写游戏状态。"},
+    {"kind": "event", "requirement": "control receipt", "event_source": "driver_input"},
+], ids=["driver-receipt", "legacy-input", "structured-input"])
+def test_driver_action_can_satisfy_pure_driver_input_event_evidence(event_evidence):
+    spec, plan, raw, runtime = native_event_case("press")
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"][1] = event_evidence
+    result = aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == "PASS"
+
+
+@pytest.mark.parametrize("timing_binding", ["input_duration", "action_response"])
+def test_timing_binding_cannot_exempt_mixed_native_game_result(timing_binding):
+    spec, plan, _, runtime = native_event_case(
+        "press", "native game recovery event caused by keyboard input")
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    event = runtime[0]["events"][1]
+    resolved = [({"kind": "state", "event_index": 1}, event),
+                ({"kind": "event", "event_index": 1}, event)]
+    binding = Plan.model_validate(plan).scenarios[0].atomic_checks[0].model_copy(
+        update={timing_binding: object()})
+    gap = _evidence_gap(atom, resolved, "PASS", binding=binding, runtime=runtime[0])
+    assert gap is not None and "Native game event evidence" in gap
+
+
+def test_native_game_event_log_on_an_action_observation_can_pass():
+    spec, plan, raw, runtime = native_event_case("wait")
+    runtime[0]["events"][1]["state"]["events"] = [
+        {"kind": "recovery", "actor": "H01", "game_time_ms": 1250}]
+    result = aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]
+    assert result["scene_status"] == "PASS"
 
 
 def test_temporal_pass_without_coverage_explanation_is_invalid():

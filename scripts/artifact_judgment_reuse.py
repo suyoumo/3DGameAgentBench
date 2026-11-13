@@ -43,6 +43,15 @@ def _current_identity(work, frozen):
         "evaluator": frozen["evaluator_code_sha256"], "judge": judge,
     }
     result["inputs"].update(advisory_input_hashes(work))
+    if (work / "actor-binding.json").exists():
+        result["inputs"]["actor-binding.json"] = file_sha256(work / "actor-binding.json")
+    if (work / "prebuilt-candidate.json").exists():
+        result["inputs"].update({name: file_sha256(work / name) for name in
+                                 ("candidate.json", "prebuilt-candidate.json")})
+        result["inputs"].update({f"prebuilt-provenance/{name}": digest
+                                 for name, digest in files(work / "prebuilt-provenance").items()})
+        if (work / "judgment-gate.json").exists():
+            result["inputs"]["judgment-gate.json"] = file_sha256(work / "judgment-gate.json")
     if "games" in frozen:
         result["game"] = files(work / "game")
     if any(s.acquisition_mode == "adaptive" for s in Plan.model_validate(read(work / "plan.json")).scenarios):
