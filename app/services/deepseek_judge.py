@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -149,20 +150,26 @@ def _capacity_urlopen(request, timeout):
 
 
 class _WireResponse(bytes):
-    def __new__(cls, raw, status=200, headers=None, stderr=b""):
+    def __new__(cls, raw, status=200, headers=None, stderr=b"", *,
+                diagnostics=None, diagnostics_status=None):
         value = super().__new__(cls, raw)
         value.status = status
         value.headers = headers or {}
         value.stderr = stderr
+        value.transport_diagnostics = diagnostics
+        value.transport_diagnostics_status = diagnostics_status
         return value
 
 
 class _TransportFailure(JudgeUnmeasurable):
-    def __init__(self, message, raw=b"", stderr=b"", headers=None):
+    def __init__(self, message, raw=b"", stderr=b"", headers=None, *,
+                 diagnostics=None, diagnostics_status=None):
         super().__init__("service", message)
         self.raw = raw or b""
         self.stderr = stderr or b""
         self.headers = headers or {}
+        self.transport_diagnostics = diagnostics
+        self.transport_diagnostics_status = diagnostics_status
 
 
 def _safe_headers(headers):
@@ -170,6 +177,14 @@ def _safe_headers(headers):
     return {str(key).lower(): str(value) for key, value in (headers or {}).items()
             if str(key).lower() in {"content-type", "date", "retry-after", "request-id", "x-request-id",
                                     "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"}}
+
+
+def _safe_transport_text(text, api_key, url):
+    # Only in-memory known values and recognizable URLs, not arbitrary secrets.
+    for value in sorted((api_key, url), key=len, reverse=True):
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    return re.sub(r"https?://[^\s<>\"']+", "[REDACTED_URL]", text, flags=re.IGNORECASE)
 
 
 def _retry_after_seconds(headers, *, now=None):
@@ -187,7 +202,7 @@ def _retry_after_seconds(headers, *, now=None):
     return min(60.0, max(0.0, delay)) if math.isfinite(delay) else 2.0
 
 
-def _http_failure(status, headers, raw, record):
+def _http_failure(status, headers, raw, record, *, api_key="", url=""):
     """Keep generation and capacity errors on the same auth/quota/rate-limit path."""
     detail = raw.decode("utf-8", errors="replace")
     try:
@@ -204,6 +219,7 @@ def _http_failure(status, headers, raw, record):
         kind = "rate_limit"
     else:
         kind = infra[0] if infra else "auth" if status == 403 else "service"
+    detail = _safe_transport_text(detail, api_key, url)
     failure = JudgeUnmeasurable(kind, f"Judge HTTP {status}: {detail[:4000]}")
     record.update(error_kind=kind, retryable=failure.retryable)
     if kind == "rate_limit":
@@ -215,43 +231,99 @@ def _http_failure(status, headers, raw, record):
     return failure
 
 
+# Curl times are cumulative checkpoints, not measurements of server processing.
+_CURL_METRICS = (
+    "time_namelookup", "time_connect", "time_appconnect", "time_pretransfer",
+    "time_starttransfer", "time_total", "size_upload", "size_download", "speed_upload",
+)
+
+
+def _curl_diagnostics(stdout, marker):
+    opening = b"\n" + marker
+    if not (stdout or b"").startswith(opening):
+        return None, {}, "missing_footer"
+    prefix = opening + b"\n"
+    if not stdout.startswith(prefix):
+        return None, {}, "malformed_footer"
+    status_line, _, metrics = stdout[len(prefix):].partition(b"\n")
+    status = (int(status_line) or None
+              if len(status_line) == 3 and status_line.isdigit() else None)
+    try:
+        ending = b"\n" + marker
+        if not metrics.endswith(ending):
+            raise ValueError("Incomplete curl footer")
+        values = json.loads(metrics[:-len(ending)])
+        if not isinstance(values, dict) or any(
+                type(values.get(key)) not in (int, float)
+                or not math.isfinite(values[key]) or values[key] < 0 for key in _CURL_METRICS):
+            raise ValueError("Invalid curl metrics")
+        return status, {key: values[key] for key in _CURL_METRICS}, "available"
+    except (ValueError, UnicodeDecodeError, OverflowError):
+        return status, {}, "malformed_footer"
+
+
+def _retain_transport_diagnostics(record, response):
+    diagnostics = getattr(response, "transport_diagnostics", None)
+    if diagnostics is not None:
+        record["transport_diagnostics"] = diagnostics
+        record["transport_diagnostics_status"] = response.transport_diagnostics_status
+
+
 def _curl_response(url: str, body: bytes, api_key: str, timeout: int):
+    marker = ("arena-curl-" + uuid4().hex).encode("ascii")
+    write_out = ("\n" + marker.decode() + "\n%{http_code}\n{"
+                 + ",".join('"' + key + '":%{' + key + "}" for key in _CURL_METRICS)
+                 + "}\n" + marker.decode())
     command = ["curl", "-sS", "--max-time", str(max(1, int(timeout))),
                "--connect-timeout", str(min(30, max(1, int(timeout)))),
                "-X", "POST", url,
                "-H", "Content-Type: application/json", "--data-binary", "@-",
-               "-w", "\n%{http_code}"]
+               "-w", write_out]
     if url == MINIMAX_MESSAGES_URL + "/count_tokens":
         command.extend(["-H", "Anthropic-Version: 2023-06-01"])
     with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as authorization, \
-            tempfile.NamedTemporaryFile() as response_headers:
-        # Keep credentials out of process listings; both temporary files are mode 0600.
+            tempfile.NamedTemporaryFile() as response_headers, \
+            tempfile.NamedTemporaryFile() as response_body:
+        # Keep credentials out of process listings; all temporary files are mode 0600.
         authorization.write(f"Authorization: Bearer {api_key}\n")
         authorization.flush()
         try:
             result = subprocess.run(command + ["-H", "@" + authorization.name,
-                                    "--dump-header", response_headers.name], input=body,
+                                    "--dump-header", response_headers.name,
+                                    "--output", response_body.name], input=body,
                                     capture_output=True, timeout=max(1, int(timeout)) + 15)
         except subprocess.TimeoutExpired as error:
-            raise _TransportFailure(f"Judge hard timeout after {timeout}s", error.stdout, error.stderr) from error
+            hard_timeout = error
+            stdout, stderr, returncode = error.stdout, error.stderr, None
+        else:
+            hard_timeout = None
+            stdout, stderr, returncode = result.stdout, result.stderr, result.returncode
         header_lines = Path(response_headers.name).read_text(errors="replace").splitlines()
         headers = _safe_headers(dict(line.split(":", 1) for line in header_lines if ":" in line))
-    raw_response = result.stdout
-    try:
-        candidate, status = result.stdout.rsplit(b"\n", 1)
-        status_code = int(status)
-        raw_response = candidate
-    except (ValueError, AttributeError):
-        status_code = None
-    if result.returncode:
-        detail = result.stderr.decode("utf-8", errors="replace")[:1000]
-        raise _TransportFailure(f"Judge curl failed ({result.returncode}): {detail}",
-                                raw_response, result.stderr, headers)
+        raw_response = Path(response_body.name).read_bytes()
+    stderr = _safe_transport_text(
+        (stderr or b"").decode("utf-8", errors="replace"), api_key, url).encode("utf-8")
+    status_code, diagnostics, diagnostics_status = _curl_diagnostics(stdout, marker)
+    if returncode is not None:
+        diagnostics["returncode"] = returncode
+    diagnostic_fields = {"diagnostics": diagnostics, "diagnostics_status": diagnostics_status}
+    if hard_timeout is not None:
+        raise _TransportFailure(f"Judge hard timeout after {timeout}s", raw_response, stderr,
+                                headers, **diagnostic_fields) from None
+    if returncode:
+        detail = (stderr or b"").decode("utf-8", errors="replace")[:1000]
+        raise _TransportFailure(f"Judge curl failed ({returncode}): {detail}",
+                                raw_response, stderr, headers, **diagnostic_fields)
     if status_code is None:
-        raise _TransportFailure("Judge curl response has no HTTP status", raw_response, result.stderr, headers)
+        raise _TransportFailure("Judge curl response has no HTTP status", raw_response, stderr,
+                                headers, **diagnostic_fields)
     if status_code >= 400:
-        raise urllib.error.HTTPError(url, status_code, "judge http error", headers, io.BytesIO(raw_response))
-    return _WireResponse(raw_response, status_code, headers, result.stderr)
+        error = urllib.error.HTTPError(url, status_code, "judge http error", headers, io.BytesIO(raw_response))
+        error.transport_diagnostics = diagnostics
+        error.transport_diagnostics_status = diagnostics_status
+        error.stderr = stderr
+        raise error
+    return _WireResponse(raw_response, status_code, headers, stderr, **diagnostic_fields)
 
 
 def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process):
@@ -273,7 +345,11 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
     _write(invocation / "capacity-check.json", record)
     started = time.monotonic()
 
-    def retain(raw, status=None, headers=None):
+    def retain(raw, status=None, headers=None, *, transport=None):
+        response = raw if transport is None else transport
+        _retain_transport_diagnostics(record, response)
+        if getattr(response, "stderr", b""):
+            atomic_write_bytes(invocation / "capacity-transport-stderr.txt", response.stderr)
         atomic_write_bytes(invocation / "capacity-response-wire.bin", bytes(raw))
         record.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
                       response_headers=_safe_headers(headers))
@@ -292,14 +368,17 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
                     retain(raw, getattr(response, "status", 200), getattr(response, "headers", {}))
         except urllib.error.HTTPError as error:
             raw = error.read()
-            retain(raw, error.code, error.headers)
-            raise _http_failure(error.code, error.headers, raw, record) from error
+            retain(raw, error.code, error.headers, transport=error)
+            raise _http_failure(error.code, error.headers, raw, record,
+                                api_key=api_key, url=record["endpoint"]) from error
         except _TransportFailure as error:
-            retain(error.raw, headers=error.headers)
+            retain(error.raw, headers=error.headers, transport=error)
             atomic_write_bytes(invocation / "capacity-transport-stderr.txt", error.stderr)
-            raise JudgeUnmeasurable("service", f"Capacity transport failed: {error}") from error
+            detail = _safe_transport_text(str(error), api_key, record["endpoint"])
+            raise JudgeUnmeasurable("service", f"Capacity transport failed: {detail}") from error
         except (urllib.error.URLError, TimeoutError) as error:
-            raise JudgeUnmeasurable("service", f"Capacity transport failed: {error}") from error
+            detail = _safe_transport_text(str(error), api_key, record["endpoint"])
+            raise JudgeUnmeasurable("service", f"Capacity transport failed: {detail}") from error
         try:
             document = json.loads(raw)
         except (ValueError, UnicodeDecodeError) as error:
@@ -307,7 +386,8 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
         if (record["http_status"] != 200 or not isinstance(document, dict)
                 or type(document.get("input_tokens")) is not int or document["input_tokens"] <= 0):
             if isinstance(document, dict) and "error" in document:
-                raise _http_failure(record["http_status"], record["response_headers"], raw, record)
+                raise _http_failure(record["http_status"], record["response_headers"], raw, record,
+                                    api_key=api_key, url=record["endpoint"])
             raise JudgeUnmeasurable("service", "Capacity endpoint returned no positive input token count")
         if document.get("model", payload["model"]) != payload["model"]:
             raise JudgeUnmeasurable("model_mismatch", "Capacity endpoint returned a different model")
@@ -385,6 +465,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                "temperature": payload.get("temperature"), "max_output_tokens": payload["max_tokens"],
                "request_parameters": generation_parameters(payload, source="api_request"),
                "status": "running", "started_at": started,
+               "request_bytes": len(body),
                "request_sha256": hashlib.sha256(body).hexdigest(),
                "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "images": images}
     if protocol == "anthropic":
@@ -408,7 +489,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     def failed(error, status="failed"):
         process.update(status=status, finished_at=datetime.now(timezone.utc).isoformat(),
                        duration_seconds=time.monotonic() - started_monotonic,
-                       error=f"{type(error).__name__}: {error}")
+                       error=_safe_transport_text(
+                           f"{type(error).__name__}: {error}", api_key, request.full_url))
         save_json("process", process)
 
     atomic_write_bytes(invocation / "request.json", body)
@@ -422,6 +504,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             save_json("process", process)
         if use_curl:
             raw_response = _curl_response(request.full_url, body, api_key, timeout)
+            _retain_transport_diagnostics(process, raw_response)
             retain_response(raw_response, getattr(raw_response, "status", 200), getattr(raw_response, "headers", {}))
             if getattr(raw_response, "stderr", b""):
                 save_raw("transport-stderr.txt", raw_response.stderr)
@@ -462,6 +545,9 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         save_json("process", process)
         return InvocationResult(parsed, invocation.relative_to(work))
     except urllib.error.HTTPError as error:
+        _retain_transport_diagnostics(process, error)
+        if getattr(error, "stderr", b""):
+            save_raw("transport-stderr.txt", error.stderr)
         raw = error.read()
         retain_response(raw, error.code, error.headers)
         try:
@@ -476,7 +562,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                 process["actual_model"] = document["model"]
             if "usage" in document:
                 process["usage"] = document["usage"]
-        failure = _http_failure(error.code, error.headers, raw, process)
+        failure = _http_failure(error.code, error.headers, raw, process,
+                                api_key=api_key, url=request.full_url)
         failed(error)
         # Writers own the bounded attempt budget. Retain this as a failed HTTP
         # invocation, then back off before the caller can retry the same slot.
@@ -485,13 +572,15 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             time.sleep(process["retry_delay_seconds"])
         raise failure from error
     except _TransportFailure as error:
+        _retain_transport_diagnostics(process, error)
         retain_response(error.raw, headers=error.headers)
         save_raw("transport-stderr.txt", error.stderr)
         failed(error)
         raise
     except (urllib.error.URLError, TimeoutError) as error:
         failed(error)
-        raise JudgeUnmeasurable("service", f"Judge transport failed: {error}") from error
+        detail = _safe_transport_text(str(error), api_key, request.full_url)
+        raise JudgeUnmeasurable("service", f"Judge transport failed: {detail}") from error
     except BaseException as error:
         partial = getattr(error, "partial", None)
         if isinstance(partial, bytes):

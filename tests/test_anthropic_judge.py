@@ -73,7 +73,9 @@ def test_minimax_token_plan_native_429_receipts_distinguish_exhaustion_from_rate
     def curl(command, **kwargs):
         from pathlib import Path
         Path(command[command.index("--dump-header") + 1]).write_text("HTTP/2 429\nRetry-After: 60\n")
-        return SimpleNamespace(returncode=0, stdout=raw + b"\n429", stderr=b"")
+        Path(command[command.index("--output") + 1]).write_bytes(raw)
+        marker = command[command.index("-w") + 1].split("\n")[1]
+        return SimpleNamespace(returncode=0, stdout=f"\n{marker}\n429\n".encode(), stderr=b"")
 
     monkeypatch.setattr("urllib.request.urlopen", rejected)
     monkeypatch.setattr("subprocess.run", curl)
@@ -143,9 +145,12 @@ def test_native_anthropic_request_response_and_provenance(tmp_path, monkeypatch,
         return io.BytesIO(raw)
 
     def curl(command, input, **kwargs):
+        from pathlib import Path
         captured.update(url=command[command.index("POST") + 1], payload=json.loads(input))
         assert "offline-anthropic-secret" not in " ".join(command)
-        return SimpleNamespace(returncode=0, stdout=raw + b"\n200", stderr=b"")
+        Path(command[command.index("--output") + 1]).write_bytes(raw)
+        marker = command[command.index("-w") + 1].split("\n")[1]
+        return SimpleNamespace(returncode=0, stdout=f"\n{marker}\n200\n".encode(), stderr=b"")
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     monkeypatch.setattr("subprocess.run", curl)

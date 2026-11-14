@@ -170,7 +170,22 @@ def load_prebuilt_candidates(path, tasks, specifications, policy):
                     for row in projected["input"]["rubrics"] if row["id"] in selected]
         plan.check_coverage(criteria, projected)
         validate_plan_actor_binding(plan, {"progress_harness": policy["harness"]})
-        validate_plan_image_budget(plan, harness_id=policy["harness"])
+        # Prebuilt checks precede run()'s provider setup; bind only this synchronous gate.
+        provider_environment = {
+            "JUDGE_API_PROTOCOL": policy["api_protocol"], "JUDGE_BASE_URL": policy["base_url"],
+        }
+        if any(not isinstance(value, str) or not value for value in provider_environment.values()):
+            raise ValueError("Prebuilt provider protocol and base URL must be nonempty strings")
+        previous_environment = {name: os.environ.get(name) for name in provider_environment}
+        try:
+            os.environ.update(provider_environment)
+            validate_plan_image_budget(plan, harness_id=policy["harness"])
+        finally:
+            for name, value in previous_environment.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
         reviewed_bridge(Path(task["source"]), plan)
         result[key] = descriptor
     missing = set(available) - set(result)

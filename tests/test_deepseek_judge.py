@@ -190,12 +190,14 @@ def test_curl_hard_timeout_transport_and_process_identity(tmp_path, monkeypatch)
     captured = {}
 
     def call(command, input, capture_output, timeout):
+        from pathlib import Path
         captured["command"] = command
         captured["input"] = input
         captured["timeout"] = timeout
-        return SimpleNamespace(returncode=0, stderr=b"", stdout=(
-            json.dumps({"model": "step-5-preview", "choices": [{"message": {"content": '{"ok":true}'}}]}).encode()
-            + b"\n200"))
+        raw = json.dumps({"model": "step-5-preview", "choices": [{"message": {"content": '{"ok":true}'}}]}).encode()
+        Path(command[command.index("--output") + 1]).write_bytes(raw)
+        marker = command[command.index("-w") + 1].split("\n")[1]
+        return SimpleNamespace(returncode=0, stderr=b"", stdout=f"\n{marker}\n200\n".encode())
 
     monkeypatch.setattr("subprocess.run", call)
     result = invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "step-5-preview", 45, [])
@@ -327,7 +329,9 @@ def test_curl_http_429_with_unrecognized_body_uses_shared_retry_and_records(tmp_
 
     def call(command, **kwargs):
         Path(command[command.index("--dump-header") + 1]).write_text("HTTP/2 429\nRetry-After: 4\n")
-        return SimpleNamespace(returncode=0, stderr=b"", stdout=raw + b"\n429")
+        Path(command[command.index("--output") + 1]).write_bytes(raw)
+        marker = command[command.index("-w") + 1].split("\n")[1]
+        return SimpleNamespace(returncode=0, stderr=b"", stdout=f"\n{marker}\n429\n".encode())
 
     monkeypatch.setattr("subprocess.run", call)
     with pytest.raises(JudgeUnmeasurable) as caught:

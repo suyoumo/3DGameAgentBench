@@ -72,7 +72,9 @@ def install_transport(monkeypatch, count=None, *, use_curl=False, answer=None):
             raw, status = error.read(), error.code
             Path(command[command.index("--dump-header") + 1]).write_text(
                 f"HTTP/2 {status}\nRetry-After: 0\n")
-        return SimpleNamespace(returncode=0, stdout=raw + f"\n{status}".encode(), stderr=b"")
+        Path(command[command.index("--output") + 1]).write_bytes(raw)
+        marker = command[command.index("-w") + 1].split("\n")[1]
+        return SimpleNamespace(returncode=0, stdout=f"\n{marker}\n{status:03d}\n".encode(), stderr=b"")
 
     monkeypatch.setenv("JUDGE_USE_CURL", "1" if use_curl else "0")
     monkeypatch.setattr("urllib.request.urlopen", urlopen)

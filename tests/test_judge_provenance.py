@@ -2,6 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
+from pathlib import Path
 import subprocess
 from threading import Barrier
 from types import SimpleNamespace
@@ -244,10 +245,11 @@ def test_curl_partial_response_and_stderr_survive_failure(tmp_path, monkeypatch,
     monkeypatch.setenv("JUDGE_API_KEY", "offline-test-secret")
     monkeypatch.setenv("JUDGE_USE_CURL", "1")
     partial, stderr = b'{"unfinished":', b"timeout details" * 1000
-    def respond(*args, **kwargs):
+    def respond(command, **kwargs):
+        Path(command[command.index("--output") + 1]).write_bytes(partial)
         if hard_timeout:
-            raise subprocess.TimeoutExpired("curl", 1, output=partial, stderr=stderr)
-        return SimpleNamespace(returncode=28, stdout=partial, stderr=stderr)
+            raise subprocess.TimeoutExpired("curl", 1, output=b"", stderr=stderr)
+        return SimpleNamespace(returncode=28, stdout=b"", stderr=stderr)
     monkeypatch.setattr("subprocess.run", respond)
     with pytest.raises(JudgeUnmeasurable):
         invoke_deepseek_json(tmp_path, "prompt", "judgment", "deepseek-flash", 1, [])
