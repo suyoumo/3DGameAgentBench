@@ -1,0 +1,106 @@
+{
+  "schema": "hardbench37-launcher-profile/v1",
+  "extension_id": "goal37-launcher-baseline-t092-c10-1-v97-example-poincare",
+  "output_name": "output-launcher-baseline-t092-c10-1-v97-example",
+  "policy": {
+    "harness": "deepseek-api+MiniMax-M3.1-Flash",
+    "base_url": "https://api.minimax.cn/anthropic",
+    "api_protocol": "anthropic",
+    "transport": "minimax-anthropic-messages",
+    "reasoning_effort": "high",
+    "max_output_tokens": 65536,
+    "max_output_tokens_ceiling": 65536,
+    "timeout_seconds": 1200,
+    "max_attempts": 1,
+    "concurrency": 8,
+    "browser_concurrency": 1,
+    "parent_concurrency": 1,
+    "requests_per_minute": 60,
+    "judgment_grouping": "single"
+  },
+  "identity": {
+    "policy_mode": "frozen-continuation",
+    "manifest": "preparation-minimax-t092-c10-1-v94-poincare/manifest-minimax-t092-c10-1-v94.json",
+    "registry": "preparation-minimax-t092-c10-1-v94-poincare/registry-minimax-t092-c10-1-v94.json",
+    "origin_frozen_batch": "output-minimax-t092-c10-1-v94/frozen-batch.json",
+    "origin_manifest_sha256": "e34ddfb5e5d86be5c43138d902e39b881b954241e4b0849d086f5fbc899f1081",
+    "origin_registry_sha256": "2e8895eeb478e74b03ba5b386a385da627894fa876fdc36a9ba539fabac3440d",
+    "imports": [
+      {
+        "kind": "review",
+        "name": "v94-approved-review",
+        "manifest": "preparation-minimax-t092-c10-1-v97-poincare/review-import-v97.json",
+        "origin": "output-minimax-t092-c10-1-v94/T092/C10#1",
+        "task": "T092",
+        "parent": "C10#1"
+      }
+    ]
+  },
+  "parents": [
+    {
+      "task": "T092",
+      "parent": "C10#1",
+      "scenarios_channels": {
+        "single_phrase_fill": [
+          "image",
+          "state"
+        ],
+        "single_enemy_strike_table": [
+          "state"
+        ],
+        "single_warden_arc_pair": [
+          "image",
+          "state"
+        ],
+        "single_warden_parry": [
+          "state"
+        ],
+        "single_boss_movements": [
+          "state"
+        ],
+        "single_boss_patterns": [
+          "state"
+        ],
+        "single_boss_zone_damage": [
+          "state"
+        ],
+        "single_boss_tell_rest": [
+          "state"
+        ],
+        "single_boss_zone_visual": [
+          "image",
+          "state"
+        ],
+        "single_metronome_off": [
+          "state"
+        ],
+        "single_result_reset": [
+          "image",
+          "state"
+        ]
+      },
+      "imported_slots": [],
+      "fresh_review_calls": 0
+    }
+  ],
+  "guard": {
+    "acquire_decision_timeout_s": 120
+  },
+  "budget": {
+    "fresh_review_calls": 0,
+    "judgment_calls": 22,
+    "adaptive_decision_ceiling": 48,
+    "slot_files": 22,
+    "total_model_call_hard_ceiling": 70
+  },
+  "concurrency": {
+    "policy": 8,
+    "effective_send_gate": 4
+  },
+  "pinned": {
+    "preparation-minimax-t092-c10-1-v97-poincare/review-import-v97.json": "4190cab4b6e05ab52a867a9da6b213e0bbb1ffb3983b310c110c4b339eba7f18",
+    "output-minimax-t092-c10-1-v94/frozen-batch.json": "294949fe140906ee0bb19c2db54ed3d10e734c7406ad8895e5f0b4e5b9860c65",
+    "output-minimax-t092-c10-1-v94/T092/C10#1/validation-status.json": "5ff9c6d46c5b4fb592b44e0eced7b4f4399374987282012104476715107d6368",
+    "preparation-minimax-t092-c10-1-v94-poincare/launch-state.json": "3eccbfb70366bc87148d9e8225187146ddc91917030c962b7829bedb12fb4c4a"
+  }
+}

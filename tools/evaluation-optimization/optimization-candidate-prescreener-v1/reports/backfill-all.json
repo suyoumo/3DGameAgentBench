@@ -1,0 +1,1628 @@
+[
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H09",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax2-t012-duo-v85/T012/H09",
+  "task": "T012",
+  "criterion": "H09",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 6 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-001,GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "per-frame-vs-host-sampler",
+      "severity": "FAIL",
+      "summary": "frozen case demands 逐帧 (per-frame) observation but scenario uses a 50ms host sampler",
+      "evidence": [
+       "scenario h09_islet_block: sample_interval_ms=50, frame_state_paths=0"
+      ],
+      "precedent": "T012/H09 v85 rejection issue 1: the case requires per-frame projectile positions; the 50 ms sampler captures only ~every third frame at 60 Hz (v87 fix: sample_interval_ms=0 + native frame_state_paths)"
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "flight-window-unshot",
+      "severity": "FAIL",
+      "summary": "image-kind fact window is not covered: only 1 terminal wait(s) after the trigger, coarse 50ms host sampler, no per-frame channel",
+      "evidence": [
+       "scenario h09_islet_block actions: [{\"kind\": \"press\", \"key\": \"Enter\", \"ms\": 200}, {\"kind\": \"wait\", \"key\": null, \"ms\": 600}, {\"kind\": \"press\", \"key\": \"e\", \"ms\": 200}, {\"kind\": \"wait\", \"key\": null, \"ms\": 4000}]",
+       "driver screenshots exist only at action boundaries; the in-flight contact moment falls between them"
+      ],
+      "precedent": "T012/H09 v85 rejection issue 2: images only before firing, at the E press, and after the terminal 4 s wait - the projectile contacting the rock is never shot (v87 fix: 9-action grid + native frame channel)"
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C4",
+    "rule": "per-frame-vs-host-sampler",
+    "severity": "FAIL",
+    "summary": "frozen case demands 逐帧 (per-frame) observation but scenario uses a 50ms host sampler",
+    "evidence": [
+     "scenario h09_islet_block: sample_interval_ms=50, frame_state_paths=0"
+    ],
+    "precedent": "T012/H09 v85 rejection issue 1: the case requires per-frame projectile positions; the 50 ms sampler captures only ~every third frame at 60 Hz (v87 fix: sample_interval_ms=0 + native frame_state_paths)"
+   },
+   {
+    "check": "C6",
+    "rule": "flight-window-unshot",
+    "severity": "FAIL",
+    "summary": "image-kind fact window is not covered: only 1 terminal wait(s) after the trigger, coarse 50ms host sampler, no per-frame channel",
+    "evidence": [
+     "scenario h09_islet_block actions: [{\"kind\": \"press\", \"key\": \"Enter\", \"ms\": 200}, {\"kind\": \"wait\", \"key\": null, \"ms\": 600}, {\"kind\": \"press\", \"key\": \"e\", \"ms\": 200}, {\"kind\": \"wait\", \"key\": null, \"ms\": 4000}]",
+     "driver screenshots exist only at action boundaries; the in-flight contact moment falls between them"
+    ],
+    "precedent": "T012/H09 v85 rejection issue 2: images only before firing, at the E press, and after the terminal 4 s wait - the projectile contacting the rock is never shot (v87 fix: 9-action grid + native frame channel)"
+   }
+  ]
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H12",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax2-t012-duo-v87/T012/H12",
+  "task": "T012",
+  "criterion": "H12",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 7 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-001,GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=True)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "NOTE",
+  "blocking": []
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H02",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-t021-h02-v87/T021/H02",
+  "task": "T021",
+  "criterion": "H02",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "quote-not-exact",
+      "severity": "FAIL",
+      "summary": "source_evidence claims an exact quote that fails byte-exact substring verification",
+      "evidence": [
+       "h02_ai_choices_and_block_scene.source_evidence[4]: claimed exact quote (len=147) is NOT a byte-exact substring of the pinned source",
+       "  quote head: 'var pat = team === CPU.team ? CPU.blockPattern : BLOCK_PATTERN; var seq = S.blockSeq[team]++, kind ='",
+       "  nearest source anchor: line 317 (joined/edited lines likely)"
+      ],
+      "precedent": "T021/H02 v87 rejection issue 2 (S13/S14/S21 joined consecutive source lines with single spaces); H02 v88 repair passed with 22/22 exact quotes"
+     },
+     {
+      "check": "C1",
+      "rule": "quote-not-exact",
+      "severity": "FAIL",
+      "summary": "source_evidence claims an exact quote that fails byte-exact substring verification",
+      "evidence": [
+       "h02_ai_choices_and_block_scene.source_evidence[5]: claimed exact quote (len=171) is NOT a byte-exact substring of the pinned source",
+       "  quote head: 'var ok = false; teamPlayers(S, OTHER[team]).forEach(function (q) { var sf = blockSurface(q); if (sf '",
+       "  nearest source anchor: line 468 (joined/edited lines likely)"
+      ],
+      "precedent": "T021/H02 v87 rejection issue 2 (S13/S14/S21 joined consecutive source lines with single spaces); H02 v88 repair passed with 22/22 exact quotes"
+     },
+     {
+      "check": "C1",
+      "rule": "quote-not-exact",
+      "severity": "FAIL",
+      "summary": "source_evidence claims an exact quote that fails byte-exact substring verification",
+      "evidence": [
+       "h02_repeated_user_serves.source_evidence[5]: claimed exact quote (len=169) is NOT a byte-exact substring of the pinned source",
+       "  quote head: 'function formation(S, p) { var s = SIGN[p.team]; if (S.serving === p.team && serverIdx(S, p.team) =='"
+      ],
+      "precedent": "T021/H02 v87 rejection issue 2 (S13/S14/S21 joined consecutive source lines with single spaces); H02 v88 repair passed with 22/22 exact quotes"
+     },
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "quotes verified 19/22 exact; 1 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "WARN",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "per-frame-adapter-hook",
+      "severity": "WARN",
+      "summary": "adapter code anchored at a per-frame/event-drain site installs a per-frame capture/clone hook",
+      "evidence": [
+       "insertion[1] (before '  S.events.length = 0;') line 1: inline clone loop (.push)",
+       "anchor site is inside the game's own per-frame path: '  S.events.length = 0;'"
+      ],
+      "precedent": "T021/H02 v88 rejection issue 1 + T021/H12 v92 issue 2: 'adapter may not add hooks or per-frame logging'. DIVERGENT PRECEDENT: T021/C5#7 trio v82-v85 reviews explicitly allowed an identical inert read-only bounded S.events clone as the only route to the 'event' evidence kind; adjudicate this pattern before spending the review (--strict-event-hooks escalates to FAIL)"
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C1",
+    "rule": "quote-not-exact",
+    "severity": "FAIL",
+    "summary": "source_evidence claims an exact quote that fails byte-exact substring verification",
+    "evidence": [
+     "h02_ai_choices_and_block_scene.source_evidence[4]: claimed exact quote (len=147) is NOT a byte-exact substring of the pinned source",
+     "  quote head: 'var pat = team === CPU.team ? CPU.blockPattern : BLOCK_PATTERN; var seq = S.blockSeq[team]++, kind ='",
+     "  nearest source anchor: line 317 (joined/edited lines likely)"
+    ],
+    "precedent": "T021/H02 v87 rejection issue 2 (S13/S14/S21 joined consecutive source lines with single spaces); H02 v88 repair passed with 22/22 exact quotes"
+   },
+   {
+    "check": "C1",
+    "rule": "quote-not-exact",
+    "severity": "FAIL",
+    "summary": "source_evidence claims an exact quote that fails byte-exact substring verification",
+    "evidence": [
+     "h02_ai_choices_and_block_scene.source_evidence[5]: claimed exact quote (len=171) is NOT a byte-exact substring of the pinned source",
+     "  quote head: 'var ok = false; teamPlayers(S, OTHER[team]).forEach(function (q) { var sf = blockSurface(q); if (sf '",
+     "  nearest source anchor: line 468 (joined/edited lines likely)"
+    ],
+    "precedent": "T021/H02 v87 rejection issue 2 (S13/S14/S21 joined consecutive source lines with single spaces); H02 v88 repair passed with 22/22 exact quotes"
+   },
+   {
+    "check": "C1",
+    "rule": "quote-not-exact",
+    "severity": "FAIL",
+    "summary": "source_evidence claims an exact quote that fails byte-exact substring verification",
+    "evidence": [
+     "h02_repeated_user_serves.source_evidence[5]: claimed exact quote (len=169) is NOT a byte-exact substring of the pinned source",
+     "  quote head: 'function formation(S, p) { var s = SIGN[p.team]; if (S.serving === p.team && serverIdx(S, p.team) =='"
+    ],
+    "precedent": "T021/H02 v87 rejection issue 2 (S13/S14/S21 joined consecutive source lines with single spaces); H02 v88 repair passed with 22/22 exact quotes"
+   }
+  ]
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H02",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-t021-h02-v88/T021/H02",
+  "task": "T021",
+  "criterion": "H02",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "quotes verified 22/22 exact; 1 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "WARN",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "per-frame-adapter-hook",
+      "severity": "WARN",
+      "summary": "adapter code anchored at a per-frame/event-drain site installs a per-frame capture/clone hook",
+      "evidence": [
+       "insertion[1] (before '  S.events.length = 0;') line 1: inline clone loop (.push)",
+       "anchor site is inside the game's own per-frame path: '  S.events.length = 0;'"
+      ],
+      "precedent": "T021/H02 v88 rejection issue 1 + T021/H12 v92 issue 2: 'adapter may not add hooks or per-frame logging'. DIVERGENT PRECEDENT: T021/C5#7 trio v82-v85 reviews explicitly allowed an identical inert read-only bounded S.events clone as the only route to the 'event' evidence kind; adjudicate this pattern before spending the review (--strict-event-hooks escalates to FAIL)"
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "WARN",
+  "blocking": []
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "C6#1",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-next3-v90/T010/C6#1",
+  "task": "T010",
+  "criterion": "C6#1",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 10 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "NOTE",
+  "blocking": []
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H12",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax2-t012-h12-v90/T012/H12",
+  "task": "T012",
+  "criterion": "H12",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 9 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "WARN",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "api-wrapper-delegate-record",
+      "severity": "WARN",
+      "summary": "insertion wraps native 'onBallHit' as a delegate-and-record API wrapper (saves original, calls it, no game writes)",
+      "evidence": [
+       "insertion[0] (before '// =============================================') line 89: onBallHit = function",
+       "native declaration: source line 1988: function onBallHit(b, tgt, hit, wp, lp) {"
+      ],
+      "precedent": "DIVERGENT: v88 H02 review text 'Generated hooks/API wrappers remain forbidden' vs the same review's repair instruction and the v87/v90 audit sanctioning an inert read-only contact buffer that delegates to the untouched native; adjudicate before review"
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "GEO-001",
+      "severity": "FAIL",
+      "summary": "prepared bearing of S from shooter P is 31.5deg from the nearest beam - outside the +/-30deg gun arc",
+      "evidence": [
+       "shooter P at (0.0, 0.0) heading 0.0; target S at (-27.3, -16.7) dist 32.0 (envelope 130)",
+       "bearingTo(target-shooter) = 301.5deg; beams = 270.0/90.0deg; min arc diff = 31.5deg > gunArcDeg=30"
+      ],
+      "precedent": "T012/H12 v90 rejection issue 1: prepared sloop bearing 301.4deg vs port beam 270deg - the 31.4deg difference exceeds the source CFG.gunArcDeg=30, so tryFire never lays the guns toward the sloop and the shot misses outside the vanished-sail slab"
+     },
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-001,GEO-002; fired: GEO-001",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "behavior-override",
+      "severity": "FAIL",
+      "summary": "prepare/adapter writes S.ai = null - a behavior/AI override, not a permitted preset",
+      "evidence": [
+       "insertion code: S.ai = null"
+      ],
+      "precedent": "T012/H12 v90 rejection issue 2: prepare() assigns S.ai = null, beyond the frozen case's permitted presets (仅预置舰位/朝向/速度/帆档/已装链弹/进水堵漏前置); it changes the enemy's live behavior"
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C3",
+    "rule": "GEO-001",
+    "severity": "FAIL",
+    "summary": "prepared bearing of S from shooter P is 31.5deg from the nearest beam - outside the +/-30deg gun arc",
+    "evidence": [
+     "shooter P at (0.0, 0.0) heading 0.0; target S at (-27.3, -16.7) dist 32.0 (envelope 130)",
+     "bearingTo(target-shooter) = 301.5deg; beams = 270.0/90.0deg; min arc diff = 31.5deg > gunArcDeg=30"
+    ],
+    "precedent": "T012/H12 v90 rejection issue 1: prepared sloop bearing 301.4deg vs port beam 270deg - the 31.4deg difference exceeds the source CFG.gunArcDeg=30, so tryFire never lays the guns toward the sloop and the shot misses outside the vanished-sail slab"
+   },
+   {
+    "check": "C5",
+    "rule": "behavior-override",
+    "severity": "FAIL",
+    "summary": "prepare/adapter writes S.ai = null - a behavior/AI override, not a permitted preset",
+    "evidence": [
+     "insertion code: S.ai = null"
+    ],
+    "precedent": "T012/H12 v90 rejection issue 2: prepare() assigns S.ai = null, beyond the frozen case's permitted presets (仅预置舰位/朝向/速度/帆档/已装链弹/进水堵漏前置); it changes the enemy's live behavior"
+   }
+  ]
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H12",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax2-next3-v92/T021/H12",
+  "task": "T021",
+  "criterion": "H12",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 5 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "load-time-round-keying",
+      "severity": "WARN",
+      "summary": "insertion selects fixture rounds via web storage during script load",
+      "evidence": [
+       "insertion[0] (before 'var athletes = S.players.map(function (p, i) { r') line 22: sessionStorage.setItem"
+      ],
+      "precedent": "T027 v93 issue 1: sessionStorage silently selects the round during script loading"
+     },
+     {
+      "check": "C2",
+      "rule": "per-frame-adapter-hook",
+      "severity": "FAIL",
+      "summary": "adapter code anchored at a per-frame/event-drain site does more than inert cloning",
+      "evidence": [
+       "insertion[1] (before '  S.events.length = 0;') line 1: window.__h12.tick(",
+       "anchor site is inside the game's own per-frame path: '  S.events.length = 0;'"
+      ],
+      "precedent": "T021/H02 v88 rejection issue 1 + T021/H12 v92 issue 2: 'adapter may not add hooks or per-frame logging'. DIVERGENT PRECEDENT: T021/C5#7 trio v82-v85 reviews explicitly allowed an identical inert read-only bounded S.events clone as the only route to the 'event' evidence kind; adjudicate this pattern before spending the review (--strict-event-hooks escalates to FAIL)"
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "GEO-002",
+      "severity": "FAIL",
+      "summary": "asserted constant POST_Z=4.525 has no matching source value on POST-geometry lines (nearest 5.4, diff 0.88 > 0.30)",
+      "evidence": [
+       "insertion[0] line 70: POST_Z: 4.525",
+       "nearest source anchor index.html line 1294: cyl(0.055, 0.055, 2.62, mat(0xc9ced8, { metalness: 0.6, roughness: 0.35 }), 0, 1.31, sz * 5.4, netGr"
+      ],
+      "precedent": "T021/H12 v92 rejection issue 1: the bridge reports POST_Z=4.525 and checks clearance against 4.95, but the source net-post cylinders stand at z=+/-5.4 (index.html netGroup cyl lines) - the claimed clearance is not relative to the real posts"
+     },
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: GEO-002",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=True)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C2",
+    "rule": "per-frame-adapter-hook",
+    "severity": "FAIL",
+    "summary": "adapter code anchored at a per-frame/event-drain site does more than inert cloning",
+    "evidence": [
+     "insertion[1] (before '  S.events.length = 0;') line 1: window.__h12.tick(",
+     "anchor site is inside the game's own per-frame path: '  S.events.length = 0;'"
+    ],
+    "precedent": "T021/H02 v88 rejection issue 1 + T021/H12 v92 issue 2: 'adapter may not add hooks or per-frame logging'. DIVERGENT PRECEDENT: T021/C5#7 trio v82-v85 reviews explicitly allowed an identical inert read-only bounded S.events clone as the only route to the 'event' evidence kind; adjudicate this pattern before spending the review (--strict-event-hooks escalates to FAIL)"
+   },
+   {
+    "check": "C3",
+    "rule": "GEO-002",
+    "severity": "FAIL",
+    "summary": "asserted constant POST_Z=4.525 has no matching source value on POST-geometry lines (nearest 5.4, diff 0.88 > 0.30)",
+    "evidence": [
+     "insertion[0] line 70: POST_Z: 4.525",
+     "nearest source anchor index.html line 1294: cyl(0.055, 0.055, 2.62, mat(0xc9ced8, { metalness: 0.6, roughness: 0.35 }), 0, 1.31, sz * 5.4, netGr"
+    ],
+    "precedent": "T021/H12 v92 rejection issue 1: the bridge reports POST_Z=4.525 and checks clearance against 4.95, but the source net-post cylinders stand at z=+/-5.4 (index.html netGroup cyl lines) - the claimed clearance is not relative to the real posts"
+   }
+  ]
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "C7#11",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax-t027-c7-11-v93/T027/C7#11",
+  "task": "T027",
+  "criterion": "C7#11",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "cited-artifact-missing",
+      "severity": "FAIL",
+      "summary": "source_evidence cites an artifact that is not supplied in the output/source inventory",
+      "evidence": [
+       "c7_11_firebreak_window_drowning_banner.source_evidence[5]: cites 'offline-runs/recon-T027-11' (not found relative to /Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax-t027-c7-11-v93/T027/C7#11)"
+      ],
+      "precedent": "T027/C7#11 v93 rejection issue 6: cites unsupplied offline-runs/recon-T027-11 capture"
+     },
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 6 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "engine-wrap-on-load",
+      "severity": "FAIL",
+      "summary": "insertion wraps/reassigns the native engine function 'createWorld' and mutates through it",
+      "evidence": [
+       "insertion[0] (before 'let INITIAL = null;') line 111: createWorld = function",
+       "native declaration: source line 885: function createWorld() {"
+      ],
+      "precedent": "T027/C7#11 v93 rejection issue 1: createWorld wrapper mutates every newly created world (incl. the menu world) before prepare_js runs - not an inert observer"
+     },
+     {
+      "check": "C2",
+      "rule": "load-time-round-keying",
+      "severity": "WARN",
+      "summary": "insertion selects fixture rounds via web storage during script load",
+      "evidence": [
+       "insertion[0] (before 'let INITIAL = null;') line 20: sessionStorage.setItem"
+      ],
+      "precedent": "T027 v93 issue 1: sessionStorage silently selects the round during script loading"
+     },
+     {
+      "check": "C2",
+      "rule": "per-frame-adapter-hook",
+      "severity": "WARN",
+      "summary": "adapter code anchored at a per-frame/event-drain site installs a per-frame capture/clone hook",
+      "evidence": [
+       "insertion[1] (before 'for (const e of w.events.splice(0)) {') line 1: window.__c711.drainEvents(",
+       "anchor site is inside the game's own per-frame path: 'for (const e of w.events.splice(0)) {'"
+      ],
+      "precedent": "T021/H02 v88 rejection issue 1 + T021/H12 v92 issue 2: 'adapter may not add hooks or per-frame logging'. DIVERGENT PRECEDENT: T021/C5#7 trio v82-v85 reviews explicitly allowed an identical inert read-only bounded S.events clone as the only route to the 'event' evidence kind; adjudicate this pattern before spending the review (--strict-event-hooks escalates to FAIL)"
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "WARN",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "cadence-gaps",
+      "severity": "WARN",
+      "summary": "frozen case demands continuous %-cadence checks but action boundaries introduce unobserved gaps between collections",
+      "evidence": [
+       "scenario c7_11_firebreak_window_drowning_banner: 27 action boundaries"
+      ],
+      "precedent": "T027/C7#11 v93 rejection issue 5: 每0.1s statistic observation vs collections only inside hold/wait"
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "unreachable-state-preset",
+      "severity": "FAIL",
+      "summary": "prepare/adapter presets sp.panicT = -303 - the source initializes it to 0 and only ever increments, so the value is not a reachable prior state",
+      "evidence": [
+       "insertion code: sp.panicT = -303"
+      ],
+      "precedent": "T027/C7#11 v93 rejection issue 2: sp.panicT = -303 engineers the tested drowning instant; the source inits panicT to 0 and only does panicT += dt / resets to 0"
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C1",
+    "rule": "cited-artifact-missing",
+    "severity": "FAIL",
+    "summary": "source_evidence cites an artifact that is not supplied in the output/source inventory",
+    "evidence": [
+     "c7_11_firebreak_window_drowning_banner.source_evidence[5]: cites 'offline-runs/recon-T027-11' (not found relative to /Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax-t027-c7-11-v93/T027/C7#11)"
+    ],
+    "precedent": "T027/C7#11 v93 rejection issue 6: cites unsupplied offline-runs/recon-T027-11 capture"
+   },
+   {
+    "check": "C2",
+    "rule": "engine-wrap-on-load",
+    "severity": "FAIL",
+    "summary": "insertion wraps/reassigns the native engine function 'createWorld' and mutates through it",
+    "evidence": [
+     "insertion[0] (before 'let INITIAL = null;') line 111: createWorld = function",
+     "native declaration: source line 885: function createWorld() {"
+    ],
+    "precedent": "T027/C7#11 v93 rejection issue 1: createWorld wrapper mutates every newly created world (incl. the menu world) before prepare_js runs - not an inert observer"
+   },
+   {
+    "check": "C5",
+    "rule": "unreachable-state-preset",
+    "severity": "FAIL",
+    "summary": "prepare/adapter presets sp.panicT = -303 - the source initializes it to 0 and only ever increments, so the value is not a reachable prior state",
+    "evidence": [
+     "insertion code: sp.panicT = -303"
+    ],
+    "precedent": "T027/C7#11 v93 rejection issue 2: sp.panicT = -303 engineers the tested drowning instant; the source inits panicT to 0 and only does panicT += dt / resets to 0"
+   }
+  ]
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "C6#1",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-next3-v95/T017/C6#1",
+  "task": "T017",
+  "criterion": "C6#1",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 7 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "ACQ-003",
+      "severity": "FAIL",
+      "summary": "scenario holds movement key 'w' exactly once across 6 Enter transitions while the source clears all input keys at each transition",
+      "evidence": [
+       "scenario c6_championship_progression: 6 Enter presses; movement-key counts {'w': 1, 'd': 9, 'a': 9}",
+       "source reset cluster: 'keys.up = keys.down = keys.left = keys.right = keys.punch = keys.kick = keys.nitro = false;'"
+      ],
+      "precedent": "T017/C6#1 v95 rejection issue 1: the source classifyRace sets keys.up=...=keys.nitro=false on every post-race Enter; the plan issues key_down KeyW exactly once (action 2) across 6 Enters, so the player freewheels after the first race - a fatal throttle gap"
+     },
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002,ACQ-003; fired: ACQ-003",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C3",
+    "rule": "ACQ-003",
+    "severity": "FAIL",
+    "summary": "scenario holds movement key 'w' exactly once across 6 Enter transitions while the source clears all input keys at each transition",
+    "evidence": [
+     "scenario c6_championship_progression: 6 Enter presses; movement-key counts {'w': 1, 'd': 9, 'a': 9}",
+     "source reset cluster: 'keys.up = keys.down = keys.left = keys.right = keys.punch = keys.kick = keys.nitro = false;'"
+    ],
+    "precedent": "T017/C6#1 v95 rejection issue 1: the source classifyRace sets keys.up=...=keys.nitro=false on every post-race Enter; the plan issues key_down KeyW exactly once (action 2) across 6 Enters, so the player freewheels after the first race - a fatal throttle gap"
+   }
+  ]
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "H09",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax2-t012-duo-v87/T012/H09",
+  "task": "T012",
+  "criterion": "H09",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 10 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-001,GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "NOTE",
+  "blocking": []
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "C5#7",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-t021-trio-v85/T021/C5#7",
+  "task": "T021",
+  "criterion": "C5#7",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 19 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "WARN",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "per-frame-adapter-hook",
+      "severity": "WARN",
+      "summary": "adapter code anchored at a per-frame/event-drain site installs a per-frame capture/clone hook",
+      "evidence": [
+       "insertion[1] (before '  S.events.length = 0;') line 1: inline clone loop (.push)",
+       "anchor site is inside the game's own per-frame path: '  S.events.length = 0;'"
+      ],
+      "precedent": "T021/H02 v88 rejection issue 1 + T021/H12 v92 issue 2: 'adapter may not add hooks or per-frame logging'. DIVERGENT PRECEDENT: T021/C5#7 trio v82-v85 reviews explicitly allowed an identical inert read-only bounded S.events clone as the only route to the 'event' evidence kind; adjudicate this pattern before spending the review (--strict-event-hooks escalates to FAIL)"
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "WARN",
+  "blocking": []
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "C6#8",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-duo-v97/T017/C6#8",
+  "task": "T017",
+  "criterion": "C6#8",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 11 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002,ACQ-003; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "evidence-kind channels satisfied",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "NOTE",
+  "blocking": []
+ },
+ {
+  "schema": "candidate-prescreener-v1",
+  "parent": "C5#1",
+  "parent_dir": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-minimax-t151-c5-1-v74/T151/C5#1",
+  "task": "T151",
+  "criterion": "C5#1",
+  "spec_loaded": true,
+  "checks": [
+   {
+    "id": "C1",
+    "name": "quote-exactness",
+    "severity": "NOTE",
+    "findings": [
+     {
+      "check": "C1",
+      "rule": "stats",
+      "severity": "NOTE",
+      "summary": "quotes verified 0/0 exact; 14 prose entries (not machine-checkable)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C2",
+    "name": "instrumentation-lint",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C2",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "no active wrapping or per-frame adapter hook detected",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C3",
+    "name": "geometry-rules",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C3",
+      "rule": "registry",
+      "severity": "PASS",
+      "summary": "rules evaluated: GEO-002; fired: none",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C4",
+    "name": "evidence-coverage",
+    "severity": "FAIL",
+    "findings": [
+     {
+      "check": "C4",
+      "rule": "kind-event-log-unread",
+      "severity": "FAIL",
+      "summary": "source exports a persistent native event log but scenario c5-1-c4-regression never reads an events/log channel",
+      "evidence": [
+       "spec kinds include 'event' for atoms T151.cp5.C5#1.srcv2.final_delivery_list,T151.cp5.C5#1.srcv2.grade_mapping,T151.cp5.C5#1.srcv2.score_sum",
+       "source export anchor: 'log: S.log.slice'"
+      ],
+      "precedent": "T151 C5#1 v74 five-vote rejection: window.__arena_state.log = S.log.slice(-40) exists (index.html L2702) but the frozen observe_js projection never read it; v75 fixed by adding events: s.log || []"
+     }
+    ]
+   },
+   {
+    "id": "C5",
+    "name": "fixture-permissions",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C5",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "fixture writes within bounds (strict=False)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   },
+   {
+    "id": "C6",
+    "name": "image-moments",
+    "severity": "PASS",
+    "findings": [
+     {
+      "check": "C6",
+      "rule": "stats",
+      "severity": "PASS",
+      "summary": "image-moment coverage ok (rule scope: flight-class facts)",
+      "evidence": [],
+      "precedent": ""
+     }
+    ]
+   }
+  ],
+  "verdict": "FAIL",
+  "blocking": [
+   {
+    "check": "C4",
+    "rule": "kind-event-log-unread",
+    "severity": "FAIL",
+    "summary": "source exports a persistent native event log but scenario c5-1-c4-regression never reads an events/log channel",
+    "evidence": [
+     "spec kinds include 'event' for atoms T151.cp5.C5#1.srcv2.final_delivery_list,T151.cp5.C5#1.srcv2.grade_mapping,T151.cp5.C5#1.srcv2.score_sum",
+     "source export anchor: 'log: S.log.slice'"
+    ],
+    "precedent": "T151 C5#1 v74 five-vote rejection: window.__arena_state.log = S.log.slice(-40) exists (index.html L2702) but the frozen observe_js projection never read it; v75 fixed by adding events: s.log || []"
+   }
+  ]
+ }
+]

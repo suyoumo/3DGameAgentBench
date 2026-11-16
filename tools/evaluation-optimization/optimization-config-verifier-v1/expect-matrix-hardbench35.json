@@ -1,0 +1,65 @@
+{
+  "schema": "config-verifier-expectations/v1",
+  "_description": "HardBench35 ROOT 跨三血统 judge 期望配置矩阵。取值依据：对 ROOT 下 32863 条 invocation 的全量聚合（optimization-config-verifier-v1/reports-selfrun-full）中正式 output-*/reuse-* workspace 的主导实发参数集；endpoint 明文来源为各 launch/preparation 脚本中的 base_url（endpoint_sha256 == sha256(base_url) 已在数据上验证）。generation_parameters 中列表=跨代际合法值集合，null=必须不发，optional_parameters=允许缺省。",
+  "_generated_at": "2026-11-16T00:00:00+00:00",
+  "pin_roles": ["judgment", "review"],
+  "lineage_defaults": {
+    "glm": {
+      "models": ["glm-5.3-flashx", "glm-5.3"],
+      "endpoint_base_urls": ["https://open.bigmodel.cn/api/anthropic"],
+      "generation_parameters": {
+        "stream": false,
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": ["high"]},
+        "max_tokens": [32768, 65536],
+        "temperature": null,
+        "top_p": null,
+        "top_k": null,
+        "seed": null
+      }
+    },
+    "minimax": {
+      "models": ["MiniMax-M3.1-Flash", "MiniMax-M2.1"],
+      "endpoint_base_urls": ["https://api.minimax.cn/anthropic"],
+      "generation_parameters": {
+        "stream": false,
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": ["high"]},
+        "max_tokens": [32768, 65536],
+        "temperature": null,
+        "top_p": null,
+        "top_k": null,
+        "seed": null
+      }
+    },
+    "step": {
+      "models": ["step-5-preview"],
+      "endpoint_base_urls": ["https://api.stepfun.com/step_plan/v1"],
+      "generation_parameters": {
+        "stream": false,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+        "max_tokens": [4096, 32768, 65536],
+        "reasoning_effort": ["high", "low", "medium"]
+      },
+      "optional_parameters": ["reasoning_effort", "thinking"]
+    },
+    "deepseek": {
+      "models": ["deepseek-flash"],
+      "endpoint_base_urls": ["https://api.deepseek.com"],
+      "generation_parameters": {
+        "stream": false,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+        "max_tokens": [4096, 32768]
+      },
+      "optional_parameters": ["thinking"]
+    }
+  },
+  "workspaces": {
+    "diagnostic-t018-audio-v63-poincare": {
+      "_note": "夹具/回归树：含合成模型与合成 spec sha，不适用正式钉扎",
+      "skip_pins": true
+    }
+  }
+}

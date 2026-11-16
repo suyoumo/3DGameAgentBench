@@ -1,0 +1,259 @@
+{
+ "stats": {
+  "workspaces": 3,
+  "workspace_types": {
+   "formal": 3
+  },
+  "invocations": 199,
+  "by_lineage": {
+   "glm": 50,
+   "minimax": 149
+  },
+  "by_role": {
+   "judgment": 91,
+   "review": 18,
+   "acquire": 66,
+   "build": 24
+  },
+  "by_status": {
+   "completed": 191,
+   "failed": 6,
+   "running": 2
+  },
+  "by_model": {
+   "glm-5.3-flashx": 50,
+   "MiniMax-M3.1-Flash": 149
+  },
+  "distinct_model_endpoint_pairs": 2,
+  "model_echo": {
+   "checked": 199,
+   "matched": 196,
+   "mismatched": 0
+  },
+  "frozen_parents_total": 14,
+  "findings_total": 4,
+  "warn_new": 0,
+  "warn_known": 0,
+  "info": 4,
+  "by_check": {
+   "r1_r2": {
+    "warn": 0,
+    "warn_known": 0,
+    "info": 1
+   },
+   "model_echo": {
+    "warn": 0,
+    "warn_known": 0,
+    "info": 3
+   }
+  },
+  "schema": "config-verifier-report/v1",
+  "tool_version": "1.0.0",
+  "generated_at": "2026-11-16T03:22:17+00:00",
+  "duration_seconds": 1.5,
+  "expect_matrix": null,
+  "known_differences": null,
+  "known_marked_findings": 0,
+  "spec_dirs": [
+   "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/specifications",
+   "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/step-specifications"
+  ],
+  "mode": "consistency-only"
+ },
+ "workspaces": [
+  {
+   "workspace": "output-glm-t021-trio-v85",
+   "workspace_root": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-glm-t021-trio-v85",
+   "workspace_type": "formal",
+   "invocations": 50,
+   "frozen_parents": 3,
+   "models": [
+    "glm-5.3-flashx"
+   ],
+   "endpoints": [
+    "1e90246348f66dd206b4bcbd68e0dff9657bfda32df9ae69b9b2ee7e164251ce"
+   ],
+   "expect_applied": false,
+   "scan_seconds": 0.17,
+   "check_stats": {
+    "model_echo": {
+     "checked": 50,
+     "mismatched": 0,
+     "echo_missing": 0
+    },
+    "endpoint": {
+     "models": 1,
+     "distinct_endpoints": 1,
+     "split_groups": 0,
+     "split_warns": 0,
+     "unexpected_vs_expect": 0
+    },
+    "sent_parameters": {
+     "judgment_calls": 23,
+     "sampling_sent_calls": 0,
+     "degraded_source_calls": 0
+    },
+    "evaluator": {
+     "distinct_tuples": 1,
+     "evaluator_code_sha256": "77717bedec79bdeae9d4f7fc7c67ac9b52dd8a8b85ca75d4494e77d37bc5ffd5",
+     "pinned_fields_checked": 0
+    },
+    "r1_r2": {
+     "slots": 12,
+     "homogeneous_multi_round": 11,
+     "split_slots": 0,
+     "single_round_slots": 1
+    },
+    "spec_sha256": {
+     "entries_checked": 3,
+     "mismatched": 0,
+     "unresolved": 0
+    }
+   }
+  },
+  {
+   "workspace": "output-t095-v3",
+   "workspace_root": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-t095-v3",
+   "workspace_type": "formal",
+   "invocations": 129,
+   "frozen_parents": 9,
+   "models": [
+    "MiniMax-M3.1-Flash"
+   ],
+   "endpoints": [
+    "ab6a8b83b9ed775e5633f5ff0525f5be5418e792bd8a9f8461993b39c9fcd3fa"
+   ],
+   "expect_applied": false,
+   "scan_seconds": 1.21,
+   "check_stats": {
+    "model_echo": {
+     "checked": 129,
+     "mismatched": 0,
+     "echo_missing": 3
+    },
+    "endpoint": {
+     "models": 1,
+     "distinct_endpoints": 1,
+     "split_groups": 0,
+     "split_warns": 0,
+     "unexpected_vs_expect": 0
+    },
+    "sent_parameters": {
+     "judgment_calls": 50,
+     "sampling_sent_calls": 0,
+     "degraded_source_calls": 0
+    },
+    "evaluator": {
+     "distinct_tuples": 1,
+     "evaluator_code_sha256": "140e867b5ad462dd70fd74220c4e5ce7f46e20a8c50a555c52d225dcf2b1f4ed",
+     "pinned_fields_checked": 0
+    },
+    "r1_r2": {
+     "slots": 24,
+     "homogeneous_multi_round": 24,
+     "split_slots": 0,
+     "single_round_slots": 0
+    },
+    "spec_sha256": {
+     "entries_checked": 9,
+     "mismatched": 0,
+     "unresolved": 0
+    }
+   }
+  },
+  {
+   "workspace": "reuse-minimax-judge-only-step-v16",
+   "workspace_root": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/reuse-minimax-judge-only-step-v16",
+   "workspace_type": "formal",
+   "invocations": 20,
+   "frozen_parents": 2,
+   "models": [
+    "MiniMax-M3.1-Flash"
+   ],
+   "endpoints": [
+    "ab6a8b83b9ed775e5633f5ff0525f5be5418e792bd8a9f8461993b39c9fcd3fa"
+   ],
+   "expect_applied": false,
+   "scan_seconds": 0.04,
+   "check_stats": {
+    "model_echo": {
+     "checked": 20,
+     "mismatched": 0,
+     "echo_missing": 0
+    },
+    "endpoint": {
+     "models": 1,
+     "distinct_endpoints": 1,
+     "split_groups": 0,
+     "split_warns": 0,
+     "unexpected_vs_expect": 0
+    },
+    "sent_parameters": {
+     "judgment_calls": 18,
+     "sampling_sent_calls": 0,
+     "degraded_source_calls": 0
+    },
+    "evaluator": {
+     "distinct_tuples": 1,
+     "evaluator_code_sha256": "02cc8c5262e72837ed704b3a80fc3107d1df52c6702ef5b2d0974257077df790",
+     "pinned_fields_checked": 0
+    },
+    "r1_r2": {
+     "slots": 9,
+     "homogeneous_multi_round": 9,
+     "split_slots": 0,
+     "single_round_slots": 0
+    },
+    "spec_sha256": {
+     "entries_checked": 62,
+     "mismatched": 0,
+     "unresolved": 0
+    }
+   }
+  }
+ ],
+ "findings": [
+  {
+   "check": "r1_r2",
+   "code": "SINGLE_ROUND_SLOT",
+   "severity": "info",
+   "workspace": "output-glm-t021-trio-v85",
+   "subject": "parent=C5#7 slot=judgment-0001-a2",
+   "detail": "仅见单轮 2（1 次调用）",
+   "parent": "C5#7",
+   "slot": "judgment-0001-a2",
+   "round": "2",
+   "calls": 1
+  },
+  {
+   "check": "model_echo",
+   "code": "ECHO_MISSING_NONCOMPLETED",
+   "severity": "info",
+   "workspace": "output-t095-v3",
+   "subject": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-t095-v3/T095/C10#1/invocations/030242d32c634d8f8312357519527307",
+   "detail": "status=running 无回显模型名（失败调用常见）",
+   "requested": "MiniMax-M3.1-Flash",
+   "role": "judgment"
+  },
+  {
+   "check": "model_echo",
+   "code": "ECHO_MISSING_NONCOMPLETED",
+   "severity": "info",
+   "workspace": "output-t095-v3",
+   "subject": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-t095-v3/T095/C10#1/invocations/693bb29eb34849548a061745112f380f",
+   "detail": "status=running 无回显模型名（失败调用常见）",
+   "requested": "MiniMax-M3.1-Flash",
+   "role": "judgment"
+  },
+  {
+   "check": "model_echo",
+   "code": "ECHO_MISSING_NONCOMPLETED",
+   "severity": "info",
+   "workspace": "output-t095-v3",
+   "subject": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-t095-v3/T095/H02/acquisition-attempts/003/invocations/ff73280062704dcbb4d098771e33503e",
+   "detail": "status=failed 无回显模型名（失败调用常见）",
+   "requested": "MiniMax-M3.1-Flash",
+   "role": "build"
+  }
+ ]
+}

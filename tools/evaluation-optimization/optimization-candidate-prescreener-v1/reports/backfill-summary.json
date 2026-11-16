@@ -1,0 +1,333 @@
+{
+ "rejected": [
+  {
+   "parent": "output-minimax2-t012-duo-v85/T012/H09",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "FAIL",
+   "captured_strict_FAIL": true,
+   "captured_lenient": true,
+   "fired": [
+    "C4/per-frame-vs-host-sampler:FAIL",
+    "C6/flight-window-unshot:FAIL"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": "C4/per-frame-vs-host-sampler",
+     "status": "captured-FAIL",
+     "note": "逐帧 case vs 50 ms host sampler"
+    },
+    {
+     "issue": 2,
+     "mapped_check": "C6/flight-window-unshot",
+     "status": "captured-FAIL",
+     "note": "images only before/at press/after terminal 4 s wait"
+    }
+   ]
+  },
+  {
+   "parent": "output-minimax2-t012-duo-v87/T012/H12",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "NOTE",
+   "captured_strict_FAIL": false,
+   "captured_lenient": false,
+   "fired": [],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "Q not bound to bare-sail precondition (gated-wait binding) - not in v1 rules"
+    },
+    {
+     "issue": 2,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "chain clearance < bounding radius (needs boom-swing sim) - not in v1 rules"
+    },
+    {
+     "issue": 3,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "native contact coords not recorded (evidence depth) - not in v1 rules"
+    }
+   ]
+  },
+  {
+   "parent": "output-glm-t021-h02-v87/T021/H02",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "FAIL",
+   "captured_strict_FAIL": true,
+   "captured_lenient": true,
+   "fired": [
+    "C1/quote-not-exact:FAIL",
+    "C2/per-frame-adapter-hook:WARN"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "per-serve landing geometry never captured - not in v1 rules"
+    },
+    {
+     "issue": 2,
+     "mapped_check": "C1/quote-not-exact",
+     "status": "captured-FAIL",
+     "note": "S13/S14/S21 non-exact quotes"
+    }
+   ]
+  },
+  {
+   "parent": "output-glm-t021-h02-v88/T021/H02",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "WARN",
+   "captured_strict_FAIL": false,
+   "captured_lenient": true,
+   "fired": [
+    "C2/per-frame-adapter-hook:WARN"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": "C2/per-frame-adapter-hook",
+     "status": "captured-WARN",
+     "note": "adapter capture hook feeding 'event' kind (divergent ruling; WARN default, FAIL under --strict-event-hooks)"
+    },
+    {
+     "issue": 2,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "summary prose accuracy - not machine-checkable"
+    }
+   ]
+  },
+  {
+   "parent": "output-glm-next3-v90/T010/C6#1",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "NOTE",
+   "captured_strict_FAIL": false,
+   "captured_lenient": false,
+   "fired": [],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "scripted drive stalls (needs drive simulation) - not in v1 rules"
+    },
+    {
+     "issue": 2,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "Run B stall - same class"
+    },
+    {
+     "issue": 3,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "carve pulse gating - same class"
+    },
+    {
+     "issue": 4,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "re-enter trigger zone coverage (track-level) - not in v1 rules"
+    },
+    {
+     "issue": 5,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "ordering observation minor - not in v1 rules"
+    }
+   ]
+  },
+  {
+   "parent": "output-minimax2-t012-h12-v90/T012/H12",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "FAIL",
+   "captured_strict_FAIL": true,
+   "captured_lenient": true,
+   "fired": [
+    "C2/api-wrapper-delegate-record:WARN",
+    "C3/GEO-001:FAIL",
+    "C5/behavior-override:FAIL"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": "C3/GEO-001",
+     "status": "captured-FAIL",
+     "note": "bearing 301.4deg vs port beam 270deg exceeds 30deg gun arc"
+    },
+    {
+     "issue": 2,
+     "mapped_check": "C5/behavior-override",
+     "status": "captured-FAIL",
+     "note": "S.ai = null beyond permitted presets"
+    },
+    {
+     "issue": 3,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "per-ball trajectory coverage in screenshot I/O gap - partially out of v1 scope"
+    }
+   ]
+  },
+  {
+   "parent": "output-minimax2-next3-v92/T021/H12",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "FAIL",
+   "captured_strict_FAIL": true,
+   "captured_lenient": true,
+   "fired": [
+    "C2/load-time-round-keying:WARN",
+    "C2/per-frame-adapter-hook:FAIL",
+    "C3/GEO-002:FAIL"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": "C3/GEO-002",
+     "status": "captured-FAIL",
+     "note": "POST_Z=4.525 vs source net-post cylinders at +/-5.4"
+    },
+    {
+     "issue": 2,
+     "mapped_check": "C2/per-frame-adapter-hook",
+     "status": "captured-FAIL",
+     "note": "per-frame __h12.tick event logging from event-processing path"
+    }
+   ]
+  },
+  {
+   "parent": "output-minimax-t027-c7-11-v93/T027/C7#11",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "FAIL",
+   "captured_strict_FAIL": true,
+   "captured_lenient": true,
+   "fired": [
+    "C1/cited-artifact-missing:FAIL",
+    "C2/engine-wrap-on-load:FAIL",
+    "C2/load-time-round-keying:WARN",
+    "C2/per-frame-adapter-hook:WARN",
+    "C4/cadence-gaps:WARN",
+    "C5/unreachable-state-preset:FAIL"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": "C2/engine-wrap-on-load",
+     "status": "captured-FAIL",
+     "note": "createWorld wrapper active on load, mutates every world"
+    },
+    {
+     "issue": 2,
+     "mapped_check": "C5/unreachable-state-preset",
+     "status": "captured-FAIL",
+     "note": "panicT=-303 not a source-reachable state"
+    },
+    {
+     "issue": 3,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "obsidian route not source-grounded (needs water-flow sim) - not in v1 rules"
+    },
+    {
+     "issue": 4,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "no rendered capture bracketing the 340 s boundary - C6 rule scope is flight-class only"
+    },
+    {
+     "issue": 5,
+     "mapped_check": "C4/cadence-gaps",
+     "status": "captured-WARN",
+     "note": "每0.1s continuous observation vs collection gaps (WARN)"
+    },
+    {
+     "issue": 6,
+     "mapped_check": "C1/cited-artifact-missing",
+     "status": "captured-FAIL",
+     "note": "cites unsupplied offline-runs/recon-T027-11"
+    }
+   ]
+  },
+  {
+   "parent": "output-glm-next3-v95/T017/C6#1",
+   "review_verdict": "REJECTED",
+   "screener_verdict": "FAIL",
+   "captured_strict_FAIL": true,
+   "captured_lenient": true,
+   "fired": [
+    "C3/ACQ-003:FAIL"
+   ],
+   "issues": [
+    {
+     "issue": 1,
+     "mapped_check": "C3/ACQ-003",
+     "status": "captured-FAIL",
+     "note": "keys cleared by classifyRace on every Enter; KeyW held once across 6 Enters"
+    },
+    {
+     "issue": 2,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "inverted steering until_js - not in v1 rules"
+    },
+    {
+     "issue": 3,
+     "mapped_check": null,
+     "status": "outside-v1-rules",
+     "note": "pacing margin - not in v1 rules"
+    }
+   ]
+  }
+ ],
+ "approved": [
+  {
+   "parent": "output-minimax2-t012-duo-v87/T012/H09",
+   "review_verdict": "APPROVED",
+   "screener_verdict": "NOTE",
+   "false_positive_FAIL": false,
+   "gray_zone_WARN": []
+  },
+  {
+   "parent": "output-glm-t021-trio-v85/T021/C5#7",
+   "review_verdict": "APPROVED",
+   "screener_verdict": "WARN",
+   "false_positive_FAIL": false,
+   "gray_zone_WARN": [
+    "C2/per-frame-adapter-hook"
+   ]
+  },
+  {
+   "parent": "output-glm-duo-v97/T017/C6#8",
+   "review_verdict": "APPROVED",
+   "screener_verdict": "NOTE",
+   "false_positive_FAIL": false,
+   "gray_zone_WARN": []
+  }
+ ],
+ "rule_validation": [
+  {
+   "parent": "output-minimax-t151-c5-1-v74/T151/C5#1",
+   "rule": "kind-event-log-unread",
+   "fired_FAIL": true,
+   "note": "judgment-stage rejection: S.log exported (L2702) but projection never read it"
+  }
+ ],
+ "metrics": {
+  "capture_rate_strict_FAIL": "6/9 (66.7%)",
+  "capture_rate_lenient_FAIL_or_WARN": "7/9 (77.8%)",
+  "issue_level": {
+   "total": 28,
+   "captured_FAIL": 11,
+   "captured_WARN": 2,
+   "outside_v1_rules": 15
+  },
+  "false_positive_rate_FAIL_on_approved": "0/3 (0.0%)",
+  "gray_zone_WARN_on_approved": "1/3",
+  "note": "rejected-set verdicts re-verified read-only from review-1-parsed.json; brief's 'T021 trio v87 C5#7' mapped to output-glm-t021-trio-v85 (latest approved trio C5#7; no output-glm-t021-trio-v87 exists); brief's 'T012/H09 v86 image-timing precedent' verified on output-minimax2-t012-duo-v85 review issue 2 (v86 review approved)"
+ }
+}
