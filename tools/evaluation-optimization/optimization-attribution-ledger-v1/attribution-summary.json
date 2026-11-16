@@ -1,0 +1,470 @@
+{
+ "completed_parents": 343,
+ "criteria": {
+  "apparent_fail_rate_pct": 62.68,
+  "attribution_distribution": {
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 137,
+   "game_behavior_absent": 78,
+   "unknown_attribution": 0
+  },
+  "attribution_x_subtype": {
+   "evidence_pipeline_gap|host_rejected_then_unknown": 28,
+   "evidence_pipeline_gap|judge_unknown_no_host_rejection": 95,
+   "evidence_pipeline_gap|repeat_split_disagreement": 14,
+   "game_behavior_absent|observed_counterexample": 67,
+   "game_behavior_absent|observed_counterexample+source_proven_missing": 4,
+   "game_behavior_absent|source_proven_missing": 7
+  },
+  "binding_fail_rate_pct": 0.0,
+  "fail_criteria": 215,
+  "pipeline_fail_rate_pct": 39.94,
+  "share_of_apparent_fail_pct": {
+   "binding_defect": 0.0,
+   "evidence_pipeline_gap": 63.72,
+   "game_behavior_absent": 36.28,
+   "unknown_attribution": 0.0
+  },
+  "split_disagreement_rows": 14,
+  "true_fail_rate_pct": 22.74,
+  "true_fail_rate_upper_bound_pct": 26.82,
+  "unattributed_rate_pct": 0.0
+ },
+ "fail_criteria": 215,
+ "generated_at": "2026-11-17T03:06:43+09:00",
+ "judged_criteria": 343,
+ "pairs": {
+  "fail_fail_pairs": 89,
+  "fail_involving_split_pairs": 17,
+  "ff_basis_agreement": 85,
+  "ff_basis_agreement_pct": 95.51,
+  "ff_category_agreement": 89,
+  "ff_category_agreement_pct": 100.0,
+  "ff_category_mismatches": [],
+  "pair_classes": {
+   "FAIL:FAIL": 89,
+   "PASS:PASS": 496,
+   "UNKNOWN:UNKNOWN": 350,
+   "split:PASS/FAIL": 9,
+   "split:UNKNOWN/FAIL": 8,
+   "split:UNKNOWN/PASS": 23
+  }
+ },
+ "pass_criteria": 128,
+ "per_task": {
+  "T003": {
+   "apparent_fail_rate_pct": 83.33,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 5,
+   "fail_criteria": 5,
+   "game_behavior_absent": 0,
+   "judged_criteria": 6,
+   "true_fail_rate_pct": 0.0,
+   "unknown_attribution": 0
+  },
+  "T009": {
+   "apparent_fail_rate_pct": 75.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 3,
+   "game_behavior_absent": 1,
+   "judged_criteria": 4,
+   "true_fail_rate_pct": 25.0,
+   "unknown_attribution": 0
+  },
+  "T010": {
+   "apparent_fail_rate_pct": 100.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 10,
+   "fail_criteria": 11,
+   "game_behavior_absent": 1,
+   "judged_criteria": 11,
+   "true_fail_rate_pct": 9.09,
+   "unknown_attribution": 0
+  },
+  "T011": {
+   "apparent_fail_rate_pct": 66.67,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 8,
+   "fail_criteria": 8,
+   "game_behavior_absent": 0,
+   "judged_criteria": 12,
+   "true_fail_rate_pct": 0.0,
+   "unknown_attribution": 0
+  },
+  "T012": {
+   "apparent_fail_rate_pct": 42.86,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 6,
+   "game_behavior_absent": 5,
+   "judged_criteria": 14,
+   "true_fail_rate_pct": 35.71,
+   "unknown_attribution": 0
+  },
+  "T013": {
+   "apparent_fail_rate_pct": 56.25,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 6,
+   "fail_criteria": 9,
+   "game_behavior_absent": 3,
+   "judged_criteria": 16,
+   "true_fail_rate_pct": 18.75,
+   "unknown_attribution": 0
+  },
+  "T014": {
+   "apparent_fail_rate_pct": 35.71,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 5,
+   "fail_criteria": 5,
+   "game_behavior_absent": 0,
+   "judged_criteria": 14,
+   "true_fail_rate_pct": 0.0,
+   "unknown_attribution": 0
+  },
+  "T016": {
+   "apparent_fail_rate_pct": 61.54,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 6,
+   "fail_criteria": 8,
+   "game_behavior_absent": 2,
+   "judged_criteria": 13,
+   "true_fail_rate_pct": 15.38,
+   "unknown_attribution": 0
+  },
+  "T017": {
+   "apparent_fail_rate_pct": 71.43,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 5,
+   "fail_criteria": 5,
+   "game_behavior_absent": 0,
+   "judged_criteria": 7,
+   "true_fail_rate_pct": 0.0,
+   "unknown_attribution": 0
+  },
+  "T018": {
+   "apparent_fail_rate_pct": 71.43,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 8,
+   "fail_criteria": 10,
+   "game_behavior_absent": 2,
+   "judged_criteria": 14,
+   "true_fail_rate_pct": 14.29,
+   "unknown_attribution": 0
+  },
+  "T019": {
+   "apparent_fail_rate_pct": 53.85,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 3,
+   "fail_criteria": 7,
+   "game_behavior_absent": 4,
+   "judged_criteria": 13,
+   "true_fail_rate_pct": 30.77,
+   "unknown_attribution": 0
+  },
+  "T020": {
+   "apparent_fail_rate_pct": 84.62,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 10,
+   "fail_criteria": 11,
+   "game_behavior_absent": 1,
+   "judged_criteria": 13,
+   "true_fail_rate_pct": 7.69,
+   "unknown_attribution": 0
+  },
+  "T021": {
+   "apparent_fail_rate_pct": 75.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 10,
+   "fail_criteria": 12,
+   "game_behavior_absent": 2,
+   "judged_criteria": 16,
+   "true_fail_rate_pct": 12.5,
+   "unknown_attribution": 0
+  },
+  "T023": {
+   "apparent_fail_rate_pct": 66.67,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 8,
+   "fail_criteria": 10,
+   "game_behavior_absent": 2,
+   "judged_criteria": 15,
+   "true_fail_rate_pct": 13.33,
+   "unknown_attribution": 0
+  },
+  "T025": {
+   "apparent_fail_rate_pct": 46.15,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 6,
+   "game_behavior_absent": 4,
+   "judged_criteria": 13,
+   "true_fail_rate_pct": 30.77,
+   "unknown_attribution": 0
+  },
+  "T026": {
+   "apparent_fail_rate_pct": 81.25,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 10,
+   "fail_criteria": 13,
+   "game_behavior_absent": 3,
+   "judged_criteria": 16,
+   "true_fail_rate_pct": 18.75,
+   "unknown_attribution": 0
+  },
+  "T027": {
+   "apparent_fail_rate_pct": 87.5,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 4,
+   "fail_criteria": 7,
+   "game_behavior_absent": 3,
+   "judged_criteria": 8,
+   "true_fail_rate_pct": 37.5,
+   "unknown_attribution": 0
+  },
+  "T035": {
+   "apparent_fail_rate_pct": 54.55,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 4,
+   "fail_criteria": 6,
+   "game_behavior_absent": 2,
+   "judged_criteria": 11,
+   "true_fail_rate_pct": 18.18,
+   "unknown_attribution": 0
+  },
+  "T082": {
+   "apparent_fail_rate_pct": 80.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 5,
+   "fail_criteria": 8,
+   "game_behavior_absent": 3,
+   "judged_criteria": 10,
+   "true_fail_rate_pct": 30.0,
+   "unknown_attribution": 0
+  },
+  "T090": {
+   "apparent_fail_rate_pct": 28.57,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 0,
+   "fail_criteria": 2,
+   "game_behavior_absent": 2,
+   "judged_criteria": 7,
+   "true_fail_rate_pct": 28.57,
+   "unknown_attribution": 0
+  },
+  "T091": {
+   "apparent_fail_rate_pct": 33.33,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 1,
+   "game_behavior_absent": 0,
+   "judged_criteria": 3,
+   "true_fail_rate_pct": 0.0,
+   "unknown_attribution": 0
+  },
+  "T092": {
+   "apparent_fail_rate_pct": 80.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 3,
+   "fail_criteria": 4,
+   "game_behavior_absent": 1,
+   "judged_criteria": 5,
+   "true_fail_rate_pct": 20.0,
+   "unknown_attribution": 0
+  },
+  "T095": {
+   "apparent_fail_rate_pct": 62.5,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 5,
+   "game_behavior_absent": 3,
+   "judged_criteria": 8,
+   "true_fail_rate_pct": 37.5,
+   "unknown_attribution": 0
+  },
+  "T097": {
+   "apparent_fail_rate_pct": 87.5,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 3,
+   "fail_criteria": 7,
+   "game_behavior_absent": 4,
+   "judged_criteria": 8,
+   "true_fail_rate_pct": 50.0,
+   "unknown_attribution": 0
+  },
+  "T098": {
+   "apparent_fail_rate_pct": 40.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 2,
+   "game_behavior_absent": 1,
+   "judged_criteria": 5,
+   "true_fail_rate_pct": 20.0,
+   "unknown_attribution": 0
+  },
+  "T099": {
+   "apparent_fail_rate_pct": 38.46,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 5,
+   "game_behavior_absent": 3,
+   "judged_criteria": 13,
+   "true_fail_rate_pct": 23.08,
+   "unknown_attribution": 0
+  },
+  "T100": {
+   "apparent_fail_rate_pct": 25.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 0,
+   "fail_criteria": 1,
+   "game_behavior_absent": 1,
+   "judged_criteria": 4,
+   "true_fail_rate_pct": 25.0,
+   "unknown_attribution": 0
+  },
+  "T102": {
+   "apparent_fail_rate_pct": 57.14,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 4,
+   "game_behavior_absent": 3,
+   "judged_criteria": 7,
+   "true_fail_rate_pct": 42.86,
+   "unknown_attribution": 0
+  },
+  "T105": {
+   "apparent_fail_rate_pct": 60.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 3,
+   "game_behavior_absent": 2,
+   "judged_criteria": 5,
+   "true_fail_rate_pct": 40.0,
+   "unknown_attribution": 0
+  },
+  "T108": {
+   "apparent_fail_rate_pct": 60.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 3,
+   "game_behavior_absent": 1,
+   "judged_criteria": 5,
+   "true_fail_rate_pct": 20.0,
+   "unknown_attribution": 0
+  },
+  "T111": {
+   "apparent_fail_rate_pct": 85.71,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 6,
+   "game_behavior_absent": 5,
+   "judged_criteria": 7,
+   "true_fail_rate_pct": 71.43,
+   "unknown_attribution": 0
+  },
+  "T115": {
+   "apparent_fail_rate_pct": 100.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 4,
+   "game_behavior_absent": 2,
+   "judged_criteria": 4,
+   "true_fail_rate_pct": 50.0,
+   "unknown_attribution": 0
+  },
+  "T121": {
+   "apparent_fail_rate_pct": 62.5,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 3,
+   "fail_criteria": 5,
+   "game_behavior_absent": 2,
+   "judged_criteria": 8,
+   "true_fail_rate_pct": 25.0,
+   "unknown_attribution": 0
+  },
+  "T124": {
+   "apparent_fail_rate_pct": 40.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 0,
+   "fail_criteria": 2,
+   "game_behavior_absent": 2,
+   "judged_criteria": 5,
+   "true_fail_rate_pct": 40.0,
+   "unknown_attribution": 0
+  },
+  "T151": {
+   "apparent_fail_rate_pct": 37.5,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 0,
+   "fail_criteria": 3,
+   "game_behavior_absent": 3,
+   "judged_criteria": 8,
+   "true_fail_rate_pct": 37.5,
+   "unknown_attribution": 0
+  },
+  "T165": {
+   "apparent_fail_rate_pct": 57.14,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 2,
+   "fail_criteria": 4,
+   "game_behavior_absent": 2,
+   "judged_criteria": 7,
+   "true_fail_rate_pct": 28.57,
+   "unknown_attribution": 0
+  },
+  "U032": {
+   "apparent_fail_rate_pct": 50.0,
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 1,
+   "fail_criteria": 4,
+   "game_behavior_absent": 3,
+   "judged_criteria": 8,
+   "true_fail_rate_pct": 37.5,
+   "unknown_attribution": 0
+  }
+ },
+ "problems": [],
+ "rejected_fail_attempts": {
+  "attribution_distribution": {
+   "binding_defect": 1,
+   "evidence_pipeline_gap": 23,
+   "game_behavior_absent": 0,
+   "unknown_attribution": 0
+  },
+  "count": 24,
+  "note": "judge-claimed FAIL votes the host rejected; they never became final votes and are invisible in verdict tallies",
+  "subtype_distribution": {
+   "contract_evidence_kind_missing": 8,
+   "contract_quote_mismatch": 7,
+   "native_event_record_missing": 6,
+   "no_post_action_evidence": 2,
+   "required_phase_not_established": 1
+  }
+ },
+ "schema": "attribution-ledger/v1",
+ "votes": {
+  "apparent_fail_vote_rate_pct": 10.0,
+  "attribution_distribution": {
+   "binding_defect": 0,
+   "evidence_pipeline_gap": 0,
+   "game_behavior_absent": 195,
+   "unknown_attribution": 0
+  },
+  "by_judge": {
+   "MiniMax-M3.1-Flash": {
+    "game_behavior_absent": 177
+   },
+   "step-5-preview": {
+    "game_behavior_absent": 18
+   }
+  },
+  "decisive_basis_distribution": {
+   "observed_counterexample": 175,
+   "source_proven_missing": 20
+  },
+  "fail_votes": 195,
+  "fail_votes_with_prior_host_rejection": 18,
+  "total_final_votes": 1950,
+  "true_fail_vote_rate_pct": 10.0
+ }
+}

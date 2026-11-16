@@ -1,0 +1,80 @@
+{
+  "schema": "actor-merge-patch-application/v1",
+  "preflight": {
+    "scene_harness_orders_converge": true,
+    "scene_harness_composed_sha256": "2fd2f52d68dd163cf8e70a07482b3357813634a1a9d550450ed4c3838a24318a",
+    "vd-run-full_matches_actor-vd-v1": true,
+    "pe-scene-payload_matches_actor-pe-v1": true,
+    "cascade-atomic-scene_matches_actor-cascade-v1": true
+  },
+  "applied": {
+    "vd-run-full": {
+      "patch": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/verify-dedup-scripts-run_full_task_evaluation.py.patch",
+      "patch_sha256": "0e27066f0c4010c5d2b3f42dd8c542846267f7ef125a8419aaa5bd9e37d33117",
+      "target": "scripts/run_full_task_evaluation.py",
+      "dry_run": "patching file 'scripts/run_full_task_evaluation.py'",
+      "applied": "patching file 'scripts/run_full_task_evaluation.py'"
+    },
+    "vd-scene-harness": {
+      "patch": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/verify-dedup-app-services-scene_harness.py.patch",
+      "patch_sha256": "a0b61e1c2bfae5d8b96621db9a853c6207e6bf98b0bb2333304fe245d6492956",
+      "target": "app/services/scene_harness.py",
+      "dry_run": "patching file 'app/services/scene_harness.py'",
+      "applied": "patching file 'app/services/scene_harness.py'"
+    },
+    "bc-scene-harness": {
+      "patch": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-builder-contract-v1/builder-contract.patch",
+      "patch_sha256": "9e49df8f164ca621beafc3a1cec70ee850610a8f25a88dd2eb5240fb66f445a9",
+      "target": "app/services/scene_harness.py",
+      "dry_run": "patching file 'app/services/scene_harness.py'",
+      "applied": "patching file 'app/services/scene_harness.py'"
+    },
+    "pe-scene-payload": {
+      "patch": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-prompt-evidence-v1/prompt-fix.patch",
+      "patch_sha256": "250271b389865b20496fb93a1fe6ce88a7a5a3cc015ba7824f8ba3682f4d7999",
+      "target": "app/services/scene_payload.py",
+      "dry_run": "patching file 'app/services/scene_payload.py'",
+      "applied": "patching file 'app/services/scene_payload.py'"
+    },
+    "cascade-atomic-scene": {
+      "patch": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-cascade-evidence-v1/actor-hook/cascade-gate.patch",
+      "patch_sha256": "74919dffae8e8ba6af54ddaa1be34c92d2e76197a0aaf9d0a7cae6c5511b0467",
+      "target": "app/services/atomic_scene.py",
+      "dry_run": "patching file 'app/services/atomic_scene.py'",
+      "applied": "patching file 'app/services/atomic_scene.py'"
+    }
+  },
+  "changed_files": [
+    "app/services/atomic_scene.py",
+    "app/services/scene_harness.py",
+    "app/services/scene_payload.py",
+    "scripts/run_full_task_evaluation.py"
+  ],
+  "composed_equals_source_actors": [
+    "app/services/atomic_scene.py",
+    "app/services/scene_payload.py",
+    "scripts/run_full_task_evaluation.py"
+  ],
+  "net_diffs": {
+    "app/services/atomic_scene.py": {
+      "diff": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-actor-merge-v1/merged-app-services-atomic_scene.py.patch",
+      "diff_sha256": "74919dffae8e8ba6af54ddaa1be34c92d2e76197a0aaf9d0a7cae6c5511b0467",
+      "merged_sha256": "7a283826aef787be2c82309192de0b9be8645c018dba5c4460f5098cf02ea695"
+    },
+    "app/services/scene_harness.py": {
+      "diff": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-actor-merge-v1/merged-app-services-scene_harness.py.patch",
+      "diff_sha256": "3b484886a4dbf458eb12cab29f426be2e9fd9bbce1efc77d18593ada6c6f8da1",
+      "merged_sha256": "2fd2f52d68dd163cf8e70a07482b3357813634a1a9d550450ed4c3838a24318a"
+    },
+    "app/services/scene_payload.py": {
+      "diff": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-actor-merge-v1/merged-app-services-scene_payload.py.patch",
+      "diff_sha256": "250271b389865b20496fb93a1fe6ce88a7a5a3cc015ba7824f8ba3682f4d7999",
+      "merged_sha256": "4f3da60190d8a8c780e9a0cbd56c5cad824ec1a102b72e61a5c9f59ef8c29e8f"
+    },
+    "scripts/run_full_task_evaluation.py": {
+      "diff": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-actor-merge-v1/merged-scripts-run_full_task_evaluation.py.patch",
+      "diff_sha256": "0e27066f0c4010c5d2b3f42dd8c542846267f7ef125a8419aaa5bd9e37d33117",
+      "merged_sha256": "b0e9c796a70716e056fc76c4f645c27481b9ba47368705d2f3ca64c97175b357"
+    }
+  }
+}
