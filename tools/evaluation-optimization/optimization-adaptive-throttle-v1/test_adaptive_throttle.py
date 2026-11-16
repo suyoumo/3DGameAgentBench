@@ -30,6 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from adaptive_throttle import (  # noqa: E402
     AdaptiveSendGate,
     AdaptiveThrottle,
+    CATEGORY_LOCAL_CANCELLED,
+    CATEGORY_LOCAL_ERROR,
     CATEGORY_QUOTA_WINDOW_1308,
     CATEGORY_RATE_LIMIT_MINUTE_1302,
     CATEGORY_SUCCESS,
@@ -806,6 +808,218 @@ class LauncherIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await transport.call("s", outcome=original)
         self.assertEqual(caught.exception.http_status, 429)
         self.assertEqual(caught.exception.body["error"]["code"], "1302")
+
+
+# ===========================================================================
+# F. 匿名评审 v3 C-T1/C-T2 语义修复：取消记账 / 本地失败不计成功 / FIFO 等待队列
+# ===========================================================================
+
+
+class LocalCancelledTests(unittest.IsolatedAsyncioTestCase):
+    """C-T1①：CancelledError 记 local_cancelled，绝不入 provider failure 账本。"""
+
+    def test_classify_exception_categorises_cancelled_as_local(self):
+        result = classify_exception(asyncio.CancelledError())
+        self.assertEqual(result.category, CATEGORY_LOCAL_CANCELLED)
+        # 本地类别都在策略表里有说明行
+        self.assertIn(CATEGORY_LOCAL_CANCELLED, POLICY_TABLE)
+        self.assertIn(CATEGORY_LOCAL_ERROR, POLICY_TABLE)
+
+    async def test_cancelled_send_never_counts_as_provider_failure(self):
+        gate, clock = make_gate(4, provider="glm")
+        # 先制造一次真实收缩，验证取消不叠加任何节流动作
+        gate.throttle.report_failure(classification_1302(), slot="a")
+        gate.throttle.report_failure(classification_1302(), slot="b")
+        self.assertEqual(gate.capacity, 2)
+        gate.throttle.report_success(slot="warm")  # streak=1，取消后必须保持
+
+        async def cancellable_send():
+            async with gate.slot("judgment-0009-r1-a1"):
+                await asyncio.Event().wait()  # 模拟在途发送被操作员停止
+
+        task = asyncio.create_task(cancellable_send())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        events = gate.throttle.events
+        self.assertTrue(any(e.get("event") == "local_cancelled" for e in events))
+        self.assertFalse(any(e.get("event") == "failure" and
+                             e.get("category") not in (CATEGORY_LOCAL_CANCELLED,)
+                             and e.get("slot") == "judgment-0009-r1-a1" for e in events))
+        cancelled_rows = [e for e in events if e.get("event") == "local_cancelled"]
+        self.assertEqual(cancelled_rows[0]["action"], "no_throttle_change")
+        # 取消不触发容量收缩/暂停/槽冷却，也不清成功计数
+        self.assertEqual(gate.capacity, 2)
+        self.assertEqual(gate.semaphore.paused_for(), 0.0)
+        self.assertEqual(gate.semaphore.slot_cooldown_for("judgment-0009-r1-a1"), 0.0)
+        self.assertEqual(gate.throttle._success_streak, 1)
+        # 槽已归还（无泄漏）
+        self.assertEqual(gate.gate_in_flight, 0)
+        self.assertTrue(gate.completion_assertions()["no_in_flight_leak"])
+
+
+class LocalStructuredFailureTests(unittest.IsolatedAsyncioTestCase):
+    """C-T2②：with 体的本地异常（ValueError 等）不得计为 success / 拼出容量恢复。"""
+
+    async def test_local_valueerror_resets_streak_and_blocks_recovery(self):
+        gate, clock = make_gate(4)
+        # 1302 风暴：4→2（与既有 test_capacity_recovers_after_healthy_streak 同构）
+        gate.throttle.report_failure(classification_1302(), slot="a")
+        gate.throttle.report_failure(classification_1302(), slot="b")
+        self.assertEqual(gate.capacity, 2)
+        clock.advance(31 + 600)  # 退避过期 + 距收缩 ≥ 恢复间隔
+
+        # 5 次真实成功（streak=5）后夹一次本地 ValueError 失败
+        for i in range(5):
+            async with gate:
+                pass
+        self.assertEqual(gate.throttle._success_streak, 5)
+        with self.assertRaises(ValueError):
+            async with gate.slot("local-bad-a1", payload_bytes=10, batch_size=1):
+                raise ValueError("structured failure returned by invoke")
+        # 本地失败：单独账本行 + 清零成功计数 + 容量不变
+        local_rows = [e for e in gate.throttle.events if e.get("event") == "local_error"]
+        self.assertTrue(local_rows)
+        self.assertEqual(local_rows[0]["error_type"], "ValueError")
+        self.assertEqual(local_rows[0]["action"], "reset_success_streak_only")
+        self.assertEqual(gate.throttle._success_streak, 0)
+        # 再一次成功只到 streak=1：绝不能触发容量恢复（旧缺陷正是在此 +1）
+        async with gate:
+            pass
+        recoveries = [e for e in gate.throttle.events
+                      if e.get("action") == "capacity_recover"]
+        self.assertEqual(recoveries, [])
+        self.assertEqual(gate.capacity, 2)
+        # 对照组：随后 6 连续真实成功恢复机制本身未被破坏
+        for i in range(6):
+            async with gate:
+                pass
+        self.assertEqual(gate.capacity, 3)
+        # 本地失败也不留暂停/槽冷却（不是 provider 信号）
+        self.assertEqual(gate.semaphore.paused_for(), 0.0)
+        self.assertEqual(gate.semaphore.slot_cooldown_for("local-bad-a1"), 0.0)
+
+    async def test_report_failure_dispatches_local_categories_defensively(self):
+        gate, clock = make_gate(4)
+        gate.throttle.report_failure(
+            classify_exception(asyncio.CancelledError()), slot="s")
+        self.assertTrue(any(e.get("event") == "local_cancelled"
+                            for e in gate.throttle.events))
+        self.assertEqual(gate.capacity, 4)
+
+
+class FifoWaitQueueTests(unittest.IsolatedAsyncioTestCase):
+    """C-T1③：FIFO 等待队列取代 50ms 轮询（asyncio.Queue 同构：deque+事件）。"""
+
+    def _sem(self, clock, sleep):
+        return ShrinkableSemaphore(1, clock=clock, sleep_fn=sleep)
+
+    async def test_grant_order_is_strictly_fifo_and_synchronous(self):
+        clock, sleep = make_fake_env()
+        sem = self._sem(clock, sleep)
+        order = []
+        await sem.acquire()  # holder（快路径）
+
+        async def waiter(tag):
+            await sem.acquire()
+            order.append(tag)
+            sem.release()
+
+        tasks = [asyncio.create_task(waiter(tag)) for tag in ("A", "B", "C")]
+        for _ in range(4):
+            await asyncio.sleep(0)
+        self.assertEqual(sem.waiting, 3)
+        sem.release()
+        # FIFO 同步授予：release 的同一临界区内队首 A 已拿到（无 ≤50ms 延迟地板）
+        self.assertEqual(sem.in_flight, 1)
+        await asyncio.gather(*tasks)
+        self.assertEqual(order, ["A", "B", "C"])  # 后到者不可能越过更早者（无饥饿）
+        self.assertEqual(sem.in_flight, 0)
+
+    async def test_capacity_waiters_never_poll(self):
+        clock = FakeClock()
+        sleep_calls = []
+
+        async def counting_sleep(seconds):
+            sleep_calls.append(seconds)
+            await asyncio.sleep(0)
+
+        sem = self._sem(clock, counting_sleep)
+        await sem.acquire()  # holder
+
+        async def waiter(tag):
+            await sem.acquire()
+            sem.release()
+
+        tasks = [asyncio.create_task(waiter(tag)) for tag in ("A", "B", "C")]
+        for _ in range(8):  # 事件循环空转多轮：旧实现每轮 3×0.05 轮询
+            await asyncio.sleep(0)
+        self.assertEqual(sem.waiting, 3)
+        self.assertEqual(sleep_calls, [])  # 纯事件等待，零轮询
+        sem.release()
+        await asyncio.gather(*tasks)
+        self.assertEqual(sleep_calls, [])  # 授予路径同样无需睡眠
+
+    async def test_cancelled_waiter_removed_without_leaking_or_blocking(self):
+        clock, sleep = make_fake_env()
+        sem = self._sem(clock, sleep)
+        order = []
+        await sem.acquire()
+
+        async def waiter(tag):
+            await sem.acquire()
+            order.append(tag)
+            sem.release()
+
+        a, b, c = (asyncio.create_task(waiter(tag)) for tag in ("A", "B", "C"))
+        for _ in range(4):
+            await asyncio.sleep(0)
+        self.assertEqual(sem.waiting, 3)
+        b.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await b
+        self.assertEqual(sem.waiting, 2)  # 出队干净
+        sem.release()
+        await asyncio.gather(a, c)
+        self.assertEqual(order, ["A", "C"])
+        self.assertEqual(sem.in_flight, 0)
+
+    async def test_deadline_waiter_does_not_head_block_later_waiters(self):
+        # 槽冷却等自身期限不构成队头阻塞：不同槽的后来者照常放行。
+        # sleep 只让出不推进假钟（期限等待者保持阻塞，由测试推进时钟）。
+        clock = FakeClock()
+
+        async def yielding_sleep(seconds):
+            await asyncio.sleep(0)
+
+        sem = ShrinkableSemaphore(2, clock=clock, sleep_fn=yielding_sleep)
+        await sem.acquire(slot="warming-slot")  # in_flight=1
+        sem.slot_cooldown("cooling-slot", clock.mono() + 60)
+
+        async def cooling():
+            await sem.acquire(slot="cooling-slot")  # 只被自身 60s 冷却挡住
+            sem.release()
+
+        async def fresh():
+            await sem.acquire(slot="fresh-slot")  # 容量尚 1：应立即自授予
+            sem.release()
+
+        cooling_task = asyncio.create_task(cooling())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.assertGreater(sem.waiting, 0)  # cooling 在队列里睡着等期限
+        fresh_task = asyncio.create_task(fresh())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.assertTrue(fresh_task.done())  # fresh 不被 cooling 的队头期限阻塞
+        await fresh_task
+        clock.advance(61)  # 冷却到期：cooling 的下一轮探测自授予
+        await cooling_task
+        sem.release()  # warming-slot 归还
+        self.assertEqual(sem.in_flight, 0)
 
 
 if __name__ == "__main__":
