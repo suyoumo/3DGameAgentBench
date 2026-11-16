@@ -36,3 +36,9 @@ identity chains.
 | C-fixes (4 items) | `optimization-v3-fixes-v1/` + in-place fixes to prescreener/throttle/cascade/builder-gate | prescreener spec-missing→SKIP (not silent PASS); throttle CancelledError/local-error/FIFO; cascade evidence_any_of alignment; gate pre-check before attempt write | 26 new tests all green | Cross-piece zero drift (backfill metrics byte-identical) |
 
 Video policy (selective on/off) was produced but user ruled: all models record video by default — full audit replay capability for every model's scoring quality.
+
+## Build Guard (2026-11-16 18:10)
+
+| Piece | Directory | What it does | Tests |
+|---|---|---|---|
+| DNS preflight + build budget + integration | `optimization-build-guard-v1/` | Pre-build DNS health probe (1s, 3-strike window close); complexity-tiered max_tokens (16K/32K/64K per user ruling); per-parent build cap=3 with MAIN escalation; P0-A invoke chain integration | 67/67 (3 interpreters, 2 runners) |
