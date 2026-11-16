@@ -10,10 +10,12 @@ All historical outputs are read read-only; nothing outside
 optimization-candidate-prescreener-v1/ is written.
 """
 
+import hashlib
 import json
 import math
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -154,6 +156,149 @@ def test_backfill_metrics():
     assert m["capture_rate_strict_FAIL"].startswith("6/9")
     assert m["capture_rate_lenient_FAIL_or_WARN"].startswith("7/9")
     assert m["false_positive_rate_FAIL_on_approved"].startswith("0/3")
+
+
+# ------------------------------------------------- spec-unavailable regression (C-P6)
+# Generic synthetic fixtures: any new batch task reproduces the channel --
+# a spec that is missing / unparseable / lacks this criterion's rubric must
+# yield explicit SKIP rows, the SKIPPED_NONVERIFIABLE flag and CLI exit 3,
+# never a vacuous all-green report.
+
+def _make_candidate(parent, sources=None, evidence=None, observe_js="return { events: [] };"):
+    os.makedirs(parent, exist_ok=True)
+    for rel, text in (sources or {}).items():
+        path = os.path.join(parent, "source", rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    candidate = {"scenarios": [{"id": "s1", "observe_js": observe_js,
+                                "source_evidence": evidence or [],
+                                "atomic_checks": [{"atom_id": "a1"}]}],
+                 "insertions": []}
+    with open(os.path.join(parent, "candidate.json"), "w", encoding="utf-8") as fh:
+        json.dump(candidate, fh, ensure_ascii=False)
+
+
+def _make_repo_root(tmp, task_id):
+    """Synthetic repo root whose step-specifications/ pins _repo_root()."""
+    root = os.path.join(tmp, "repo-root")
+    os.makedirs(os.path.join(root, "step-specifications"), exist_ok=True)
+    return os.path.join(root, "out-run", task_id, "H01")
+
+
+def _sev_map(rep):
+    return {c["id"]: c["severity"] for c in rep["checks"]}
+
+
+def test_spec_missing_yields_skip_not_pass():
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T998")
+        _make_candidate(parent)  # no step-specifications/T998.json anywhere
+        rep = ps.screen_parent(parent)
+        sevs = _sev_map(rep)
+        assert rep["spec_loaded"] is False
+        assert sevs["C4"] == "SKIP" and sevs["C5"] == "SKIP" and sevs["C6"] == "SKIP"
+        assert rep["verdict"] == "SKIP"  # NOT PASS: unverifiable is not green
+        assert rep["skipped_nonverifiable"] is True
+        assert "SKIPPED_NONVERIFIABLE" in rep["flags"]
+        reason = rep["spec_unavailable_reason"]
+        assert reason.startswith("spec_unavailable:")
+        skip_rows = [f for c in rep["checks"] if c["id"] == "C4" for f in c["findings"]]
+        assert any("spec_unavailable" in e for f in skip_rows for e in f["evidence"])
+        # spec-independent checks keep running
+        assert sevs["C1"] in ("PASS", "NOTE") and sevs["C2"] in ("PASS", "NOTE")
+
+
+def test_spec_parse_failure_yields_skip_not_pass():
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T997")
+        _make_candidate(parent)
+        spec_path = os.path.join(tmp, "repo-root", "step-specifications", "T997.json")
+        with open(spec_path, "w", encoding="utf-8") as fh:
+            fh.write('{"detailed_rubrics": {"rubrics": [BROKEN JSON')
+        rep = ps.screen_parent(parent)
+        assert rep["spec_loaded"] is False
+        sevs = _sev_map(rep)
+        assert sevs["C4"] == "SKIP" and sevs["C5"] == "SKIP" and sevs["C6"] == "SKIP"
+        assert "failed to load/parse" in rep["spec_unavailable_reason"]
+        assert rep["verdict"] == "SKIP"
+
+
+def test_spec_without_matching_rubric_yields_skip():
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T996")
+        _make_candidate(parent)
+        spec_path = os.path.join(tmp, "repo-root", "step-specifications", "T996.json")
+        with open(spec_path, "w", encoding="utf-8") as fh:
+            json.dump({"detailed_rubrics": {"rubrics": [
+                {"criterion_id": "H99", "atoms": [
+                    {"id": "a1", "contract": {"evidence": [{"kind": "event"}]}}]}]}}, fh)
+        rep = ps.screen_parent(parent)
+        sevs = _sev_map(rep)
+        assert sevs["C4"] == "SKIP"
+        assert "no rubric for criterion" in rep["spec_unavailable_reason"]
+
+
+def test_cli_exit_code_3_when_unverifiable():
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T995")
+        _make_candidate(parent)
+        rc = ps.main([parent])
+        assert rc == 3  # not 0: SKIP is distinguishable from green at the CLI
+
+
+# ------------------------------------------------- sha-pin path derivation (C-P1)
+# A pin must be verified against the file the evidence references (any
+# manifest entry, not a hardcoded index.html), with a source-tree fallback.
+
+def _sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_sha_pin_verifies_referenced_file_not_hardcoded_index():
+    index_html = "<html>entry</html>"
+    app_js = "function tick() { return 1; }"
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T994")
+        _make_candidate(parent, sources={"index.html": index_html, "assets/app.js": app_js})
+        # correct pin of a NON-index asset file, referenced by path -> clean
+        c1_ok = _c1_for(parent, ["assets/app.js sha256=%s — pinned asset" % _sha(app_js)])
+        assert not [f for f in c1_ok if f["rule"].startswith("sha-pin")]
+        # pin references index.html but carries the asset's hash -> FAIL (漏报 closed)
+        c1_wrong = _c1_for(parent, ["index.html sha256=%s — wrong file's hash" % _sha(app_js)])
+        rules = [f["rule"] for f in c1_wrong if f["rule"].startswith("sha-pin")]
+        assert rules == ["sha-pin-mismatch"]
+        mismatch = [f for f in c1_wrong if f["rule"] == "sha-pin-mismatch"][0]
+        assert any("index.html" in e for e in mismatch["evidence"])
+        # unpinned hash matching no supplied file, no path token -> WARN (not silent)
+        stranger = hashlib.sha256(b"unrelated-bytes").hexdigest()
+        c1_lost = _c1_for(parent, ["sha256=%s — unattributed pin" % stranger])
+        assert [f["rule"] for f in c1_lost if f["rule"].startswith("sha-pin")] == ["sha-pin-unresolved"]
+
+
+def _c1_for(parent, evidence):
+    """Re-screen with the given source_evidence, returning C1 findings."""
+    with open(os.path.join(parent, "candidate.json"), encoding="utf-8") as fh:
+        candidate = json.load(fh)
+    candidate["scenarios"][0]["source_evidence"] = evidence
+    with open(os.path.join(parent, "candidate.json"), "w", encoding="utf-8") as fh:
+        json.dump(candidate, fh, ensure_ascii=False)
+    rep = ps.screen_parent(parent)
+    return [f for c in rep["checks"] if c["id"] == "C1" for f in c["findings"]]
+
+
+def test_sha_pin_single_file_source_keeps_fail_on_mismatch():
+    index_html = "<html>only entry</html>"
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T993")
+        _make_candidate(parent, sources={"index.html": index_html},
+                        evidence=["index.html sha256=%s — correct" % _sha(index_html)])
+        rep = ps.screen_parent(parent)
+        assert not [f for c in rep["checks"] for f in c["findings"]
+                    if f["rule"].startswith("sha-pin")]
+        wrong = hashlib.sha256(b"not-the-file").hexdigest()
+        c1 = _c1_for(parent, ["index.html sha256=%s — stale pin" % wrong])
+        assert [f["rule"] for f in c1 if f["rule"].startswith("sha-pin")] == ["sha-pin-mismatch"]
 
 
 def _run_all():
