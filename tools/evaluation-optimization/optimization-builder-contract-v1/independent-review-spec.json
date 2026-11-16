@@ -1,0 +1,110 @@
+{
+  "schema": "hardbench37-independent-review-spec/v1",
+  "review_id": "optimization-builder-contract-v1-independent-carson",
+  "for_MAIN_to_arrange": {
+    "reviewer": "carson (independent continuation)",
+    "object": "optimization-builder-contract-v1/ (derived actor actor-bc-v1 + prescreen cascade gate + offline proof chain)",
+    "decision_RIGHT_after_review": "MAIN accepts or rejects this exact derived actor and gate adapter before any launch authorization; this directory creates no allowance, manifest or refund"
+  },
+  "change_under_review": {
+    "base_actor": "actor-evidence-v61 (frozen; fingerprint 77717bed..., 71 evaluator pins)",
+    "derived_actor": "optimization-builder-contract-v1/actor-bc-v1",
+    "changed_files": ["app/services/scene_harness.py"],
+    "patch": "optimization-builder-contract-v1/builder-contract.patch",
+    "one_line": "The BUILD_PROMPT constant (root of both frozen builder-prompt composition chains: run_artifact_validation.py:951 and scene_harness.evaluate_scenes) gains one additive block of six nightly-lesson clauses plus a self-check obligation; the P0-B prescreener becomes the mechanical gate between builder output and the first review call via prescreen_gate.py, which touches no frozen actor",
+    "gate_adapter": "optimization-builder-contract-v1/prescreen_gate.py (launcher-layer wrapper; optimization-candidate-prescreener-v1/prescreen.py imported read-only and unmodified)"
+  },
+  "in_scope_claims_to_verify": [
+    {
+      "id": "R1",
+      "claim": "The actor change is builder prompt text construction only",
+      "how_to_verify": [
+        "diff actor-evidence-v61/app/services/scene_harness.py against optimization-builder-contract-v1/actor-bc-v1/app/services/scene_harness.py; the delta must be exactly the builder-contract.patch single insert-only hunk appending builder_contract_v2.txt inside the BUILD_PROMPT string constant",
+        "confirm no other production file differs between the two actors (base-copy.json inventories all 699 copied files; spot-check shas)",
+        "confirm REVIEW_PROMPT, JUDGE_PROMPT, scene_advisory.AUDIT_PROMPT and every gate/validator file are byte-identical to the frozen pins"
+      ]
+    },
+    {
+      "id": "R2",
+      "claim": "The six clauses faithfully encode the nightly lessons without adding scoring requirements",
+      "how_to_verify": [
+        "map each clause to its precedent in builder_contract_v2.md (C1 h02-v87 quotes / C2 t027-v93 createWorld + v92 per-frame tick / C3 t012-h12-v90 arc + v92 net posts + t017-v95 key clearing / C4 T151 v74 log read + h09-v85 sampling / C5 S.ai=null + panicT=-303 / C6 h09-v85 flight window)",
+        "confirm the closing sentence ('add no scoring requirement and change no frozen contract') matches the actual diff: no thresholds, verdicts or contract language are altered",
+        "confirm the C2 clause keeps the archived disputed event-clone precedent as a bounded read of an existing native log (trio v82-v85 vs v88 ruling left to human adjudication, same as P0-B C2's WARN default)"
+      ]
+    },
+    {
+      "id": "R3",
+      "claim": "Flip proof is genuine and zero-API",
+      "how_to_verify": [
+        "test_builder_contract.py::test_clause_markers_flip_between_actors: every clause marker is absent from the frozen base BUILD_PROMPT and present in the derived one",
+        "test_rejection_vocabulary_maps_to_live_clause_markers: each of the nine pinned historical rejection texts links its actual issue substrings to exactly the clause that pre-empts that defect class, and the issue-level mapping equals inputs/manifest.json's published summary mapping",
+        "test_production_stage_identity_replay_changes_only_prompt_and_fingerprint: the frozen driver's stage_identity() computed on the historical work directory output-glm-next3-v90/T010/C6#1 differs between the actors ONLY in prompt and evaluator_code_sha256, and the replayed driver sha equals the historical frozen-parent driver pin (e821b5b3...)",
+        "confirm no network/credential use: run_offline_tests.py scrubs the environment; result JSONs record api_calls: 0"
+      ]
+    },
+    {
+      "id": "R4",
+      "claim": "Zero regression against the frozen baseline",
+      "how_to_verify": [
+        "regression-atomic: 352/352 passed, identical count to the frozen baseline (12 suites)",
+        "regression-certification: 137/137 passed (includes tests/test_scene_harness.py, the suite that exercises the changed file)",
+        "builder-contract: 27/27 passed"
+      ]
+    },
+    {
+      "id": "R5",
+      "claim": "The prescreen gate enforces the cascade without touching frozen actors or the review prompt",
+      "how_to_verify": [
+        "prescreen_gate.py imports optimization-candidate-prescreener-v1/prescreen.py read-only (diff the prescreener against its P0-B delivery; it must be unmodified)",
+        "test_prescreen_gate.py: the wrapper passes build/judgment calls through untouched, intercepts only the first review call, never appends gate material to any model prompt, never writes inside the candidate work directory, and raises PrescreenBlocked without sending on FAIL",
+        "WARN policy matches anonymous-review verdict #3: default pass with needs_human_adjudication=true; block only under warn_mode=block or --strict-event-hooks",
+        "gate records land in a launcher-owned state dir, not in the frozen candidate outputs"
+      ]
+    },
+    {
+      "id": "R6",
+      "claim": "The retrospective projection numbers are reproducible and honestly labeled",
+      "how_to_verify": [
+        "re-run retro_validate.py: prescreen gate blocks 6/9 historical first-review rejections before the review call under the default policy, 7/9 under strict/warn-blocking, and 0/3 approved controls are blocked",
+        "confirm the two residual cases are labeled non-deterministic (clause coverage without a live-build proof), and the issue-level clause mapping matches the pinned review texts",
+        "confirm the per-blocked-case saving quoted (1 review call + one 30-60min repair round) comes from the optimization document Q1 cost model, not a new claim"
+      ]
+    },
+    {
+      "id": "R7",
+      "claim": "Isolation, provenance and identity-boundary discipline",
+      "how_to_verify": [
+        "derive_actor.py verified all 71 frozen pins before copying; only app/services/scene_harness.py was writable; everything else 0444 after finalize",
+        "inputs/manifest.json pins the nine rejection snapshots and the replay root inventory; re-hash to confirm the historical outputs were not modified",
+        "the declared identity boundary holds: build prompt sha256 changes (asserted by test_declared_identity_boundary_prompt_sha_changes), so actor-bc-v1 must not resume retained build/review receipts from other actors (compatible_stage refuses; not relaxed) -- it is for new batches built from scratch",
+        "actor-evidence-v61, actor-pe-v1 (P1-A), output-* and preparation-* trees untouched (read-only inputs); this work wrote only inside optimization-builder-contract-v1/"
+      ]
+    }
+  ],
+  "out_of_scope_rejections": [
+    "Any change to review/judgment prompts, scoring, thresholds or verdict semantics",
+    "Any change to gates, validators, schemas, retry budgets or manifests",
+    "Any edit to the P0-B prescreener itself (it is a delivered, independently passed artifact)",
+    "Any launch authorization, allowance, refund reset or new-game execution",
+    "Any edit to the frozen actor-evidence-v61 itself",
+    "Any claim that clause coverage equals proven prevention (that requires live builds)"
+  ],
+  "evidence_index": {
+    "design": "optimization-builder-contract-v1/design.md",
+    "contract_text": "optimization-builder-contract-v1/builder_contract_v2.txt",
+    "contract_mapping": "optimization-builder-contract-v1/builder_contract_v2.md",
+    "patch": "optimization-builder-contract-v1/builder-contract.patch",
+    "identity": "optimization-builder-contract-v1/actor-fingerprint.json",
+    "review_report": "optimization-builder-contract-v1/builder-contract-review.json",
+    "gate_adapter": "optimization-builder-contract-v1/prescreen_gate.py",
+    "retrospective": "optimization-builder-contract-v1/reports/retro-projection.json",
+    "tests": [
+      "optimization-builder-contract-v1/builder-contract-test-result.json",
+      "optimization-builder-contract-v1/regression-atomic-test-result.json",
+      "optimization-builder-contract-v1/regression-certification-test-result.json",
+      "optimization-builder-contract-v1/prescreen-gate-test-result.json",
+      "optimization-builder-contract-v1/retro-test-result.json"
+    ]
+  }
+}

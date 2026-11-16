@@ -19,3 +19,11 @@ send gate) → hardened-actor judgments → config verification at audit time.
 
 Red line (empirically enforced): no optimization may break whole-parent
 identity chains.
+
+## P3 Batch-1 (2026-11-16, all independently reviewed PASS 3/3)
+
+| Piece | Directory | What it does | Tests | Key metric |
+|---|---|---|---|---|
+| P3-5 cascade evidence | `optimization-cascade-evidence-v1/` | Per-atom evidence-package cascade: code-only package dual-judgment first (KB-size), escalate to real capture only when needed; behavioral-atom code-PASS always rejected+escalated; classifier derived from frozen `KNOWN_KINDS` (74 specs / 3598 atoms smoke, zero exceptions); dual independent lineages, zero cross-package import | 86/86 + 11/11 gate | Flip proof 4/4 on historical votes; 352/352 zero regression |
+| P3-1 builder contract + prescreen cascade | `optimization-builder-contract-v1/` | Six-lesson contract injected into builder prompt (single-hunk actor derivation); prescreen gate before review — FAIL never sends review, feeds back via existing repair channel | 27/27 + 11/11 + 38/38 | Retro-projection: 6/9 historical rejections blocked pre-review; residual rejection ~16% |
+| P3-2 intake gate | `optimization-intake-gate-v1/` | Task-onboarding feasibility check (six dimensions + channel catalog); retro on all 503 parents: 341 acquirable / 149 needs-remediation / 13 not-acquirable (WebGL-counter ×6, audio ×11); zero false-kill vs 2632 historical votes | 27/27 | Three known true cases zero miss |

@@ -1,0 +1,355 @@
+{
+  "schema": "intake-channel-catalog/v1",
+  "version": "1.0.0",
+  "updated": "2026-11-16",
+  "scope": "HardBench37 (hardbench35-final-20261111) 本session实证的通道事实。新批次扩展方式：append 到 game_channel_facts / remediations / scan_signatures，不改已有条目id。",
+  "usage": "intake_check.py 在入场时查询本目录：①evidence kind是否在冻结runtime能力面内 ②该游戏的事件/状态/渲染/帧循环/音频通道扫描签名 ③无原生通道时按 remediations 的 status 决定 需协议补救/不可采。也是 P0-B C4 的原生通道清单扩展数据源（优化方案P3节末条：通道清单知识库并入P0-B C4）。",
+  "runtime_capabilities": {
+    "description": "冻结actor家族（fingerprint 707b353e…/77717bed… 血统，optimization-builder-contract-v1/actor-bc-v1 为当前基座副本）的证据类路由能力面。",
+    "runtime_kinds": [
+      "state",
+      "image",
+      "hud",
+      "console",
+      "event"
+    ],
+    "code_kinds": [
+      "source",
+      "code"
+    ],
+    "unsupported_runtime_kinds": [
+      "geometry",
+      "video",
+      "audio"
+    ],
+    "evidence": {
+      "file": "optimization-builder-contract-v1/actor-bc-v1/scripts/evidence_routing.py",
+      "lines": "6-9, 92",
+      "quote": "RUNTIME_KINDS = {\"state\",\"image\",\"hud\",\"console\",\"event\"}; UNSUPPORTED_RUNTIME_KINDS = {\"geometry\",\"video\",\"audio\"}; route = \"runtime_unsupported\" if required & UNSUPPORTED_RUNTIME_KINDS ..."
+    },
+    "per_frame": {
+      "accepted_channel": "原生 frame_state_paths + sample_interval_ms=0（T012/H09 v87 过审口径）",
+      "rejected_pattern": "sample_interval_ms>0 的宿主采样器在60Hz下每3帧取1（T012/H09 duo-v85 拒因1）",
+      "game_side_hook": "requestAnimationFrame 帧循环 + 固定步长模拟（acc/dt 模式）是可插装帧点；无 rAF 循环则逐帧类证据无处插装"
+    },
+    "audio": {
+      "capture_channel": "冻结runtime无任何音频采集通道；归档run视频明确不是可听证据（T100/C10#7 v41 候选 forbidden list: 'Do not use the archived video as audible evidence.'）",
+      "historical_votes": "史上全部 audio-kind 原子判票均为 UNKNOWN：T102.cp10.C10#7.full.out-audio 4/4 UNKNOWN（output-step-t102-c10-7-prebuilt-v33 + v42），T111.cp10.C10#7.pkg28_beam_warning.creak 2/2 UNKNOWN（output-step-t111-c10-7-prebuilt-v38）",
+      "webaudio_game_side_note": "游戏侧 WebAudio 合成存在≠音频证据可采：T100 源码有全套 AudioContext 合成（index.html L1230 起），但音频 kind 仍不可采——判定瓶颈在runtime采集面不在游戏合成面"
+    }
+  },
+  "game_channel_facts": [
+    {
+      "id": "T151-persistent-log",
+      "task": "T151",
+      "pattern": "persistent_native_event_log",
+      "pattern_class": "event_persistent",
+      "detail": "S.log 持久动作日志（depart/queue/refused/arrive/relay-held/observe…），经 window.__arena_state 以有界尾克隆只读导出（最近40条）。event类证据可直接读，无需任何插装。",
+      "evidence": [
+        {
+          "file": "index.html",
+          "line": 1335,
+          "quote": "S.lastRefusal = null; S.refusals = 0; S.log = [];"
+        },
+        {
+          "file": "index.html",
+          "line": 2639,
+          "quote": "window.__arena_state = {"
+        },
+        {
+          "file": "index.html",
+          "line": 2702,
+          "quote": "route: S.route.slice(), legs: S.legs.slice(), log: S.log.slice(-40),"
+        }
+      ],
+      "precedent": "T151 v74 五票判拒：源码已导出 S.log（L2702）而 observe 投影漏读；v75 修复=补 events: s.log || []。教训：先读已存在的原生通道，漏读是候选缺陷（P0-B C4 kind-event-log-unread 同源）。",
+      "source_pin": "output-minimax-failed-v27/T151/H11/source/index.html sha256 6978bc62…同源任一 pin"
+    },
+    {
+      "id": "T010-callback-slots-only",
+      "task": "T010",
+      "pattern": "callback_slots_only_no_persistent_event_channel",
+      "pattern_class": "event_callback_only",
+      "detail": "全部真实原生事件只经 PEVENTS/KEVENTS 回调槽发射（onSegment('lower') 触发雪崩、onAvalanche、onGate、KEVENTS.onStumble/onCrash/onFinish/onCaught）；makeEvents() 只造 null 槽位，源码任何位置不存在持久事件/历史数组，公开 __arena_state 导出（Object.freeze）不含任何事件记录。",
+      "evidence": [
+        {
+          "file": "index.html",
+          "line": 1774,
+          "quote": "function makeEvents() { return { onCrash: null, onStartLine: null, onFinish: null, onLand: null, onTrick: null, onTrickVoid: null, onNoScore: null, onShuffle: null, onGate: null, onSegment: null }; }"
+        },
+        {
+          "file": "index.html",
+          "line": 1778,
+          "quote": "const PEVENTS = makeEvents(), KEVENTS = makeEvents();"
+        },
+        {
+          "file": "index.html",
+          "line": 3490,
+          "quote": "window.__arena_state = Object.freeze({ game: 'Powder Line', state: game.state, position: …（无events字段）"
+        }
+      ],
+      "precedent": "h02-blocker-v87：T010/H02 全部原子要求 {state,event,image} 且无 evidence_any_of 替代；宿主只接受带非空 events/native_history 列的行——无通道的hook-free计划最多产出全UNKNOWN（T010/H05 同血统 6/6 UNKNOWN 实证）。补救=read-only 事件镜像插入（C6#1 v87 已用同构镜像），但需修正计划的 hook-free forbidden 条款（blocker option a/b）。",
+      "source_pin": "output-glm-next3-v87/T010/C6#1/source/index.html sha256 d854ca51…"
+    },
+    {
+      "id": "T021-events-cleared-each-step",
+      "task": "T021",
+      "pattern": "transient_events_cleared_each_step",
+      "pattern_class": "event_transient",
+      "detail": "S.events 在120Hz固定步内累积（touch/serve/whistle/point/net/control…），processEvents() 每步消费后立即 S.events.length = 0 清空；__arena_state 是 VB.snapshot(S) 的 getter，快照字段（phase/score/ball_position/last_call…）不含 events 列表。事件只在单步窗口内可见。",
+      "evidence": [
+        {
+          "file": "index.html",
+          "line": 354,
+          "quote": "S.controlled = idx; S.events.push({ k: 'control', idx: idx });"
+        },
+        {
+          "file": "index.html",
+          "line": 2081,
+          "quote": "S.events.length = 0;"
+        },
+        {
+          "file": "index.html",
+          "line": 2087,
+          "quote": "var snap = VB.snapshot(S);"
+        },
+        {
+          "file": "index.html",
+          "line": 2088,
+          "quote": "Object.defineProperty(window, '__arena_state', { get: function () { return snap; }, set: function () {}, … });"
+        }
+      ],
+      "precedent": "T021/C5#7 trio v82–v85 过审：只读有界 S.events 克隆（锚在清空点）被认可为 event 证据合法通道（分歧灰区：v88 裁定'adapter不得加hooks'→P0-B C2 默认WARN/--strict升FAIL）。即：可采但需协议补救+送审前裁决。",
+      "source_pin": "output-glm-t021-h02-v86/T021/H02/source/index.html sha256 6187b5b9…（T021 pin）"
+    },
+    {
+      "id": "T035-state-export-no-webgl-counters",
+      "task": "T035",
+      "pattern": "state_export_without_browser_resource_counters",
+      "pattern_class": "state_counter_gap",
+      "detail": "__arena_state 导出极丰富（levels/budget/members/convoy/acceptanceRows/airship/lift…deepFreeze），但不含任何 WebGL 存活资源计数（缓冲/纹理/着色器程序）。游戏源码 0 处 createBuffer/deleteBuffer（在 three.min.js 内部）。H05 合同要求的计数只能由宿主侧计数包装产生——游戏不暴露。",
+      "evidence": [
+        {
+          "file": "index.html",
+          "line": 2589,
+          "quote": "var exported = Object.freeze({ mode: 'ready' });"
+        },
+        {
+          "file": "index.html",
+          "line": 2622,
+          "quote": "exported = deepFreeze({ game: 'Ironspan Crossing', mode: game.mode, …（无buffer/texture/program计数字段）"
+        },
+        {
+          "file": "index.html",
+          "line": 548,
+          "quote": "var renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });"
+        }
+      ],
+      "precedent": "diagnostic-t035-h05-independent-v81-carson：v80 计数包装原型仅证机制存在（空fixture 13/13），G1-G8 全开（宿主采集器/跨帧聚合/上下文识别/轮次驱动/门禁算术/回执绑定/失效路径/授权评审），can_enter_formal_collection_now=False。3/3候选预算已耗尽。intake 结论：结构性不可采（除非补救被接受）。",
+      "source_pin": "output-glm-t035-c6-11-fixed-v77/T035/C6#11/source/index.html"
+    },
+    {
+      "id": "T100-webaudio-synthesis-present",
+      "task": "T100",
+      "pattern": "webaudio_synthesis_present_but_kind_uncapturable",
+      "pattern_class": "audio_game_side_ok_runtime_blocked",
+      "detail": "游戏侧全套 WebAudio 合成（无音频文件）：AudioContext + createOscillator 15处 + createGain 27处（蹄声/呼吸/欢呼 sfxThud/AU.breathG/sfxCheer）。但 audio kind 不在冻结runtime采集面内——游戏合成存在不改变证据不可采。",
+      "evidence": [
+        {
+          "file": "index.html",
+          "line": 1230,
+          "quote": "// ------- WebAudio synthesis (no audio files)"
+        },
+        {
+          "file": "index.html",
+          "line": 1234,
+          "quote": "const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;"
+        },
+        {
+          "file": "index.html",
+          "line": 1270,
+          "quote": "const o = ctx.createOscillator(); o.type = 'sine';"
+        }
+      ],
+      "precedent": "output-step-t100-c10-7-infrastructure-v41：review 曾批准含 read-only audio analyser taps（__evalHarness.audioEvidence()）的计划，但采集死于 adaptive 超时，音频证据从未落地；同族 T102/T111 audio-kind 原子判票全 UNKNOWN。",
+      "source_pin": "output-minimax-pool-1-v10/T100/H10/source/index.html"
+    }
+  ],
+  "remediations": [
+    {
+      "id": "read-native-event-log-first",
+      "applies_to": "event kind + 游戏已有持久原生事件日志（persistent_native_event_log 模式）",
+      "action": "observe 投影直接读 __arena_state 的 log/events 字段；禁止另行插装",
+      "status": "available_no_remediation_needed",
+      "intake_verdict": "ACQUIRABLE",
+      "precedents": [
+        "T151 v75 修复 events: s.log || []（v74 五票拒的对照面）"
+      ]
+    },
+    {
+      "id": "read-only-bounded-event-clone",
+      "applies_to": "event kind + transient_events_cleared_each_step 模式（每步清空）",
+      "action": "锚在清空点（S.events.length=0 前）的只读有界克隆适配器；hook内不得写状态/加fixture",
+      "status": "available_gray_warn_pre_adjudication",
+      "precedents": [
+        "T021/C5#7 trio v82–v85 过审（唯一合法通道认可）",
+        "分歧：H02 v88 裁定 adapter 不得加 hooks（P0-B C2 --strict 升 FAIL）"
+      ],
+      "intake_verdict": "NEEDS_REMEDIATION"
+    },
+    {
+      "id": "read-only-event-mirror-insertion",
+      "applies_to": "event kind + callback_slots_only 模式（无持久数组，仅回调槽）",
+      "action": "在回调槽上挂只读镜像写入 events/native_history 列表 + 投影读取；必须同步修正计划的 hook-free forbidden 条款并经 fresh review",
+      "status": "available_requires_plan_amendment",
+      "precedents": [
+        "T010/C6#1 v87 候选已用同构 PEVENTS/KEVENTS 镜像",
+        "T010/H02 blocker option a（preparation-glm-next3-v87-poincare/h02-blocker-v87.json）"
+      ],
+      "intake_verdict": "NEEDS_REMEDIATION"
+    },
+    {
+      "id": "static-geometry-recompute",
+      "applies_to": "geometry kind（冻结runtime无采集面）",
+      "action": "静态源码复算（坐标/方位/几何常数对照）或经 conjunction 其余 kind（state/image/source）承载几何事实",
+      "status": "available_precedented",
+      "precedents": [
+        "P0-B C3 GEO-001/GEO-002 规则框架",
+        "历史 geometry-kind 合取原子 17个有票且多数PASS（T091.cp11.H04.a01 PASS×2 等）",
+        "geometry-only 原子 5个史上零票"
+      ],
+      "intake_verdict": "NEEDS_REMEDIATION"
+    },
+    {
+      "id": "conjunction-facet-substitution-video",
+      "applies_to": "video kind 出现在含 runtime kind 的合取中",
+      "action": "video 事实经合取其余 kind（image/source/state）承载；video-only 原子无接受先例",
+      "status": "available_single_precedent",
+      "precedents": [
+        "T099.cp10.H14.a01 ('image','source','state','video') PASS×2（output-minimax-fresh-unresolved-v21/T099/H14）",
+        "video-only 原子 T091.cp11.C11#6.a149 史上零票"
+      ],
+      "intake_verdict": "NEEDS_REMEDIATION"
+    },
+    {
+      "id": "webgl-counting-wrapper-collector",
+      "applies_to": "state kind 但合同要求浏览器级存活资源计数（缓冲/纹理/程序），游戏导出面无此数据",
+      "action": "受信宿主计数包装采集器（install-before-first-script、跨帧聚合、上下文识别、轮次驱动、门禁算术、回执绑定）——须按 v81 AC1-AC5 关闭 G1-G8 并获授权评审后生效",
+      "status": "not_accepted_prototype_only",
+      "precedents": [
+        "diagnostic-t035-h05-independent-v81-carson verdict: can_enter_formal_collection_now=False（G1-G8 gap list）"
+      ],
+      "intake_verdict": "NOT_ACQUIRABLE"
+    },
+    {
+      "id": "audio-analyser-taps",
+      "applies_to": "audio kind（冻结runtime无音频采集面；归档视频非可听证据）",
+      "action": "候选侧 read-only analyser taps（__evalHarness.audioEvidence() 型）——曾获单次review批准但从未实际产出音频证据；未入冻结runtime",
+      "status": "not_accepted_no_successful_capture_ever",
+      "precedents": [
+        "T100/C10#7 v41 review 批准计划但采集死于 adaptive 超时（validation-status: invalid_scene_attempt）",
+        "史上 audio-kind 判票 6/6 全 UNKNOWN"
+      ],
+      "intake_verdict": "NOT_ACQUIRABLE"
+    }
+  ],
+  "scan_signatures": {
+    "description": "intake_check.py 源码扫描签名（纯只读regex）。新增游戏族通道模式时在此追加，勿改已有。",
+    "state_export": {
+      "arena_state_markers": [
+        "__arena_state"
+      ],
+      "note": "找到 marker 后解析其赋值/getter对象字面量的顶层键集合，作为该游戏可读状态面"
+    },
+    "event_channel": {
+      "persistent": [
+        "\\.log\\.push\\(",
+        "\\.events\\.push\\("
+      ],
+      "persistent_export": [
+        "(log|events|history)\\s*:\\s*[A-Za-z_$][\\w$]*\\.(log|events)\\s*\\.slice",
+        "(log|events|history)\\s*:\\s*[A-Za-z_$][\\w$]*\\.(log|events)\\b"
+      ],
+      "clear_each_step": [
+        "\\.events\\.length\\s*=\\s*0",
+        "\\.events\\.splice\\(\\s*0",
+        "while\\s*\\([^)]*\\.events\\.length\\s*\\)"
+      ],
+      "callback_slots_only": [
+        "function makeEvents",
+        "EVENTS\\.on[A-Z]\\w*\\s*=",
+        "on(Avalanche|Gate|Segment|Stumble|Crash|Finish|Caught)\\s*[:=]"
+      ]
+    },
+    "render_surface": [
+      "<canvas",
+      "createElement\\(['\\\"]canvas",
+      "getContext\\(['\\\"]webgl",
+      "getContext\\(['\\\"]2d",
+      "WebGLRenderer",
+      "new THREE\\."
+    ],
+    "frame_loop": [
+      "requestAnimationFrame\\(",
+      "\\.render\\(",
+      "setAnimationFrame"
+    ],
+    "fixed_timestep_hints": [
+      "\\bacc\\b.*\\bdt\\b",
+      "1\\s*/\\s*120",
+      "fixed.*timestep|timestep.*fixed"
+    ],
+    "webaudio": [
+      "AudioContext",
+      "webkitAudioContext",
+      "createOscillator",
+      "OscillatorNode",
+      "createBufferSource"
+    ],
+    "counter_requirement_text": {
+      "zh": [
+        "存活缓冲",
+        "缓冲.{0,6}(createBuffer|deleteBuffer)",
+        "着色器程序",
+        "WebGL\\s*存活资源",
+        "纹理.{0,10}存活"
+      ],
+      "en": [
+        "createBuffer\\s*[-−]\\s*deleteBuffer",
+        "live buffer",
+        "surviving buffer",
+        "shader program count"
+      ]
+    },
+    "perframe_requirement_text": [
+      "逐帧",
+      "每帧",
+      "每一帧",
+      "per-frame",
+      "frame-by-frame",
+      "连续采样",
+      "每 0\\.1s",
+      "每0\\.1s"
+    ]
+  },
+  "known_truths_v1_backfill": [
+    {
+      "truth": "T035/H05 不可采（合同要求游戏不暴露的buffer计数）",
+      "binding": "specifications/T035.json input.rubrics[H05] + step-specifications/T035.json atom T035.cp6.H05.a01",
+      "expected_intake_verdict": "NOT_ACQUIRABLE",
+      "evidence": "diagnostic-t035-h05-independent-v81-carson/report.json gap_list G1-G8"
+    },
+    {
+      "truth": "T010/H02 无 event 通道",
+      "binding": "step-specifications/T010.json H02 atoms a01-a05 kinds含event",
+      "expected_intake_verdict": "event面 NEEDS_REMEDIATION（无持久原生事件导出通道）",
+      "evidence": "preparation-glm-next3-v87-poincare/h02-blocker-v87.json channel_precheck_finding"
+    },
+    {
+      "truth": "T100 音频模态不可采",
+      "binding": "step-specifications/T100.json atoms raw29_audio_hoof/breathing/cheer kinds含audio",
+      "expected_intake_verdict": "NOT_ACQUIRABLE",
+      "evidence": "audio∉RUNTIME_KINDS（evidence_routing.py）+ 史上audio-kind判票6/6 UNKNOWN + T102/T111/T100三代实证"
+    }
+  ]
+}

@@ -1,0 +1,165 @@
+{
+ "schema": "optimization-cascade-evidence-v1/e2e-drill-report v1",
+ "generated_at": "2026-11-16T05:45:45.345986+00:00",
+ "mode": "fully offline (zero API / zero browser / zero credentials)",
+ "flow": "classify -> build+verify KB-scale code package -> dual votes -> host-gate admission -> cascade decision -> escalation record",
+ "rows": [
+  {
+   "drill": "static-pass",
+   "atom_id": "DRILL.S1.check.a01",
+   "evidence_kinds": [
+    "source"
+   ],
+   "atom_class": "static",
+   "gate_class": "static",
+   "package": {
+    "id": "DRILL.S1.DRILL.S1.check.a01.case-1.codepkg-l1",
+    "sha256": "a32e93760acf60cf0cb6459393599ba75219092fe26122c66b5fe2fd3f37f409",
+    "quote_bytes": 65,
+    "verify_issues": []
+   },
+   "dual_status": "PASS",
+   "failure_basis": null,
+   "outcome": "FINAL_PASS_L1",
+   "reason": "static contract atom (spec evidence kinds == {source}); dual PASS on the code package is terminal at level 1",
+   "evidence_package_level": 1,
+   "admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": true,
+     "reason_code": null
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": true,
+     "reason_code": null
+    }
+   ]
+  },
+  {
+   "drill": "behavior-pass",
+   "atom_id": "DRILL.S1.throw.a01",
+   "evidence_kinds": [
+    "source",
+    "state"
+   ],
+   "atom_class": "behavior",
+   "gate_class": "behavior",
+   "package": {
+    "id": "DRILL.S1.DRILL.S1.throw.a01.case-1.codepkg-l1",
+    "sha256": "6fb987576a86217cb8dad53faf828c492c5bb48f83d1c4b05d5e84ce7850b236",
+    "quote_bytes": 223,
+    "verify_issues": []
+   },
+   "dual_status": "PASS",
+   "failure_basis": null,
+   "outcome": "ESCALATE_L2",
+   "reason": "rejected votes (invalid_scene_attempt); package escalates to level 2",
+   "evidence_package_level": null,
+   "admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": false,
+     "reason_code": "invalid_scene_attempt"
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": false,
+     "reason_code": "invalid_scene_attempt"
+    }
+   ],
+   "escalation_record": "drills/escalation-behavior-pass.json"
+  },
+  {
+   "drill": "behavior-spm-fail",
+   "atom_id": "DRILL.S1.throw.a01",
+   "evidence_kinds": [
+    "source",
+    "state"
+   ],
+   "atom_class": "behavior",
+   "gate_class": "behavior",
+   "package": {
+    "id": "DRILL.S1.DRILL.S1.throw.a01.case-1.codepkg-l1",
+    "sha256": "6fb987576a86217cb8dad53faf828c492c5bb48f83d1c4b05d5e84ce7850b236",
+    "quote_bytes": 223,
+    "verify_issues": []
+   },
+   "dual_status": "FAIL",
+   "failure_basis": "source_proven_missing",
+   "outcome": "FINAL_FAIL_L1",
+   "reason": "dual FAIL via failure_basis=source_proven_missing on the same code package (T115/H01, T099/H12 precedent); terminal at level 1",
+   "evidence_package_level": 1,
+   "admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": true,
+     "reason_code": null
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": true,
+     "reason_code": null
+    }
+   ]
+  },
+  {
+   "drill": "behavior-unknown",
+   "atom_id": "DRILL.S1.throw.a01",
+   "evidence_kinds": [
+    "source",
+    "state"
+   ],
+   "atom_class": "behavior",
+   "gate_class": "behavior",
+   "package": {
+    "id": "DRILL.S1.DRILL.S1.throw.a01.case-1.codepkg-l1",
+    "sha256": "6fb987576a86217cb8dad53faf828c492c5bb48f83d1c4b05d5e84ce7850b236",
+    "quote_bytes": 223,
+    "verify_issues": []
+   },
+   "dual_status": "UNKNOWN",
+   "failure_basis": null,
+   "outcome": "ESCALATE_L2",
+   "reason": "dual UNKNOWN; the code package could not decide -- escalate",
+   "evidence_package_level": null,
+   "admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": true,
+     "reason_code": null
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": true,
+     "reason_code": null
+    }
+   ],
+   "escalation_record": "drills/escalation-behavior-unknown.json"
+  }
+ ],
+ "checks": [
+  {
+   "check": "static atom dual code PASS -> FINAL_PASS_L1",
+   "pass": true
+  },
+  {
+   "check": "behavior atom dual code PASS -> rejected+ESCALATE_L2",
+   "pass": true
+  },
+  {
+   "check": "behavior atom dual spm FAIL -> FINAL_FAIL_L1 (T115/T099)",
+   "pass": true
+  },
+  {
+   "check": "behavior atom dual UNKNOWN -> ESCALATE_L2",
+   "pass": true
+  }
+ ],
+ "kb_scale_note": {
+  "static_quote_bytes": 65,
+  "behavior_quote_bytes": 223,
+  "budget": 24576
+ },
+ "verdict": "E2E_DRILL_PASS"
+}
