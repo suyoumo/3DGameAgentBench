@@ -1,0 +1,267 @@
+--- a/scripts/run_full_task_evaluation.py
++++ b/scripts/run_full_task_evaluation.py
+@@ -38,7 +38,8 @@
+ from app.services.atomic_plugin_capture import validate_atomic_plugin_capture
+ from app.services.atomic_plugin_runtime import PluginEpochLedger, install_atomic_overlay
+ from app.services.evidence_contract import (
+-    attach_evidence_contracts, canonical_hash, evaluator_fingerprint, file_sha256,
++    EVALUATOR_FILES, REPOSITORY, attach_evidence_contracts, canonical_hash,
++    evaluator_fingerprint, file_sha256,
+ )
+ from app.services.evaluation_record import summarize_evaluation
+ from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters, output_token_budget
+@@ -51,7 +52,8 @@
+ from app.services.progress_plugin import install_plugin
+ from app.services.scene_harness import (
+     ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, _atomic_plugin_material,
+-    _check_atomic_plugin_plan, execute_plan, invoke_json, validate_captured_runtime, validate_captured_scene,
++    _check_atomic_plugin_plan, execute_plan, invoke_json, judgment_material_cache,
++    validate_captured_runtime, validate_captured_scene,
+     bind_plan_actor, plan_actor_binding_record,
+ )
+ from app.services.scoring import JudgeUnmeasurable
+@@ -702,27 +704,88 @@
+             raise ValueError("Output ceiling must cover the initial API budget and be at most 65536")
+         judge_settings["max_output_tokens_ceiling"] = ceiling_tokens
+ 
++    verify_state = {"next_full": True, "evaluator_stats": None, "fingerprint": None, "trees": None}
++
++    def tree_stats(root):
++        root = Path(root)
++        if not root.is_dir():
++            return {}
++        return {path.relative_to(root).as_posix():
++                (path.stat().st_size, path.stat().st_mtime_ns)
++                for path in sorted(root.rglob("*")) if path.is_file()}
++
++    def evaluator_stats():
++        return tuple((name, (Path(REPOSITORY / name).stat().st_size,
++                             Path(REPOSITORY / name).stat().st_mtime_ns))
++                     for name in sorted(EVALUATOR_FILES))
++
++    def verify_tree(label, directory, expected, message):
++        """Re-hash only new or changed files; stable stats keep the frozen content pin."""
++        baseline = verify_state["trees"][label]
++        current = tree_stats(directory)
++        if current.keys() != baseline.keys():
++            raise ValueError(message)
++        for name, status in current.items():
++            if baseline[name] == status:
++                continue
++            if file_sha256(Path(directory) / name) != expected.get(name):
++                raise ValueError(message)
++        verify_state["trees"][label] = current
++
+     def verify():
++        """Frozen-input check: full re-hash at batch start and end, stat-pinned between.
++
++        The judge loop only ever writes slot files and invocation receipts, none
++        of which belong to the protected inputs, screenshots, acquisition,
++        source, game or evaluator code. Between the two full checks the frozen
++        trees are pinned by (size, mtime) stats and only files whose stats
++        changed are re-hashed, so repeated attempts stop re-reading the whole
++        frozen world while any tamper still fails the run before publication
++        (identical stats with different bytes is caught by the batch-end full
++        content check). The cached-slot resume sample below keeps a revalidation
++        sentinel on top of this cadence.
++        """
++        full = verify_state["next_full"]
++        verify_state["next_full"] = False
+         if partial_capture and file_sha256(__file__) != driver_sha256:
+             raise ValueError("Partial capture scheduler changed during the frozen run")
+-        if evaluator_fingerprint()[1] != frozen["evaluator_code_sha256"]:
++        stats = evaluator_stats()
++        if full or verify_state["evaluator_stats"] is None or verify_state["evaluator_stats"] != stats:
++            verify_state["evaluator_stats"] = stats
++            verify_state["fingerprint"] = evaluator_fingerprint()[1]
++        if verify_state["fingerprint"] != frozen["evaluator_code_sha256"]:
+             raise ValueError("Evaluator changed during the frozen run")
+         if any(file_sha256(work / name) != digest for name, digest in protected.items()):
+             raise ValueError("Frozen input changed")
+-        if files(work / "screenshots") != image_hashes:
+-            raise ValueError("Frozen screenshots changed")
+-        if adaptive and files(work / "acquisition") != acquisition_hashes:
+-            raise ValueError("Frozen acquisition records changed")
+-        if files(work / "source") != frozen["sources"][str(request["checkpoint"])]:
+-            raise ValueError("Frozen source changed")
+-        if files(work / "game") != expected_game:
+-            raise ValueError("Captured game differs from frozen game")
++        if full or verify_state["trees"] is None:
++            if files(work / "screenshots") != image_hashes:
++                raise ValueError("Frozen screenshots changed")
++            if adaptive and files(work / "acquisition") != acquisition_hashes:
++                raise ValueError("Frozen acquisition records changed")
++            if files(work / "source") != frozen["sources"][str(request["checkpoint"])]:
++                raise ValueError("Frozen source changed")
++            if files(work / "game") != expected_game:
++                raise ValueError("Captured game differs from frozen game")
++            verify_state["trees"] = {"screenshots": tree_stats(work / "screenshots"),
++                                     "source": tree_stats(work / "source"),
++                                     "game": tree_stats(work / "game"),
++                                     **({"acquisition": tree_stats(work / "acquisition")} if adaptive else {})}
++        else:
++            verify_tree("screenshots", work / "screenshots", image_hashes,
++                        "Frozen screenshots changed")
++            if adaptive:
++                verify_tree("acquisition", work / "acquisition", acquisition_hashes,
++                            "Frozen acquisition records changed")
++            verify_tree("source", work / "source",
++                        frozen["sources"][str(request["checkpoint"])], "Frozen source changed")
++            verify_tree("game", work / "game", expected_game, "Captured game differs from frozen game")
+         if plugin_context is not None:
+             if (atomic_plugin_code_hashes() != plugin_code
+                     or frozen.get("atomic_plugin_code", plugin_code) != plugin_code
+                     or any(file_sha256(path) != digest for path, digest in plugin_inputs.items())):
+                 raise ValueError("Frozen atomic plugin code or external inputs changed")
+-            validate_atomic_plugin_capture(plugin_context, plan, runtime, work)
++            if full:
++                validate_atomic_plugin_capture(plugin_context, plan, runtime, work)
+ 
+     def verify_judge(name):
+         if "parameters" not in judge_settings:
+@@ -772,6 +835,14 @@
+         write(identity_path, resume_identity)
+     limits = attempt_limits(work, jobs, policy, retry_failed, extra_attempts,
+                             retry_infrastructure_only=retry_infrastructure_only)
++    # Resume sentinel (B1): a cached completed slot is fully revalidated -- retained
++    # receipt, host validation and judgment comparison -- on a deterministic ~20%
++    # sample (every fifth job plus the final job) instead of re-running host
++    # validation for every retained judgment on every resume. Identity, budget,
++    # alias and judge-configuration checks still run for every cached slot.
++    cached_slot_samples = {f"{index:04d}-r{repeat}.json"
++                           for ordinal, (index, _, _, repeat) in enumerate(jobs)
++                           if ordinal % 5 == 0 or ordinal == len(jobs) - 1}
+ 
+     async def call(index, scenario, binding, repeat):
+         slot_path = work / "slots" / f"{index:04d}-r{repeat}.json"
+@@ -795,12 +866,13 @@
+                     verify_judge(name)
+                     if (slot["judgment"], slot["process"]) != (f"{name}-parsed.json", f"{name}-process.json"):
+                         raise ValueError("Cached slot aliases changed")
+-                    response, validation = retained_judgment(work, name)
+-                    if response is None or not validation:
+-                        raise ValueError("Cached slot lacks its accepted original invocation")
+-                    check = validate_single(response, scenario, binding, atoms[key], runtime_map[scenario.id], work)
+-                    if slot["verdict"] != check["status"] or validation["normalized"] != check:
+-                        raise ValueError("Cached slot differs from its original judgment")
++                    if slot_path.name in cached_slot_samples:
++                        response, validation = retained_judgment(work, name)
++                        if response is None or not validation:
++                            raise ValueError("Cached slot lacks its accepted original invocation")
++                        check = validate_single(response, scenario, binding, atoms[key], runtime_map[scenario.id], work)
++                        if slot["verdict"] != check["status"] or validation["normalized"] != check:
++                            raise ValueError("Cached slot differs from its original judgment")
+                     return slot
+                 if (slot.get("preflight_error")
+                         or (slot.get("last_error_kind") == "truncated"
+@@ -1237,53 +1309,63 @@
+                         await asyncio.sleep(min(2 ** (max(states[name]["attempts_used"] for name in selected) - 1), 8))
+             return [commit(name) for name in indexed]
+ 
+-    if grouping == "scene":
+-        max_cases = policy.get("judgment_group_max_cases", 4)
+-        max_chars = policy.get("judgment_group_max_prompt_chars", 950_000)
+-        if (type(max_cases) is not int or max_cases < 1
+-                or type(max_chars) is not int or not 1 <= max_chars <= 950_000):
+-            raise ValueError("Grouped calls require positive max_cases and max_prompt_chars <= 950000")
+-        buckets = {}
+-        for index, scenario, binding, repeat in active_jobs:
+-            atom = atoms[binding.atom_id, binding.case_id]
+-            selection = evidence_selection(atom)
+-            complex_case = (atom["template"].get("temporal_mode") or atom["template"].get("throughout")
+-                            or binding.input_duration or binding.action_response or binding.prerequisites
+-                            or binding.navigation_deadline_ms or scenario.depends_on)
+-            compatibility = canonical_hash({
+-                "parent": binding.criterion_id or scenario.criterion_id, "scenario": scenario.id,
+-                "evidence": selection["selected_evidence"], "route": selection["selected_evidence_route"],
+-                "binding": binding.model_dump(mode="json", exclude={"atom_id", "case_id"}),
+-                "independent_case": index if complex_case else None, "repeat": repeat})
+-            buckets.setdefault(compatibility, []).append((index, scenario, binding, repeat))
+-        groups = [rows[start:start + max_cases] for rows in buckets.values()
+-                  for start in range(0, len(rows), max_cases)]
+-        group_ids = [f"g{index:04d}-r{rows[0][3]}" for index, rows in enumerate(groups, 1)]
+-        manifest = {"schema": "atomic-judge-groups/v1", "inputs": protected, "max_cases": max_cases,
+-                    "max_prompt_chars": max_chars, "groups": [
+-                        {"id": group_id, "slots": [f"{index:04d}-r{repeat}.json" for index, _, _, repeat in rows]}
+-                        for group_id, rows in zip(group_ids, groups, strict=True)]}
+-        group_path = work / "judgment-groups.json"
+-        if group_path.exists() and read(group_path) != manifest:
+-            raise ValueError("Retained judgment grouping changed")
+-        if not group_path.exists():
+-            write(group_path, manifest)
+-        for path in (work / "judgment-batches").glob("*.json"):
+-            if not any(re.fullmatch(re.escape(group_id) + r"-a[1-9]\d*\.json", path.name)
+-                       for group_id in group_ids):
+-                raise ValueError("Retained batch belongs to an unknown group")
+-        tasks = [asyncio.create_task(call_group(group_id, rows, max_chars))
+-                 for group_id, rows in zip(group_ids, groups, strict=True)]
+-    else:
+-        tasks = [asyncio.create_task(call(*job)) for job in active_jobs]
+-    try:
+-        slots = await asyncio.gather(*tasks)
+-    except BaseException:
+-        for task in tasks:
+-            if not task.done():
+-                task.cancel()
+-        await asyncio.gather(*tasks, return_exceptions=True)
+-        raise
++    # One shared material assembly per output-locked batch (B2): invoke_json
++    # reuses the cached transport for repeated slices instead of re-reading
++    # and re-hashing the frozen evidence tree for every judge attempt. The
++    # context is entered before task creation so every slot task inherits it.
++    with judgment_material_cache():
++        if grouping == "scene":
++            max_cases = policy.get("judgment_group_max_cases", 4)
++            max_chars = policy.get("judgment_group_max_prompt_chars", 950_000)
++            if (type(max_cases) is not int or max_cases < 1
++                    or type(max_chars) is not int or not 1 <= max_chars <= 950_000):
++                raise ValueError("Grouped calls require positive max_cases and max_prompt_chars <= 950000")
++            buckets = {}
++            for index, scenario, binding, repeat in active_jobs:
++                atom = atoms[binding.atom_id, binding.case_id]
++                selection = evidence_selection(atom)
++                complex_case = (atom["template"].get("temporal_mode") or atom["template"].get("throughout")
++                                or binding.input_duration or binding.action_response or binding.prerequisites
++                                or binding.navigation_deadline_ms or scenario.depends_on)
++                compatibility = canonical_hash({
++                    "parent": binding.criterion_id or scenario.criterion_id, "scenario": scenario.id,
++                    "evidence": selection["selected_evidence"], "route": selection["selected_evidence_route"],
++                    "binding": binding.model_dump(mode="json", exclude={"atom_id", "case_id"}),
++                    "independent_case": index if complex_case else None, "repeat": repeat})
++                buckets.setdefault(compatibility, []).append((index, scenario, binding, repeat))
++            groups = [rows[start:start + max_cases] for rows in buckets.values()
++                      for start in range(0, len(rows), max_cases)]
++            group_ids = [f"g{index:04d}-r{rows[0][3]}" for index, rows in enumerate(groups, 1)]
++            manifest = {"schema": "atomic-judge-groups/v1", "inputs": protected, "max_cases": max_cases,
++                        "max_prompt_chars": max_chars, "groups": [
++                            {"id": group_id, "slots": [f"{index:04d}-r{repeat}.json" for index, _, _, repeat in rows]}
++                            for group_id, rows in zip(group_ids, groups, strict=True)]}
++            group_path = work / "judgment-groups.json"
++            if group_path.exists() and read(group_path) != manifest:
++                raise ValueError("Retained judgment grouping changed")
++            if not group_path.exists():
++                write(group_path, manifest)
++            for path in (work / "judgment-batches").glob("*.json"):
++                if not any(re.fullmatch(re.escape(group_id) + r"-a[1-9]\d*\.json", path.name)
++                           for group_id in group_ids):
++                    raise ValueError("Retained batch belongs to an unknown group")
++            tasks = [asyncio.create_task(call_group(group_id, rows, max_chars))
++                     for group_id, rows in zip(group_ids, groups, strict=True)]
++        else:
++            tasks = [asyncio.create_task(call(*job)) for job in active_jobs]
++        try:
++            slots = await asyncio.gather(*tasks)
++        except BaseException:
++            for task in tasks:
++                if not task.done():
++                    task.cancel()
++            await asyncio.gather(*tasks, return_exceptions=True)
++            raise
++    # Batch-end full check (B1): the frozen world is re-hashed in full once more
++    # before any result is built, closing the stat-pinned window of the
++    # incremental checks between batch start and here.
++    verify_state["next_full"] = True
++    await run_local_check(verify)
+     if grouping == "scene":
+         by_slot = {(slot["atom_id"], slot["case_id"], slot["repeat"]): slot
+                    for rows in slots for slot in rows}

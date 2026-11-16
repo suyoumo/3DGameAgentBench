@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "summary": "fixture",
+  "insertions": [],
+  "scenarios": [
+    {
+      "id": "move",
+      "criterion_id": "C1",
+      "goal": "ready",
+      "tests": "movement",
+      "forbidden": [
+        "set tested position"
+      ],
+      "source_evidence": [
+        "index.html:1"
+      ],
+      "dimension": "behavior",
+      "transport": "http",
+      "depends_on": [],
+      "boot_js": "true",
+      "prepare_js": "null",
+      "ready_js": "true",
+      "observe_js": "window.__arena_state || {}",
+      "sample_observe_js": null,
+      "actions": [
+        {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        }
+      ],
+      "missing_reason": "",
+      "atomic_checks": [],
+      "sample_interval_ms": 0,
+      "frame_state_paths": []
+    }
+  ],
+  "unplannable": []
+}

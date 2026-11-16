@@ -1,0 +1,12 @@
+{
+  "entry": "index.html",
+  "criteria": [
+    {
+      "id": "C1"
+    }
+  ],
+  "progress_harness": "independent-progress",
+  "judge_harness": "mock",
+  "task_prompt": "move",
+  "repair_feedback": []
+}

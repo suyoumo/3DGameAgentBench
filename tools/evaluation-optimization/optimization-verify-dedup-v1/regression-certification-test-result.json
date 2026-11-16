@@ -1,0 +1,30 @@
+{
+  "command": [
+    "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/actor-evidence-v61/.venv/bin/python",
+    "-B",
+    "-m",
+    "pytest",
+    "-c",
+    "/dev/null",
+    "--noconftest",
+    "-p",
+    "no:cacheprovider",
+    "-q",
+    "--tb=short",
+    "--basetemp",
+    "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/regression-certification-artifacts",
+    "--junitxml",
+    "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/regression-certification-tests.xml",
+    "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/actor-vd-v1/tests/test_action_response_binding.py",
+    "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/actor-vd-v1/tests/test_native_key_chord.py",
+    "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/actor-vd-v1/tests/test_scene_harness.py"
+  ],
+  "cwd": "/Users/yuanhang.xiao/Downloads/\u8bc4\u4f30\u534f\u8bae\u4f18\u5316/hardbench35-final-20261111/optimization-verify-dedup-v1/actor-vd-v1",
+  "returncode": 0,
+  "stdout": "........................................................................ [ 52%]\n.................................................................        [100%]\n137 passed in 23.09s\n",
+  "stderr": "",
+  "credential_environment_inherited": false,
+  "network_and_native_process_guard": true,
+  "api_calls": 0,
+  "captures": 0
+}

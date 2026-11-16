@@ -1,0 +1,629 @@
+[
+  {
+    "id": "move",
+    "criterion_id": "C1",
+    "transport": "http",
+    "goal": "ready",
+    "tests": "movement",
+    "forbidden": [
+      "set tested position"
+    ],
+    "dimension": "behavior",
+    "depends_on": [],
+    "events": [
+      {
+        "stage": "original",
+        "action": null,
+        "t_ms": 562,
+        "state": {
+          "value": 0,
+          "prepared": 0,
+          "initialized": true,
+          "loads": 1
+        },
+        "screenshot": "screenshots/move_00_original.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 535.979,
+              "wall_time_ms": 1794816252704.818
+            },
+            "host_end": {
+              "monotonic_ms": 540.406,
+              "wall_time_ms": 1794816252709.252
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 544.066,
+              "wall_time_ms": 1794816252712.905
+            },
+            "host_end": {
+              "monotonic_ms": 562.305,
+              "wall_time_ms": 1794816252731.15
+            },
+            "page_clock_before": {
+              "time_origin_ms": 1794816252651.7,
+              "now_ms": 60.30000001192093
+            },
+            "page_clock_after": {
+              "time_origin_ms": 1794816252651.7,
+              "now_ms": 81.69999998807907
+            }
+          }
+        }
+      },
+      {
+        "stage": "prepared",
+        "action": null,
+        "t_ms": 586,
+        "state": {
+          "value": 5,
+          "prepared": 1,
+          "initialized": true,
+          "loads": 1
+        },
+        "screenshot": "screenshots/move_01_prepared.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 568.825,
+              "wall_time_ms": 1794816252737.664
+            },
+            "host_end": {
+              "monotonic_ms": 571.392,
+              "wall_time_ms": 1794816252740.236
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 574.056,
+              "wall_time_ms": 1794816252742.895
+            },
+            "host_end": {
+              "monotonic_ms": 585.548,
+              "wall_time_ms": 1794816252754.394
+            },
+            "page_clock_before": {
+              "time_origin_ms": 1794816252651.7,
+              "now_ms": 90.40000000596046
+            },
+            "page_clock_after": {
+              "time_origin_ms": 1794816252651.7,
+              "now_ms": 104.90000000596046
+            }
+          }
+        }
+      },
+      {
+        "stage": "action",
+        "action": {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "t_ms": 615,
+        "state": {
+          "value": 6,
+          "prepared": 1,
+          "initialized": true,
+          "loads": 1
+        },
+        "screenshot": "screenshots/move_02_action.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 592.287,
+              "wall_time_ms": 1794816252761.127
+            },
+            "host_end": {
+              "monotonic_ms": 595.239,
+              "wall_time_ms": 1794816252764.083
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 597.68,
+              "wall_time_ms": 1794816252766.52
+            },
+            "host_end": {
+              "monotonic_ms": 615.364,
+              "wall_time_ms": 1794816252784.21
+            },
+            "page_clock_before": {
+              "time_origin_ms": 1794816252651.7,
+              "now_ms": 114.40000000596046
+            },
+            "page_clock_after": {
+              "time_origin_ms": 1794816252651.7,
+              "now_ms": 135.69999998807907
+            }
+          }
+        },
+        "action_index": 0
+      },
+      {
+        "stage": "action",
+        "action": {
+          "kind": "reload",
+          "key": "",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "t_ms": 701,
+        "state": {
+          "value": 0,
+          "prepared": 0,
+          "initialized": true,
+          "loads": 2
+        },
+        "screenshot": "screenshots/move_03_action.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 679.204,
+              "wall_time_ms": 1794816252848.045
+            },
+            "host_end": {
+              "monotonic_ms": 681.493,
+              "wall_time_ms": 1794816252850.336
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 683.799,
+              "wall_time_ms": 1794816252852.64
+            },
+            "host_end": {
+              "monotonic_ms": 700.564,
+              "wall_time_ms": 1794816252869.411
+            },
+            "page_clock_before": {
+              "time_origin_ms": 1794816252794,
+              "now_ms": 58.19999998807907
+            },
+            "page_clock_after": {
+              "time_origin_ms": 1794816252794,
+              "now_ms": 77.5
+            }
+          }
+        },
+        "action_index": 1
+      },
+      {
+        "stage": "action",
+        "action": {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "t_ms": 725,
+        "state": {
+          "value": 1,
+          "prepared": 0,
+          "initialized": true,
+          "loads": 2
+        },
+        "screenshot": "screenshots/move_04_action.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 706.25,
+              "wall_time_ms": 1794816252875.091
+            },
+            "host_end": {
+              "monotonic_ms": 708.469,
+              "wall_time_ms": 1794816252877.312
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 710.889,
+              "wall_time_ms": 1794816252879.73
+            },
+            "host_end": {
+              "monotonic_ms": 725.293,
+              "wall_time_ms": 1794816252894.14
+            },
+            "page_clock_before": {
+              "time_origin_ms": 1794816252794,
+              "now_ms": 85.39999997615814
+            },
+            "page_clock_after": {
+              "time_origin_ms": 1794816252794,
+              "now_ms": 102
+            }
+          }
+        },
+        "action_index": 2
+      },
+      {
+        "stage": "action",
+        "action": {
+          "kind": "reload",
+          "key": "",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "t_ms": 796,
+        "state": {
+          "value": 0,
+          "prepared": 0,
+          "initialized": true,
+          "loads": 3
+        },
+        "screenshot": "screenshots/move_05_action.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 778.58,
+              "wall_time_ms": 1794816252947.422
+            },
+            "host_end": {
+              "monotonic_ms": 781.117,
+              "wall_time_ms": 1794816252949.962
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 783.676,
+              "wall_time_ms": 1794816252952.517
+            },
+            "host_end": {
+              "monotonic_ms": 796.427,
+              "wall_time_ms": 1794816252965.275
+            },
+            "page_clock_before": {
+              "time_origin_ms": 1794816252900.2,
+              "now_ms": 52
+            },
+            "page_clock_after": {
+              "time_origin_ms": 1794816252900.2,
+              "now_ms": 67.30000001192093
+            }
+          }
+        },
+        "action_index": 3
+      }
+    ],
+    "errors": [
+      "native startup 1",
+      "native startup 2",
+      "native startup 3"
+    ],
+    "actions": [
+      {
+        "action_index": 0,
+        "action": {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "input_edges": [
+          {
+            "kind": "press",
+            "key": "ArrowRight",
+            "button": "left",
+            "host_start": {
+              "monotonic_ms": 589.022,
+              "wall_time_ms": 1794816252757.862
+            },
+            "host_end": {
+              "monotonic_ms": 592.254,
+              "wall_time_ms": 1794816252761.099
+            }
+          }
+        ],
+        "host_start": {
+          "monotonic_ms": 589.006,
+          "wall_time_ms": 1794816252757.846
+        },
+        "host_end": {
+          "monotonic_ms": 592.268,
+          "wall_time_ms": 1794816252761.107
+        }
+      },
+      {
+        "action_index": 1,
+        "action": {
+          "kind": "reload",
+          "key": "",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "input_edges": [
+          {
+            "kind": "reload",
+            "key": "",
+            "button": "left",
+            "host_start": {
+              "monotonic_ms": 622.308,
+              "wall_time_ms": 1794816252791.147
+            },
+            "host_end": {
+              "monotonic_ms": 630.165,
+              "wall_time_ms": 1794816252799.011
+            }
+          }
+        ],
+        "navigation": {
+          "kind": "reload",
+          "page_clock_before": {
+            "time_origin_ms": 1794816252651.7,
+            "now_ms": 139
+          },
+          "host_before": {
+            "monotonic_ms": 622.308,
+            "wall_time_ms": 1794816252791.147
+          },
+          "host_after": {
+            "monotonic_ms": 630.165,
+            "wall_time_ms": 1794816252799.011
+          },
+          "page_clock_after": {
+            "time_origin_ms": 1794816252794,
+            "now_ms": 53.29999998211861
+          },
+          "initialization": {
+            "expression": "!!window.__evalHarness && window.__evalHarness.read().initialized",
+            "validated": true,
+            "host_start": {
+              "monotonic_ms": 630.183,
+              "wall_time_ms": 1794816252799.023
+            },
+            "host_end": {
+              "monotonic_ms": 676.115,
+              "wall_time_ms": 1794816252844.964
+            }
+          }
+        },
+        "host_start": {
+          "monotonic_ms": 619.532,
+          "wall_time_ms": 1794816252788.373
+        },
+        "host_end": {
+          "monotonic_ms": 679.176,
+          "wall_time_ms": 1794816252848.017
+        }
+      },
+      {
+        "action_index": 2,
+        "action": {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "input_edges": [
+          {
+            "kind": "press",
+            "key": "ArrowRight",
+            "button": "left",
+            "host_start": {
+              "monotonic_ms": 703.25,
+              "wall_time_ms": 1794816252872.091
+            },
+            "host_end": {
+              "monotonic_ms": 706.224,
+              "wall_time_ms": 1794816252875.068
+            }
+          }
+        ],
+        "host_start": {
+          "monotonic_ms": 703.238,
+          "wall_time_ms": 1794816252872.079
+        },
+        "host_end": {
+          "monotonic_ms": 706.234,
+          "wall_time_ms": 1794816252875.074
+        }
+      },
+      {
+        "action_index": 3,
+        "action": {
+          "kind": "reload",
+          "key": "",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "input_edges": [
+          {
+            "kind": "reload",
+            "key": "",
+            "button": "left",
+            "host_start": {
+              "monotonic_ms": 729.576,
+              "wall_time_ms": 1794816252898.417
+            },
+            "host_end": {
+              "monotonic_ms": 735.075,
+              "wall_time_ms": 1794816252903.922
+            }
+          }
+        ],
+        "navigation": {
+          "kind": "reload",
+          "page_clock_before": {
+            "time_origin_ms": 1794816252794,
+            "now_ms": 104.09999999403954
+          },
+          "host_before": {
+            "monotonic_ms": 729.576,
+            "wall_time_ms": 1794816252898.417
+          },
+          "host_after": {
+            "monotonic_ms": 735.075,
+            "wall_time_ms": 1794816252903.922
+          },
+          "page_clock_after": {
+            "time_origin_ms": 1794816252900.2,
+            "now_ms": 46.80000001192093
+          },
+          "initialization": {
+            "expression": "!!window.__evalHarness && window.__evalHarness.read().initialized",
+            "validated": true,
+            "host_start": {
+              "monotonic_ms": 735.093,
+              "wall_time_ms": 1794816252903.934
+            },
+            "host_end": {
+              "monotonic_ms": 775.825,
+              "wall_time_ms": 1794816252944.673
+            }
+          }
+        },
+        "host_start": {
+          "monotonic_ms": 727.589,
+          "wall_time_ms": 1794816252896.43
+        },
+        "host_end": {
+          "monotonic_ms": 778.556,
+          "wall_time_ms": 1794816252947.397
+        }
+      }
+    ],
+    "error_events": [
+      {
+        "index": 0,
+        "message": "native startup 1",
+        "name": "Error",
+        "stack": "Error: native startup 1\n    at http://127.0.0.1:63381/index.html:1:260",
+        "host_received": {
+          "monotonic_ms": 504.581,
+          "wall_time_ms": 1794816252673.43
+        }
+      },
+      {
+        "index": 1,
+        "message": "native startup 2",
+        "name": "Error",
+        "stack": "Error: native startup 2\n    at http://127.0.0.1:63381/index.html:1:260",
+        "host_received": {
+          "monotonic_ms": 641.515,
+          "wall_time_ms": 1794816252810.362
+        }
+      },
+      {
+        "index": 2,
+        "message": "native startup 3",
+        "name": "Error",
+        "stack": "Error: native startup 3\n    at http://127.0.0.1:63381/index.html:1:260",
+        "host_received": {
+          "monotonic_ms": 746.15,
+          "wall_time_ms": 1794816252914.996
+        }
+      }
+    ],
+    "error_collection": {
+      "source": "playwright.pageerror",
+      "scope": "uncaught page JavaScript exceptions only",
+      "clock": "host reception: monotonic_ms since execute_plan start; wall_time_ms Unix epoch",
+      "start": {
+        "monotonic_ms": 476.317,
+        "wall_time_ms": 1794816252645.156
+      },
+      "end": {
+        "monotonic_ms": 799.11,
+        "wall_time_ms": 1794816252967.952
+      },
+      "completed": true
+    },
+    "console_errors": [],
+    "console_error_collection": {
+      "source": "playwright.console.error",
+      "scope": "console messages of type error only",
+      "start": {
+        "monotonic_ms": 476.339,
+        "wall_time_ms": 1794816252645.177
+      },
+      "end": {
+        "monotonic_ms": 799.111,
+        "wall_time_ms": 1794816252967.953
+      },
+      "completed": true
+    },
+    "navigation": {
+      "host_before": {
+        "monotonic_ms": 478.168,
+        "wall_time_ms": 1794816252647.009
+      },
+      "host_after": {
+        "monotonic_ms": 490.219,
+        "wall_time_ms": 1794816252659.062
+      },
+      "url": "http://127.0.0.1:63381/index.html",
+      "page_clock": {
+        "time_origin_ms": 1794816252651.7,
+        "now_ms": 12.099999994039536
+      }
+    },
+    "preparation": {
+      "expression": "window.__evalHarness.prepare()",
+      "validated": true,
+      "readiness": {
+        "initial_result": true,
+        "checks": 1,
+        "timeout_ms": 1000,
+        "host_start": {
+          "monotonic_ms": 566.93,
+          "wall_time_ms": 1794816252735.769
+        },
+        "host_end": {
+          "monotonic_ms": 568.794,
+          "wall_time_ms": 1794816252737.636
+        }
+      },
+      "host_start": {
+        "monotonic_ms": 565.045,
+        "wall_time_ms": 1794816252733.885
+      },
+      "host_end": {
+        "monotonic_ms": 566.923,
+        "wall_time_ms": 1794816252735.765
+      }
+    }
+  }
+]

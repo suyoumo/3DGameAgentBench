@@ -1,0 +1,51 @@
+{
+  "expected_repeats": 2,
+  "slots": [
+    {
+      "repeat_index": 1,
+      "accepted_attempt": 1,
+      "first_valid": true,
+      "attempts": [
+        "judgment-attempts/001"
+      ],
+      "archive": "judgment-attempts/001",
+      "judge_identity": {
+        "judge_model": "mock",
+        "judge_harness": "mock",
+        "judge_transport": null,
+        "reasoning_effort": "unspecified",
+        "generation_settings": []
+      },
+      "prompt_sha256": "eb1afdf243697fd9121423a7fca6faf62d1b5987fffceead0133ac44781fc82b",
+      "artifact_sha256": {
+        "host-request.json": "8167ebc2c8c1dc122a868cb03e46f33b2a9a74820af1eefb59a026e5894f5ad3",
+        "host-validation.json": "a67723961211d9cf4ad79ea93cb9fefb3047fed0ecb16b0ee7176699b2f04dee",
+        "input-bindings.json": "6abb471b593573ae433c64093991f78c3bac85e5ceb2d06540b3e3c4931ef0fb",
+        "parsed-verdict.json": "9b534c76d0748ff6a8cedbc579beb6a3b03f9980ac6b62446d426761b13be169"
+      }
+    },
+    {
+      "repeat_index": 2,
+      "accepted_attempt": 1,
+      "first_valid": true,
+      "attempts": [
+        "judgment-attempts/002"
+      ],
+      "archive": "judgment-attempts/002",
+      "judge_identity": {
+        "judge_model": "mock",
+        "judge_harness": "mock",
+        "judge_transport": null,
+        "reasoning_effort": "unspecified",
+        "generation_settings": []
+      },
+      "prompt_sha256": "eb1afdf243697fd9121423a7fca6faf62d1b5987fffceead0133ac44781fc82b",
+      "artifact_sha256": {
+        "host-request.json": "c1bda5ad6416dcc0914f2e690064fcfe2f055e8d4fa7e3071758314822a251e7",
+        "host-validation.json": "a67723961211d9cf4ad79ea93cb9fefb3047fed0ecb16b0ee7176699b2f04dee",
+        "input-bindings.json": "6abb471b593573ae433c64093991f78c3bac85e5ceb2d06540b3e3c4931ef0fb",
+        "parsed-verdict.json": "9b534c76d0748ff6a8cedbc579beb6a3b03f9980ac6b62446d426761b13be169"
+      }
+    }
+  ]
+}

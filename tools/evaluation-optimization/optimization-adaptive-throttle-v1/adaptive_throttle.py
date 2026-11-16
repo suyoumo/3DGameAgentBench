@@ -26,6 +26,7 @@ import json
 import os
 import re
 import time
+from collections import deque
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -34,10 +35,13 @@ __all__ = [
     "CATEGORY_QUOTA_WINDOW_1308",
     "CATEGORY_ZERO_BYTE_TIMEOUT",
     "CATEGORY_TRANSPORT_OTHER",
+    "CATEGORY_LOCAL_CANCELLED",
+    "CATEGORY_LOCAL_ERROR",
     "CATEGORY_SUCCESS",
     "TransportFailure",
     "FailureClassification",
     "classify_failure",
+    "classify_exception",
     "parse_error_payload",
     "parse_1308_reset",
     "SystemClock",
@@ -56,6 +60,8 @@ CATEGORY_RATE_LIMIT_MINUTE_1302 = "rate_limit_minute_1302"
 CATEGORY_QUOTA_WINDOW_1308 = "quota_window_1308"
 CATEGORY_ZERO_BYTE_TIMEOUT = "zero_byte_timeout"
 CATEGORY_TRANSPORT_OTHER = "transport_other"
+CATEGORY_LOCAL_CANCELLED = "local_cancelled"  # 本地取消：操作员停/父任务取消（C-T1 修复）
+CATEGORY_LOCAL_ERROR = "local_error"          # 本地结构化失败：调用方异常，非 provider wire 信号（C-T2 修复）
 CATEGORY_SUCCESS = "success"
 
 # 策略表：每类错误 → 人类可读策略说明（真实参数在 AdaptiveThrottle 的默认值里）。
@@ -78,6 +84,16 @@ POLICY_TABLE: Dict[str, str] = {
         "→v77 又 0字节]"
     ),
     CATEGORY_TRANSPORT_OTHER: "其他传输错误：仅记录账本，不变更节流状态。",
+    CATEGORY_LOCAL_CANCELLED: (
+        "本地取消（操作员停/父任务取消/场景 watchdog）：既不是 provider 失败事件，"
+        "也不触发任何容量收缩/暂停/槽冷却；账本单独记 local_cancelled 行"
+        "[匿名代码评审 v3 C-T1：取消记账污染修复]"
+    ),
+    CATEGORY_LOCAL_ERROR: (
+        "本地结构化失败（调用方 ValueError 等异常，非 provider wire 信号）：不计为"
+        "success、不参与健康恢复（清零连续成功计数）、不变更容量；账本单独记 "
+        "local_error 行 [匿名代码评审 v3 C-T2：drop-in 路径失败误恢复容量修复]"
+    ),
     CATEGORY_SUCCESS: (
         "成功：连续成功 streak 达到阈值且距上次收缩足够久 → 容量 +1 恢复"
         "（上限 initial_capacity）[v90 将 4→2 后保持保守]"
@@ -349,7 +365,20 @@ def classify_failure(
 
 
 def classify_exception(error: BaseException, *, assume_tz=None) -> FailureClassification:
-    """从 TransportFailure（或一般异常）分类；供 send gate 的 __aexit__ 使用。"""
+    """从 TransportFailure（或一般异常）分类；供 send gate 的 __aexit__ 使用。
+
+    asyncio.CancelledError 单独分类为 local_cancelled（C-T1 修复）：操作员
+    停止/父任务取消不是 provider 失败事件，绝不能进 failure 账本或触发容量收缩。
+    """
+    if isinstance(error, asyncio.CancelledError):
+        return FailureClassification(
+            category=CATEGORY_LOCAL_CANCELLED,
+            evidence={
+                "local": True,
+                "error_type": type(error).__name__,
+                "note": "operator stop / parent task cancellation - not a provider failure",
+            },
+        )
     if isinstance(error, TransportFailure):
         return classify_failure(
             http_status=error.http_status,
@@ -369,6 +398,18 @@ def classify_exception(error: BaseException, *, assume_tz=None) -> FailureClassi
 # --------------------------------------------------------------------------
 
 
+class _Waiter:
+    """FIFO 等待队列的一个排队者（asyncio.Queue 同构：deque + 每 waiter 事件）。"""
+
+    __slots__ = ("slot", "is_big", "event", "granted")
+
+    def __init__(self, slot: Optional[str], is_big: bool) -> None:
+        self.slot = slot
+        self.is_big = is_big
+        self.event = asyncio.Event()
+        self.granted = False
+
+
 class ShrinkableSemaphore:
     """asyncio.Semaphore 的可收缩替身。
 
@@ -382,8 +423,17 @@ class ShrinkableSemaphore:
     - ``slot_cooldown(slot, mono_deadline)``：槽级冷却（孤立 429），其余槽
       不受影响。
 
-    实现说明：单事件循环内、临界区无 await，状态读写天然原子；等待统一
-    经可注入的 sleep_fn 计算-睡眠-重试，配合 FakeClock 确定性测试。
+    等待语义（C-T1 修复③，取代旧版 50ms 全员轮询）：
+    - 等待者排 FIFO 队列（deque + 每等待者一个 Event，asyncio.Queue 同构）；
+      容量释放时按队列顺序直接授予队首可授予者（无 ≤50ms 放行延迟地板，
+      无饥饿——后到者不可能越过更早的容量竞争者）。
+    - 被自身期限挡住（全局暂停/大包窗口/槽冷却）的等待者睡到自己的精确
+      解禁点（可注入 sleep_fn），不阻塞其后的等待者（无队头阻塞）。
+    - 只被容量挡住的等待者纯事件等待（零轮询）：release()/set_capacity()
+      等状态变更会立即在同步临界区内完成授予并唤醒。
+
+    实现说明：单事件循环内、临界区无 await，状态读写天然原子；期限等待
+    统一经可注入的 sleep_fn 计算-睡眠，配合 FakeClock 确定性测试。
     """
 
     def __init__(
@@ -407,6 +457,7 @@ class ShrinkableSemaphore:
         self._window_closed_until_mono: Optional[float] = None
         self._window_close_reason: Optional[str] = None
         self._slot_cooldown_until: Dict[str, float] = {}
+        self._waiters: "deque[_Waiter]" = deque()
         self.big_payload_min_bytes = int(big_payload_min_bytes)
         self.big_batch_min_size = int(big_batch_min_size)
 
@@ -431,6 +482,7 @@ class ShrinkableSemaphore:
         self._capacity = int(new_capacity)
         if reason:
             self._note(f"capacity {previous}->{self._capacity}: {reason}")
+        self._pump()
         return self._capacity
 
     # -- 暂停 / 窗口 / 槽冷却 ----------------------------------------------
@@ -443,6 +495,7 @@ class ShrinkableSemaphore:
     def resume(self) -> None:
         self._pause_until_mono = None
         self._pause_reason = None
+        self._pump()
 
     def close_provider_window_until(
         self, mono_deadline: float, *, reason: str = "", big_only: bool = True
@@ -456,6 +509,7 @@ class ShrinkableSemaphore:
     def reopen_provider_window(self) -> None:
         self._window_closed_until_mono = None
         self._window_close_reason = None
+        self._pump()
 
     def slot_cooldown(self, slot: str, mono_deadline: float) -> None:
         current = self._slot_cooldown_until.get(slot, float("-inf"))
@@ -492,26 +546,65 @@ class ShrinkableSemaphore:
         pass
 
     # -- acquire / release ---------------------------------------------------
-    def _wait_seconds(
+    def _probe(
         self, slot: Optional[str], is_big: bool
-    ) -> Tuple[bool, float]:
-        """判定此刻能否放行；不能则返回需等待的秒数。"""
+    ) -> Tuple[bool, float, Optional[str]]:
+        """判定此刻能否放行；不能则返回 (False, 需等待秒数, 挡住的原因)。
+
+        原因 ∈ {"pause", "window", "slot", "capacity"}：前三个是等待者自身
+        的期限（睡到精确解禁点），capacity 是排队竞争（由 release/_pump 授予）。
+        """
         now = self._clock.mono()
         if self._pause_until_mono is not None and now < self._pause_until_mono:
-            return False, max(0.05, self._pause_until_mono - now)
+            return False, max(0.05, self._pause_until_mono - now), "pause"
         window_closed = (
             self._window_closed_until_mono is not None
             and now < self._window_closed_until_mono
         )
         if window_closed and (is_big or not getattr(self, "_big_only_window", True)):
-            return False, max(0.05, self._window_closed_until_mono - now)
+            return False, max(0.05, self._window_closed_until_mono - now), "window"
         if slot is not None:
             deadline = self._slot_cooldown_until.get(slot)
             if deadline is not None and now < deadline:
-                return False, max(0.05, deadline - now)
+                return False, max(0.05, deadline - now), "slot"
         if self._in_flight >= self._capacity:
-            return False, 0.05  # 容量满：短轮询（真实 sleep 下即让出循环）
-        return True, 0.0
+            return False, 0.05, "capacity"
+        return True, 0.0, None
+
+    def _wait_seconds(
+        self, slot: Optional[str], is_big: bool
+    ) -> Tuple[bool, float]:
+        """判定此刻能否放行；不能则返回需等待的秒数（同步判定缝，测试兼容）。"""
+        granted, wait, _reason = self._probe(slot, is_big)
+        return granted, wait
+
+    def _grant(self, waiter: _Waiter) -> None:
+        """把一个已判定可放行的等待者出队并授予（同步临界区内调用）。"""
+        try:
+            self._waiters.remove(waiter)
+        except ValueError:
+            pass
+        waiter.granted = True
+        waiter.event.set()
+        self._in_flight += 1
+        self._max_in_flight = max(self._max_in_flight, self._in_flight)
+
+    def _pump(self) -> None:
+        """状态变更后：按 FIFO 顺序授予当前所有可授予的等待者。
+
+        只被容量挡住的等待者不轮询——release()/set_capacity() 会在这里被
+        同步授予；被自身期限挡住的等待者睡在精确解禁点上，不阻塞后来者。
+        """
+        for waiter in list(self._waiters):
+            if not waiter.granted:
+                granted, _wait, _reason = self._probe(waiter.slot, waiter.is_big)
+                if granted:
+                    self._grant(waiter)
+
+    @property
+    def waiting(self) -> int:
+        """当前排队等待授予的数量（FIFO 队列长度；测试/观测用）。"""
+        return sum(1 for w in self._waiters if not w.granted)
 
     async def acquire(
         self,
@@ -521,18 +614,50 @@ class ShrinkableSemaphore:
         batch_size: Optional[int] = None,
     ) -> None:
         is_big = self.is_big_batch(payload_bytes=payload_bytes, batch_size=batch_size)
-        while True:
-            granted, wait = self._wait_seconds(slot, is_big)
+        # 快路径：无人排队且此刻可放行 -> 立即授予（Semaphore 直通语义）
+        if not self._waiters:
+            granted, _wait, _reason = self._probe(slot, is_big)
             if granted:
                 self._in_flight += 1
                 self._max_in_flight = max(self._max_in_flight, self._in_flight)
                 return
-            await self._sleep(wait)
+        waiter = _Waiter(slot, is_big)
+        self._waiters.append(waiter)
+        try:
+            while not waiter.granted:
+                granted, wait, reason = self._probe(slot, is_big)
+                if granted:
+                    # 可自授予蕴含此前无更早的容量竞争者（同一容量计数），
+                    # 更早的期限阻塞者不被超越语义破坏（FIFO 公平性保持）。
+                    self._grant(waiter)
+                    return
+                if reason == "capacity":
+                    # 纯容量竞争：事件等待（零轮询），由 release/_pump 授予。
+                    waiter.event.clear()
+                    await waiter.event.wait()
+                    continue
+                # 自身期限（pause/window/slot）：睡到精确解禁点。
+                await self._sleep(wait)
+        except asyncio.CancelledError:
+            if waiter.granted:
+                # 授予发生在取消传播之间：把槽还回队列语义（不泄漏容量）。
+                waiter.granted = False
+                self._in_flight = max(0, self._in_flight - 1)
+                self._pump()
+            else:
+                try:
+                    self._waiters.remove(waiter)
+                except ValueError:
+                    pass
+                self._pump()
+            raise
 
     def release(self) -> None:
         if self._in_flight <= 0:
             raise RuntimeError("release() without acquire()")
         self._in_flight -= 1
+        # FIFO 授予：容量一释放，队首可授予者立即拿到（无 50ms 延迟地板）。
+        self._pump()
 
     async def __aenter__(self) -> "ShrinkableSemaphore":
         await self.acquire()
@@ -638,6 +763,51 @@ class AdaptiveThrottle:
         self._recent_1302 = [item for item in self._recent_1302 if item[0] >= cutoff]
         return self._recent_1302
 
+    # -- 本地事件：取消 / 本地结构化失败（C-T1/C-T2 修复） --------------------
+    def report_local_cancelled(self, slot: Optional[str] = None) -> Dict[str, Any]:
+        """操作员停/父任务取消：账本单独记行，不动任何节流状态。
+
+        与 provider 失败的区别（匿名评审 v3 C-T1）：取消不是 provider 健康
+        信号——不进 failure 账本、不收缩容量、不清成功计数、不触发退避。
+        """
+        record = {
+            "event": "local_cancelled",
+            "category": CATEGORY_LOCAL_CANCELLED,
+            "slot": slot,
+            "action": "no_throttle_change",
+            "reason": "operator stop / parent task cancellation - not a provider failure",
+        }
+        self._emit(record)
+        return record
+
+    def report_local_error(
+        self,
+        error: BaseException,
+        *,
+        slot: Optional[str] = None,
+        payload_bytes: Optional[int] = None,
+        batch_size: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """本地结构化失败（调用方 ValueError 等，非 TransportFailure）。
+
+        与 success 的区别（匿名评审 v3 C-T2）：drop-in ``async with gate:`` 路径
+        里 with 体抛出的本地异常绝不能计入健康恢复——清零连续成功计数，
+        使“失败后的成功”无法拼出 recover_successes 条件去错误恢复容量。
+        与 provider 失败的区别：非 wire 信号，不收缩容量/不暂停/不槽冷却。
+        """
+        self._success_streak = 0
+        record = {
+            "event": "local_error",
+            "category": CATEGORY_LOCAL_ERROR,
+            "error_type": type(error).__name__,
+            "slot": slot,
+            "payload_bytes": payload_bytes,
+            "batch_size": batch_size,
+            "action": "reset_success_streak_only",
+        }
+        self._emit(record)
+        return record
+
     # -- 核心：上报一次失败 --------------------------------------------------
     def report_failure(
         self,
@@ -649,6 +819,14 @@ class AdaptiveThrottle:
     ) -> Dict[str, Any]:
         """应用策略表；返回决策记录（含恢复点路径等）。"""
         category = classification.category
+        if category == CATEGORY_LOCAL_CANCELLED:
+            # 防御性分发：本地取消绝不能走 provider 失败路径（C-T1）。
+            return self.report_local_cancelled(slot=slot)
+        if category == CATEGORY_LOCAL_ERROR:
+            # 防御性分发：本地失败只清成功计数，不变更容量（C-T2）。
+            return self.report_local_error(
+                ValueError(classification.message or "local error"),
+                slot=slot, payload_bytes=payload_bytes, batch_size=batch_size)
         now_mono = self._clock.mono()
         now_wall = self._clock.now()
         decision: Dict[str, Any] = {
@@ -926,9 +1104,17 @@ class AdaptiveSendGate:
     行为：
     - with 体成功退出 → report_success（保守容量恢复）。
     - with 体抛 TransportFailure → 分类 → report_failure（策略表四类）→ 原样重抛。
+    - with 体抛 asyncio.CancelledError → report_local_cancelled（单独账本行；
+      不是 provider 失败，不收缩容量、不清成功计数）→ 原样重抛（C-T1）。
+    - with 体抛其他本地异常（ValueError 等）→ report_local_error（清零成功
+      计数——本地失败绝不能与后续成功拼出容量恢复条件）→ 原样重抛（C-T2）。
     - gate 本体不改写/吞掉业务异常；节流只通过“放行时机与容量”起作用。
     - max_in_flight 持续记账（完成时断言 max_in_flight <= initial_capacity 语义
       由 ``completion_assertions()`` 提供）。
+
+    drop-in 契约注记（C-T2）：``async with gate:`` 只能观测异常形态的失败。
+    invoke 以返回值带回结构化失败（如 429/1308 错误体 dict）时，调用方必须
+    用 ``record_failure``/``record_success`` 显式上报，不得让 gate 按成功放行。
     """
 
     def __init__(
@@ -1005,13 +1191,24 @@ class AdaptiveSendGate:
     async def __aexit__(self, exc_type, exc, tb) -> bool:
         try:
             if exc is not None:
-                classification = classify_exception(exc, assume_tz=self.throttle._assume_tz)
-                self.throttle.report_failure(
-                    classification,
-                    slot=getattr(exc, "slot", None),
-                    payload_bytes=getattr(exc, "payload_bytes", None),
-                    batch_size=getattr(exc, "batch_size", None),
-                )
+                if isinstance(exc, asyncio.CancelledError):
+                    # C-T1：取消是本地事件，不是 provider 失败。
+                    self.throttle.report_local_cancelled(slot=getattr(exc, "slot", None))
+                elif not isinstance(exc, TransportFailure):
+                    # C-T2：本地结构化失败（ValueError 等）不得计为 success——
+                    # 清零成功计数，杜绝“失败+成功”拼出容量恢复。
+                    self.throttle.report_local_error(
+                        exc, slot=getattr(exc, "slot", None),
+                        payload_bytes=getattr(exc, "payload_bytes", None),
+                        batch_size=getattr(exc, "batch_size", None))
+                else:
+                    classification = classify_exception(exc, assume_tz=self.throttle._assume_tz)
+                    self.throttle.report_failure(
+                        classification,
+                        slot=getattr(exc, "slot", None),
+                        payload_bytes=getattr(exc, "payload_bytes", None),
+                        batch_size=getattr(exc, "batch_size", None),
+                    )
             else:
                 self.throttle.report_success()
         finally:
@@ -1090,15 +1287,24 @@ class _NamedSlotContext:
                 slot_name = getattr(exc, "slot", None) or self.name
                 payload_bytes = getattr(exc, "payload_bytes", None) or self.payload_bytes
                 batch_size = getattr(exc, "batch_size", None) or self.batch_size
-                classification = classify_exception(
-                    exc, assume_tz=self.gate.throttle._assume_tz
-                )
-                self.gate.throttle.report_failure(
-                    classification,
-                    slot=slot_name,
-                    payload_bytes=payload_bytes,
-                    batch_size=batch_size,
-                )
+                if isinstance(exc, asyncio.CancelledError):
+                    # C-T1：取消不入 provider failure 账本、不触发容量收缩。
+                    self.gate.throttle.report_local_cancelled(slot=slot_name)
+                elif not isinstance(exc, TransportFailure):
+                    # C-T2：本地结构化失败清零成功计数，不得拼出容量恢复。
+                    self.gate.throttle.report_local_error(
+                        exc, slot=slot_name,
+                        payload_bytes=payload_bytes, batch_size=batch_size)
+                else:
+                    classification = classify_exception(
+                        exc, assume_tz=self.gate.throttle._assume_tz
+                    )
+                    self.gate.throttle.report_failure(
+                        classification,
+                        slot=slot_name,
+                        payload_bytes=payload_bytes,
+                        batch_size=batch_size,
+                    )
             else:
                 self.gate.throttle.report_success(self.name)
         finally:

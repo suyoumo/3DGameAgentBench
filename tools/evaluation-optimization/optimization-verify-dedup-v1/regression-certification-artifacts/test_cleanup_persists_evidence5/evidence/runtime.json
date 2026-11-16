@@ -1,0 +1,67 @@
+[
+  {
+    "id": "move",
+    "criterion_id": "C1",
+    "transport": "http",
+    "goal": "ready",
+    "tests": "movement",
+    "forbidden": [
+      "set tested position"
+    ],
+    "dimension": "behavior",
+    "depends_on": [],
+    "events": [],
+    "errors": [],
+    "actions": [],
+    "error_events": [],
+    "error_collection": {
+      "source": "playwright.pageerror",
+      "scope": "uncaught page JavaScript exceptions only",
+      "clock": "host reception: monotonic_ms since execute_plan start; wall_time_ms Unix epoch",
+      "start": {
+        "monotonic_ms": 0.12,
+        "wall_time_ms": 1794816247713.352
+      },
+      "end": {
+        "monotonic_ms": 0.288,
+        "wall_time_ms": 1794816247713.52
+      },
+      "completed": false
+    },
+    "console_errors": [],
+    "console_error_collection": {
+      "source": "playwright.console.error",
+      "scope": "console messages of type error only",
+      "start": {
+        "monotonic_ms": 0.127,
+        "wall_time_ms": 1794816247713.358
+      },
+      "end": {
+        "monotonic_ms": 0.292,
+        "wall_time_ms": 1794816247713.523
+      },
+      "completed": false
+    },
+    "navigation": {
+      "host_before": {
+        "monotonic_ms": 0.135,
+        "wall_time_ms": 1794816247713.367
+      },
+      "host_after": {
+        "monotonic_ms": 0.206,
+        "wall_time_ms": 1794816247713.441
+      },
+      "url": "http://127.0.0.1:63370/index.html",
+      "page_clock": {
+        "time_origin_ms": 100000,
+        "now_ms": 100
+      }
+    },
+    "cleanup_errors": [
+      {
+        "operation": "browser.close",
+        "error": "TimeoutError: cleanup did not finish within 0.01 seconds"
+      }
+    ]
+  }
+]

@@ -1,0 +1,94 @@
+{
+  "schema": "evaluation-record/v1",
+  "advisory_only": true,
+  "generated_at": "2026-11-16T08:04:11.005941+00:00",
+  "scope": "unique retained calls in the selected directory, including failures and repairs",
+  "all_recorded": {
+    "calls": 0,
+    "statuses": {},
+    "requested_models": [],
+    "actual_models": [],
+    "actual_model_unavailable_calls": 0,
+    "model_mismatch_calls": 0,
+    "tokens": {
+      "prompt_tokens": {
+        "known": 0,
+        "reported_calls": 0,
+        "unavailable_calls": 0
+      },
+      "completion_tokens": {
+        "known": 0,
+        "reported_calls": 0,
+        "unavailable_calls": 0
+      },
+      "total_tokens": {
+        "known": 0,
+        "reported_calls": 0,
+        "unavailable_calls": 0
+      }
+    },
+    "tokens_complete": false,
+    "timing": {
+      "call_seconds_sum": 0,
+      "duration_unavailable_calls": 0,
+      "recorded_call_span_seconds": null,
+      "span_unavailable_calls": 0
+    }
+  },
+  "by_model": [],
+  "calls": [],
+  "by_role": {},
+  "record_issues": [],
+  "record_integrity_checked": false,
+  "accuracy_certified": false,
+  "notes": [
+    "Unavailable usage is unknown, not zero; known totals may understate actual usage.",
+    "Cache-hit and reasoning tokens are subsets, never added to total_tokens.",
+    "Call-seconds sum includes parallel work; call span is not full evaluation wall time.",
+    "Receipt integrity proves which inputs/outputs were retained, not that a verdict is correct.",
+    "status is the transport/process outcome; host_valid records structural acceptance, not semantic accuracy.",
+    "Only retained calls can be counted; zero receipts is not proof of zero historical usage.",
+    "Local record_verified checks retained bytes; external-agent usage/model remain self-reported.",
+    "CLI invocation duration includes tools; external duration includes waiting, not model-only latency.",
+    "not_sent parameters leave provider defaults unknown; requested settings do not prove effective server settings."
+  ],
+  "this_run": {
+    "started_at": "2026-11-16T08:04:10.651723+00:00",
+    "finished_at": "2026-11-16T08:04:11.006025+00:00",
+    "wall_seconds": 0.3525152500078548,
+    "status": "completed",
+    "new_calls": {
+      "calls": 0,
+      "statuses": {},
+      "requested_models": [],
+      "actual_models": [],
+      "actual_model_unavailable_calls": 0,
+      "model_mismatch_calls": 0,
+      "tokens": {
+        "prompt_tokens": {
+          "known": 0,
+          "reported_calls": 0,
+          "unavailable_calls": 0
+        },
+        "completion_tokens": {
+          "known": 0,
+          "reported_calls": 0,
+          "unavailable_calls": 0
+        },
+        "total_tokens": {
+          "known": 0,
+          "reported_calls": 0,
+          "unavailable_calls": 0
+        }
+      },
+      "tokens_complete": false,
+      "timing": {
+        "call_seconds_sum": 0,
+        "duration_unavailable_calls": 0,
+        "recorded_call_span_seconds": null,
+        "span_unavailable_calls": 0
+      }
+    },
+    "previously_recorded_calls": 0
+  }
+}

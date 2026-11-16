@@ -1,0 +1,127 @@
+{
+  "schema": "local-judge-invocation/v1",
+  "invocation_id": "f76095f533a0469398a75bdc85815f53",
+  "name": "judgment-001",
+  "model": "gpt-5.6-sol",
+  "actual_model": null,
+  "actual_model_source": "unavailable",
+  "transport": "codex-cli",
+  "status": "completed",
+  "started_unix": 1794816232.015074,
+  "endpoint_sha256": null,
+  "prompt_sha256": "955c75d91054fd0002873e8e4219cc3ec16d99818f95c92fb6b6118bc5500c73",
+  "request_sha256": "4435f0aca8b1b0f7ecf1c91b563414325f5dedbc4789aade9af8e3a99a7d2859",
+  "configured_parameters": {
+    "reasoning_effort": "medium"
+  },
+  "request_parameters": {
+    "source": "cli_configuration",
+    "complete_request": false,
+    "sent": {
+      "reasoning_effort": "medium"
+    },
+    "fields": {
+      "temperature": {
+        "status": "unknown",
+        "value": null
+      },
+      "top_p": {
+        "status": "unknown",
+        "value": null
+      },
+      "top_k": {
+        "status": "unknown",
+        "value": null
+      },
+      "reasoning_effort": {
+        "status": "sent",
+        "value": "medium"
+      },
+      "reasoning": {
+        "status": "unknown",
+        "value": null
+      },
+      "thinking": {
+        "status": "unknown",
+        "value": null
+      },
+      "seed": {
+        "status": "unknown",
+        "value": null
+      },
+      "stop": {
+        "status": "unknown",
+        "value": null
+      },
+      "stop_sequences": {
+        "status": "unknown",
+        "value": null
+      },
+      "frequency_penalty": {
+        "status": "unknown",
+        "value": null
+      },
+      "presence_penalty": {
+        "status": "unknown",
+        "value": null
+      },
+      "repetition_penalty": {
+        "status": "unknown",
+        "value": null
+      },
+      "logit_bias": {
+        "status": "unknown",
+        "value": null
+      },
+      "n": {
+        "status": "unknown",
+        "value": null
+      },
+      "response_format": {
+        "status": "unknown",
+        "value": null
+      },
+      "stream": {
+        "status": "unknown",
+        "value": null
+      },
+      "stream_options": {
+        "status": "unknown",
+        "value": null
+      },
+      "logprobs": {
+        "status": "unknown",
+        "value": null
+      },
+      "top_logprobs": {
+        "status": "unknown",
+        "value": null
+      },
+      "max_output_tokens": {
+        "status": "unknown",
+        "value": null,
+        "request_field": null
+      }
+    }
+  },
+  "usage": null,
+  "usage_source": "unavailable",
+  "usage_issues": [],
+  "artifacts": {
+    "events.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "raw-response.txt": "a35d2fb41c5137e177eca8907877a931cc20588b8e981f811d3fbb25433b8b7f"
+  },
+  "advisory_only": true,
+  "timeout_seconds": 60,
+  "reasoning_effort": "medium",
+  "duration_scope": "cli_process_including_tools",
+  "process_scope": "posix_process_group",
+  "pid": 1234,
+  "process_tree_cleanup": {
+    "status": "termination_sent_and_leader_reaped"
+  },
+  "finished_unix": 1794816232.0673401,
+  "duration_seconds": 0.05226679099723697,
+  "returncode": 0
+}

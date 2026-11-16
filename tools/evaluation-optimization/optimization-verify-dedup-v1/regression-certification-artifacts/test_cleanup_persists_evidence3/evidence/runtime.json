@@ -1,0 +1,259 @@
+[
+  {
+    "id": "move",
+    "criterion_id": "C1",
+    "transport": "http",
+    "goal": "ready",
+    "tests": "movement",
+    "forbidden": [
+      "set tested position"
+    ],
+    "dimension": "behavior",
+    "depends_on": [],
+    "events": [
+      {
+        "stage": "original",
+        "action": null,
+        "t_ms": 1,
+        "state": {
+          "value": 1
+        },
+        "screenshot": "screenshots/move_00_original.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 0.204,
+              "wall_time_ms": 1794816246690.527
+            },
+            "host_end": {
+              "monotonic_ms": 0.211,
+              "wall_time_ms": 1794816246690.535
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 0.274,
+              "wall_time_ms": 1794816246690.597
+            },
+            "host_end": {
+              "monotonic_ms": 0.631,
+              "wall_time_ms": 1794816246690.957
+            },
+            "page_clock_before": {
+              "time_origin_ms": 100000,
+              "now_ms": 100
+            },
+            "page_clock_after": {
+              "time_origin_ms": 100000,
+              "now_ms": 100
+            }
+          }
+        }
+      },
+      {
+        "stage": "prepared",
+        "action": null,
+        "t_ms": 1,
+        "state": {
+          "value": 1
+        },
+        "screenshot": "screenshots/move_01_prepared.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 0.701,
+              "wall_time_ms": 1794816246691.025
+            },
+            "host_end": {
+              "monotonic_ms": 0.709,
+              "wall_time_ms": 1794816246691.032
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 0.735,
+              "wall_time_ms": 1794816246691.059
+            },
+            "host_end": {
+              "monotonic_ms": 1.092,
+              "wall_time_ms": 1794816246691.421
+            },
+            "page_clock_before": {
+              "time_origin_ms": 100000,
+              "now_ms": 100
+            },
+            "page_clock_after": {
+              "time_origin_ms": 100000,
+              "now_ms": 100
+            }
+          }
+        }
+      },
+      {
+        "stage": "action",
+        "action": {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "t_ms": 2,
+        "state": {
+          "value": 1
+        },
+        "screenshot": "screenshots/move_02_action.png",
+        "capture": {
+          "observation": {
+            "host_start": {
+              "monotonic_ms": 1.228,
+              "wall_time_ms": 1794816246691.552
+            },
+            "host_end": {
+              "monotonic_ms": 1.238,
+              "wall_time_ms": 1794816246691.562
+            }
+          },
+          "screenshot": {
+            "host_start": {
+              "monotonic_ms": 1.288,
+              "wall_time_ms": 1794816246691.611
+            },
+            "host_end": {
+              "monotonic_ms": 1.614,
+              "wall_time_ms": 1794816246691.94
+            },
+            "page_clock_before": {
+              "time_origin_ms": 100000,
+              "now_ms": 100
+            },
+            "page_clock_after": {
+              "time_origin_ms": 100000,
+              "now_ms": 100
+            }
+          }
+        },
+        "action_index": 0
+      }
+    ],
+    "errors": [],
+    "actions": [
+      {
+        "action_index": 0,
+        "action": {
+          "kind": "press",
+          "key": "ArrowRight",
+          "x": 640,
+          "y": 360,
+          "ms": 200,
+          "button": "left",
+          "dx": 0,
+          "dy": 0,
+          "until_js": null
+        },
+        "input_edges": [
+          {
+            "kind": "press",
+            "key": "ArrowRight",
+            "button": "left",
+            "host_start": {
+              "monotonic_ms": 1.202,
+              "wall_time_ms": 1794816246691.525
+            },
+            "host_end": {
+              "monotonic_ms": 1.211,
+              "wall_time_ms": 1794816246691.535
+            }
+          }
+        ],
+        "host_start": {
+          "monotonic_ms": 1.186,
+          "wall_time_ms": 1794816246691.51
+        },
+        "host_end": {
+          "monotonic_ms": 1.218,
+          "wall_time_ms": 1794816246691.541
+        }
+      }
+    ],
+    "error_events": [],
+    "error_collection": {
+      "source": "playwright.pageerror",
+      "scope": "uncaught page JavaScript exceptions only",
+      "clock": "host reception: monotonic_ms since execute_plan start; wall_time_ms Unix epoch",
+      "start": {
+        "monotonic_ms": 0.113,
+        "wall_time_ms": 1794816246690.437
+      },
+      "end": {
+        "monotonic_ms": 1.641,
+        "wall_time_ms": 1794816246691.964
+      },
+      "completed": true
+    },
+    "console_errors": [],
+    "console_error_collection": {
+      "source": "playwright.console.error",
+      "scope": "console messages of type error only",
+      "start": {
+        "monotonic_ms": 0.118,
+        "wall_time_ms": 1794816246690.442
+      },
+      "end": {
+        "monotonic_ms": 1.643,
+        "wall_time_ms": 1794816246691.966
+      },
+      "completed": true
+    },
+    "navigation": {
+      "host_before": {
+        "monotonic_ms": 0.124,
+        "wall_time_ms": 1794816246690.448
+      },
+      "host_after": {
+        "monotonic_ms": 0.166,
+        "wall_time_ms": 1794816246690.49
+      },
+      "url": "http://127.0.0.1:63367/index.html",
+      "page_clock": {
+        "time_origin_ms": 100000,
+        "now_ms": 100
+      }
+    },
+    "preparation": {
+      "expression": "null",
+      "validated": true,
+      "readiness": {
+        "initial_result": true,
+        "checks": 1,
+        "timeout_ms": 1000,
+        "host_start": {
+          "monotonic_ms": 0.67,
+          "wall_time_ms": 1794816246690.994
+        },
+        "host_end": {
+          "monotonic_ms": 0.677,
+          "wall_time_ms": 1794816246691.001
+        }
+      },
+      "host_start": {
+        "monotonic_ms": 0.658,
+        "wall_time_ms": 1794816246690.981
+      },
+      "host_end": {
+        "monotonic_ms": 0.667,
+        "wall_time_ms": 1794816246690.99
+      }
+    },
+    "cleanup_errors": [
+      {
+        "operation": "video.path",
+        "error": "TimeoutError: cleanup did not finish within 0.01 seconds"
+      }
+    ]
+  }
+]

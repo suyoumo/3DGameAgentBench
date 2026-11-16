@@ -1,0 +1,4 @@
+{
+  "error": "2 validation errors for Plan\nsummary\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nscenarios\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing",
+  "result_updated": false
+}

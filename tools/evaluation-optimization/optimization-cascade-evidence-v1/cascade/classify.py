@@ -14,7 +14,7 @@ C1 defect the anonymous system review caught):
 tests/test_kind_universe.py pins these constants against the frozen actor
 file byte-for-byte, so drift is loud.
 
-Semantics (design doc line 188-192, extended per the review fix):
+Semantics (design doc line 188-192, extended per the review fixes):
 * kinds non-empty and kinds <= CODE_KINDS          -> static atom
   ("code" is a source-shaped satisfier, same side as "source")
 * kinds & BEHAVIOR_EVIDENCE_KINDS != {}             -> behavior atom
@@ -22,6 +22,20 @@ Semantics (design doc line 188-192, extended per the review fix):
   capturable or not, requires live forensics for a PASS)
 * anything else ({geometry}, {geometry, source}, empty, missing evidence,
   legacy "other", unknown kinds)                    -> uncertain
+
+Alternative routes (``contract.evidence_any_of``, review v3 finding C-X1 --
+semantics aligned with optimization-intake-gate-v1/intake_check.py
+``evaluate_atom``): the classification input is the CONSERVATIVE UNION of the
+common evidence kinds and every alternative branch's kinds, because the plan
+layer may select any branch:
+* any branch (or the common obligations) contains a runtime modality ->
+  BEHAVIOR (the behavior side must own the atom whichever route is chosen);
+* common + every branch are all static kinds                       -> STATIC;
+* unknown kinds anywhere, or placeholder-only obligations           -> UNCERTAIN.
+A ``source``-common + ``[[image], [code]]`` atom therefore classifies
+BEHAVIOR on the cascade side even though a code-only branch exists -- a
+level-1 code PASS can never be final for it, mirroring the intake gate's
+per-branch evaluation.
 
 Uncertain atoms are handled naturally by the cascade: they take the code
 package first, and because the gate cannot trust a code PASS for them,
@@ -70,12 +84,29 @@ def _normalize(kinds: Iterable[str]) -> tuple[list[str], list[str]]:
 
 
 def evidence_kinds_from_contract(contract: Mapping | None) -> list[str]:
-    """Extract the frozen evidence kind list from a spec atom contract.
+    """Extract the classification kind list from a spec atom contract.
 
-    Legacy unresolved placeholders ("other") are dropped, mirroring
-    evidence_routing._kinds(unresolved=True); they route the atom to
-    ``uncertain`` via the empty/other path, never to static.
+    Returns the CONSERVATIVE UNION of the common evidence kinds
+    (``contract.evidence``) and every alternative branch's kinds
+    (``contract.evidence_any_of``) -- the intake-gate-aligned semantics for
+    alternative routes (review v3 C-X1). Legacy unresolved placeholders
+    ("other") are dropped, mirroring evidence_routing._kinds(unresolved=True);
+    they route the atom to ``uncertain`` via the placeholder path, never to
+    static.
     """
+    if contract is None:
+        return []
+    kinds = [k for k in _common_kinds_from_contract(contract)
+             if k != LEGACY_PLACEHOLDER_KIND]
+    for route in alternative_kinds_from_contract(contract):
+        kinds.extend(kind for kind in route if kind != LEGACY_PLACEHOLDER_KIND)
+    known, _unknown = _normalize(kinds)
+    return known
+
+
+def _common_kinds_from_contract(contract: Mapping | None) -> list[str]:
+    """RAW kind list of the common (AND) obligations (placeholders kept,
+    so callers can route placeholder obligations to ``uncertain``)."""
     if contract is None:
         return []
     evidence = contract.get("evidence")
@@ -87,12 +118,39 @@ def evidence_kinds_from_contract(contract: Mapping | None) -> list[str]:
     for entry in evidence:
         if not isinstance(entry, Mapping):
             raise ValueError("contract.evidence entries must be objects")
-        kind = entry.get("kind")
-        if kind == LEGACY_PLACEHOLDER_KIND:
-            continue
-        kinds.append(kind)
-    known, _unknown = _normalize(kinds)
-    return known
+        kinds.append(entry.get("kind"))
+    return kinds
+
+
+def alternative_kinds_from_contract(contract: Mapping | None) -> list[list[str]]:
+    """Per-branch raw kind lists of ``contract.evidence_any_of``.
+
+    Mirrors the frozen router (evidence_routing.alternative_evidence): the
+    field must be a non-empty list of non-empty branch lists of objects; a
+    malformed shape raises ValueError instead of silently ignoring the
+    alternative routes. Placeholder kinds ("other") are kept in the raw
+    lists so callers can route placeholder-only branches to ``uncertain``.
+    """
+    if contract is None:
+        return []
+    alternatives = contract.get("evidence_any_of")
+    if alternatives is None:
+        return []
+    if not isinstance(alternatives, list) or not alternatives:
+        raise ValueError("contract.evidence_any_of must be a non-empty list when present")
+    routes: list[list[str]] = []
+    for route in alternatives:
+        if not isinstance(route, list):
+            raise ValueError("contract.evidence_any_of branches must be lists")
+        kinds = []
+        for entry in route:
+            if not isinstance(entry, Mapping):
+                raise ValueError("contract.evidence_any_of entries must be objects")
+            kinds.append(entry.get("kind"))
+        if not kinds:
+            raise ValueError("empty evidence alternative branch")
+        routes.append(kinds)
+    return routes
 
 
 def classify_atom(evidence_kinds: Sequence[str] | None) -> AtomClass:
@@ -153,23 +211,34 @@ def classify_request(request_json: Mapping) -> list[dict]:
     """Classify every atom of a frozen request.json.
 
     Returns one row per atom: criterion_id, atom_id, evidence_kinds,
-    unknown_kinds, atom_class, gate_class. This is the level-1 cascade
-    plan seed.
+    unknown_kinds, atom_class, gate_class (plus evidence_any_of_branches
+    when the contract carries alternative routes). This is the level-1
+    cascade plan seed.
+
+    Alternative routes (C-X1): branch kinds merge into the classification
+    input (conservative union -- see evidence_kinds_from_contract), so any
+    runtime-modality branch puts the atom on the behavior side regardless of
+    which route the plan layer later selects.
     """
     rows = []
     for criterion, atom_id, atom in iter_spec_atoms(request_json):
         contract = atom.get("contract") or {}
-        evidence = contract.get("evidence") or []
-        raw_kinds = [entry.get("kind") if isinstance(entry, Mapping) else None
-                     for entry in evidence]
+        raw_kinds = list(_common_kinds_from_contract(contract))
+        branches = alternative_kinds_from_contract(contract)
+        for route in branches:
+            raw_kinds.extend(route)
         known, unknown = _normalize([k for k in raw_kinds if k != LEGACY_PLACEHOLDER_KIND])
         # Placeholders route to uncertain: never static, never silently dropped.
         has_placeholder = any(k == LEGACY_PLACEHOLDER_KIND for k in raw_kinds if k)
         kinds = [k for k in known]
-        atom_class = classify_atom(kinds)
+        # Unknown kinds join the classify_atom input (its own contract: any
+        # unknown obligation routes to uncertain unless a behavior kind
+        # dominates) -- previously the row path dropped them, silently
+        # classifying {source, <unknown>} as static.
+        atom_class = classify_atom(kinds + unknown)
         if has_placeholder and atom_class == STATIC:
             atom_class = UNCERTAIN  # placeholder obligations cannot be code-satisfied
-        rows.append({
+        row = {
             "criterion_id": criterion,
             "atom_id": atom_id,
             "evidence_kinds": kinds,
@@ -177,7 +246,10 @@ def classify_request(request_json: Mapping) -> list[dict]:
             "legacy_placeholder": has_placeholder,
             "atom_class": atom_class,
             "gate_class": gate_class(atom_class),
-        })
+        }
+        if branches:
+            row["evidence_any_of_branches"] = len(branches)
+        rows.append(row)
     return rows
 
 
