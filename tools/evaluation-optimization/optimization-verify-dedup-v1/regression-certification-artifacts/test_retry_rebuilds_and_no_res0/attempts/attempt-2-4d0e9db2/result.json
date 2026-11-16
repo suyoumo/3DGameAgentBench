@@ -1,0 +1,282 @@
+{
+  "results": [
+    {
+      "criterion_id": "C1",
+      "passed": true,
+      "evidence_type": "scene_harness",
+      "failure_category": "none",
+      "judge_reasoning": "move [PASS]: runtime",
+      "scene_status": "PASS",
+      "diagnostics": [
+        {
+          "id": "move",
+          "status": "PASS",
+          "reasoning": "runtime",
+          "judgment_completed": true,
+          "repeat_judgments": [
+            {
+              "repeat_index": 1,
+              "verdict": "PASS",
+              "judgment_completed": true,
+              "raw_judgment": {
+                "id": "move",
+                "status": "PASS",
+                "reasoning": "runtime"
+              },
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            },
+            {
+              "repeat_index": 2,
+              "verdict": "PASS",
+              "judgment_completed": true,
+              "raw_judgment": {
+                "id": "move",
+                "status": "PASS",
+                "reasoning": "runtime"
+              },
+              "accepted_attempt": 1,
+              "first_attempt": {
+                "valid": true,
+                "verdict": "PASS"
+              }
+            }
+          ],
+          "repeat_summary": {
+            "expected_repeats": 2,
+            "verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "completed_repeats": 2,
+            "judgments_completed": true,
+            "missing_judgments": 0,
+            "all_state_agreement": true,
+            "definitive_repeat_sample": true,
+            "first_attempt_verdicts": [
+              "PASS",
+              "PASS"
+            ],
+            "first_attempt_recorded_repeats": 2,
+            "first_attempt_valid_repeats": 2,
+            "first_attempt_validity_rate": 1.0,
+            "first_attempt_judgments_completed": true,
+            "first_attempt_all_state_agreement": true,
+            "repair_assisted_repeats": 0
+          }
+        }
+      ],
+      "judgments_completed": true,
+      "required_case_count": 1,
+      "completed_case_count": 1,
+      "missing_case_ids": []
+    }
+  ],
+  "attempt": 2,
+  "source_sha256": {
+    "index.html": "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5"
+  },
+  "game_sha256": {
+    "index.html": "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5"
+  },
+  "plan_sha256": "13f923f07a951e192e58018700334b01f4d61da260f244f0f426e7d95f7201c6",
+  "independent_judgments": 2,
+  "judgment_attempts": 2,
+  "repeatability_verified": true,
+  "repeat_summary": {
+    "atom_count": 1,
+    "expected_judgments": 2,
+    "successful_judgments": 2,
+    "missing_judgments": 0,
+    "missing_judgment_rate": 0.0,
+    "fully_judged_atoms": 1,
+    "stable_atom_count": 1,
+    "stability": 1.0,
+    "final_stability": 1.0,
+    "all_state_agreement": true,
+    "all_planned_stable_rate": 1.0,
+    "definitive_repeat_atoms": 1,
+    "definitive_stability": 1.0,
+    "first_attempt_recorded_judgments": 2,
+    "first_attempt_valid_judgments": 2,
+    "first_attempt_validity_rate": 1.0,
+    "first_attempt_fully_judged_atoms": 1,
+    "first_attempt_stable_atoms": 1,
+    "first_attempt_stability": 1.0,
+    "first_attempt_pair_completion_rate": 1.0,
+    "repair_assisted_repeats": 0,
+    "repair_assisted_atoms": 0,
+    "unit": "scenario",
+    "independent_judgments": 2,
+    "cases": [
+      {
+        "criterion_id": "C1",
+        "scenario_id": "move",
+        "atom_id": null,
+        "case_id": null,
+        "expected_repeats": 2,
+        "verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "completed_repeats": 2,
+        "judgments_completed": true,
+        "missing_judgments": 0,
+        "all_state_agreement": true,
+        "definitive_repeat_sample": true,
+        "first_attempt_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "first_attempt_recorded_repeats": 2,
+        "first_attempt_valid_repeats": 2,
+        "first_attempt_validity_rate": 1.0,
+        "first_attempt_judgments_completed": true,
+        "first_attempt_all_state_agreement": true,
+        "repair_assisted_repeats": 0
+      }
+    ]
+  },
+  "repeat_slots": [
+    {
+      "repeat_index": 1,
+      "accepted_attempt": 1,
+      "first_valid": true,
+      "attempts": [
+        "judgment-attempts/001"
+      ],
+      "archive": "judgment-attempts/001",
+      "judge_identity": {
+        "judge_model": "mock",
+        "judge_harness": "mock",
+        "judge_transport": null,
+        "reasoning_effort": "unspecified",
+        "generation_settings": []
+      },
+      "prompt_sha256": "eb1afdf243697fd9121423a7fca6faf62d1b5987fffceead0133ac44781fc82b",
+      "artifact_sha256": {
+        "host-request.json": "8167ebc2c8c1dc122a868cb03e46f33b2a9a74820af1eefb59a026e5894f5ad3",
+        "host-validation.json": "a67723961211d9cf4ad79ea93cb9fefb3047fed0ecb16b0ee7176699b2f04dee",
+        "input-bindings.json": "7e8d0b5977c4d6fb521537c5727f9b75b79d8b8f7ff787f0428bb715f7a59b68",
+        "parsed-verdict.json": "9b534c76d0748ff6a8cedbc579beb6a3b03f9980ac6b62446d426761b13be169"
+      }
+    },
+    {
+      "repeat_index": 2,
+      "accepted_attempt": 1,
+      "first_valid": true,
+      "attempts": [
+        "judgment-attempts/002"
+      ],
+      "archive": "judgment-attempts/002",
+      "judge_identity": {
+        "judge_model": "mock",
+        "judge_harness": "mock",
+        "judge_transport": null,
+        "reasoning_effort": "unspecified",
+        "generation_settings": []
+      },
+      "prompt_sha256": "eb1afdf243697fd9121423a7fca6faf62d1b5987fffceead0133ac44781fc82b",
+      "artifact_sha256": {
+        "host-request.json": "c1bda5ad6416dcc0914f2e690064fcfe2f055e8d4fa7e3071758314822a251e7",
+        "host-validation.json": "a67723961211d9cf4ad79ea93cb9fefb3047fed0ecb16b0ee7176699b2f04dee",
+        "input-bindings.json": "7e8d0b5977c4d6fb521537c5727f9b75b79d8b8f7ff787f0428bb715f7a59b68",
+        "parsed-verdict.json": "9b534c76d0748ff6a8cedbc579beb6a3b03f9980ac6b62446d426761b13be169"
+      }
+    }
+  ],
+  "base_judge_prompt_sha256": "eb1afdf243697fd9121423a7fca6faf62d1b5987fffceead0133ac44781fc82b",
+  "score_use": "diagnostic",
+  "formal_ranking": false,
+  "judgment_archive_sha256": {
+    "judgment-attempts/001/host-request.json": "8167ebc2c8c1dc122a868cb03e46f33b2a9a74820af1eefb59a026e5894f5ad3",
+    "judgment-attempts/001/host-validation.json": "a67723961211d9cf4ad79ea93cb9fefb3047fed0ecb16b0ee7176699b2f04dee",
+    "judgment-attempts/001/input-bindings.json": "7e8d0b5977c4d6fb521537c5727f9b75b79d8b8f7ff787f0428bb715f7a59b68",
+    "judgment-attempts/001/parsed-verdict.json": "9b534c76d0748ff6a8cedbc579beb6a3b03f9980ac6b62446d426761b13be169",
+    "judgment-attempts/002/host-request.json": "c1bda5ad6416dcc0914f2e690064fcfe2f055e8d4fa7e3071758314822a251e7",
+    "judgment-attempts/002/host-validation.json": "a67723961211d9cf4ad79ea93cb9fefb3047fed0ecb16b0ee7176699b2f04dee",
+    "judgment-attempts/002/input-bindings.json": "7e8d0b5977c4d6fb521537c5727f9b75b79d8b8f7ff787f0428bb715f7a59b68",
+    "judgment-attempts/002/parsed-verdict.json": "9b534c76d0748ff6a8cedbc579beb6a3b03f9980ac6b62446d426761b13be169"
+  },
+  "evaluation_record": {
+    "schema": "evaluation-record/v1",
+    "advisory_only": true,
+    "all_recorded": {
+      "calls": 0,
+      "statuses": {},
+      "requested_models": [],
+      "actual_models": [],
+      "actual_model_unavailable_calls": 0,
+      "model_mismatch_calls": 0,
+      "tokens": {
+        "prompt_tokens": {
+          "known": 0,
+          "reported_calls": 0,
+          "unavailable_calls": 0
+        },
+        "completion_tokens": {
+          "known": 0,
+          "reported_calls": 0,
+          "unavailable_calls": 0
+        },
+        "total_tokens": {
+          "known": 0,
+          "reported_calls": 0,
+          "unavailable_calls": 0
+        }
+      },
+      "tokens_complete": false,
+      "timing": {
+        "call_seconds_sum": 0,
+        "duration_unavailable_calls": 0,
+        "recorded_call_span_seconds": null,
+        "span_unavailable_calls": 0
+      }
+    },
+    "this_run": {
+      "started_at": "2026-11-16T08:04:10.253313+00:00",
+      "finished_at": "2026-11-16T08:04:10.647017+00:00",
+      "wall_seconds": 0.39137141601531766,
+      "status": "completed",
+      "new_calls": {
+        "calls": 0,
+        "statuses": {},
+        "requested_models": [],
+        "actual_models": [],
+        "actual_model_unavailable_calls": 0,
+        "model_mismatch_calls": 0,
+        "tokens": {
+          "prompt_tokens": {
+            "known": 0,
+            "reported_calls": 0,
+            "unavailable_calls": 0
+          },
+          "completion_tokens": {
+            "known": 0,
+            "reported_calls": 0,
+            "unavailable_calls": 0
+          },
+          "total_tokens": {
+            "known": 0,
+            "reported_calls": 0,
+            "unavailable_calls": 0
+          }
+        },
+        "tokens_complete": false,
+        "timing": {
+          "call_seconds_sum": 0,
+          "duration_unavailable_calls": 0,
+          "recorded_call_span_seconds": null,
+          "span_unavailable_calls": 0
+        }
+      },
+      "previously_recorded_calls": 0
+    },
+    "record_issues": [],
+    "report": "evaluation-record.json",
+    "history_report": "evaluation-records/a3367f2bb110430caf460448f65e9a58.json"
+  }
+}

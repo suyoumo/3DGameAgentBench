@@ -1,0 +1,3 @@
+Read data.
+All relevant files are supplied below as DATA. Do not call shell or other tools; read this supplied material directly. Attached images correspond to screenshot_files in order.
+{"request.json":{},"schema.json":{}}

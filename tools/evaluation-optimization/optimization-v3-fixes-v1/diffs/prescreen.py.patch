@@ -1,0 +1,346 @@
+--- optimization-v3-fixes-v1/originals/prescreen.py	2026-11-16 16:50:21
++++ optimization-candidate-prescreener-v1/prescreen.py	2026-11-16 16:53:05
+@@ -53,7 +53,16 @@
+                             native per-frame channel + finer action grid].
+ 
+ Read-only on all historical outputs.  Writes only the JSON/text report given
+-via --json/--out.  Exit code: 0 = PASS/WARN, 1 = FAIL, 2 = usage/loading error.
++via --json/--out.  Exit codes: 0 = PASS/NOTE/WARN (fully verified),
++1 = FAIL, 2 = usage/loading error, 3 = no FAIL but some checks were SKIPped
++as unverifiable (report flag SKIPPED_NONVERIFIABLE, e.g. spec_unavailable).
++
++Spec-unavailable semantics (anonymous review v3, finding C-P6): checks whose
++inputs are derived from the task spec (C4 evidence-kind coverage, C5 strict
++whitelist scope, C6 image-moment scope) emit an explicit SKIP finding with
++reason "spec_unavailable" instead of silently vacuous PASS stats; the report
++carries flags=["SKIPPED_NONVERIFIABLE"] and the CLI exits 3 so no gate can
++mistake "could not verify" for "verified green".
+ """
+ 
+ from __future__ import annotations
+@@ -66,8 +75,10 @@
+ import re
+ import sys
+ 
+-SEV_PASS, SEV_NOTE, SEV_WARN, SEV_FAIL = "PASS", "NOTE", "WARN", "FAIL"
+-_SEV_ORDER = {SEV_PASS: 0, SEV_NOTE: 1, SEV_WARN: 2, SEV_FAIL: 3}
++SEV_PASS, SEV_NOTE, SEV_SKIP, SEV_WARN, SEV_FAIL = "PASS", "NOTE", "SKIP", "WARN", "FAIL"
++_SEV_ORDER = {SEV_PASS: 0, SEV_NOTE: 1, SEV_SKIP: 2, SEV_WARN: 3, SEV_FAIL: 4}
++FLAG_SKIPPED_NONVERIFIABLE = "SKIPPED_NONVERIFIABLE"
++SPEC_UNAVAILABLE = "spec_unavailable"
+ 
+ 
+ class Finding:
+@@ -105,9 +116,12 @@
+         self.frozen_parent = self._load_json_opt("frozen-parent.json")
+         self.source_files = self._load_sources()
+         self.source_text = {p: t for p, t in self.source_files.items()}
++        self._source_file_paths = sorted(self.source_files)
++        self._spec_load_detail = None
+         self.spec = self._load_spec()
+         self.atom_kinds = self._atom_kinds()
+         self.atom_cases = self._atom_cases()
++        self._sha_memo = {}
+ 
+     # -- paths ------------------------------------------------------------
+     def _parse_ids(self):
+@@ -155,6 +169,13 @@
+         return os.path.dirname(os.path.dirname(os.path.dirname(self.parent_dir)))
+ 
+     def _load_spec(self):
++        """Load the task spec; never raise -- record why it is unusable.
++
++        C-P6: a missing OR unparseable spec used to leave self.spec=None (or
++        blow up the whole screen) with only a boolean spec_loaded flag in the
++        report; the spec-dependent checks then vacuously passed.  The failure
++        detail is kept so the checks can emit an explicit SKIP.
++        """
+         candidates = []
+         fp = self.frozen_parent or {}
+         spec_path = (fp.get("task") or {}).get("specification")
+@@ -162,12 +183,36 @@
+             candidates.append(spec_path)
+         if self.task_id:
+             candidates.append(os.path.join(self._repo_root(), "step-specifications", self.task_id + ".json"))
++        if not candidates:
++            self._spec_load_detail = "no spec candidate paths (task id %r not parsed from %s)" % (
++                self.task_id, self.parent_dir)
++            return None
+         for p in candidates:
+             if os.path.exists(p):
+-                with open(p, encoding="utf-8") as fh:
+-                    return json.load(fh)
++                try:
++                    with open(p, encoding="utf-8") as fh:
++                        return json.load(fh)
++                except (OSError, ValueError) as exc:
++                    self._spec_load_detail = "spec file %s failed to load/parse: %r" % (p, exc)
++                    return None
++        self._spec_load_detail = "spec file not found (searched: %s)" % ", ".join(candidates)
+         return None
+ 
++    def spec_unavailable_reason(self):
++        """Why spec-derived atom/case data is unavailable, or None if usable.
++
++        Covers both a missing/unparseable spec and a loaded spec that carries
++        no rubric for this parent's criterion -- either way the atom-level
++        obligations C4/C5/C6 rely on cannot be derived and those checks must
++        SKIP loudly instead of passing vacuously.
++        """
++        if self.spec is None:
++            return "%s: %s" % (SPEC_UNAVAILABLE, self._spec_load_detail or "no spec resolved")
++        if self._rubric() is None:
++            return ("%s: loaded spec has no rubric for criterion %r (parent %s)"
++                    % (SPEC_UNAVAILABLE, self.criterion_id, self.parent_name))
++        return None
++
+     # -- spec views ---------------------------------------------------------
+     def _rubric(self):
+         if not self.spec:
+@@ -269,12 +314,116 @@
+         for chunk in iter(lambda: fh.read(1 << 16), b""):
+             h.update(chunk)
+     return h.hexdigest()
++
++
++def _spec_skip_finding(check, reason, scope):
++    """The explicit SKIP row every spec-dependent check must emit when the
++    spec (or its rubric for this criterion) is unavailable (C-P6 fix)."""
++    return Finding(
++        check, "spec-unavailable", SEV_SKIP,
++        "%s skipped: %s -- atom obligations cannot be derived, so a PASS here would be vacuous" % (check, scope),
++        ["reason=%s" % reason,
++         "this check depends on spec-derived atom contracts; treat 'SKIP' as NOT VERIFIED, never as green"],
++        "anonymous code review v3 finding C-P6: spec load failure used to silently downgrade C4/C5/C6 to PASS",
++    )
+ 
+ 
+ # --------------------------------------------------------------------------
+ # C1 - citation exact-substring verification
+ # --------------------------------------------------------------------------
++
++# path-like tokens an evidence string may pin a file with ("source/app.js",
++# "index.html", "assets/tiles.png"); existence on disk filters false tokens
++_PIN_PATH_TOKEN_RE = re.compile(r"(?:[\w.#$@-]+/)*[\w.#$@-]+\.[A-Za-z0-9]{1,10}")
++
++
++def _ctx_sha256(ctx, path):
++    key = os.path.abspath(path)
++    if key not in ctx._sha_memo:
++        ctx._sha_memo[key] = sha256_of(path)
++    return ctx._sha_memo[key]
++
++
++def _resolve_pin_target(ctx, evidence_text):
++    """File the evidence text itself points at, or None (C-P1 fix).
++
++    Derived generically from the evidence string: the first path-like token
++    (document order, paths with a directory component preferred) that exists
++    under the candidate parent (or the repo root) wins.  No hardcoded
++    index.html -- the entry may legitimately pin any manifest source file.
++    """
++    tokens = [m.group(0).rstrip(".,;:)") for m in _PIN_PATH_TOKEN_RE.finditer(evidence_text or "")]
++    slash_first = sorted(range(len(tokens)), key=lambda i: (0 if "/" in tokens[i] else 1, i))
++    bases = [ctx.parent_dir, os.path.join(ctx.parent_dir, "source"), ctx._repo_root()]
++    for idx in slash_first:
++        token = tokens[idx]
++        if os.path.isabs(token):
++            if os.path.isfile(token):
++                return token
++            continue
++        for base in bases:
++            candidate = os.path.join(base, token)
++            if os.path.isfile(candidate):
++                return candidate
++    return None
++
++
++def _verify_sha_pin(ctx, tag, evidence_text, claimed):
++    """Verify one ``sha256=<hex>`` pin against the file it references.
++
++    Resolution order (generic, per C-P1):
++      1. explicit path token in the same evidence entry -> verify that file
++         byte-for-byte (a pin of the WRONG file's hash now FAILs);
++      2. fallback: any file under source/ whose sha matches -> ok;
++      3. nothing matches:
++         - exactly one supplied source file -> FAIL against it (the historic
++           single-file-source contract);
++         - several source files -> WARN (pin cannot be attributed; needs a
++           path token in the evidence);
++         - no source supplied -> NOTE (nothing to verify against).
++    """
++    explicit = _resolve_pin_target(ctx, evidence_text)
++    if explicit is not None:
++        actual = _ctx_sha256(ctx, explicit)
++        if actual != claimed:
++            return Finding(
++                "C1", "sha-pin-mismatch", SEV_FAIL,
++                "source_evidence pins a sha256 that does not match the file it references",
++                ["%s: claims sha256=%s... against %s (actual sha256=%s...)"
++                 % (tag, claimed[:16], os.path.relpath(explicit, ctx.parent_dir), actual[:16])],
++                "anonymous code review v3 finding C-P1: pins were compared to a hardcoded "
++                "source/index.html, so a pin of the wrong file's hash passed unnoticed",
++            )
++        return None
++    for path in ctx._source_file_paths:
++        if _ctx_sha256(ctx, path) == claimed:
++            return None
++    if len(ctx._source_file_paths) == 1:
++        only = ctx._source_file_paths[0]
++        return Finding(
++            "C1", "sha-pin-mismatch", SEV_FAIL,
++            "source_evidence pins a sha256 that matches none of the supplied source files",
++            ["%s: claims sha256=%s... ; the only supplied source file %s hashes to %s..."
++             % (tag, claimed[:16], os.path.basename(only), _ctx_sha256(ctx, only)[:16])],
++            "same verification class as the H02 exact-quote repair (v88, 22/22)",
++        )
++    if ctx._source_file_paths:
++        return Finding(
++            "C1", "sha-pin-unresolved", SEV_WARN,
++            "source_evidence pins a sha256 that matches none of the %d supplied source files "
++            "and names no path; add the pinned file path to the evidence to make it verifiable"
++            % len(ctx._source_file_paths),
++            ["%s: claims sha256=%s... (hashed every file under source/)" % (tag, claimed[:16])],
++            "anonymous code review v3 finding C-P1: pin verification must be per-file",
++        )
++    return Finding(
++        "C1", "sha-pin-unverifiable", SEV_NOTE,
++        "source_evidence pins a sha256 but no source files are supplied to verify it against",
++        ["%s: claims sha256=%s..." % (tag, claimed[:16])],
++        "anonymous code review v3 finding C-P1 follow-up: unverifiable pins must be visible, not silent",
++    )
+ 
++
+ def check_c1_quotes(ctx, opts):
+     findings = []
+     n_quote = n_hit = n_prose = 0
+@@ -317,17 +466,13 @@
+                             ["%s: cites %r (not found relative to %s)" % (tag, ref, ctx.parent_dir)],
+                             "T027/C7#11 v93 rejection issue 6: cites unsupplied offline-runs/recon-T027-11 capture",
+                         ))
+-            # embedded sha pins must match the actual file
++            # embedded sha pins must match the file the evidence references
++            # (C-P1 fix: derive the target per entry -- no hardcoded index.html;
++            #  fallback scans every file under source/ with memoized hashing)
+             for sm in re.finditer(r"sha256=([0-9a-f]{64})", ev):
+-                claimed = sm.group(1)
+-                src_path = os.path.join(ctx.parent_dir, "source", "index.html")
+-                if os.path.exists(src_path) and sha256_of(src_path) != claimed:
+-                    findings.append(Finding(
+-                        "C1", "sha-pin-mismatch", SEV_FAIL,
+-                        "source_evidence pins a sha256 that does not match the supplied source/index.html",
+-                        ["%s: claims sha256=%s..." % (tag, claimed[:16])],
+-                        "same verification class as the H02 exact-quote repair (v88, 22/22)",
+-                    ))
++                finding = _verify_sha_pin(ctx, tag, ev, sm.group(1))
++                if finding is not None:
++                    findings.append(finding)
+     findings.append(Finding("C1", "stats", SEV_PASS if n_quote else SEV_NOTE,
+                             "quotes verified %d/%d exact; %d prose entries (not machine-checkable)"
+                             % (n_hit, n_quote, n_prose)))
+@@ -707,6 +852,9 @@
+ 
+ def check_c4_coverage(ctx, opts):
+     findings = []
++    reason = ctx.spec_unavailable_reason()
++    if reason:
++        return [_spec_skip_finding("C4", reason, "evidence-kind coverage")]
+     persistent = PERSISTENT_LOG_RE.search(ctx.source_concat())
+     for sc in ctx.scenarios():
+         sid = sc.get("id", "?")
+@@ -777,6 +925,13 @@
+ def check_c5_fixture(ctx, opts):
+     findings = []
+     src = ctx.source_concat()
++    spec_reason = ctx.spec_unavailable_reason()
++    if spec_reason is not None:
++        # C5 is partially spec-derived: the strict-preset whitelist comes from
++        # frozen case text.  Behavior-override and unreachable-preset rules
++        # still run; the whitelist scope SKIPs loudly (C-P6 fix).
++        findings.append(_spec_skip_finding(
++            "C5", spec_reason, "strict-preset whitelist scope"))
+     strict = False
+     whitelist = set()
+     WL_MAP = [
+@@ -871,6 +1026,9 @@
+ 
+ def check_c6_image_moments(ctx, opts):
+     findings = []
++    reason = ctx.spec_unavailable_reason()
++    if reason:
++        return [_spec_skip_finding("C6", reason, "image-moment coverage")]
+     for sc in ctx.scenarios():
+         sid = sc.get("id", "?")
+         acts = sc.get("actions") or []
+@@ -933,6 +1091,9 @@
+         "spec_loaded": bool(ctx.spec),
+         "checks": [],
+     }
++    spec_reason = ctx.spec_unavailable_reason()
++    if spec_reason:
++        report["spec_unavailable_reason"] = spec_reason
+     all_findings = []
+     for cid, name, fn in CHECKS:
+         try:
+@@ -944,6 +1105,16 @@
+         all_findings.extend(fs)
+     report["verdict"] = worst(all_findings)
+     report["blocking"] = [f.as_dict() for f in all_findings if f.severity == SEV_FAIL]
++    skipped_checks = [c["id"] for c in report["checks"] if c["severity"] == SEV_SKIP]
++    if skipped_checks:
++        # C-P6 fix: unverifiable checks are a first-class report flag -- a
++        # green verdict over SKIPped checks is a false negative channel.
++        report["skipped_nonverifiable"] = True
++        report["skipped_checks"] = skipped_checks
++        report["flags"] = [FLAG_SKIPPED_NONVERIFIABLE]
++    else:
++        report["skipped_nonverifiable"] = False
++        report["flags"] = []
+     return report
+ 
+ 
+@@ -960,14 +1131,16 @@
+         try:
+             r = screen_parent(p, strict_event_hooks=args.strict_event_hooks)
+         except Exception as exc:
+-            r = {"parent_dir": p, "verdict": "ERROR", "error": repr(exc)}
++            r = {"parent_dir": p, "verdict": "ERROR", "error": repr(exc),
++                 "skipped_nonverifiable": False, "flags": []}
+         reports.append(r)
+         print("=" * 78)
+-        print("%s  ->  %s" % (r.get("parent") or p, r.get("verdict")))
++        print("%s  ->  %s%s" % (r.get("parent") or p, r.get("verdict"),
++                                "  [%s]" % ",".join(r.get("flags", [])) if r.get("flags") else ""))
+         for c in r.get("checks", []):
+             print("  [%s] %s %s" % (c["severity"], c["id"], c["name"]))
+             for f in c["findings"]:
+-                if f["severity"] in (SEV_FAIL, SEV_WARN):
++                if f["severity"] in (SEV_FAIL, SEV_WARN, SEV_SKIP):
+                     print("    - %s (%s): %s" % (f["severity"], f["rule"], f["summary"]))
+                     for e in f["evidence"]:
+                         print("      %s" % e)
+@@ -975,13 +1148,22 @@
+             print("  ERROR:", r["error"])
+     print("=" * 78)
+     nfail = sum(1 for r in reports if r.get("verdict") == SEV_FAIL)
+-    print("%d parent(s): %d FAIL, %d other" % (len(reports), nfail, len(reports) - nfail))
++    nerr = sum(1 for r in reports if r.get("verdict") == "ERROR")
++    nskip = sum(1 for r in reports if r.get("skipped_nonverifiable"))
++    print("%d parent(s): %d FAIL, %d error, %d skipped-nonverifiable, %d clean"
++          % (len(reports), nfail, nerr, nskip, len(reports) - nfail - nerr - nskip))
+     if args.json:
+         os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
+         with open(args.json, "w", encoding="utf-8") as fh:
+             json.dump(reports, fh, ensure_ascii=False, indent=1)
+         print("json report ->", args.json)
+-    return 1 if nfail else 0
++    if nfail:
++        return 1
++    if nerr:
++        return 2
++    if nskip:
++        return 3  # SKIPPED_NONVERIFIABLE: not verified, must not read as green
++    return 0
+ 
+ 
+ if __name__ == "__main__":

@@ -1,0 +1,2 @@
+<html><body><h1>Reload fixture</h1><script>(()=>{let value=0,prepared=0,initialized=false;const loads=Number(sessionStorage.loads||0)+1;sessionStorage.loads=String(loads);addEventListener('keydown',e=>{if(e.code==='ArrowRight')value++});setTimeout(()=>{throw new Error('native startup '+loads)},10);setTimeout(()=>{initialized=true},40);window.__evalHarness={prepare:()=>{value=5;prepared++},read:()=>({value,prepared,initialized,loads})};
+/*bridge*/})();</script></body></html>

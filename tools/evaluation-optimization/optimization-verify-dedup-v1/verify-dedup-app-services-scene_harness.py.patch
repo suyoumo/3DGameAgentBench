@@ -1,0 +1,563 @@
+--- a/app/services/scene_harness.py
++++ b/app/services/scene_harness.py
+@@ -22,7 +22,8 @@
+ import time
+ import uuid
+ from functools import partial
+-from contextlib import asynccontextmanager
++from contextlib import asynccontextmanager, contextmanager
++from contextvars import ContextVar
+ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ from urllib.parse import quote, unquote, urlsplit
+@@ -769,9 +770,82 @@
+             'files': rows}
+ 
+ 
++_JUDGMENT_MATERIAL_CACHE = ContextVar("judgment_material_cache", default=None)
++_MATERIAL_CACHE_MAX_ENTRIES = 96
++
++
++@contextmanager
++def judgment_material_cache():
++    """One reusable judgment material assembly per output-locked batch (B2).
++
++    invoke_json's request material is a deterministic pure function of the
++    frozen work-directory inputs (request/plan/runtime/interventions/discovery,
++    the source tree and the screenshots) and of the requested scope. Within one
++    judge batch those inputs are pinned by the driver's frozen-input
++    verification, so the assembled transport is cached per (input identity,
++    scope) and reused across repeats and attempts of the same slice instead of
++    re-reading, re-hashing and re-projecting the whole evidence tree for every
++    call. Per-call wire artifacts ({name}-request.json, prompt.txt) are still
++    written for every dispatch; only the assembly is shared.
++    """
++    cache = {}
++    token = _JUDGMENT_MATERIAL_CACHE.set(cache)
++    try:
++        yield cache
++    finally:
++        _JUDGMENT_MATERIAL_CACHE.reset(token)
++
++
++def judgment_scope_signature(scenario_ids, atomic_scope, check_scope):
++    """Deterministic identity of one judgment call's requested evidence slice."""
++    ids = tuple(scenario_ids) if scenario_ids is not None else None
++    if atomic_scope is not None:
++        return ("atomic", ids, tuple(atomic_scope))
++    if check_scope is not None:
++        return ("checks", ids, tuple(tuple(key) for key in check_scope))
++    return ("scenarios", ids)
++
++
++def _material_tree_stats(root: Path):
++    """Cheap (path, size, mtime_ns) tree fingerprint for cache keying.
++
++    Content itself stays pinned by the driver's batch verification: a rewrite
++    that preserves these stats still fails the full content checks at batch
++    start and batch end before any result is published.
++    """
++    if not root.is_dir():
++        return ()
++    rows = []
++    for path in sorted(root.rglob("*")):
++        if not path.is_file():
++            continue
++        status = path.stat()
++        rows.append((path.relative_to(root).as_posix(), status.st_size, status.st_mtime_ns))
++    return tuple(rows)
++
++
++def judgment_material_input_key(work: Path, request, harness_id):
++    """Content identity of every disk input the judgment material assembly reads."""
++    parts = [str(work), str(request.get("entry")), str(harness_id)]
++    for filename in ("request.json", "plan.json", "runtime.json",
++                     "interventions.json", "discovery.json"):
++        path = work / filename
++        parts.append(hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "-")
++    parts.append(_material_tree_stats(work / "source"))
++    parts.append(_material_tree_stats(work / "screenshots"))
++    return tuple(parts)
++
++
++def _material_cache_put(cache, key, value):
++    """Insertion-order bounded cache; FIFO eviction keeps long batches flat."""
++    cache[key] = value
++    while len(cache) > _MATERIAL_CACHE_MAX_ENTRIES:
++        cache.pop(next(iter(cache)))
++
++
+ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
+                       scenario_ids=None, *, data_only=False, data_images=None, atomic_scope=None,
+-                      check_scope=None, prepare_only=False):
++                      check_scope=None, prepare_only=False, material_cache=None):
+     """Pure model worker: supply source/evidence as data; no shell access needed."""
+     if prepare_only and (data_only or not scenario_ids):
+         raise ValueError("prepare_only requires explicit judgment scenarios")
+@@ -816,216 +890,261 @@
+                        for key in check_scope)
+                 or {key[0] for key in check_scope} != set(scenario_ids)):
+             raise ValueError("check_scope requires its exact scenarios and excludes atomic_scope")
+-    if judgment_call:
+-        # These are obsolete build proposals, not the reviewed adapter or captured
+-        # evidence. Keep the complete request archived, but never ask the judge to
+-        # reason about a rejected predecessor alongside the actual frozen plan.
+-        request = {key: value for key, value in request.items()
+-                   if key not in {"previous_candidate", "repair_feedback"}}
+-    material = {"request.json": request}
+-    if data_images is not None and not data_only:
+-        raise ValueError("data_images are only for data-only authoring calls")
+-    if data_only and (scenario_ids is not None or name == "judgment"):
+-        raise ValueError("data-only calls cannot request game judgment")
+-    if not data_only:
+-        source_dir = (work / "source").resolve()
+-        sources, omitted = source_bundle(source_dir, request["entry"])
+-        source_hashes = {name: hashlib.sha256((source_dir / name).read_bytes()).hexdigest()
+-                         for name in sources}
+-        inventory = source_inventory(source_dir, sources, omitted)
++    cache = None
++    if judgment_call and not data_only and name != "judgment" and data_images is None:
++        cache = material_cache if material_cache is not None else _JUDGMENT_MATERIAL_CACHE.get()
++    cached_transport = input_key = None
++    if cache is not None:
++        input_key = judgment_material_input_key(work, request, harness_id)
++        cached_transport = cache.get(
++            ("judgment-transport", input_key,
++             judgment_scope_signature(scenario_ids, atomic_scope, check_scope)))
++    if cached_transport is not None:
++        # Cached transport for this exact frozen-input/scope slice: the notes,
++        # encoded material and image arguments are byte-identical to a fresh
++        # assembly; only the caller-supplied prompt (retry feedback) differs.
++        prompt += cached_transport["notes"]
++        encoded = cached_transport["encoded"]
++        if judgment_call and len(prompt) + len(encoded) > 950_000:
++            encoded = cached_transport["stripped"]
++        prompt += encoded
++        image_args = list(cached_transport["image_args"])
++    else:
+         if judgment_call:
+-            sources, source_projections, line_references = project_source_for_judge(sources)
+-            material["source_line_references"] = line_references
++            # These are obsolete build proposals, not the reviewed adapter or captured
++            # evidence. Keep the complete request archived, but never ask the judge to
++            # reason about a rejected predecessor alongside the actual frozen plan.
++            request = {key: value for key, value in request.items()
++                       if key not in {"previous_candidate", "repair_feedback"}}
++        base_material = cache.get(("material-base", input_key)) if cache is not None else None
++        assembly_prompt = prompt
++        if base_material is not None:
++            material = base_material
+         else:
+-            sources, source_projections = project_source_for_model(sources)
+-        for alias in source_projections.get("embedded_file_aliases", {}).get("references", []):
+-            alias_path = alias["path"]
+-            inventory["files"][alias_path].update(
+-                source_text_supplied=False, source_text_shared_with=alias["container"],
+-                omission="embedded_source_alias")
+-        material.update({
+-                "driver_contract": {
+-                    "keyboard": "press delegates to Playwright keyboard.press. '+' separates a native chord, not a literal key: press 1+J dispatches keydown 1, keydown J, keyup J, keyup 1, keeping 1 down during J. It is one action with an observation/screenshot only after the whole chord. Character case is preserved; supported named special keys are normalized. hold/key_down/key_up use one key. Chords change dispatch timing compared with three separately captured actions; do not claim timing equivalence.",
+-                    "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
+-                    "assets": "Serve the declared source root. Missing /assets/* URLs fall back only to the assets directory beside this checkpoint entry; existing root files take precedence. No assets are downloaded or substituted and no source files are changed. The runtime archives this policy in asset-serving.json.",
+-                    "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload/blur ignore ms, even when the schema default is 200.",
+-                    "pointer": "move dispatches absolute viewport x/y through the browser mouse. Nonzero dx/dy on move are rejected; dx/dy belong to wheel. Repeating the same x/y need not move the pointer. A planned/action-log delta or coordinate is not evidence of displacement, rotation or camera response: judge actual native event/state/rendered observations required by the frozen contract.",
+-                    "blur": "blur requires key and native browser focus transitions (on macOS use headed Chromium, not a headless substitute). It disables Playwright's forced focus emulation using CDP, creates a temporary about:blank page in the same context, brings it to front, waits for and verifies actual game focus loss, releases that key on the temporary page, restores the game, and records focus_cycle with actual document.hasFocus/visibility. The game never receives this keyup. No synthetic blur event is dispatched. A missing focus transition or failed restoration invalidates the attempt, never a game FAIL.",
+-                    "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
+-                    "adaptive_acquisition": "An explicit acquisition_mode=adaptive and adaptive_policy choose image-guided native fragments while the game continues. Use request.progress_harness as the explicit actor harness. Default budgets are 8 decisions, 120 seconds per decision, 46 total actions and 4 actions per fragment; each hold/wait is at most 2000 ms and each fragment at most 5000 ms of hold/wait. No arbitrary JS, until_js or input held across decisions is allowed. Planned actions must be empty; runtime actions are the actual immutable trajectory. Use fixed mode for fixed action-index timing checks. Budget/actor stopping is not a game verdict; unavailable evidence remains unresolved. Actor reasons and transcripts are archived separately and are not judge evidence.",
+-                    "source_acquisition": SOURCE_ACQUISITION_RULES,
+-                    "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
+-                    "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
+-                    "image_budget": f"Each executed scenario has at most {image_limit} screenshots: original + prepared + one after every action, so at most {min(image_limit - 2, 60)} fixed actions under the action schema. This is the host's tested transport allowance, not the provider's declared maximum. The complete plan is checked before browser startup. Multiple individually compliant scenarios may be judged in separate batches. Design bounded independently valid scenarios preserving frozen checks, prerequisites and evidence intervals; do not drop checks, reorder atoms or trim evidence to fit. missing_reason skips capture only with no actions.",
+-                    "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
+-                    "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
+-                    "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
+-                    "frame_state_sampling": {"source_sha256": FRAME_STATE_SOURCE_SHA256,
+-                        "contract": "frame_state_paths selects 1..64 own data paths BELOW window.__arena_state (e.g. phase, playerPosition.x); no arbitrary expression or getters. This mode is mutually exclusive with sample_interval_ms. A fixed host-owned private rAF closure observes selected JSON data during hold/wait only; no game state/API is patched. frame_collections records exact paths, fixed script hash, whole-sample hash, page clocks, visibility, truncation and gaps. Samples use page_clock.now_ms/raf_timestamp_ms for individual timing; their host observation bounds/t_ms enclose retrieval of the WHOLE collection, not individual frame dispatch. This is one observation per scheduled observer rAF callback, not a render-completion barrier, every game callback, every physics substep, screenshot or navigation coverage. Inspect actual interval, errors, gaps and callback ordering before a throughout/render_frame claim; do not infer between-callback behavior. Missing paths/getters/size overflow are evidence limitations, not healthy values. Legacy captures without this opt-in have no such coverage."},
+-                    "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately. State/geometry timing uses capture.observation.host_start/host_end; image timing uses capture.screenshot.host_start/host_end. event.t_ms is the rounded screenshot end, NOT the state-read time or the time a game transition happened. screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A first successful observation bounds completion from above; a late first observation alone does not prove the transition missed a deadline. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
+-                    "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
+-                },
+-                "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
+-                "omitted_source_files": omitted,
+-                "source_inventory": inventory,
+-                "source_projections": {
+-                    "encoding": "verified_engine_and_sha256_marked_base64_omission_v1",
+-                    **source_projections,
+-                    "notice": "Only independently verified library regions and base64 data payloads "
+-                              "are replaced by markers in model transport. Derived library regions "
+-                              "are not raw upstream bytes; their verified build and complete custom "
+-                              "bindings are explicit in verified_library_regions. embedded_file_aliases shares "
+-                              "complete byte-identical files already present in retained HTML, before "
+-                              "those separate omissions. Other executable source and original hashes "
+-                              "are unchanged. Payload bytes and rendered appearance are "
+-                              "not supplied as source text; use real runtime images for visual judgments. "
+-                              "Source quotes must match exact visible original text without N| display prefixes; "
+-                              "when supplied, source_line_references defines allowed original line ranges."},
+-                "source_files": sources,
+-                "source_file_sha256": source_hashes})
+-    filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
+-    for filename in filenames:
+-        if judgment_call and filename == "schema.json":
+-            # This is the builder's Plan schema, not the judgment output shape.
+-            # The applicable verdict definition is supplied by the judge prompt.
+-            continue
+-        if (work / filename).is_file():
+-            material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
+-    if atomic_scope is not None:
+-        material = scope_atomic_judgment_material(material, scenario_ids[0], *atomic_scope)
+-        prompt += (
+-            "\nSINGLE-ATOM CALL: return only judgment_atomic_scope's exact atom/case "
+-            "inside its scenario. Other captured checks are context and are judged "
+-            "separately. Preserve original evidence indices and all frozen obligations.\n")
+-    if check_scope is not None:
+-        material = scope_check_judgment_material(material, check_scope)
+-        prompt += (
+-            "\nMULTI-CHECK CALL: return each judgment_check_scope check exactly once in its own "
+-            "scenario. Give each its own status, reasoning and evidence references. Judge every "
+-            "listed sibling even after a FAIL; return no unlisted checks. This call supplies one "
+-            "independent judgment per check, not both repeats.\n")
+-    material = compact_request_material(material)
+-    if judgment_call:
+-        material = project_single_image_material(material)
+-        material = project_native_evidence_material(material)
+-    material = compact_source_inventory(material)
+-    data_note = MODEL_DATA_NOTE
+-    batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
+-                  "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
+-                  "and criteria are context only; their images will be judged in separate batches. "
+-                  "Do not reject because images of out-of-scope scenarios are absent. The host "
+-                  "merges all batches and propagates dependencies before publishing any result.\n")
+-    base_prompt = prompt
+-    prompt += data_note
+-    image_args = []
+-    if data_images:
+-        if len(data_images) > 20:
+-            raise InvalidAttempt("data-only authoring supports at most 20 selected images per call")
+-        material["image_files"] = []
+-        for path in map(Path, data_images):
+-            path = path.resolve()
+-            if not path.is_file() or not path.is_relative_to(work.resolve()) or path.suffix.lower() != ".png":
+-                raise InvalidAttempt("authoring images must be PNG files inside the call directory")
+-            material["image_files"].append({"path": path.relative_to(work.resolve()).as_posix(),
+-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+-            image_args.extend(["--image", str(path)])
+-    judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
+-    full_chars = 0
+-    if name == 'judgment':
+-        image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
+-        full_material = compact_judgment_material({**material, **image_material})
+-        full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
+-        if full_chars > 950_000:
+-            full_material = remove_source_display_labels(full_material)
++            material = {"request.json": request}
++            if data_images is not None and not data_only:
++                raise ValueError("data_images are only for data-only authoring calls")
++            if data_only and (scenario_ids is not None or name == "judgment"):
++                raise ValueError("data-only calls cannot request game judgment")
++            if not data_only:
++                source_dir = (work / "source").resolve()
++                sources, omitted = source_bundle(source_dir, request["entry"])
++                source_hashes = {name: hashlib.sha256((source_dir / name).read_bytes()).hexdigest()
++                                 for name in sources}
++                inventory = source_inventory(source_dir, sources, omitted)
++                if judgment_call:
++                    sources, source_projections, line_references = project_source_for_judge(sources)
++                    material["source_line_references"] = line_references
++                else:
++                    sources, source_projections = project_source_for_model(sources)
++                for alias in source_projections.get("embedded_file_aliases", {}).get("references", []):
++                    alias_path = alias["path"]
++                    inventory["files"][alias_path].update(
++                        source_text_supplied=False, source_text_shared_with=alias["container"],
++                        omission="embedded_source_alias")
++                material.update({
++                        "driver_contract": {
++                            "keyboard": "press delegates to Playwright keyboard.press. '+' separates a native chord, not a literal key: press 1+J dispatches keydown 1, keydown J, keyup J, keyup 1, keeping 1 down during J. It is one action with an observation/screenshot only after the whole chord. Character case is preserved; supported named special keys are normalized. hold/key_down/key_up use one key. Chords change dispatch timing compared with three separately captured actions; do not claim timing equivalence.",
++                            "transport": "Each scenario defaults to transport=http. Use transport=file only when the frozen criterion actually tests direct file:// opening; the host opens the disposable game entry by file URI without changing browser security flags or falling back to HTTP/assets. A successful HTTP run alone cannot prove file:// compatibility. Runtime records the transport and navigation URL. reload retains this transport. Original source evidence remains distinct from runtime navigation.",
++                            "assets": "Serve the declared source root. Missing /assets/* URLs fall back only to the assets directory beside this checkpoint entry; existing root files take precedence. No assets are downloaded or substituted and no source files are changed. The runtime archives this policy in asset-serving.json.",
++                            "ms": "Only hold and wait consume ms. click/press/move/key_down/key_up/mouse_down/mouse_up/wheel/reload/blur ignore ms, even when the schema default is 200.",
++                            "pointer": "move dispatches absolute viewport x/y through the browser mouse. Nonzero dx/dy on move are rejected; dx/dy belong to wheel. Repeating the same x/y need not move the pointer. A planned/action-log delta or coordinate is not evidence of displacement, rotation or camera response: judge actual native event/state/rendered observations required by the frozen contract.",
++                            "blur": "blur requires key and native browser focus transitions (on macOS use headed Chromium, not a headless substitute). It disables Playwright's forced focus emulation using CDP, creates a temporary about:blank page in the same context, brings it to front, waits for and verifies actual game focus loss, releases that key on the temporary page, restores the game, and records focus_cycle with actual document.hasFocus/visibility. The game never receives this keyup. No synthetic blur event is dispatched. A missing focus transition or failed restoration invalidates the attempt, never a game FAIL.",
++                            "acquisition": "hold/wait may use until_js, a read-only boolean predicate on original live state. ms is then the maximum acquisition timeout, not a fixed duration. The host polls at most every 50 ms plus observation overhead, records condition_wait checks, and releases a held key immediately after satisfaction without a screenshot in between. Predicates must not write state or invoke tested behavior. A timeout invalidates the attempt; predicate satisfaction alone never proves a rubric result or rendered visibility. Inspect native state and captured images separately.",
++                            "adaptive_acquisition": "An explicit acquisition_mode=adaptive and adaptive_policy choose image-guided native fragments while the game continues. Use request.progress_harness as the explicit actor harness. Default budgets are 8 decisions, 120 seconds per decision, 46 total actions and 4 actions per fragment; each hold/wait is at most 2000 ms and each fragment at most 5000 ms of hold/wait. No arbitrary JS, until_js or input held across decisions is allowed. Planned actions must be empty; runtime actions are the actual immutable trajectory. Use fixed mode for fixed action-index timing checks. Budget/actor stopping is not a game verdict; unavailable evidence remains unresolved. Actor reasons and transcripts are archived separately and are not judge evidence.",
++                            "source_acquisition": SOURCE_ACQUISITION_RULES,
++                            "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
++                            "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
++                            "image_budget": f"Each executed scenario has at most {image_limit} screenshots: original + prepared + one after every action, so at most {min(image_limit - 2, 60)} fixed actions under the action schema. This is the host's tested transport allowance, not the provider's declared maximum. The complete plan is checked before browser startup. Multiple individually compliant scenarios may be judged in separate batches. Design bounded independently valid scenarios preserving frozen checks, prerequisites and evidence intervals; do not drop checks, reorder atoms or trim evidence to fit. missing_reason skips capture only with no actions.",
++                            "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
++                            "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
++                            "sampling": "Screenshots and observe_js observations are captured before/after preparation and after each action, with unspecified screenshot I/O gaps. sample_interval_ms=50..1000 adds read-only state samples during hold/wait; 0 disables this mode. Samples use sample_observe_js when specified, otherwise observe_js. The separate sample expression must retain all properties requiring intermediate coverage; rich event observations remain unchanged. Samples contain no images, are not synchronized to animation frames/runtime updates, and cannot cover every update. No generated hooks or custom per-frame logging are permitted. The separate opt-in fixed frame_state_paths observer is documented below.",
++                            "frame_state_sampling": {"source_sha256": FRAME_STATE_SOURCE_SHA256,
++                                "contract": "frame_state_paths selects 1..64 own data paths BELOW window.__arena_state (e.g. phase, playerPosition.x); no arbitrary expression or getters. This mode is mutually exclusive with sample_interval_ms. A fixed host-owned private rAF closure observes selected JSON data during hold/wait only; no game state/API is patched. frame_collections records exact paths, fixed script hash, whole-sample hash, page clocks, visibility, truncation and gaps. Samples use page_clock.now_ms/raf_timestamp_ms for individual timing; their host observation bounds/t_ms enclose retrieval of the WHOLE collection, not individual frame dispatch. This is one observation per scheduled observer rAF callback, not a render-completion barrier, every game callback, every physics substep, screenshot or navigation coverage. Inspect actual interval, errors, gaps and callback ordering before a throughout/render_frame claim; do not infer between-callback behavior. Missing paths/getters/size overflow are evidence limitations, not healthy values. Legacy captures without this opt-in have no such coverage."},
++                            "timing": "Host timestamps are monotonic_ms since this execute_plan began plus wall_time_ms (Unix epoch). navigation brackets page.goto. Each event capture brackets observation and screenshot separately. State/geometry timing uses capture.observation.host_start/host_end; image timing uses capture.screenshot.host_start/host_end. event.t_ms is the rounded screenshot end, NOT the state-read time or the time a game transition happened. screenshot.page_clock_before/after are host-read performance.timeOrigin/now values bounding image acquisition. actions[].input_edges bracket acknowledged Playwright dispatch calls, NOT exact DOM-event execution timestamps. hold_duration_ms_bounds derives conservative key-down/up dispatch bounds. A first successful observation bounds completion from above; a late first observation alone does not prove the transition missed a deadline. A driver step exceeding its requested wait plus 30 seconds, or a host clock discontinuity over 30 seconds, invalidates the attempt; this is an infrastructure limit, NOT a rubric tolerance.",
++                            "errors": "errors[] retains Playwright pageerror strings; error_events[] records index, name, message, stack and host_received timestamps. error_collection covers uncaught page JavaScript exceptions. console_error_collection separately covers Playwright console messages whose type is error, with console_errors[] text, location and host_received timestamps. Both collectors start before navigation and end after tested actions, with completed flags. They do NOT cover all handled exceptions, network failures not surfaced on the console, every browser error or native game logs. Older captures may lack the console collector; judge only the exact scope actually recorded. Atomic event references may cite record=pageerror_collection or console_error_collection; record=navigation cites the original navigation only for a navigation-bound check.",
++                        },
++                        "omitted_engine_libraries": [p for p, reason in omitted.items() if reason == "engine_library"],
++                        "omitted_source_files": omitted,
++                        "source_inventory": inventory,
++                        "source_projections": {
++                            "encoding": "verified_engine_and_sha256_marked_base64_omission_v1",
++                            **source_projections,
++                            "notice": "Only independently verified library regions and base64 data payloads "
++                                      "are replaced by markers in model transport. Derived library regions "
++                                      "are not raw upstream bytes; their verified build and complete custom "
++                                      "bindings are explicit in verified_library_regions. embedded_file_aliases shares "
++                                      "complete byte-identical files already present in retained HTML, before "
++                                      "those separate omissions. Other executable source and original hashes "
++                                      "are unchanged. Payload bytes and rendered appearance are "
++                                      "not supplied as source text; use real runtime images for visual judgments. "
++                                      "Source quotes must match exact visible original text without N| display prefixes; "
++                                      "when supplied, source_line_references defines allowed original line ranges."},
++                        "source_files": sources,
++                        "source_file_sha256": source_hashes})
++            filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
++            for filename in filenames:
++                if judgment_call and filename == "schema.json":
++                    # This is the builder's Plan schema, not the judgment output shape.
++                    # The applicable verdict definition is supplied by the judge prompt.
++                    continue
++                if (work / filename).is_file():
++                    material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
++            if cache is not None:
++                _material_cache_put(cache, ("material-base", input_key), material)
++        if atomic_scope is not None:
++            material = scope_atomic_judgment_material(material, scenario_ids[0], *atomic_scope)
++            prompt += (
++                "\nSINGLE-ATOM CALL: return only judgment_atomic_scope's exact atom/case "
++                "inside its scenario. Other captured checks are context and are judged "
++                "separately. Preserve original evidence indices and all frozen obligations.\n")
++        if check_scope is not None:
++            material = scope_check_judgment_material(material, check_scope)
++            prompt += (
++                "\nMULTI-CHECK CALL: return each judgment_check_scope check exactly once in its own "
++                "scenario. Give each its own status, reasoning and evidence references. Judge every "
++                "listed sibling even after a FAIL; return no unlisted checks. This call supplies one "
++                "independent judgment per check, not both repeats.\n")
++        material = compact_request_material(material)
++        if judgment_call:
++            material = project_single_image_material(material)
++            material = project_native_evidence_material(material)
++        material = compact_source_inventory(material)
++        data_note = MODEL_DATA_NOTE
++        batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
++                      "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
++                      "and criteria are context only; their images will be judged in separate batches. "
++                      "Do not reject because images of out-of-scope scenarios are absent. The host "
++                      "merges all batches and propagates dependencies before publishing any result.\n")
++        base_prompt = prompt
++        prompt += data_note
++        image_args = []
++        if data_images:
++            if len(data_images) > 20:
++                raise InvalidAttempt("data-only authoring supports at most 20 selected images per call")
++            material["image_files"] = []
++            for path in map(Path, data_images):
++                path = path.resolve()
++                if not path.is_file() or not path.is_relative_to(work.resolve()) or path.suffix.lower() != ".png":
++                    raise InvalidAttempt("authoring images must be PNG files inside the call directory")
++                material["image_files"].append({"path": path.relative_to(work.resolve()).as_posix(),
++                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
++                image_args.extend(["--image", str(path)])
++        judgment_image_count = len(list((work / "screenshots").glob("*.png"))) if name == "judgment" else 0
++        full_chars = 0
++        if name == 'judgment':
++            image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
++            full_material = compact_judgment_material({**material, **image_material})
+             full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
+-    if name == "judgment" and not prepare_only and atomic_scope is None and check_scope is None and (
+-            judgment_image_count > image_limit or full_chars > 950_000):
+-        measured = {}
+-
+-        def measure_batch(ids):
+-            key = tuple(ids)
+-            if key in measured:
+-                return measured[key]['prompt_chars']
+-            rows = [row for row in material["runtime.json"] if row["id"] in ids]
+-            wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
+-                             if event.get("screenshot")})
+-            image_material, _ = judgment_image_material(work, [work / path for path in wanted])
+-            scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
+-            scoped = compact_judgment_material(scoped)
+-            chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
+-            if chars > 950_000:
+-                scoped = remove_source_display_labels(scoped)
++            if full_chars > 950_000:
++                full_material = remove_source_display_labels(full_material)
++                full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
++        if name == "judgment" and not prepare_only and atomic_scope is None and check_scope is None and (
++                judgment_image_count > image_limit or full_chars > 950_000):
++            measured = {}
++
++            def measure_batch(ids):
++                key = tuple(ids)
++                if key in measured:
++                    return measured[key]['prompt_chars']
++                rows = [row for row in material["runtime.json"] if row["id"] in ids]
++                wanted = sorted({event["screenshot"] for row in rows for event in row.get("events", [])
++                                 if event.get("screenshot")})
++                image_material, _ = judgment_image_material(work, [work / path for path in wanted])
++                scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
++                scoped = compact_judgment_material(scoped)
+                 chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
+-            measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
+-            return chars
+-
+-        batches = judgment_batches(material["runtime.json"], limit=image_limit,
+-                                    char_budget=950_000, measure=measure_batch)
+-        if not batches:
+-            raise InvalidAttempt('source/evidence bundle exceeds the model input character budget before judgment')
+-        capacity = []
+-        for ids in batches:
+-            measure_batch(ids)
+-            capacity.append(measured[tuple(ids)])
+-        write_json(work / "judgment-capacity.json", {"limit": 950_000,
+-            'measurement': 'complete_lossless_transport_with_prompt', "batches": capacity})
+-        for batch in capacity:
+-            if batch["prompt_chars"] > 950_000 and not token_capacity:
+-                raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
+-        # Batches have disjoint evidence scopes and output files. Bound remote
+-        # calls while preserving input order, and reap siblings before retrying.
+-        semaphore = asyncio.Semaphore(2)
+-
+-        async def judge_batch(index, ids):
+-            async with semaphore:
+-                batch_name = f"judgment-{index:03d}"
+-                result = await invoke_json(work, base_prompt, batch_name, harness_id, timeout, scenario_ids=ids)
+-                merge_judgments([ids], [result])  # Reject invalid scopes immediately.
+-                saved_prompt = json.loads((work / f"{batch_name}-request.json").read_text(encoding="utf-8"))["prompt"]
+-                return result, saved_prompt
+-
+-        tasks = [asyncio.create_task(judge_batch(index, ids)) for index, ids in enumerate(batches, 1)]
+-        try:
+-            completed = await asyncio.gather(*tasks)
+-        except BaseException:
+-            for task in tasks:
+-                task.cancel()
+-            await asyncio.gather(*tasks, return_exceptions=True)
+-            raise
+-        judgments, prompts = zip(*completed)
+-        merged = merge_judgments(batches, judgments)
+-        write_json(work / "judgment-request.json", {"model": model, "batches": batches,
+-                                                    "prompt": json.dumps(prompts, ensure_ascii=False)})
+-        return merged
+-    if name == "judgment" or scenario_ids is not None:
+-        images = sorted((work / "screenshots").glob("*.png"))
+-        if scenario_ids is not None:
+-            wanted = {event["screenshot"] for row in material["runtime.json"]
+-                      if row["id"] in scenario_ids for event in row.get("events", [])
+-                      if event.get("screenshot")}
+-            images = [p for p in images if p.relative_to(work).as_posix() in wanted]
+-            if len(images) != len(wanted):
+-                raise InvalidAttempt("judgment batch evidence is missing")
+-            material["judgment_scope"] = scenario_ids
+-            # [probe-2026-10-10] Each judge call only returns its scoped scenarios;
+-            # ship only their runtime rows so one batch cannot exceed the input budget.
+-            material = scope_judgment_material(material, scenario_ids)
+-            prompt += batch_note
+-        if len(images) > image_limit and not prepare_only:
+-            raise InvalidAttempt(f"split evaluation: more than {image_limit} judgment images")
+-        image_material, images = judgment_image_material(work, images)
+-        material.update(image_material)
+-        for image in images:
+-            image_args.extend(["--image", str(image.resolve())])
+-    if judgment_call:
+-        material = compact_judgment_material(material)
+-        if atomic_scope is not None or check_scope is not None:
+-            material = label_judgment_events(material)
+-    encoded = json.dumps(material, ensure_ascii=False, separators=(",", ":"))
+-    if len(prompt) + len(encoded) > 950_000 and judgment_call:
+-        material = remove_source_display_labels(material)
++                if chars > 950_000:
++                    scoped = remove_source_display_labels(scoped)
++                    chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
++                measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
++                return chars
++
++            batches = judgment_batches(material["runtime.json"], limit=image_limit,
++                                        char_budget=950_000, measure=measure_batch)
++            if not batches:
++                raise InvalidAttempt('source/evidence bundle exceeds the model input character budget before judgment')
++            capacity = []
++            for ids in batches:
++                measure_batch(ids)
++                capacity.append(measured[tuple(ids)])
++            write_json(work / "judgment-capacity.json", {"limit": 950_000,
++                'measurement': 'complete_lossless_transport_with_prompt', "batches": capacity})
++            for batch in capacity:
++                if batch["prompt_chars"] > 950_000 and not token_capacity:
++                    raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
++            # Batches have disjoint evidence scopes and output files. Bound remote
++            # calls while preserving input order, and reap siblings before retrying.
++            semaphore = asyncio.Semaphore(2)
++
++            async def judge_batch(index, ids):
++                async with semaphore:
++                    batch_name = f"judgment-{index:03d}"
++                    result = await invoke_json(work, base_prompt, batch_name, harness_id, timeout, scenario_ids=ids)
++                    merge_judgments([ids], [result])  # Reject invalid scopes immediately.
++                    saved_prompt = json.loads((work / f"{batch_name}-request.json").read_text(encoding="utf-8"))["prompt"]
++                    return result, saved_prompt
++
++            tasks = [asyncio.create_task(judge_batch(index, ids)) for index, ids in enumerate(batches, 1)]
++            try:
++                completed = await asyncio.gather(*tasks)
++            except BaseException:
++                for task in tasks:
++                    task.cancel()
++                await asyncio.gather(*tasks, return_exceptions=True)
++                raise
++            judgments, prompts = zip(*completed)
++            merged = merge_judgments(batches, judgments)
++            write_json(work / "judgment-request.json", {"model": model, "batches": batches,
++                                                        "prompt": json.dumps(prompts, ensure_ascii=False)})
++            return merged
++        if name == "judgment" or scenario_ids is not None:
++            images = sorted((work / "screenshots").glob("*.png"))
++            if scenario_ids is not None:
++                wanted = {event["screenshot"] for row in material["runtime.json"]
++                          if row["id"] in scenario_ids for event in row.get("events", [])
++                          if event.get("screenshot")}
++                images = [p for p in images if p.relative_to(work).as_posix() in wanted]
++                if len(images) != len(wanted):
++                    raise InvalidAttempt("judgment batch evidence is missing")
++                # [probe-2026-10-10] Each judge call only returns its scoped scenarios;
++                # ship only their runtime rows so one batch cannot exceed the input budget.
++                # The scope marker rides a shallow copy: the cached base material is
++                # shared by every slice of the batch and is never mutated in place.
++                material = scope_judgment_material(
++                    {**material, "judgment_scope": scenario_ids}, scenario_ids)
++                prompt += batch_note
++            if len(images) > image_limit and not prepare_only:
++                raise InvalidAttempt(f"split evaluation: more than {image_limit} judgment images")
++            image_material, images = judgment_image_material(work, images)
++            material.update(image_material)
++            for image in images:
++                image_args.extend(["--image", str(image.resolve())])
++        if judgment_call:
++            material = compact_judgment_material(material)
++            if atomic_scope is not None or check_scope is not None:
++                material = label_judgment_events(material)
++        transport_notes = prompt[len(assembly_prompt):]
+         encoded = json.dumps(material, ensure_ascii=False, separators=(",", ":"))
+-    prompt += encoded
++        full_encoded = encoded
++        stripped_encoded = None
++        if len(prompt) + len(encoded) > 950_000 and judgment_call:
++            material = remove_source_display_labels(material)
++            encoded = stripped_encoded = json.dumps(
++                material, ensure_ascii=False, separators=(",", ":"))
++        prompt += encoded
++        if cache is not None:
++            if stripped_encoded is None and material.get(
++                    "source_line_references", {}).get("encoding") == "original_lines_v1":
++                stripped_encoded = json.dumps(
++                    remove_source_display_labels(material), ensure_ascii=False,
++                    separators=(",", ":"))
++            _material_cache_put(cache, ("judgment-transport", input_key,
++                                        judgment_scope_signature(
++                                            scenario_ids, atomic_scope, check_scope)), {
++                "notes": transport_notes, "encoded": full_encoded,
++                "stripped": stripped_encoded if stripped_encoded is not None else full_encoded,
++                "image_args": list(image_args)})
+     if prepare_only:
+         return {
+             "prompt": prompt,

@@ -1,0 +1,21 @@
+{
+  "valid": true,
+  "results": [
+    {
+      "criterion_id": "C1",
+      "passed": true,
+      "evidence_type": "scene_harness",
+      "failure_category": "none",
+      "judge_reasoning": "move [PASS]: runtime",
+      "scene_status": "PASS",
+      "diagnostics": [
+        {
+          "id": "move",
+          "status": "PASS",
+          "reasoning": "runtime"
+        }
+      ],
+      "judgments_completed": true
+    }
+  ]
+}

@@ -1,0 +1,720 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "key": {
+          "default": "",
+          "description": "Native Playwright key. press accepts Playwright '+' chords: 1+J holds 1 while J is pressed/released, then releases 1; it is not a literal DOM key. hold/key_down/key_up each use one key, not a chord.",
+          "title": "Key",
+          "type": "string"
+        },
+        "x": {
+          "default": 640,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "default": 360,
+          "title": "Y",
+          "type": "number"
+        },
+        "ms": {
+          "default": 200,
+          "description": "Maximum native hold/wait duration in ms. Fixed inputs may last up to 60 seconds without releasing/repressing the key; until_js may finish earlier.",
+          "maximum": 60000,
+          "minimum": 0,
+          "title": "Ms",
+          "type": "integer"
+        },
+        "button": {
+          "default": "left",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "title": "Button",
+          "type": "string"
+        },
+        "dx": {
+          "default": 0,
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Dx",
+          "type": "number"
+        },
+        "dy": {
+          "default": 0,
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Dy",
+          "type": "number"
+        },
+        "until_js": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read-only acquisition predicate for hold/wait only. ms is its maximum timeout; native key-up follows satisfaction without a screenshot in between.",
+          "title": "Until Js"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "ActionResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "deadline_ms": {
+          "exclusiveMinimum": 0,
+          "title": "Deadline Ms",
+          "type": "number"
+        },
+        "contract_quote": {
+          "minLength": 1,
+          "title": "Contract Quote",
+          "type": "string"
+        },
+        "action_index": {
+          "minimum": 0,
+          "title": "Action Index",
+          "type": "integer"
+        },
+        "input_edge_index": {
+          "minimum": 0,
+          "title": "Input Edge Index",
+          "type": "integer"
+        },
+        "completion": {
+          "$ref": "#/$defs/StatePredicate"
+        },
+        "pending_snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingSnapshotBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "deadline_ms",
+        "contract_quote",
+        "action_index",
+        "input_edge_index",
+        "completion"
+      ],
+      "title": "ActionResponse",
+      "type": "object"
+    },
+    "AdaptivePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "harness_id": {
+          "minLength": 1,
+          "title": "Harness Id",
+          "type": "string",
+          "const": "mock"
+        },
+        "max_decisions": {
+          "default": 8,
+          "maximum": 46,
+          "minimum": 1,
+          "title": "Max Decisions",
+          "type": "integer"
+        },
+        "decision_timeout_s": {
+          "default": 120,
+          "maximum": 180,
+          "minimum": 1,
+          "title": "Decision Timeout S",
+          "type": "integer"
+        },
+        "max_actions": {
+          "default": 46,
+          "maximum": 46,
+          "minimum": 1,
+          "title": "Max Actions",
+          "type": "integer"
+        },
+        "max_batch_actions": {
+          "default": 4,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Max Batch Actions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "harness_id"
+      ],
+      "title": "AdaptivePolicy",
+      "type": "object"
+    },
+    "AtomicCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "atom_id": {
+          "minLength": 1,
+          "title": "Atom Id",
+          "type": "string"
+        },
+        "case_id": {
+          "minLength": 1,
+          "title": "Case Id",
+          "type": "string"
+        },
+        "criterion_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Frozen parent owning this atom. Required when different from the scenario's primary criterion_id; never changes the atom or its score.",
+          "title": "Criterion Id"
+        },
+        "prerequisites": {
+          "items": {
+            "$ref": "#/$defs/AtomicPrerequisite"
+          },
+          "title": "Prerequisites",
+          "type": "array"
+        },
+        "trigger_phase": {
+          "default": "action",
+          "enum": [
+            "action",
+            "navigation"
+          ],
+          "title": "Trigger Phase",
+          "type": "string"
+        },
+        "navigation_deadline_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only for a navigation-triggered contract: its original deadline in ms, never an invented tolerance.",
+          "title": "Navigation Deadline Ms"
+        },
+        "observe_before_action": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reviewed pre-input window: state/images must be captured wholly before this native input action. Only valid on an unprepared original page; event refs may identify the boundary itself.",
+          "title": "Observe Before Action"
+        },
+        "required_phase": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Native state.phase prerequisite on the unprepared original page. PASS/FAIL must cite a state observation in this phase; otherwise UNKNOWN, independently of other atom verdicts.",
+          "title": "Required Phase"
+        },
+        "input_duration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reviewed short-hold prerequisite from the original contract. Validate actual dispatch bounds, never requested action.ms; quote and maximum must match the original input condition."
+        },
+        "action_response": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActionResponse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reviewed state-response deadline after a specific native input edge. Uses actual state reads; a late first success cannot prove a timeout. Pending snapshot proof additionally requires reviewed monotonicity and freshness source bindings."
+        }
+      },
+      "required": [
+        "atom_id",
+        "case_id"
+      ],
+      "title": "AtomicCheck",
+      "type": "object"
+    },
+    "AtomicPrerequisite": {
+      "additionalProperties": false,
+      "properties": {
+        "atom_id": {
+          "minLength": 1,
+          "title": "Atom Id",
+          "type": "string"
+        },
+        "case_id": {
+          "minLength": 1,
+          "title": "Case Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "atom_id",
+        "case_id"
+      ],
+      "title": "AtomicPrerequisite",
+      "type": "object"
+    },
+    "InputDuration": {
+      "additionalProperties": false,
+      "properties": {
+        "action_index": {
+          "minimum": 0,
+          "title": "Action Index",
+          "type": "integer"
+        },
+        "maximum_ms": {
+          "exclusiveMinimum": 0,
+          "title": "Maximum Ms",
+          "type": "number"
+        },
+        "contract_quote": {
+          "minLength": 1,
+          "title": "Contract Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_index",
+        "maximum_ms",
+        "contract_quote"
+      ],
+      "title": "InputDuration",
+      "type": "object"
+    },
+    "Insertion": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "before": {
+          "minLength": 1,
+          "title": "Before",
+          "type": "string"
+        },
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "before",
+        "code",
+        "rationale"
+      ],
+      "title": "Insertion",
+      "type": "object"
+    },
+    "PendingSnapshotBinding": {
+      "additionalProperties": false,
+      "description": "Optional FAIL route: pending is irreversible until completion, then absent.",
+      "properties": {
+        "pending": {
+          "$ref": "#/$defs/StatePredicate"
+        },
+        "tick_path": {
+          "pattern": "^[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*$",
+          "title": "Tick Path",
+          "type": "string"
+        },
+        "monotonicity_reviewed": {
+          "title": "Monotonicity Reviewed",
+          "type": "boolean"
+        },
+        "snapshot_freshness_reviewed": {
+          "title": "Snapshot Freshness Reviewed",
+          "type": "boolean"
+        },
+        "monotonicity_source_refs": {
+          "items": {
+            "$ref": "#/$defs/TimingSourceRef"
+          },
+          "minItems": 1,
+          "title": "Monotonicity Source Refs",
+          "type": "array"
+        },
+        "snapshot_source_refs": {
+          "items": {
+            "$ref": "#/$defs/TimingSourceRef"
+          },
+          "minItems": 1,
+          "title": "Snapshot Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pending",
+        "tick_path",
+        "monotonicity_reviewed",
+        "snapshot_freshness_reviewed",
+        "monotonicity_source_refs",
+        "snapshot_source_refs"
+      ],
+      "title": "PendingSnapshotBinding",
+      "type": "object"
+    },
+    "Scenario": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9_-]{1,60}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "criterion_id": {
+          "title": "Criterion Id",
+          "type": "string"
+        },
+        "goal": {
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "tests": {
+          "minLength": 1,
+          "title": "Tests",
+          "type": "string"
+        },
+        "forbidden": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Forbidden",
+          "type": "array"
+        },
+        "source_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Evidence",
+          "type": "array"
+        },
+        "dimension": {
+          "default": "behavior",
+          "title": "Dimension",
+          "type": "string"
+        },
+        "transport": {
+          "default": "http",
+          "enum": [
+            "http",
+            "file"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "depends_on": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "boot_js": {
+          "default": "true",
+          "title": "Boot Js",
+          "type": "string"
+        },
+        "prepare_js": {
+          "default": "null",
+          "title": "Prepare Js",
+          "type": "string"
+        },
+        "ready_js": {
+          "default": "true",
+          "title": "Ready Js",
+          "type": "string"
+        },
+        "observe_js": {
+          "default": "window.__arena_state || {}",
+          "title": "Observe Js",
+          "type": "string"
+        },
+        "sample_observe_js": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional read-only expression for intermediate state samples. Used only when sample_interval_ms enables sampling; otherwise inactive. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.",
+          "title": "Sample Observe Js"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "maxItems": 60,
+          "title": "Actions",
+          "type": "array"
+        },
+        "acquisition_mode": {
+          "default": "fixed",
+          "enum": [
+            "fixed",
+            "adaptive",
+            "source"
+          ],
+          "title": "Acquisition Mode",
+          "type": "string"
+        },
+        "adaptive_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptivePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "missing_reason": {
+          "default": "",
+          "description": "Unverified source-grounded missing-feature hint, not a verdict. Actions still execute; no-action hints collect no runtime evidence.",
+          "title": "Missing Reason",
+          "type": "string"
+        },
+        "atomic_checks": {
+          "items": {
+            "$ref": "#/$defs/AtomicCheck"
+          },
+          "title": "Atomic Checks",
+          "type": "array"
+        },
+        "sample_interval_ms": {
+          "default": 0,
+          "description": "0 disables sampling; enabled sampling must be 50..1000 ms (1..49 is invalid). Read-only state samples during hold/wait, not per-frame capture.",
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Sample Interval Ms",
+          "type": "integer"
+        },
+        "frame_state_paths": {
+          "description": "Opt-in fixed read-only window.__arena_state data paths, observed at page rAF callback boundaries during hold/wait. No arbitrary expression, image, physics-substep, or render-completion coverage. Mutually exclusive with sample_interval_ms.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Frame State Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "criterion_id",
+        "goal",
+        "tests",
+        "forbidden",
+        "source_evidence"
+      ],
+      "title": "Scenario",
+      "type": "object"
+    },
+    "StatePredicate": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "pattern": "^[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "path",
+        "value"
+      ],
+      "title": "StatePredicate",
+      "type": "object"
+    },
+    "TimingSourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source",
+          "default": "source",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "quote"
+      ],
+      "title": "TimingSourceRef",
+      "type": "object"
+    },
+    "UnplannableCase": {
+      "additionalProperties": false,
+      "description": "Builder-declared infeasible native route for one frozen case; judged UNKNOWN.",
+      "properties": {
+        "atom_id": {
+          "minLength": 1,
+          "title": "Atom Id",
+          "type": "string"
+        },
+        "case_id": {
+          "minLength": 1,
+          "title": "Case Id",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "atom_id",
+        "case_id",
+        "reason"
+      ],
+      "title": "UnplannableCase",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "insertions": {
+      "items": {
+        "$ref": "#/$defs/Insertion"
+      },
+      "maxItems": 30,
+      "title": "Insertions",
+      "type": "array"
+    },
+    "scenarios": {
+      "items": {
+        "$ref": "#/$defs/Scenario"
+      },
+      "maxItems": 200,
+      "title": "Scenarios",
+      "type": "array"
+    },
+    "unplannable": {
+      "items": {
+        "$ref": "#/$defs/UnplannableCase"
+      },
+      "title": "Unplannable",
+      "type": "array"
+    }
+  },
+  "required": [
+    "summary",
+    "scenarios"
+  ],
+  "title": "Plan",
+  "type": "object"
+}

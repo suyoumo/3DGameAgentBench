@@ -1,0 +1,27 @@
+{
+  "limit": 950000,
+  "measurement": "complete_lossless_transport_with_prompt",
+  "batches": [
+    {
+      "scenarios": [
+        "first"
+      ],
+      "prompt_chars": 19816,
+      "images": 48
+    },
+    {
+      "scenarios": [
+        "second"
+      ],
+      "prompt_chars": 19914,
+      "images": 48
+    },
+    {
+      "scenarios": [
+        "third"
+      ],
+      "prompt_chars": 17677,
+      "images": 17
+    }
+  ]
+}

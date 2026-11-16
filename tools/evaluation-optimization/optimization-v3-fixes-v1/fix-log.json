@@ -1,0 +1,125 @@
+{
+  "schema": "optimization-v3-fixes-v1/fix-log",
+  "created": "2026-11-16",
+  "source": "diagnostic-anonymous-code-review-v3/report.json section_C",
+  "scope": "generic fixes, no task-37-specific values; zero API, zero credentials",
+  "originals_backed_up": [
+    "optimization-candidate-prescreener-v1/prescreen.py",
+    "optimization-adaptive-throttle-v1/adaptive_throttle.py",
+    "optimization-cascade-evidence-v1/cascade/classify.py",
+    "optimization-builder-contract-v1/prescreen_gate.py"
+  ],
+  "fixes": {
+    "fix1_prescreener": {
+      "defects": ["C-P6 spec-missing/parse-failure silently downgrades C4/C5/C6 to PASS", "C-P1 C1 sha-pin hardcoded to source/index.html"],
+      "status": "done",
+      "changes": [
+        "SEV_SKIP added to severity ladder (PASS<NOTE<SKIP<WARN<FAIL)",
+        "_load_spec never raises: missing/parse-failure recorded in _spec_load_detail",
+        "CandidateCtx.spec_unavailable_reason(): covers missing spec, parse failure, and loaded-spec-without-matching-rubric (generic for any batch)",
+        "check_c4/check_c6 return explicit SKIP finding (reason=spec_unavailable...); check_c5 emits SKIP for the whitelist scope while spec-independent rules still run",
+        "screen_parent: report['skipped_nonverifiable'], report['skipped_checks'], report['flags']=['SKIPPED_NONVERIFIABLE']",
+        "CLI exit codes: 1 FAIL / 2 ERROR(loading) / 3 SKIPPED_NONVERIFIABLE / 0 clean; SKIP rows printed",
+        "C1 sha-pin: _resolve_pin_target derives the pinned file from path tokens in the evidence entry (parent/, parent/source/, repo-root bases; slash-paths preferred); fallback = memoized sha scan of every source/ file; single-source mismatch=FAIL, multi-source unresolved=WARN, no-source=NOTE"
+      ],
+      "tests_added": [
+        "test_spec_missing_yields_skip_not_pass",
+        "test_spec_parse_failure_yields_skip_not_pass",
+        "test_spec_without_matching_rubric_yields_skip",
+        "test_cli_exit_code_3_when_unverifiable",
+        "test_sha_pin_verifies_referenced_file_not_hardcoded_index",
+        "test_sha_pin_single_file_source_keeps_fail_on_mismatch"
+      ],
+      "test_results": "22/22 passed (16 original + 6 new), python3 -I test_prescreen.py"
+    },
+    "fix2_throttle": {
+      "defects": ["C-T1 CancelledError recorded as provider failure", "C-T2 local structured failures (ValueError etc.) can contribute to capacity recovery", "50ms polling without FIFO fairness"],
+      "status": "done",
+      "changes": [
+        "CATEGORY_LOCAL_CANCELLED / CATEGORY_LOCAL_ERROR added (+ POLICY_TABLE rows, __all__)",
+        "classify_exception: asyncio.CancelledError -> local_cancelled (generic exceptions keep transport_other mapping per frozen test contract; the local/provider split is made where the exception object is available, in __aexit__)",
+        "AdaptiveThrottle.report_local_cancelled: ledger row event=local_cancelled, action=no_throttle_change (no capacity shrink, no pause, no slot cooldown, success streak untouched)",
+        "AdaptiveThrottle.report_local_error: ledger row event=local_error, resets success streak only (a failed send can never combine with later successes into recover_successes); report_failure dispatches defensively on both local categories",
+        "AdaptiveSendGate.__aexit__ and _NamedSlotContext.__aexit__: CancelledError -> report_local_cancelled; non-TransportFailure -> report_local_error; TransportFailure -> classify+report_failure as before; always re-raise",
+        "ShrinkableSemaphore: FIFO wait queue (deque of per-waiter asyncio.Event, asyncio.Queue-isomorphic) replaces the 20Hz all-waiter polling; _probe() returns (granted, wait, reason); capacity-blocked waiters pure-event-wait (zero polling) and are granted synchronously inside release()/set_capacity()/resume()/reopen (_pump) in queue order (no <=50ms grant latency floor, no starvation); deadline-blocked waiters (pause/window/slot) sleep exact remaining via injectable sleep_fn and do not head-block later waiters; waiter cancellation removes the ticket cleanly and restores an already-granted slot",
+        "_wait_seconds(slot, is_big) kept as the 2-tuple sync decision seam (existing tests)",
+        "launcher_integration.py integration notes updated for the three semantics"
+      ],
+      "tests_added": [
+        "test_classify_exception_categorises_cancelled_as_local",
+        "test_cancelled_send_never_counts_as_provider_failure",
+        "test_local_valueerror_resets_streak_and_blocks_recovery",
+        "test_report_failure_dispatches_local_categories_defensively",
+        "test_grant_order_is_strictly_fifo_and_synchronous",
+        "test_capacity_waiters_never_poll",
+        "test_cancelled_waiter_removed_without_leaking_or_blocking",
+        "test_deadline_waiter_does_not_head_block_later_waiters"
+      ],
+      "test_results": "45/45 passed (37 original + 8 new), python3 -m unittest test_adaptive_throttle"
+    },
+    "fix3_cascade_classify": {
+      "defects": ["C-X1 classify ignores contract.evidence_any_of alternative routes"],
+      "status": "done",
+      "changes": [
+        "alternative_kinds_from_contract(contract): validated per-branch raw kind lists of evidence_any_of (shape errors raise ValueError mirroring the frozen router evidence_routing.alternative_evidence; placeholders kept for placeholder-only-branch routing)",
+        "evidence_kinds_from_contract now returns the CONSERVATIVE UNION of common + every branch (intake-gate-aligned: any branch with a runtime modality -> behavior side; all static -> static side); _common_kinds_from_contract extracted returning raw kinds",
+        "classify_request merges branch kinds into the classification input and records row['evidence_any_of_branches'] when alternatives exist",
+        "latent inconsistency fixed in the row path: unknown kinds now join the classify_atom input (unknown -> uncertain per its documented contract) instead of being dropped (previously {source,<unknown>} silently classified static); corpus unaffected (0 unknown kinds in 74 artifacts)",
+        "cascade/__init__.py exports alternative_kinds_from_contract"
+      ],
+      "tests_added": [
+        "test_any_of_with_runtime_branch_is_behavior",
+        "test_any_of_all_static_branches_is_static",
+        "test_any_of_common_runtime_obligation_still_behavior",
+        "test_any_of_unknown_branch_kind_is_uncertain_and_visible",
+        "test_any_of_placeholder_branch_never_static",
+        "test_any_of_malformed_shapes_raise",
+        "test_any_of_spec_artifact_shape"
+      ],
+      "test_results": "93/93 passed (86 original + 7 new), actor-evidence-v61/.venv python -I -m pytest tests/ -q (includes 74-artifact/3598-atom corpus smoke)"
+    },
+    "fix4_builder_gate": {
+      "defects": ["C-B1 gate interception happens after pool.call writes the attempt record (crash window leaves a burned attempt marker)"],
+      "status": "done",
+      "changes": [
+        "_gate_core: shared screen/log/guard-mark/raise core for both wrapper layers",
+        "wrap_pool_call_with_gate(original_call, ...): NEW recommended seam -- precheck BEFORE the frozen Pool.call writes <stage>-<n>-attempt.json (precheck-then-write order; _attempt_path/_attempt_record pass through untouched when allowed); on BLOCK no attempt marker can exist, so the crash window is closed by ordering",
+        "wrap_invoke_with_gate (legacy invoke layer, runs after the attempt write): on block self-heals by removing the marker pool.call wrote for THIS call only (_remove_fresh_attempt_marker: deletes work/<name>-attempt.json only when no request/failure/process artifact for the same name exists; retained driver state never touched)",
+        "reserved video-policy interface (adjudication 2026-11-16 17:00): load_video_policy(path) reads any JSON policy artifact VERBATIM (never interpreted; absence is not an error); run_gate(video_policy_path=...)/wrappers/CLI --video-policy surface it on the gate record as record['video_policy']; decision-neutral by construction; prescreener module itself stays policy-agnostic (no changes)",
+        "CLI --video-policy flag; module docstring updated for both the C-B1 ordering and the reserved seam"
+      ],
+      "tests_added": [
+        "test_pool_wrapper_blocks_before_attempt_record_write (crash window: no marker, nothing sent, resume predicate would resend)",
+        "test_pool_wrapper_passes_attempt_kwargs_through_when_allowed",
+        "test_invoke_wrapper_self_heals_attempt_marker_on_block (crash window at legacy layer)",
+        "test_invoke_wrapper_never_touches_real_failure_state",
+        "test_video_policy_reserved_surface_is_verbatim_and_inert",
+        "test_video_policy_flag_flows_through_cli"
+      ],
+      "test_results": "prescreen-gate 17/17 (11 original + 6 new); full component battery re-run directly with the frozen venv (publish-once runner untouched): builder-contract 27/27, regression-certification 137/137, regression-atomic 352/352; retro_validate regenerated projection identical to shipped numbers (6/9 default, 7/9 strict, 0/3 false positives)"
+    }
+  },
+  "cross_checks": {
+    "historical_corpus_zero_drift": [
+      "prescreener backfill_verify rerun: metrics byte-identical to shipped reports/backfill-summary.json (6/9, 7/9, 0/3)",
+      "cascade corpus smoke: 74 artifacts / 3598 atoms, zero exceptions (inside tests/)",
+      "builder-contract retro projection: identical capture numbers after fix"
+    ],
+    "video_policy_non_conflict": "reserved interface is opt-in (default None), decision-neutral (asserted by test), shape-agnostic (any JSON), and lives only in prescreen_gate.py + fix1's prescreener untouched"
+  },
+  "secondary_files_modified": {
+    "optimization-candidate-prescreener-v1/test_prescreen.py": "imports (hashlib/tempfile) + six appended test functions + two helper functions (_make_candidate/_make_repo_root/_sev_map/_c1_for); all 16 original tests untouched",
+    "optimization-adaptive-throttle-v1/test_adaptive_throttle.py": "import list (+CATEGORY_LOCAL_CANCELLED/CATEGORY_LOCAL_ERROR) + three appended test classes (LocalCancelledTests/LocalStructuredFailureTests/FifoWaitQueueTests, 8 tests); all 37 original tests untouched",
+    "optimization-adaptive-throttle-v1/launcher_integration.py": "docstring-only: integration notes extended for FIFO + local cancel/error semantics",
+    "optimization-cascade-evidence-v1/tests/test_classify.py": "import list (+alternative_kinds_from_contract) + seven appended any_of tests + two helpers; all original tests untouched",
+    "optimization-cascade-evidence-v1/cascade/__init__.py": "export list += alternative_kinds_from_contract",
+    "optimization-builder-contract-v1/test_prescreen_gate.py": "six appended tests + helpers (_blocked_candidate/_resume_would_skip/_FailingRecorderInvoke/_AttemptWritingPoolCall); all 11 original tests untouched"
+  },
+  "final_sweep_20261116": {
+    "prescreener": "22/22 (16 original + 6 new)",
+    "adaptive_throttle": "45/45 (37 original + 8 new)",
+    "cascade": "93/93 (86 original + 7 new, includes corpus smoke) + actor-hook test_gate_fix 11/11",
+    "builder_contract": "prescreen-gate 17/17 (11 original + 6 new); builder-contract 27/27; regression-certification 137/137; regression-atomic 352/352; retro projection identical",
+    "not_rerun_by_design": "cascade verification report generators (run_flip_proof/run_zero_regression/run_e2e_drill) and run_offline_tests.py result publishers are publish-once; their in-suite test equivalents all pass, shipped artifacts not overwritten"
+  }
+}
