@@ -1,0 +1,489 @@
+{
+ "schema": "intake-backfill-summary/v1",
+ "tasks": 37,
+ "view_503_parents": {
+  "parents": 503,
+  "verdicts": {
+   "ACQUIRABLE": 341,
+   "NEEDS_REMEDIATION": 149,
+   "NOT_ACQUIRABLE": 13
+  },
+  "note": "specifications/*.json input.rubrics（最终checkpoint父项）；有atom分解者用最差原子rollup，否则文本推断"
+ },
+ "view_step_atoms": {
+  "atoms": 1618,
+  "verdicts": {
+   "ACQUIRABLE": 1038,
+   "NEEDS_REMEDIATION": 563,
+   "NOT_ACQUIRABLE": 17
+  },
+  "note": "step-specifications/*.json detailed_rubrics 原子级精确视图"
+ },
+ "blockers_by_result": {
+  "callback_slots_only": {
+   "parents": [
+    "T010/C6#1",
+    "T010/C6#10",
+    "T010/C6#11",
+    "T010/C6#3",
+    "T010/C6#4",
+    "T010/C6#7",
+    "T010/C6#8",
+    "T010/C6#9",
+    "T010/H01",
+    "T010/H02",
+    "T010/H04",
+    "T010/H05",
+    "T010/H06"
+   ],
+   "count": 48
+  },
+  "counter_not_exported": {
+   "parents": [
+    "T012/H06",
+    "T013/H06",
+    "T019/H05",
+    "T023/H04",
+    "T035/H05"
+   ],
+   "count": 6
+  },
+  "no_recognized_event_channel": {
+   "parents": [
+    "T003/C9#10",
+    "T003/C9#2",
+    "T003/C9#4",
+    "T003/C9#6",
+    "T003/C9#7",
+    "T003/C9#8",
+    "T003/C9#9",
+    "T003/H01",
+    "T003/H02",
+    "T003/H03",
+    "T003/H04",
+    "T003/H05",
+    "T011/C6#11",
+    "T011/C6#2",
+    "T011/C6#3",
+    "T011/C6#9",
+    "T011/H01",
+    "T011/H02",
+    "T011/H03",
+    "T011/H04",
+    "T013/H04",
+    "T016/C6#10",
+    "T016/C6#11",
+    "T016/C6#3",
+    "T016/C6#6",
+    "T016/C6#7",
+    "T016/C6#8",
+    "T016/C6#9",
+    "T016/H01",
+    "T016/H02",
+    "T019/H04",
+    "T023/H02",
+    "T082/C11#1",
+    "T082/C11#10",
+    "T082/C11#11",
+    "T082/C11#3",
+    "T082/H01",
+    "T082/H03",
+    "T082/H04",
+    "T082/H05",
+    "T082/H06",
+    "T082/H07",
+    "T082/H08",
+    "T090/C9#10",
+    "T090/C9#11",
+    "T090/C9#9",
+    "T090/H01",
+    "T090/H03",
+    "T091/C11#5",
+    "T091/C11#6",
+    "T091/H01",
+    "T091/H03",
+    "T091/H04",
+    "T092/C10#1",
+    "T092/H04",
+    "T095/C10#3",
+    "T095/C10#4",
+    "T095/H01",
+    "T097/C10#1",
+    "T097/C10#10",
+    "T097/C10#11",
+    "T097/H03",
+    "T105/H01",
+    "T124/H02",
+    "T124/H05",
+    "U032/C7#10",
+    "U032/C7#6",
+    "U032/C7#8",
+    "U032/C7#9"
+   ],
+   "count": 235
+  },
+  "persistent_not_exported": {
+   "parents": [
+    "T102/C10#7",
+    "T102/H09",
+    "T102/H11",
+    "T121/C10#7",
+    "T121/H04",
+    "T121/H05"
+   ],
+   "count": 16
+  },
+  "runtime_unsupported_kind": {
+   "parents": [
+    "T003/C9#10",
+    "T003/C9#2",
+    "T003/C9#7",
+    "T003/C9#8",
+    "T003/C9#9",
+    "T003/H03",
+    "T009/C5#1",
+    "T009/C5#2",
+    "T009/C5#3",
+    "T009/C5#4",
+    "T009/C5#6",
+    "T009/C5#7",
+    "T009/H03",
+    "T010/C6#2",
+    "T010/C6#4",
+    "T010/C6#7",
+    "T010/H03",
+    "T010/H04",
+    "T010/H05",
+    "T010/H06",
+    "T011/C6#10",
+    "T011/C6#3",
+    "T016/C6#5",
+    "T016/C6#6",
+    "T016/C6#7",
+    "T016/C6#9",
+    "T016/H03",
+    "T016/H05",
+    "T016/H06",
+    "T018/C6#10",
+    "T019/C7#6",
+    "T019/H07",
+    "T019/H09",
+    "T019/H10",
+    "T021/C5#1",
+    "T021/C5#2",
+    "T021/C5#3",
+    "T021/C5#7",
+    "T021/C5#9",
+    "T021/H01",
+    "T021/H02",
+    "T021/H03",
+    "T021/H04",
+    "T021/H05",
+    "T021/H06",
+    "T021/H08",
+    "T021/H10",
+    "T021/H11",
+    "T021/H12",
+    "T023/C7#10",
+    "T023/C7#7",
+    "T023/C7#9",
+    "T025/H02",
+    "T025/H04",
+    "T025/H06",
+    "T027/C7#1",
+    "T027/C7#8",
+    "T027/C7#9",
+    "T082/C11#10",
+    "T082/C11#11",
+    "T082/C11#3",
+    "T082/H01",
+    "T082/H03",
+    "T082/H04",
+    "T082/H06",
+    "T082/H07",
+    "T082/H08",
+    "T090/C9#6",
+    "T090/H01",
+    "T090/H02",
+    "T091/C11#5",
+    "T091/C11#6",
+    "T091/H01",
+    "T091/H03",
+    "T091/H04",
+    "T095/C10#3",
+    "T095/C10#4",
+    "T097/C10#11",
+    "T099/H14",
+    "T100/C10#7",
+    "T102/C10#7",
+    "T102/H09",
+    "T108/C10#6",
+    "T108/H04",
+    "T111/C10#7",
+    "T121/C10#1",
+    "T151/H07",
+    "T165/C6#3",
+    "U032/C7#1",
+    "U032/C7#2",
+    "U032/C7#7",
+    "U032/C7#8",
+    "U032/C7#9",
+    "U032/H01",
+    "U032/H02",
+    "U032/H03",
+    "U032/H05"
+   ],
+   "count": 196
+  },
+  "transient_events_cleared_each_step": {
+   "parents": [
+    "T012/H05",
+    "T021/C5#10",
+    "T021/C5#11",
+    "T021/C5#2",
+    "T021/C5#7",
+    "T021/C5#8",
+    "T021/C5#9",
+    "T021/H02",
+    "T021/H04",
+    "T021/H05",
+    "T025/C7#6",
+    "T025/H01",
+    "T100/C10#7",
+    "T108/C10#6",
+    "T108/H03",
+    "T108/H04",
+    "T108/H07"
+   ],
+   "count": 50
+  }
+ },
+ "event_channel_patterns": {
+  "T003": "none",
+  "T009": "persistent_native_event_log",
+  "T010": "callback_slots_only",
+  "T011": "none",
+  "T012": "transient_events_cleared_each_step",
+  "T013": "none",
+  "T014": "none",
+  "T016": "none",
+  "T017": "persistent_not_exported",
+  "T018": "none",
+  "T019": "none",
+  "T020": "none",
+  "T021": "transient_events_cleared_each_step",
+  "T023": "none",
+  "T025": "transient_events_cleared_each_step",
+  "T026": "transient_events_cleared_each_step",
+  "T027": "transient_events_cleared_each_step",
+  "T035": "transient_events_cleared_each_step",
+  "T082": "none",
+  "T090": "none",
+  "T091": "none",
+  "T092": "none",
+  "T095": "none",
+  "T097": "none",
+  "T098": "persistent_not_exported",
+  "T099": "none",
+  "T100": "transient_events_cleared_each_step",
+  "T102": "persistent_not_exported",
+  "T105": "none",
+  "T108": "transient_events_cleared_each_step",
+  "T111": "transient_events_cleared_each_step",
+  "T115": "persistent_not_exported",
+  "T121": "persistent_not_exported",
+  "T124": "none",
+  "T151": "persistent_native_event_log",
+  "T165": "persistent_native_event_log",
+  "U032": "none"
+ },
+ "kind_verdict_breakdown": {
+  "state": {
+   "ACQUIRABLE": 959,
+   "NEEDS_REMEDIATION": 411,
+   "NOT_ACQUIRABLE": 15
+  },
+  "event": {
+   "ACQUIRABLE": 62,
+   "NEEDS_REMEDIATION": 410,
+   "NOT_ACQUIRABLE": 3
+  },
+  "image": {
+   "ACQUIRABLE": 805,
+   "NEEDS_REMEDIATION": 316,
+   "NOT_ACQUIRABLE": 5
+  },
+  "geometry": {
+   "ACQUIRABLE": 0,
+   "NEEDS_REMEDIATION": 198,
+   "NOT_ACQUIRABLE": 0
+  },
+  "source": {
+   "ACQUIRABLE": 489,
+   "NEEDS_REMEDIATION": 81,
+   "NOT_ACQUIRABLE": 4
+  },
+  "audio": {
+   "ACQUIRABLE": 0,
+   "NEEDS_REMEDIATION": 0,
+   "NOT_ACQUIRABLE": 11
+  },
+  "video": {
+   "ACQUIRABLE": 0,
+   "NEEDS_REMEDIATION": 31,
+   "NOT_ACQUIRABLE": 0
+  }
+ },
+ "historical_vote_correlation": {
+  "ACQUIRABLE": {
+   "PASS": 376,
+   "FAIL": 74,
+   "UNKNOWN": 354
+  },
+  "NEEDS_REMEDIATION": {
+   "PASS": 81,
+   "FAIL": 19,
+   "UNKNOWN": 163
+  },
+  "NOT_ACQUIRABLE": {
+   "PASS": 0,
+   "FAIL": 0,
+   "UNKNOWN": 2
+  },
+  "no_votes": {
+   "ACQUIRABLE": 801,
+   "NEEDS_REMEDIATION": 474,
+   "NOT_ACQUIRABLE": 16
+  }
+ },
+ "known_truths_check": {
+  "T035/H05_expect_NOT_ACQUIRABLE": [
+   {
+    "unit_id": "T035.cp6.H05.a01",
+    "verdict": "NOT_ACQUIRABLE",
+    "blocked": [
+     "counter_not_exported"
+    ]
+   }
+  ],
+  "T010/H02_expect_event_channel_block": [
+   {
+    "unit_id": "T010.cp6.H02.a01",
+    "verdict": "NEEDS_REMEDIATION",
+    "blocked": [
+     "callback_slots_only"
+    ]
+   },
+   {
+    "unit_id": "T010.cp6.H02.a02",
+    "verdict": "NEEDS_REMEDIATION",
+    "blocked": [
+     "callback_slots_only"
+    ]
+   },
+   {
+    "unit_id": "T010.cp6.H02.a03",
+    "verdict": "NEEDS_REMEDIATION",
+    "blocked": [
+     "callback_slots_only"
+    ]
+   },
+   {
+    "unit_id": "T010.cp6.H02.a04",
+    "verdict": "NEEDS_REMEDIATION",
+    "blocked": [
+     "callback_slots_only"
+    ]
+   },
+   {
+    "unit_id": "T010.cp6.H02.a05",
+    "verdict": "NEEDS_REMEDIATION",
+    "blocked": [
+     "callback_slots_only"
+    ]
+   }
+  ],
+  "T100_audio_expect_NOT_ACQUIRABLE": [
+   {
+    "unit_id": "T100.cp10.C10#7.s04",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.s07",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.review27_window",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.review27_boost",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.review27_kick",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.review28_missspeed",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.reg28_ai_scripts",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.reg28_opening_lane_legal",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.raw28_gait_neck_visual",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.raw29_audio_hoof",
+    "verdict": "NOT_ACQUIRABLE",
+    "blocked": [
+     "runtime_unsupported_kind",
+     "transient_events_cleared_each_step"
+    ]
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.raw29_audio_breathing",
+    "verdict": "NOT_ACQUIRABLE",
+    "blocked": [
+     "runtime_unsupported_kind",
+     "transient_events_cleared_each_step"
+    ]
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.raw29_audio_cheer",
+    "verdict": "NOT_ACQUIRABLE",
+    "blocked": [
+     "runtime_unsupported_kind",
+     "transient_events_cleared_each_step"
+    ]
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.dedup29_finish_margins_visible",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   },
+   {
+    "unit_id": "T100.cp10.C10#7.actual_margin_distance",
+    "verdict": "ACQUIRABLE",
+    "blocked": []
+   }
+  ]
+ },
+ "missing_game_source": []
+}

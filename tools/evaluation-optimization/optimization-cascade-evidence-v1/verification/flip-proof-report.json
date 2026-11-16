@@ -1,0 +1,188 @@
+{
+ "schema": "optimization-cascade-evidence-v1/flip-proof-report v1",
+ "generated_at": "2026-11-16T05:49:52.028336+00:00",
+ "inputs_readonly": [
+  "output-minimax-t115-h01-sourceproof-v51/T115/H01",
+  "output-minimax-t099-h12-sourceproof-v65/T099/H12",
+  "output-step-t011-h05-sourceproof-v79/T011/H05"
+ ],
+ "rows": [
+  {
+   "precedent": "T115/H01 v51 (accepted dual spm-FAIL)",
+   "atom_id": "T115.cp10.H01.a01",
+   "spec_evidence_kinds": [
+    "source",
+    "state"
+   ],
+   "atom_class": "behavior",
+   "package_id": "T115.H01.T115.cp10.H01.a01.case-1.codepkg-l1",
+   "package_sha256": "13d1bfc0554750460aa2438d56df2696aace5c019d25b5cd6d4a74461cfee796",
+   "package_quote_bytes": 1127,
+   "replayed_votes": [
+    {
+     "vote_id": "0001-r1",
+     "status": "FAIL",
+     "failure_basis": "source_proven_missing"
+    },
+    {
+     "vote_id": "0001-r2",
+     "status": "FAIL",
+     "failure_basis": "source_proven_missing"
+    }
+   ],
+   "new_gate_outcome": "FINAL_FAIL_L1",
+   "new_gate_reason": "dual FAIL via failure_basis=source_proven_missing on the same code package (T115/H01, T099/H12 precedent); terminal at level 1",
+   "vote_admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": true,
+     "reason_code": null,
+     "escalate": false
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": true,
+     "reason_code": null,
+     "escalate": false
+    }
+   ],
+   "evidence_package_level": 1,
+   "historical_outcome": "terminal FAIL; both code-package votes accepted by the frozen host",
+   "expected_direction": "FINAL_FAIL_L1 at evidence package level 1",
+   "direction_match": true
+  },
+  {
+   "precedent": "T099/H12 v65 (accepted dual spm-FAIL)",
+   "atom_id": "T099.cp10.H12.review27_cover",
+   "spec_evidence_kinds": [
+    "source",
+    "state"
+   ],
+   "atom_class": "behavior",
+   "package_id": "T099.H12.T099.cp10.H12.review27_cover.case-1.codepkg-l1",
+   "package_sha256": "24813eb04b686c34c196a60da02d38430a44b0cfc249d63cd7c1120512822ea5",
+   "package_quote_bytes": 2654,
+   "replayed_votes": [
+    {
+     "vote_id": "0001-r1",
+     "status": "FAIL",
+     "failure_basis": "source_proven_missing"
+    },
+    {
+     "vote_id": "0001-r2",
+     "status": "FAIL",
+     "failure_basis": "source_proven_missing"
+    }
+   ],
+   "new_gate_outcome": "FINAL_FAIL_L1",
+   "new_gate_reason": "dual FAIL via failure_basis=source_proven_missing on the same code package (T115/H01, T099/H12 precedent); terminal at level 1",
+   "vote_admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": true,
+     "reason_code": null,
+     "escalate": false
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": true,
+     "reason_code": null,
+     "escalate": false
+    }
+   ],
+   "evidence_package_level": 1,
+   "historical_outcome": "terminal FAIL; both code-package votes accepted by the frozen host",
+   "expected_direction": "FINAL_FAIL_L1 at evidence package level 1",
+   "direction_match": true
+  },
+  {
+   "precedent": "T011/H05 v79 (code-only plan rejected invalid_scene_attempt)",
+   "atom_id": "T011.cp6.H05.a01",
+   "spec_evidence_kinds": [
+    "state",
+    "image"
+   ],
+   "atom_class": "behavior",
+   "package_id": "T011.H05.T011.cp6.H05.a01.case-1.codepkg-l1",
+   "package_sha256": "89f07ca1ce9ea9bffd3c0c0620b05c938bb20293947181c39090788c58bb143b",
+   "package_quote_bytes": 679,
+   "replayed_votes": [
+    {
+     "vote_id": "0001-r1",
+     "status": "PASS",
+     "failure_basis": null
+    },
+    {
+     "vote_id": "0001-r2",
+     "status": "PASS",
+     "failure_basis": null
+    }
+   ],
+   "new_gate_outcome": "ESCALATE_L2",
+   "new_gate_reason": "rejected votes (invalid_scene_attempt); package escalates to level 2",
+   "vote_admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": false,
+     "reason_code": "invalid_scene_attempt",
+     "escalate": true
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": false,
+     "reason_code": "invalid_scene_attempt",
+     "escalate": true
+    }
+   ],
+   "evidence_package_level": null,
+   "historical_outcome": "review rejection: source-only acquisition fields cannot satisfy the {state,image} runtime contract",
+   "expected_direction": "both PASS votes rejected invalid_scene_attempt; ESCALATE_L2",
+   "direction_match": true
+  },
+  {
+   "precedent": "counterfactual T115 PASS flip (gate-tightening proof)",
+   "atom_id": "T115.cp10.H01.a01",
+   "spec_evidence_kinds": [
+    "source",
+    "state"
+   ],
+   "atom_class": "behavior",
+   "package_id": "T115.H01.T115.cp10.H01.a01.case-1.codepkg-l1",
+   "package_sha256": "13d1bfc0554750460aa2438d56df2696aace5c019d25b5cd6d4a74461cfee796",
+   "package_quote_bytes": 1127,
+   "replayed_votes": [
+    {
+     "vote_id": "0001-r1",
+     "status": "PASS",
+     "failure_basis": null
+    },
+    {
+     "vote_id": "0001-r2",
+     "status": "PASS",
+     "failure_basis": null
+    }
+   ],
+   "new_gate_outcome": "ESCALATE_L2",
+   "new_gate_reason": "rejected votes (invalid_scene_attempt); package escalates to level 2",
+   "vote_admissions": [
+    {
+     "vote_id": "0001-r1",
+     "admitted": false,
+     "reason_code": "invalid_scene_attempt",
+     "escalate": true
+    },
+    {
+     "vote_id": "0001-r2",
+     "admitted": false,
+     "reason_code": "invalid_scene_attempt",
+     "escalate": true
+    }
+   ],
+   "evidence_package_level": null,
+   "historical_outcome": "no such vote exists (historical votes were FAIL/FAIL)",
+   "expected_direction": "hypothetical dual code-PASS must be REJECTED and escalate -- proves the gate tightens rather than passing through",
+   "direction_match": true
+  }
+ ],
+ "all_directions_match": true
+}

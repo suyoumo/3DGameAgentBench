@@ -1,0 +1,319 @@
+{
+ "schema": "p3-1-retro-projection/v1",
+ "question": "If the builder contract v2 and the prescreen gate had existed at build time, how many of the 9 historical first-review rejections would have been intercepted before the review call?",
+ "deterministic_layer": {
+  "prescreen_gate_default": {
+   "blocked_before_review": 6,
+   "of": 9,
+   "rate": 0.6667
+  },
+  "prescreen_gate_strict_or_warn_block": {
+   "blocked_before_review": 7,
+   "of": 9,
+   "rate": 0.7778,
+   "note": "WARN/strict escalation policy choice; the strict verdict only adds the archived disputed event-clone precedent (h02 v88)"
+  },
+  "false_positives_on_approved_controls": {
+   "blocked": 0,
+   "of": 3,
+   "warn_flagged_for_human": 1
+  }
+ },
+ "nondeterministic_layer": {
+  "claim_status": "clause coverage is a build-time quality projection, not a proof; prevention rates require live builds under the new prompt",
+  "residual_cases_after_deterministic_layer": [
+   {
+    "parent": "output-minimax2-t012-duo-v87/T012/H12",
+    "deterministic_block": false,
+    "contract_covered_clauses": [
+     4
+    ],
+    "contract_partial_clauses": [
+     3
+    ],
+    "note": "clauses address the defect class at build time (non-deterministic; needs live build to measure)"
+   },
+   {
+    "parent": "output-glm-next3-v90/T010/C6#1",
+    "deterministic_block": false,
+    "contract_covered_clauses": [],
+    "contract_partial_clauses": [
+     3
+    ],
+    "note": "clauses address the defect class at build time (non-deterministic; needs live build to measure)"
+   }
+  ]
+ },
+ "projection": {
+  "headline_deterministic": "6 of 9 (66.7%) rejected before the review call by the prescreen gate alone (default policy)",
+  "with_warn_escalation": "7 of 9 (77.8%) under the strict/warn-blocking policy",
+  "contract_adds_on_residual": "of the 2 residual case(s), 2 have six-clause defect-class coverage (1 fully, 1 partially) that the builder contract addresses at build time",
+  "savings_per_blocked_case": "1 review-1 model call + one 30-60min agent repair round avoided (Q1 cost model)",
+  "first_review_rejection_rate_projection": "historical 9/9 rejected -> 2 residual rejected after the cascade; on the Q1 ~70% base-rate cohort the residual rate projects to ~16%"
+ },
+ "cases": [
+  {
+   "parent": "output-minimax2-t012-duo-v85/T012/H09",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "FAIL",
+   "blocked_default": true,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 2,
+   "issue_clause_map": {
+    "1": 4,
+    "2": 6
+   },
+   "summary_clauses": [
+    4,
+    6
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     4,
+     6
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 0
+   }
+  },
+  {
+   "parent": "output-minimax2-t012-duo-v87/T012/H12",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "NOTE",
+   "blocked_default": false,
+   "blocked_strict": false,
+   "blocked_warn_block": false,
+   "issues_total": 3,
+   "issue_clause_map": {
+    "1": null,
+    "2": 3,
+    "3": 4
+   },
+   "summary_clauses": [
+    3,
+    4
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     4
+    ],
+    "partial_clauses": [
+     3
+    ],
+    "uncovered_issue_count": 1
+   }
+  },
+  {
+   "parent": "output-glm-t021-h02-v87/T021/H02",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "FAIL",
+   "blocked_default": true,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 2,
+   "issue_clause_map": {
+    "1": null,
+    "2": 1
+   },
+   "summary_clauses": [
+    1
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     1
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 1
+   }
+  },
+  {
+   "parent": "output-glm-t021-h02-v88/T021/H02",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "WARN",
+   "blocked_default": false,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 2,
+   "issue_clause_map": {
+    "1": 2,
+    "2": null
+   },
+   "summary_clauses": [
+    2
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     2
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 1
+   }
+  },
+  {
+   "parent": "output-glm-next3-v90/T010/C6#1",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "NOTE",
+   "blocked_default": false,
+   "blocked_strict": false,
+   "blocked_warn_block": false,
+   "issues_total": 5,
+   "issue_clause_map": {
+    "1": 3,
+    "2": null,
+    "3": null,
+    "4": null,
+    "5": null
+   },
+   "summary_clauses": [
+    3
+   ],
+   "contract_coverage": {
+    "covered_clauses": [],
+    "partial_clauses": [
+     3
+    ],
+    "uncovered_issue_count": 2
+   }
+  },
+  {
+   "parent": "output-minimax2-t012-h12-v90/T012/H12",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "FAIL",
+   "blocked_default": true,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 3,
+   "issue_clause_map": {
+    "1": 3,
+    "2": 5,
+    "3": 6
+   },
+   "summary_clauses": [
+    3,
+    5,
+    6
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     3,
+     5,
+     6
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 0
+   }
+  },
+  {
+   "parent": "output-minimax2-next3-v92/T021/H12",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "FAIL",
+   "blocked_default": true,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 2,
+   "issue_clause_map": {
+    "1": 3,
+    "2": 2
+   },
+   "summary_clauses": [
+    3,
+    2
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     2,
+     3
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 0
+   }
+  },
+  {
+   "parent": "output-minimax-t027-c7-11-v93/T027/C7#11",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "FAIL",
+   "blocked_default": true,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 6,
+   "issue_clause_map": {
+    "1": 2,
+    "2": 5,
+    "3": null,
+    "4": null,
+    "5": 4,
+    "6": 1
+   },
+   "summary_clauses": [
+    1,
+    2,
+    4,
+    5
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     1,
+     2,
+     4,
+     5
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 1
+   }
+  },
+  {
+   "parent": "output-glm-next3-v95/T017/C6#1",
+   "review_outcome": "REJECTED",
+   "prescreen_default": "FAIL",
+   "blocked_default": true,
+   "blocked_strict": true,
+   "blocked_warn_block": true,
+   "issues_total": 3,
+   "issue_clause_map": {
+    "1": 3,
+    "2": null,
+    "3": null
+   },
+   "summary_clauses": [
+    3
+   ],
+   "contract_coverage": {
+    "covered_clauses": [
+     3
+    ],
+    "partial_clauses": [],
+    "uncovered_issue_count": 1
+   }
+  }
+ ],
+ "controls": [
+  {
+   "parent": "output-minimax2-t012-duo-v87/T012/H09",
+   "review_outcome": "APPROVED",
+   "prescreen_default": "NOTE",
+   "blocked_default": false,
+   "needs_human_adjudication": false
+  },
+  {
+   "parent": "output-glm-t021-trio-v85/T021/C5#7",
+   "review_outcome": "APPROVED",
+   "prescreen_default": "WARN",
+   "blocked_default": false,
+   "needs_human_adjudication": true
+  },
+  {
+   "parent": "output-glm-duo-v97/T017/C6#8",
+   "review_outcome": "APPROVED",
+   "prescreen_default": "NOTE",
+   "blocked_default": false,
+   "needs_human_adjudication": false
+  }
+ ],
+ "boundary": {
+  "api_calls": 0,
+  "historical_outputs_modified": false,
+  "prescreener_version": "optimization-candidate-prescreener-v1 (P0-B, unmodified)",
+  "gate_code": "optimization-builder-contract-v1/prescreen_gate.py"
+ }
+}

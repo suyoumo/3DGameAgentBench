@@ -1,0 +1,37 @@
+{
+ "schema_version": 2,
+ "action": "escalate_level_2",
+ "task": "DRILL",
+ "criterion_id": "S1",
+ "atom_id": "DRILL",
+ "case_id": "case-1",
+ "parent_id": "S1",
+ "level_1_package_id": "DRILL.S1.DRILL.S1.throw.a01.case-1.codepkg-l1",
+ "level_1_package_sha256": "6fb987576a86217cb8dad53faf828c492c5bb48f83d1c4b05d5e84ce7850b236",
+ "escalation_reason": "dual UNKNOWN; the code package could not decide -- escalate",
+ "reason_codes": [
+  "mixed_or_unknown"
+ ],
+ "frozen_level_1_votes": [
+  {
+   "vote_id": "0001-r1",
+   "status": "UNKNOWN",
+   "failure_basis": null,
+   "package_level": 1
+  },
+  {
+   "vote_id": "0001-r2",
+   "status": "UNKNOWN",
+   "failure_basis": null,
+   "package_level": 1
+  }
+ ],
+ "level_2_flow": "P0-A baseline launcher live-forensics flow (unchanged)",
+ "lineage_policy": {
+  "level_1_lineage": "independent complete acquisition lineage (own frozen batch, own review, own sourceproof plan)",
+  "level_2_lineage": "independent fresh lineage: own review, own capture, own frozen batch (plan differs from level 1 by construction)",
+  "cross_package_import": "forbidden -- P0-A identity XOR: a fresh batch admits no imports and a frozen-continuation batch requires a byte-identical plan, which a level-2 plan can never be",
+  "record_linkage": "this escalation record links the lineages for audit and final-report level attribution ONLY; the driver identity machinery is never used across packages",
+  "iron_rule_1": "enforced per package by the cascade gate (same package_sha256 on both votes of every dual judgment); never across packages"
+ }
+}
