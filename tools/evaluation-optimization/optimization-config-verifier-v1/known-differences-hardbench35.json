@@ -1,0 +1,42 @@
+{
+  "schema": "config-verifier-known-differences/v1",
+  "_description": "HardBench35 ROOT 已知合理差异表。每条给出匹配条件（code/workspace fnmatch/可选 model、role、severity）与理由。匹配到的 warn 在报告中标注 known_reasonable 并计入 warn_known，不再计入 warn_new。依据见各条 reason。",
+  "known_differences": [
+    {
+      "workspace": "diagnostic-*",
+      "code": "*",
+      "severity": "warn",
+      "reason": "诊断/回归/夹具树：非正式评估工件（含离线合成 invocation、mock 模型名与合成 spec/指纹），不按正式 judge 配置钉扎"
+    },
+    {
+      "workspace": "minimax-key2-smoke-20261112",
+      "code": "*",
+      "severity": "warn",
+      "reason": "key 轮换 smoke 工件，非正式评估"
+    },
+    {
+      "workspace": "pending-temperature-v57*",
+      "code": "*",
+      "severity": "warn",
+      "reason": "温度实验 workspace（命名即声明实验性质），temperature 有意偏离 0.0"
+    },
+    {
+      "workspace": "output-step2-t151-c5-1-v71",
+      "code": "*",
+      "severity": "warn",
+      "reason": "manifest-step2-t151-c5-1-v71.json 显式授权 temperature=1.0（temperature_scope='All new review and judgment calls'），属声明的温度实验"
+    },
+    {
+      "workspace": "output-step2-*",
+      "code": "*",
+      "severity": "warn",
+      "reason": "step2 温度实验系列（同 manifest 声明族），参数有意偏离"
+    },
+    {
+      "workspace": "preparation-t151-c5-1-v73-mencius",
+      "code": "*",
+      "severity": "warn",
+      "reason": "body-probe 非正式探针（目录内自带 NOT-FORMAL 标记）"
+    }
+  ]
+}
