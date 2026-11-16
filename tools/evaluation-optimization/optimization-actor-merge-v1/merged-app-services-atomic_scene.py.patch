@@ -1,0 +1,45 @@
+--- a/app/services/atomic_scene.py
++++ b/app/services/atomic_scene.py
+@@ -1214,6 +1214,32 @@
+             raise InvalidAttempt(f"unsupported {check['status']}: {gap}")
+ 
+ 
++
++def _cascade_l1_code_package_pass_gap(scenario, atom, check):
++    """P3-5 cascade host gate (v1.1, 2026-11-16, review C1 fix): a level-1
++    code-only package (no fixed actions and no adaptive policy -- the
++    sourceproof shape of T115/H01 v51 and T099/H12 v65) may only FAIL via
++    source_proven_missing or report UNKNOWN on a behavior contract atom.
++    Behavior kinds are EVERY runtime modality of the frozen contract
++    universe (scripts/evidence_routing.py): state/event/image/hud/console
++    plus the unsupported video/audio. A code package PASS is structurally
++    invalid -- code presence is not runtime proof (T011/H05 v79) -- and
++    the parent must escalate to the level-2 live-forensics package."""
++    if check.get("status") != "PASS":
++        return None
++    kinds = {entry.get("kind") for entry in (atom.get("contract") or {}).get("evidence", [])}
++    if not (kinds & {"state", "event", "image", "hud", "console", "video", "audio"}):
++        return None
++    actions = getattr(scenario, "actions", None)
++    adaptive = getattr(scenario, "adaptive_policy", None)
++    if actions or adaptive is not None:
++        return None
++    return ("invalid_scene_attempt: level-1 code-only package cannot PASS a behavior "
++            f"contract atom (spec evidence kinds {sorted(k for k in kinds if k)}); code "
++            "presence is not runtime proof (T011/H05 v79 precedent) -- escalate this "
++            "parent to the level-2 live-forensics package")
++
++
+ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None,
+                      *, blocked_cases=None, unjudged_scenarios=()):
+     """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics."""
+@@ -1278,6 +1304,9 @@
+             except InvalidAttempt as error:
+                 raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: {error.detail}") from error
+             failure_basis = raw_check.get("failure_basis")
++            cascade_gap = _cascade_l1_code_package_pass_gap(scenario, atom, raw_check)
++            if cascade_gap:
++                raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: {cascade_gap}")
+             validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
+                                      runtime=records[scenario.id], work=work)
+             observed_status = status
