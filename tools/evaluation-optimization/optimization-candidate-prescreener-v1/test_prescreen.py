@@ -115,6 +115,49 @@ def test_rej_t017_c6_1_v95_throttle():
     assert ("C3", "ACQ-003") in fired_fail(rep)  # issue 1: KeyW once across 6 Enters
 
 
+# ------------------------------------------------- C5 severity split (r11-c5)
+# beyond-preset-whitelist was downgraded FAIL->WARN: on the full three-group
+# replay (284 approved control + 9 Q1 rejected + 59 supplementary rejected)
+# it never fired on any review-rejected candidate (0/68) while FAIL-blocking
+# the approved T021/H10 control 25x for a full-state reset mirroring the
+# source's own serve reset.  behavior-override and unreachable-state-preset
+# KEEP FAIL -- both carry real review-rejection precedents.
+
+def test_approved_t021_h10_whitelist_downgraded_to_warn():
+    rep = screen("output-minimax-step-recovery-pool-1-v11b/T021/H10")
+    assert rep["verdict"] == "WARN"  # r11-c5: was FAIL (the whitelist rule's only approved-control block)
+    wl = [f for c in rep["checks"] for f in c["findings"]
+          if f["rule"] == "beyond-preset-whitelist"]
+    assert wl and all(f["severity"] == "WARN" for f in wl)
+    assert not fired_fail(rep)
+
+
+def test_c5_severity_split_synthetic():
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = _make_repo_root(tmp, "T991")
+        _make_candidate(parent, sources={"index.html": (
+            "var S = { hull: 3, panicT: 0, ai: 1 };\n"
+            "function tick(dt) { S.panicT += dt; }\n")},
+                        prepare_js="S.hull = 5; S.ai = null; S.panicT = -303;")
+        spec_path = os.path.join(tmp, "repo-root", "step-specifications", "T991.json")
+        with open(spec_path, "w", encoding="utf-8") as fh:
+            json.dump({"detailed_rubrics": {"rubrics": [
+                {"criterion_id": "H01", "atoms": [
+                    {"id": "a1", "contract": {"cases": ["仅预置舰位/朝向/速度"],
+                                              "evidence": []}}]}]}}, fh)
+        rep = ps.screen_parent(parent)
+        # behavior and unreachable precedents keep their capital charge
+        assert ("C5", "behavior-override") in fired_fail(rep)          # S.ai = null
+        assert ("C5", "unreachable-state-preset") in fired_fail(rep)   # panicT = -303 vs init-0-only-+=
+        # the no-precedent whitelist rule is now a reviewable warning only
+        assert ("C5", "beyond-preset-whitelist") in fired_rules(rep)   # hull not in 舰位/朝向/速度 whitelist
+        assert ("C5", "beyond-preset-whitelist") not in fired_fail(rep)
+        wl = [f for c in rep["checks"] for f in c["findings"]
+              if f["rule"] == "beyond-preset-whitelist"]
+        assert all(f["severity"] == "WARN" for f in wl)
+        assert rep["verdict"] == "FAIL"  # still blocks via the two precedent rules
+
+
 def test_rej_known_gaps_are_clean():
     # the two simulation-class rejections are honestly NOT captured by v1 rules
     assert screen("output-minimax2-t012-duo-v87/T012/H12")["verdict"] == "NOTE"
@@ -164,17 +207,20 @@ def test_backfill_metrics():
 # yield explicit SKIP rows, the SKIPPED_NONVERIFIABLE flag and CLI exit 3,
 # never a vacuous all-green report.
 
-def _make_candidate(parent, sources=None, evidence=None, observe_js="return { events: [] };"):
+def _make_candidate(parent, sources=None, evidence=None, observe_js="return { events: [] };",
+                    prepare_js=None):
     os.makedirs(parent, exist_ok=True)
     for rel, text in (sources or {}).items():
         path = os.path.join(parent, "source", rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
-    candidate = {"scenarios": [{"id": "s1", "observe_js": observe_js,
-                                "source_evidence": evidence or [],
-                                "atomic_checks": [{"atom_id": "a1"}]}],
-                 "insertions": []}
+    scenario = {"id": "s1", "observe_js": observe_js,
+                "source_evidence": evidence or [],
+                "atomic_checks": [{"atom_id": "a1"}]}
+    if prepare_js is not None:
+        scenario["prepare_js"] = prepare_js
+    candidate = {"scenarios": [scenario], "insertions": []}
     with open(os.path.join(parent, "candidate.json"), "w", encoding="utf-8") as fh:
         json.dump(candidate, fh, ensure_ascii=False)
 
