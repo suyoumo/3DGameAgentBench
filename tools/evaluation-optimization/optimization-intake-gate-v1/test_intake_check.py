@@ -255,6 +255,22 @@ class IntakeUnitTest(unittest.TestCase):
         self.assertTrue(any(x["result"] == "branch_selected" for x in f))
         self.assertFalse(any(x["result"] == "timing_route_split" for x in f))
 
+    def test_timing_atom_no_route_needs_both_kinds(self):
+        """r10 ACC-3 回归：无 evidence_any_of 的时序原子，common 必须同时含
+        state+event（原先被 if branches: 守卫跳过——无路线绕过）。"""
+        a = atom("t.a01", ["state"])   # 缺 event，无任何路线
+        a["template"] = {"temporal_mode": "response_delay"}
+        v, f = ic.evaluate_atom(a, self.scan(GAME_PERSISTENT), self.catalog)
+        self.assertEqual(v, N)
+        self.assertTrue(any(x["result"] == "timing_route_split" for x in f))
+
+    def test_timing_atom_no_route_with_both_kinds_passes(self):
+        """对照：common 含 state+event 的无路线时序原子正常评估。"""
+        a = atom("t.a03", ["state", "event"])
+        a["template"] = {"temporal_mode": "response_delay"}
+        v, f = ic.evaluate_atom(a, self.scan(GAME_PERSISTENT), self.catalog)
+        self.assertFalse(any(x["result"] == "timing_route_split" for x in f))
+
     def test_nontiming_route_split_not_flagged(self):
         """对照：非时序原子的分路线是合法 OR 取证模式，不拦。"""
         a = atom("t.a01", ["code"], any_of=[{"kind": "state"}, {"kind": "event"}])
