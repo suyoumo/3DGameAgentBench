@@ -74,6 +74,59 @@ def test_warn_precedent_passes_with_human_adjudication_flag():
     assert blocked["review_call_allowed"] is False
 
 
+SKIP_STUB = (
+    "def screen_parent(work, strict_event_hooks=False):\n"
+    "    return {'verdict': %r, 'flags': %r, 'blocking': []}\n"
+)
+
+
+def _skip_candidate(tmp_path, verdict, flags):
+    """Minimal candidate + stub prescreener emitting the given verdict/flags."""
+    stub = tmp_path / "stub_prescreener.py"
+    stub.write_text(SKIP_STUB % (verdict, flags), encoding="utf-8")
+    cand = tmp_path / "cand"
+    cand.mkdir()
+    (cand / "candidate.json").write_text("{}", encoding="utf-8")
+    return cand, stub
+
+
+def test_skipped_nonverifiable_never_reads_as_pass(tmp_path):
+    """P6-2 regression: a PASS verdict with SKIPPED_NONVERIFIABLE must surface
+    as SKIP_ESCALATED_TO_HUMAN (needs_human_adjudication), not a silent PASS.
+    The review call still proceeds (same treatment as the WARN precedent);
+    binding waits for the human adjudication flag to clear."""
+    cand, stub = _skip_candidate(
+        tmp_path, "PASS", ["SKIPPED_NONVERIFIABLE"])
+    record = gate.run_gate(cand, prescreener_path=stub)
+    assert record["prescreen_verdict"] == "PASS"
+    assert record["skipped_nonverifiable"] is True
+    assert record["gate_decision"] == "SKIP_ESCALATED_TO_HUMAN"
+    assert record["needs_human_adjudication"] is True
+    assert record["review_call_allowed"] is True
+
+
+def test_fail_dominates_skip_flag(tmp_path):
+    """FAIL with a skip flag stays BLOCK; the flag only adds the adjudication
+    marker, it never softens a blocking verdict."""
+    cand, stub = _skip_candidate(
+        tmp_path, "FAIL", ["SKIPPED_NONVERIFIABLE"])
+    record = gate.run_gate(cand, prescreener_path=stub)
+    assert record["gate_decision"] == "BLOCK"
+    assert record["skipped_nonverifiable"] is True
+    assert record["needs_human_adjudication"] is True
+    assert record["review_call_allowed"] is False
+
+
+def test_clean_pass_unchanged(tmp_path):
+    """No flags -> the pre-P6-2 PASS behavior is bit-identical."""
+    cand, stub = _skip_candidate(tmp_path, "PASS", [])
+    record = gate.run_gate(cand, prescreener_path=stub)
+    assert record["gate_decision"] == "PASS"
+    assert record["skipped_nonverifiable"] is False
+    assert record["needs_human_adjudication"] is False
+    assert record["review_call_allowed"] is True
+
+
 def test_missing_candidate_errors():
     with pytest.raises(FileNotFoundError):
         gate.run_gate(WORK)  # no candidate.json/plan.json here
