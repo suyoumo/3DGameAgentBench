@@ -1,6 +1,6 @@
 {
  "schema": "optimization-cascade-evidence-v1/e2e-drill-report v1",
- "generated_at": "2026-11-16T05:45:45.345986+00:00",
+ "generated_at": "2026-11-16T08:12:29.558947+00:00",
  "mode": "fully offline (zero API / zero browser / zero credentials)",
  "flow": "classify -> build+verify KB-scale code package -> dual votes -> host-gate admission -> cascade decision -> escalation record",
  "rows": [

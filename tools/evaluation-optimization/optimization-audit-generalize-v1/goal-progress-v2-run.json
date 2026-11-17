@@ -1,6 +1,6 @@
 {
   "schema": "hardbench37-goal-progress/v1",
-  "generated_at": "2026-11-17T04:35:04.339978+00:00",
+  "generated_at": "2026-11-17T06:13:53.638393+00:00",
   "output_mappings": {
     "step_v8": {
       "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/output-step-pool-1-v8": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/manifest-step-pool-1-v8.json",

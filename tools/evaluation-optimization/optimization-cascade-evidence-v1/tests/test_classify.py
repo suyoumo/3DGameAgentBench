@@ -1,4 +1,4 @@
-"""Classifier unit tests (design item 1, post C1 fix).
+"""Classifier unit tests (design item 1, post C1 fix; any_of extension post C-X1).
 
 The kind universe is the frozen CONTRACT universe of
 actor-evidence-v61/scripts/evidence_routing.py (KNOWN_KINDS), pinned
@@ -10,7 +10,8 @@ import pytest
 from cascade.classify import (
     BEHAVIOR, STATIC, UNCERTAIN,
     BEHAVIOR_EVIDENCE_KINDS, KNOWN_KINDS, STATIC_EVIDENCE_KINDS,
-    classify_atom, classify_spec_atom, gate_class, classify_request,
+    alternative_kinds_from_contract, classify_atom, classify_spec_atom,
+    gate_class, classify_request,
     classify_spec_artifact, evidence_kinds_from_contract,
 )
 
@@ -150,3 +151,96 @@ def test_behavior_set_covers_all_runtime_modalities():
     assert STATIC_EVIDENCE_KINDS == {"source", "code"}
     assert KNOWN_KINDS == {"state", "image", "hud", "console", "event",
                            "geometry", "video", "audio", "code", "source"}
+
+
+# --------------------------------------------------------------------------
+# evidence_any_of alternative routes (review v3 finding C-X1; semantics
+# aligned with optimization-intake-gate-v1 evaluate_atom: the classification
+# input is the conservative union of common + every branch).
+# --------------------------------------------------------------------------
+
+def _atom(contract):
+    return {"id": "a1", "contract": contract}
+
+
+def _rubric(*atoms, criterion="H01"):
+    return {"rubric_specification": {"detailed_rubrics": {"rubrics": [
+        {"criterion_id": criterion, "atoms": list(atoms)}]}}}
+
+
+def test_any_of_with_runtime_branch_is_behavior():
+    # common=[source] + alternatives=[[image],[code]]: the image branch is a
+    # runtime modality -> behavior side even though a code-only branch exists.
+    atom = _atom({"evidence": [{"kind": "source"}],
+                  "evidence_any_of": [[{"kind": "image"}], [{"kind": "code"}]]})
+    assert classify_spec_atom(atom) == BEHAVIOR
+    rows = classify_request(_rubric(atom))
+    assert rows[0]["atom_class"] == BEHAVIOR
+    assert rows[0]["gate_class"] == "behavior"  # a level-1 code PASS cannot finalize
+    assert rows[0]["evidence_any_of_branches"] == 2
+    assert set(rows[0]["evidence_kinds"]) == {"source", "image", "code"}
+
+
+def test_any_of_all_static_branches_is_static():
+    atom = _atom({"evidence": [{"kind": "source"}],
+                  "evidence_any_of": [[{"kind": "code"}]]})
+    assert classify_spec_atom(atom) == STATIC
+    # common empty + two static branches
+    atom2 = _atom({"evidence_any_of": [[{"kind": "source"}], [{"kind": "code"}]]})
+    rows = classify_request(_rubric(atom2))
+    assert rows[0]["atom_class"] == STATIC
+    assert rows[0]["gate_class"] == "static"
+    assert rows[0]["evidence_any_of_branches"] == 2
+
+
+def test_any_of_common_runtime_obligation_still_behavior():
+    # common=[state] dominates regardless of an all-static branch.
+    atom = _atom({"evidence": [{"kind": "state"}],
+                  "evidence_any_of": [[{"kind": "code"}]]})
+    assert classify_spec_atom(atom) == BEHAVIOR
+
+
+def test_any_of_unknown_branch_kind_is_uncertain_and_visible():
+    atom = _atom({"evidence": [{"kind": "source"}],
+                  "evidence_any_of": [[{"kind": "hologram"}]]})
+    rows = classify_request(_rubric(atom))
+    assert rows[0]["atom_class"] == UNCERTAIN
+    assert rows[0]["unknown_kinds"] == ["hologram"]
+    assert rows[0]["gate_class"] == "behavior"
+
+
+def test_any_of_placeholder_branch_never_static():
+    atom = _atom({"evidence": [{"kind": "source"}],
+                  "evidence_any_of": [[{"kind": "other"}]]})
+    rows = classify_request(_rubric(atom))
+    assert rows[0]["atom_class"] == UNCERTAIN
+    assert rows[0]["legacy_placeholder"] is True
+
+
+def test_any_of_malformed_shapes_raise():
+    # shapes mirror the frozen router (evidence_routing.alternative_evidence):
+    # loud ValueError instead of silently ignoring the alternative routes.
+    with pytest.raises(ValueError):
+        evidence_kinds_from_contract({"evidence_any_of": "not-a-list"})
+    with pytest.raises(ValueError):
+        evidence_kinds_from_contract({"evidence_any_of": []})
+    with pytest.raises(ValueError):
+        evidence_kinds_from_contract({"evidence_any_of": [["kindless"]]})
+    with pytest.raises(ValueError):
+        alternative_kinds_from_contract({"evidence_any_of": [[]]})  # empty branch
+    with pytest.raises(ValueError):
+        alternative_kinds_from_contract({"evidence_any_of": [{"kind": "source"}]})  # branch not a list
+    assert alternative_kinds_from_contract({"evidence": [{"kind": "source"}]}) == []
+    assert alternative_kinds_from_contract(None) == []
+
+
+def test_any_of_spec_artifact_shape():
+    # specifications/*.json top-level shape carries any_of identically.
+    artifact = {"detailed_rubrics": {"rubrics": [
+        {"criterion_id": "H01", "atoms": [
+            {"id": "a1", "contract": {"evidence": [{"kind": "source"}],
+                                      "evidence_any_of": [[{"kind": "console"}],
+                                                          [{"kind": "code"}]]}}]}]}}
+    rows = classify_spec_artifact(artifact)
+    assert rows[0]["atom_class"] == BEHAVIOR
+    assert rows[0]["evidence_any_of_branches"] == 2
