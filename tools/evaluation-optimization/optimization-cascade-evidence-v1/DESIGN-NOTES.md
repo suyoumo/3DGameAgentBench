@@ -84,3 +84,18 @@
 - **C1（高危）分类器全集取错** → 已修（见D1）：全集=evidence_routing.KNOWN_KINDS（含video/audio/code/hud/console），video/audio映射行为类（必须实机取证）、code映射source形态满足；全74 spec/3598原子冒烟零异常（verification/corpus-smoke-report.json，kind分布与总审地面真值逐项一致）；actor门禁的kind集同步扩为全部运行时模态（见D5修订）。
 - **C2（高危）升级身份机制与P0-A XOR矛盾** → 已修（见D4/D7）：删除identity.imports[]承接；双独立lineage语义写入route.py（lineage_policy）与测试（test_route.py::test_lineage_policy_is_dual_independent_no_cross_import）。
 - 两修后全套验证重跑：见verification/（flip-proof-report、zero-regression-report、corpus-smoke-report）与tests/全套计数。
+
+## D9. 已知分歧记录：冻结基座 action_timing 的 evidence_any_of 并集语义（P6，2026-11-17）
+
+匿名代码审 v8a 发现「cascade 与 intake 对 evidence_any_of 语义相反」。核实结论：
+
+- **判分侧（canonical）**：`evidence_routing.selected_obligations` 与 `evidence_contract` 均为「common 逐项 AND + 任选一条完整路线」（OR-across-routes，`evidence_route` 只能选一条）。
+- **intake 侧**：`intake_check.evaluate_atom` 逐分支评估 `common | route`，同为单一路线语义 ✅。
+- **分歧点**：冻结基座 `app/services/action_timing.py`（action_response_contract_gap）以**全路线并集**授权 `{"state","event"}`（及 pending 的 source）。当 state 与 event 分属不同可选路线且 common 不全含时，并集授权通过，但任何单一冻结路线都不完整——判分时绑定必然半非法（一半证据永远不在所选路线上）。
+
+**处置决策（基座冻结不破）**：
+1. 基座 actor-evidence-v61 的 action_timing.py **保持字节不动**（生产 actor-merged-v1 指纹链不作废）。
+2. 在 **intake gate 原子级评估**加显式形状检查（P6 修复）：`temporal_mode=response_delay` 且无任何 `common|route` 同时含 `{state,event}` → `NEEDS_REMEDIATION`（result=timing_route_split），入场即要求作者把两类证据并入 common 或同一完整路线。回归测试 3 个（分裂拦截/合并放行/非时序不误伤），test_intake_check.py 30/30。
+3. 非时序原子的分路线形状（如「state 导出或 event 日志二选一」）是合法 OR 取证模式，不受此检查影响。
+
+**历史数据影响评估**：当前 37 题已冻结 spec 中，时序原子（response_delay）的 state+event 均在 common（schema.py 直接作者路径生成 common 含两类），分裂形状仅可能出自手写合同错误路径；本次修复只影响新批次入场，不改写任何已有判定。
