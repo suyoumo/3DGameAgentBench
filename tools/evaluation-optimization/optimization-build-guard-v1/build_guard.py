@@ -24,7 +24,10 @@ invoke 链（build 浪费治理三件套 3/3，集成适配器）。
   - dns_preflight 层只对 **build 调用**（``build``/``build-N``，实证 build-1..4
     重试梯）做端点预检：``dns_window_closed`` 则 **不发 build**，抛
     ``BuildWindowClosed``（build 尝试预算零消耗——这正是"事前预检"对
-    P1-B"事后自适应"的差别）；其余调用名纯穿透。
+    P1-B"事后自适应"的差别）；其余调用名纯穿透。成功 build 的时长回喂
+    ``preflight.note_build_success``（缓存 TTL 自适应批次节奏，P6-3）；
+    失败**仅在 DNS 相关**（``dns_preflight.is_dns_failure``）时作废成功
+    缓存——budget/prescreen 拒绝与端点健康无关，不再作废（P6-3）。
   - prescreen_gate 层（optimization-builder-contract-v1/prescreen_gate.py，
     经 ``gate_wrapper=`` 组合进来）只拦 **首次独立 review 调用**，本层对
     build/其他调用纯穿透。
@@ -290,12 +293,22 @@ def wrap_invoke_with_build_guard(
                             **result.as_dict()})
             raise BuildWindowClosed(result)
         try:
-            return await gated(work, prompt, name, harness, timeout, **kwargs)
-        except BaseException:
-            # build 失败可能是端点劣化的最早信号：作废成功缓存，下一个
-            # build 重新预检（宁可多一次 ~1s 探测，不再盲信 30s 缓存）。
-            preflight.invalidate(provider_cfg)
+            started = tick.mono()
+            result = await gated(work, prompt, name, harness, timeout, **kwargs)
+        except BaseException as error:
+            # [P6-3 修复②] 作废成功缓存仅在 DNS 相关失败时触发：budget/prescreen
+            # 拒绝（BuildBudgetBlocked / 门禁异常）根本没碰到端点，与解析层健康
+            # 无关；普通超时/连接层失败同样不代表 DNS 劣化。无差别作废会让
+            # 30s+ 的有效缓存形同虚设（v8a E2：budget/prescreen 拒绝占失败
+            # 主体，30s TTL 被实际废掉）。
+            if provider_cfg is not None and dns_preflight.is_dns_failure(error):
+                preflight.invalidate(provider_cfg)
             raise
+        if provider_cfg is not None:
+            # [P6-3 修复①] 成功 build 回喂时长：preflight 缓存 TTL 自适应
+            # 批次节奏（max(cache_ttl_seconds, 2 × 上次成功 build 时长)）。
+            preflight.note_build_success(provider_cfg, tick.mono() - started)
+        return result
 
     return dns_layer
 
