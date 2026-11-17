@@ -238,6 +238,30 @@ class IntakeUnitTest(unittest.TestCase):
         self.assertEqual(v, A)
         self.assertTrue(any(x["result"] == "branch_selected" for x in f))
 
+    # 时序原子路线分裂（P6 修复，v8a 语义分歧回归） --------------------------
+    def test_timing_atom_route_split_remediated(self):
+        """state/event 分属不同可选路线：无任何单一完整路线授权两类证据。"""
+        a = atom("t.a01", ["state"], any_of=[{"kind": "event"}, {"kind": "video"}])
+        a["template"] = {"temporal_mode": "response_delay"}
+        v, f = ic.evaluate_atom(a, self.scan(GAME_PERSISTENT), self.catalog)
+        self.assertEqual(v, N)
+        self.assertTrue(any(x["result"] == "timing_route_split" for x in f))
+
+    def test_timing_atom_joined_route_not_flagged(self):
+        """对照：state+event 已在共同清单（任一路线并集即含两者）不拦。"""
+        a = atom("t.a01", ["state", "event"], any_of=[{"kind": "image"}])
+        a["template"] = {"temporal_mode": "response_delay"}
+        v, f = ic.evaluate_atom(a, self.scan(GAME_PERSISTENT), self.catalog)
+        self.assertTrue(any(x["result"] == "branch_selected" for x in f))
+        self.assertFalse(any(x["result"] == "timing_route_split" for x in f))
+
+    def test_nontiming_route_split_not_flagged(self):
+        """对照：非时序原子的分路线是合法 OR 取证模式，不拦。"""
+        a = atom("t.a01", ["code"], any_of=[{"kind": "state"}, {"kind": "event"}])
+        v, f = ic.evaluate_atom(a, self.scan(GAME_PERSISTENT), self.catalog)
+        self.assertTrue(any(x["result"] == "branch_selected" for x in f))
+        self.assertFalse(any(x["result"] == "timing_route_split" for x in f))
+
     # 状态导出形态解析 --------------------------------------------------------
     def test_parse_keys_regression_dotdotdot(self):
         """回归：键解析regex曾被 '...' (任意三字符) 吃掉键前缀。"""

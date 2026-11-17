@@ -21,7 +21,7 @@ HardBench37 评估协议优化（第 3 层快速止损）。日期：2026-11-16�
 
 | 文件 | 内容 |
 |---|---|
-| `dns_preflight.py` | 三件套 1/3：build 前 DNS/端点健康预检——1s 轻量 HEAD/OPTIONS 探测；失败按 5s/15s/45s 指数退避重探；连续 3 次失败标记 `dns_window_closed` 并暂停该 provider 的 build 队列；成功结果缓存 30s（同 provider 短期复用）；窗口状态原子落盘 + 事件账本。接口 `check_endpoint(provider_config) -> PreflightResult` |
+| `dns_preflight.py` | 三件套 1/3：build 前 DNS/端点健康预检——1s 轻量 HEAD/OPTIONS 探测；失败按 5s/15s/45s 指数退避重探；连续 3 次失败标记 `dns_window_closed` 并暂停该 provider 的 build 队列；成功结果缓存 TTL 自适应（`max(30s, 2×上次成功build时长)`，P6-3）；`is_dns_failure` 判据供作废缓存复用；窗口状态原子落盘 + 事件账本。接口 `check_endpoint(provider_config) -> PreflightResult` |
 | `build_budget.py` | 三件套 2/3：build 输出预算——复杂度（atom 数×场景数）三档 max_output_tokens；超时=历史成功 build p75（<3 样本退 600s）；每父项 build 计数器+上限 3，超出需 MAIN 批准并记 escalation。接口 `recommend_budget(spec) -> BuildBudget` |
 | `build_guard.py` | 三件套 3/3：集成适配器——把两件挂到 P0-A 基线 launcher 的 invoke 链 `guard → dns_preflight → prescreen_gate → build_budget → invoke_json`；`install_build_guard()` 上下文管理器 + `wrap_invoke_with_build_guard()` 包装工厂 |
 | `synthetic_transport.py` | 零 API 合成基座：脚本化探测（ok/dns/connect/timeout/http_500，curl-6 形态逐字）+ 脚本化 build transport（success / 0 秒 dns_fail / 65536 大包 600s 慢窗口超时） |
@@ -59,9 +59,13 @@ result = await preflight.check_endpoint(provider_config)   # -> PreflightResult
    次失败** → `decision="dns_window_closed"`，该 provider 的 build 队列暂停
    （`paused_providers()` 可查）。退避表末位 45s = 关窗后的重探间隔：到点再探，
    成功 → 重开窗口（`reopened=true`），失败 → 保持关闭、再等 45s。
-3. **缓存 30s**：成功探测结果缓存 `cache_ttl_seconds=30`，同 provider 30s 内
-   的后续 build 零探测成本（`source="cache"`）。build 调用失败时适配器会作废
-   缓存（端点可能刚劣化，下一个 build 重新预检）。
+3. **缓存 TTL 自适应**（P6-3 修复）：有效 TTL = `max(cache_ttl_seconds=30,
+   2 × 上次成功 build 时长)`——适配器在每个成功 build 后回喂
+   `preflight.note_build_success()`，缓存窗口自动跟上 build 批次节奏（实证
+   build 中位间隔 178s，固定 30s 的稳态命中率≈0%）；节奏随窗口状态落盘，
+   重启不丢。build 调用**仅在 DNS 相关失败**（`dns_preflight.is_dns_failure`：
+   gaierror / curl(6) 形态）时作废缓存；budget/prescreen 拒绝与端点健康
+   无关，不再作废。
 4. **与 P1-B throttle 的分工**：throttle（`optimization-adaptive-throttle-v1`）
    是**事后自适应**——真实调用被 429/1302/1308/0 字节拒绝之后才收缩容量，
    必须先浪费一次调用；preflight 是**事前主动预检**——DNS 失败在 build 发出
@@ -153,7 +157,9 @@ with build_guard.install_build_guard(
 
 `BuildGuardStack` 提供 `completion_summary()` / `paused_providers()`；
 `order_log` 参数可记录每层穿行轨迹（测试据此断言精确链序）。
-build 调用失败时适配器作废该 provider 的成功缓存（下一个 build 重新预检）。
+build 成功时适配器回喂时长（自适应缓存 TTL）；build 失败**仅在 DNS 相关**
+（`dns_preflight.is_dns_failure`）时作废该 provider 的成功缓存（下一个 build
+重新预检）；budget/prescreen 拒绝不作废（P6-3）。
 
 ## 设计要点
 
