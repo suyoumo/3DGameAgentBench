@@ -490,13 +490,16 @@ class Orchestrator:
         merge = self.tools.actor_merge_dir
         fingerprint = self.tools.actor_v2_fingerprint
         actor = self.tools.actor_v2
-        chain = [["derive_actor.py"], ["apply_patches.py"], ["apply_p6_fold.py"],
-                 ["adapt_flip_suites.py"],
+        # r11 R11-02: apply_p6_fold runs at the CHAIN TAIL (after every
+        # verification step) so a failed flip/regression chain can never be
+        # masked by an already-published v2.
+        chain = [["derive_actor.py"], ["apply_patches.py"], ["adapt_flip_suites.py"],
                  ["run_offline_tests.py", "flip-vd"], ["run_offline_tests.py", "flip-pe"],
                  ["run_offline_tests.py", "flip-bc"], ["run_offline_tests.py", "flip-cascade"],
                  ["run_offline_tests.py", "regression-atomic"],
                  ["run_offline_tests.py", "regression-certification"],
-                 ["run_offline_tests.py", "report"]]
+                 ["run_offline_tests.py", "report"],
+                 ["apply_p6_fold.py"]]
         venv_py = self.root / "actor-evidence-v61/.venv/bin/python"
         py = str(venv_py) if venv_py.is_file() else DEFAULT_PY
         would_run = [["%s -B %s" % (py, " ".join(c))] for c in chain]
@@ -1090,6 +1093,12 @@ class Orchestrator:
         # must surface in the terminal adjudication instead of silently
         # binding; a pending human adjudication forces NEEDS_HUMAN.
         gate_flags = []
+        # r11 R11-03 (honest-deferral note): the production launcher does not
+        # yet write gate--*.json (the prescreen-gate wrapper is wired into
+        # preparation tooling, not launch_template's review path), so this
+        # scan legitimately finds nothing today. The wiring stays -- once the
+        # gate lands in the launcher the escalation fires without further
+        # orchestrator changes.
         run_root_for_gates = Path(launch.get("run_output")
                                   or (self.output_dir / "run-output"))
         if run_root_for_gates.is_dir():
