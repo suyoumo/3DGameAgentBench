@@ -21,6 +21,12 @@ launcher 本体）；`--dry-run` 对合成材料全链演练零外部依赖。
 | `test_batch_orchestrator.py` | 27 项测试（合成 spec/game/候选，零API零凭据）：正常路径 / 失败暂停不重试 / 断点恢复 / intake 不可采短路 / 状态机杂项 |
 | `README.md` | 本文件：使用指南 + 14 步自动化矩阵 |
 
+## r11 复审后的语义更新（2026-11-18）
+
+- **step_02**：生产 actor 为 `actor-merged-v2`（P6-5 折叠）。`apply_p6_fold.py` 位于派生链**末尾**（全部验证之后）；v1 已发布而 v2 缺失时 `actor_v2_fold_missing` 失败（不回退 v1）；fold 对半建 v2 树（无指纹）自动清除重建。
+- **step_10**：默认审计为泛化引擎 `optimization-audit-generalize-v1/audit_goal_progress_v2.py`（cwd 必须是评估根；`--audit-script` 覆盖保留但指向异根脚本会审计错根，R11-10 已知限制）。
+- **step_13**：gate 人裁消费扫描 run-output 的 `gate--*.json`——**生产 launcher 尚未接线 prescreen-gate**（r11 R11-03 诚实标注），扫描保留、接线后即生效。
+
 ## 用法
 
 ```bash
