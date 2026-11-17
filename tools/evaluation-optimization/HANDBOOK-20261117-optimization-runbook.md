@@ -115,10 +115,10 @@ $PY -I -m pytest optimization-build-guard-v1/ -q
 ### 4.2 审计（新批次/续批终报）
 
 ```bash
-# v2 直接对新输出根跑（零登记批次自动发现，走 continuation 校验）：
-$PY -I optimization-audit-generalize-v1/audit_goal_progress_v2.py \
-    --root <批次输出根> --plan optimization-audit-generalize-v1/audit-layer-plan-hardbench37-v1.json
-# 产出 goal-progress 报告；新发现未登记目录进 discovered_unregistered_batches 节（防御模式不断链）
+# v2 在工作根目录下运行（plan 是组件内固定文件，无需参数；零登记批次自动发现）：
+$PY -I optimization-audit-generalize-v1/audit_goal_progress_v2.py            # 全量跑
+$PY -I optimization-audit-generalize-v1/audit_goal_progress_v2.py --prepare-only  # 只准备不落盘
+# 产出 goal-progress.json；新发现未登记目录进 discovered_unregistered_batches 节（防御模式不断链）
 # 收口裁决自动并入 closure_main_ruling 字段（main-ruling.json sha256 校验）
 ```
 

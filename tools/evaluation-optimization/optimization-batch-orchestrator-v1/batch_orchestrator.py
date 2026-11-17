@@ -195,7 +195,11 @@ class Tools:
         self.build_budget = self.root / "optimization-build-guard-v1/build_budget.py"
         self.launch_template = self.root / "optimization-launcher-baseline-v1/launch_template.py"
         self.throttle_dir = self.root / "optimization-adaptive-throttle-v1"
-        self.audit = self.root / "audit_goal_progress.py"
+        self.audit = self.root / \
+            "optimization-audit-generalize-v1/audit_goal_progress_v2.py"
+        self.actor_v2 = self.actor_merge_dir / "actor-merged-v2"
+        self.actor_v2_fingerprint = self.actor_merge_dir / \
+            "actor-merged-v2-fingerprint.json"
         self.verify_configs = self.root / "optimization-config-verifier-v1/verify_configs.py"
         self.attribution = self.root / "optimization-attribution-ledger-v1/attribution_ledger.py"
 
@@ -484,9 +488,10 @@ class Orchestrator:
 
     def step_02_actor_derive(self, entry):
         merge = self.tools.actor_merge_dir
-        fingerprint = merge / "actor-fingerprint.json"
-        actor = merge / "actor-merged-v1"
-        chain = [["derive_actor.py"], ["apply_patches.py"], ["adapt_flip_suites.py"],
+        fingerprint = self.tools.actor_v2_fingerprint
+        actor = self.tools.actor_v2
+        chain = [["derive_actor.py"], ["apply_patches.py"], ["apply_p6_fold.py"],
+                 ["adapt_flip_suites.py"],
                  ["run_offline_tests.py", "flip-vd"], ["run_offline_tests.py", "flip-pe"],
                  ["run_offline_tests.py", "flip-bc"], ["run_offline_tests.py", "flip-cascade"],
                  ["run_offline_tests.py", "regression-atomic"],
@@ -500,7 +505,7 @@ class Orchestrator:
             atomic_write_json(record, {
                 "mode": "MOCK", "reason": "publish-once merge chain not executed "
                 "in dry-run", "merge_dir": str(merge),
-                "already_published": actor.is_dir() and fingerprint.is_file(),
+                "already_published_v2": actor.is_dir() and fingerprint.is_file(),
                 "would_run": would_run})
             entry["artifacts"] = [str(record)]
             entry["result"] = {"mode": "MOCK", "merge_dir": str(merge),
@@ -513,6 +518,14 @@ class Orchestrator:
                                "fingerprint_sha256": sha256_file(fingerprint)}
             entry["artifacts"] = [str(fingerprint)]
             return "PASS"
+        if (merge / "actor-merged-v1").is_dir() and not actor.is_dir():
+            # ACC-1 guard (ninth review): never silently fall back to v1 --
+            # it still carries the P6-5 video/audio mandatory defect.
+            raise StepFailure(
+                "actor_v2_fold_missing",
+                {"reason": "actor-merged-v1 is published but actor-merged-v2 "
+                           "(P6-5 fold) is not; run apply_p6_fold.py in %s "
+                           "first -- v1 must not launch new batches" % merge})
         for command in chain:
             proc = self.run_tool("02_actor_derive", [py, "-B"] + command,
                                  cwd=str(merge), timeout=3600)
@@ -956,11 +969,11 @@ class Orchestrator:
         if self.state["dry_run"]:
             entry["result"] = {
                 "mode": "SKIP",
-                "reason": "audit_goal_progress.py is batch-hardcoded (v4b S3); a "
-                          "dry-run synthetic batch has no accounting data and the "
-                          "real script must not be pointed at synthetic outputs",
-                "would_run": ["%s audit_goal_progress.py" % DEFAULT_PY,
-                              "generalized-audit successor for the new batch"],
+                "reason": "audit v2 (generalized engine) must not be pointed at "
+                          "synthetic dry-run outputs -- no accounting data; it "
+                          "runs REAL against the workspace goal-progress.json "
+                          "and auto-discovers unregistered batches",
+                "would_run": ["%s %s" % (DEFAULT_PY, script.name)],
                 "script": str(script)}
             return "SKIP"
         if not script.is_file():
@@ -1072,6 +1085,27 @@ class Orchestrator:
             and p.get("status") == "COMPLETED" for p in parents)
         config_verify_status = steps["11_config_verify"]["status"]
         attribution_status = steps["12_attribution"]["status"]
+        # P6-2 wiring (ninth review ACC follow-up): the prescreen gate's
+        # SKIP_ESCALATED_TO_HUMAN / WARN records (launcher state gate--*.json)
+        # must surface in the terminal adjudication instead of silently
+        # binding; a pending human adjudication forces NEEDS_HUMAN.
+        gate_flags = []
+        run_root_for_gates = Path(launch.get("run_output")
+                                  or (self.output_dir / "run-output"))
+        if run_root_for_gates.is_dir():
+            import glob
+            for rec_path in glob.glob(str(run_root_for_gates / "**" / "gate--*.json"),
+                                      recursive=True):
+                try:
+                    rec = json.loads(Path(rec_path).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if rec.get("needs_human_adjudication"):
+                    gate_flags.append({
+                        "record": rec_path,
+                        "gate_decision": rec.get("gate_decision"),
+                        "work_dir": rec.get("work_dir"),
+                    })
         facts = {
             "failed_steps": failed_steps,
             "intake_worst_verdict": intake_worst,
@@ -1081,6 +1115,7 @@ class Orchestrator:
             "all_parents_slots_completed": parents_complete,
             "config_verify": config_verify_status,
             "attribution": attribution_status,
+            "prescreen_gate_pending_adjudications": gate_flags,
         }
         boundaries = self.boundaries()
         reasons = []
@@ -1105,6 +1140,10 @@ class Orchestrator:
         elif intake_worst == "NEEDS_REMEDIATION":
             decision = {"mode": "NEEDS_HUMAN", "verdict": None,
                         "reasons": ["intake_needs_remediation_unresolved"]}
+        elif gate_flags:
+            decision = {"mode": "NEEDS_HUMAN", "verdict": None,
+                        "reasons": ["prescreen_gate_needs_human_adjudication: "
+                                    "%d record(s)" % len(gate_flags)]}
         else:
             decision = {"mode": "AUTO", "verdict": "COMPLETE",
                         "reasons": boundaries["auto_complete_if"]}
