@@ -556,26 +556,25 @@ def evaluate_atom(atom: dict, scan: dict, catalog: ChannelCatalog):
         common.add(k)
     branches = contract.get("evidence_any_of") or []
     text = atom_contract_text(atom)
-    if branches:
-        # 时序原子的联合授权形状检查（P6 修复，v8a 审核发现的语义分歧）：
-        # 冻结基座 action_timing 以「全路线并集」授权 state+event，而判分侧
-        # evidence_route 只能选一条完整路线——state/event 分属不同可选路线时
-        # 任何单一路线都不完整，时序绑定必然半非法。此处入场即拦（作者需把
-        # state+event 并入 evidence 共同清单或同一条路线），基座保持冻结。
-        if atom.get("template", {}).get("temporal_mode") == "response_delay":
-            grants = [
-                {"state", "event"} <= (
+    # 时序原子的联合授权形状检查（P6 修复 + r10 ACC-3 无路线绕过修复）：
+    # 冻结基座 action_timing 以「全路线并集」授权 state+event，而判分侧
+    # evidence_route 只能选一条完整路线——state/event 分属不同可选路线时
+    # 任何单一路线都不完整；无路线时 common 必须同时含两类（原先被
+    # `if branches:` 守卫跳过）。此处入场即拦，基座保持冻结。
+    if atom.get("template", {}).get("temporal_mode") == "response_delay":
+        grants = ([{"state", "event"} <= (
                     common | {e.get("kind") for e in route if isinstance(e, dict)})
-                for route in branches
-            ]
-            if not any(grants):
-                return NEEDS_REMEDIATION, [
-                    {"check": "evidence_any_of", "result": "timing_route_split",
-                     "detail": ("时序(response_delay)原子的 state 与 event 证据分属不同"
-                                "可选路线（或不同时存在于任一完整路线内），无任何单一"
-                                "冻结路线同时授权两类证据；判分时 evidence_route 只能选"
-                                "一条，时序绑定必然半非法。请把 state+event 并入 evidence "
-                                "共同清单或同一条 evidence_any_of 路线。")}]
+                   for route in branches]
+                  or [{"state", "event"} <= common])
+        if not any(grants):
+            return NEEDS_REMEDIATION, [
+                {"check": "evidence_any_of", "result": "timing_route_split",
+                 "detail": ("时序(response_delay)原子无任何单一完整证据路线同时授权 "
+                            "state 与 event（分属不同可选路线、或无路线且 common 未同时"
+                            "含两类）；判分时 evidence_route 只能选一条，时序绑定必然"
+                            "半非法。请把 state+event 并入 evidence 共同清单或同一条 "
+                            "evidence_any_of 路线。")}]
+    if branches:
         branch_results = []
         for idx, route in enumerate(branches):
             kinds = common | {e.get("kind") for e in route if isinstance(e, dict)}

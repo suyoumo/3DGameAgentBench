@@ -45,7 +45,7 @@ P6 批内容（刚合入，PR #116）：
 - **P6-1+P6-6**：`audit_goal_progress_v2.py` 用外部 layer-plan 驱动发现，替代 4,108 行/145 对硬编码批次映射（142 对可纯 `frozen-batch.json` 的 manifest_sha256 内容寻址解析）。新批次零登记自动走 continuation 全量校验，坏批次进 deferred 不断链。收口附录（main-ruling.json，111+3 项）自动加载为 `closure_main_ruling` 字段（含 sha256 校验）。
 - **P6-2**：prescreener 的 `SKIPPED_NONVERIFIABLE` 曾被 gate 当 PASS 静默放行（假阴性通道）→ 现 `SKIP_ESCALATED_TO_HUMAN` + needs_human_adjudication，FAIL 仍占主导。
 - **P6-3**：DNS 探针 TTL 30s < build 中位间隔 178s，命中率≈0% → TTL=`max(30s, 2×上次成功build时长)` 随窗口状态落盘；缓存作废仅在 `is_dns_failure()`（沿异常链判 DNS 签名）为真时触发。
-- **P6-5**：P1-A 对 video(71)/audio(24) 原子给出 host 从不收的 mandatory 引用指令 → 两类从 common 与每条 alternative 路线排除；video 义务改由 ≥2 张时间戳 image 引用判定（与门禁 atomic_scene.py:1063 对齐）。actor-pe-v1 已冻结，按 patch 交付。
+- **P6-5**：P1-A 对 video/audio 原子给出 host 从不收的 mandatory 引用指令（实测 42：video 31 + audio 11（r10 修正：v8b 口径 71+24 为两份重叠 spec 视图双重计数；对 1618 真实原子实测为 video 31 + audio 11 = 42，r10-fix-efficacy exp4）） → 两类从 common 与每条 alternative 路线排除；video 义务改由 ≥2 张时间戳 image 引用判定（与门禁 atomic_scene.py:1063 对齐）。actor-pe-v1 已冻结，按 patch 交付。
 - **附加（v8a 语义冲突）**：`evidence_any_of` 在判分侧是「common AND + 任选一条完整路线」，冻结基座 `action_timing.py` 却用全路线并集授权时序证据——state/event 分属两路线时并集放行但任何单路线不完整。基座字节不动（指纹链不作废），intake gate 新增 `timing_route_split` 形状检查入场拦截，分歧记入 cascade DESIGN-NOTES.md D9。
 
 **设计取向的自我评价**（第七轮匿名终审原话）：整体值得做——最高价值件全部锚定实测浪费且可复现；轻度过度工程存在于 video-policy、预筛 C3 先例过拟合、三套重叠窗口状态机。剩余缺口是**执行**而非设计：一波生产验证、两件准确性护栏。
