@@ -20,12 +20,19 @@
 
 集成方式（零改动业务路径）：把 ``asyncio.Semaphore(N)`` 换成
 ``AdaptiveSendGate(N, ...)``，``send_gated`` 换成 ``ThrottledGuard.send_gated``
-（或直接复用 ``send_gated()`` 自由函数）。行为差异只有两点：
+（或直接复用 ``send_gated()`` 自由函数）。行为差异：
 
   1. 放行时机受策略表控制（1302 风暴退避 / 1308 窗口暂停 / 0 字节大包窗口
-     关闭 / 孤立 429 槽冷却），其余时刻等价于 ``asyncio.Semaphore(N)``。
+     关闭 / 孤立 429 槽冷却），其余时刻等价于 ``asyncio.Semaphore(N)``；
+     等待队列是 FIFO（容量释放同步授予队首，无 50ms 轮询地板，无饥饿）。
   2. ``invoke`` 抛 ``TransportFailure`` 时分类并上报策略引擎后原样重抛；
      业务异常签名、no-resume/no-refund 闩锁语义完全不变。
+  3. ``invoke`` 被取消（asyncio.CancelledError）→ 账本记 local_cancelled 行，
+     绝不入 provider failure 账本、不收缩容量（评审 v3 C-T1）。
+  4. ``invoke`` 抛本地异常（ValueError 等，非 TransportFailure）→ 账本记
+     local_error 行并清零成功计数：本地失败绝不能与后续成功拼出容量恢复
+     （评审 v3 C-T2）。注意：invoke 以返回值带回结构化失败时必须用
+     ``record_failure``/``record_success`` 显式上报，gate 无法代判。
 
 本文件零 API、零凭据、零网络：全部行为可由合成 transport 离线复现
 （见 test_adaptive_throttle.py 与 synthetic_transport.py）。
