@@ -62,3 +62,21 @@ $PY -B run_offline_tests.py report   # finalize：指纹+审阅发布+全只读
 - `finalize_identity.py` / `actor-fingerprint.json` / `actor-merge-review.json` — 身份与审阅发布
 - `independent-review-spec.json` — carson 独立审规格（交 MAIN）
 - `actor-merged-v1/` — 合成 actor（461 文件全部只读 0444）
+
+## actor-merged-v2（P6-5 折叠，第九轮审核 ACC-1 修复，2026-11-17）
+
+`apply_p6_fold.py` 把 `optimization-p6-fixes-v1/p6-5-prompt-video-audio.patch` 折叠进生产
+actor（v1→v2，单文件 scene_payload.py，publish-once）：
+
+- 变更面校验：v1→v2 恰好一个文件变化；独立合成（scratch 打补丁）与 v2 字节一致 →
+  P6-5 的 10 项边界测试传递适用于 v2；
+- smoke：v2 快照加载，混合合同 mandatory 不含 video/audio、其余类保持、
+  video_pass_requirement 块在场；
+- 指纹从 v2 内部重算（evaluator_fingerprint_sha256 变化——scene_payload 是 evaluator
+  代码哈希的一部分），全文件冻结只读；
+- 指纹文档：`actor-merged-v2-fingerprint.json`（schema merged-production-actor/v2，
+  含 folded_from 派生链与验证记录）。
+
+**新批次一律用 v2**：batch-orchestrator step_02 已切换（v2 缺失而 v1 在时
+`actor_v2_fold_missing` 失败，绝不静默回退 v1——v1 带 P6-5 缺陷）。身份声明同 v1：仅新
+批次新运行，绝不续接任何旧回执。
