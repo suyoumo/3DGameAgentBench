@@ -26,8 +26,15 @@
      sleep 15s → 失败#3（**连续 3 次失败**）→ 标记 ``dns_window_closed`` 并
      暂停该 provider 的 build 队列；45s（退避表末位）为窗口关闭后的重探间隔，
      到点再探：成功 → 重开窗口，失败 → 保持关闭、再等 45s。
-  3. 探测成功结果缓存 ``cache_ttl_seconds``（默认 30s）：同 provider 短期
-     复用，30s 内的后续 build 不再重复探测。
+  3. 探测成功结果缓存，TTL 自适应批次节奏（P6-3 修复）：有效 TTL =
+     ``max(cache_ttl_seconds, 2 × 上次成功 build 时长)``。build 适配器
+     （build_guard）在每次 build 成功后回喂 ``note_build_success(provider_
+     config, duration_seconds)``；无成功 build 记录时保持下限（默认 30s）。
+     实证：build 中位间隔 178s，固定 30s TTL 的稳态命中率≈0%，探针时间
+     被浪费；2× 成功时长让缓存窗口自动覆盖到下一次 build 的节奏。
+     成功缓存**仅在 DNS 相关失败**（``is_dns_failure``：gaierror /
+     curl(6) 形态文本）时作废——budget/prescreen 拒绝与端点健康无关，
+     不再作废（P6-3 修复②）。
   4. 窗口状态（open/closed）落盘 ``preflight-window-state.json``（原子写），
      launcher 崩溃重启后 build 队列的暂停仍然生效；每次决策追加
      ``preflight-events.jsonl`` 事件账本（可审计复演）。
@@ -56,6 +63,24 @@ WINDOW_STATE_NAME = "preflight-window-state.json"
 
 # curl(1) 退出码 6 = "Couldn't resolve host"——实证 build 失败的主体形态。
 CURL_EXIT_COULD_NOT_RESOLVE = 6
+
+# [P6-3] 自适应缓存 TTL：有效 TTL = max(cache_ttl_seconds, 该倍数 × 上次成功
+# build 时长)。2 倍让"成功 build 期间 + 与其等长的缓冲"都被缓存覆盖，
+# 自动跟上 build 批次节奏（中位间隔 178s），无需手工调 TTL。
+TTL_BUILD_DURATION_MULTIPLIER = 2.0
+
+# [P6-3] DNS 相关失败签名（小写子串匹配，跨平台 curl(6)/getaddrinfo 文本形态）。
+# 作废成功缓存只应发生在端点解析层劣化时；budget/prescreen 拒绝、普通超时、
+# 连接层失败都不在此列。
+DNS_FAILURE_SIGNATURES = (
+    "could not resolve",            # curl: (6) Could not resolve host: ...
+    "couldn't resolve",             # curl 原文 apostrophe 形态
+    "name or service not known",    # Linux gaierror [Errno -2]
+    "nodename nor servname",        # macOS gaierror [Errno 8]
+    "temporary failure in name resolution",  # gaierror [Errno -3]
+    "curl(6)", "curl: (6)",         # curl 退出码 6 的两种文本形态
+    "getaddrinfo",                  # Python/socket 栈包裹的解析失败
+)
 
 
 # --------------------------------------------------------------------- clocks
@@ -116,7 +141,9 @@ SleepFn = Callable[[float], Awaitable[None]]
 
 class PreflightConfig:
     """预检策略参数。默认值即任务条款：1s 探针 / 5-15-45 退避 / 连续 3 失败关窗 /
-    30s 成功缓存。"""
+    成功缓存 TTL 下限 30s（P6-3：有效 TTL = max(cache_ttl_seconds,
+    TTL_BUILD_DURATION_MULTIPLIER × 上次成功 build 时长)，由
+    ``EndpointPreflight.note_build_success`` 回喂自学习）。"""
 
     def __init__(
         self,
@@ -218,6 +245,31 @@ def classify_exception(exc: BaseException) -> str:
     return "unknown"
 
 
+def is_dns_failure(error: Optional[BaseException], *, max_depth: int = 6) -> bool:
+    """异常（含其 cause/context 链）是否为 DNS 解析相关失败。
+
+    [P6-3 修复②] 作废成功缓存的判据：只有解析层劣化（``socket.gaierror``，
+    或消息里带 curl(6)/getaddrinfo 等签名）才说明"缓存的可达结论"可疑；
+    budget/prescreen 拒绝（``BuildBudgetBlocked``、门禁异常）、普通超时、
+    连接层失败与 DNS 无关，作废只会白扔仍有效的缓存。
+    """
+    if not isinstance(error, BaseException):
+        return False
+    seen = set()
+    current: Optional[BaseException] = error
+    depth = 0
+    while current is not None and depth < max_depth and id(current) not in seen:
+        seen.add(id(current))
+        if classify_exception(current) == "dns":  # 含 socket.gaierror
+            return True
+        text = f"{type(current).__name__}: {current}".lower()
+        if any(signature in text for signature in DNS_FAILURE_SIGNATURES):
+            return True
+        current = current.__cause__ or current.__context__
+        depth += 1
+    return False
+
+
 def default_probe(provider_config: Dict[str, Any], timeout_seconds: float) -> ProbeOutcome:
     """生产默认探针：裸 HTTP HEAD（不带任何凭据），stdlib-only。
 
@@ -305,7 +357,12 @@ class EndpointPreflight:
                 "window": {"state": "open", "closed_at": None,
                            "recheck_at": None, "consecutive_failures": 0},
                 "cache": {"ok": None, "checked_at": None},
+                # [P6-3] 批次节奏：上次成功 build 时长 -> 自适应缓存 TTL
+                "build_rhythm": {"last_success_duration_seconds": None},
             }
+        if "build_rhythm" not in self._providers[key]:  # 旧快照兼容
+            self._providers[key]["build_rhythm"] = {
+                "last_success_duration_seconds": None}
         return self._providers[key]
 
     def _lock_for(self, key: str) -> asyncio.Lock:
@@ -375,9 +432,10 @@ class EndpointPreflight:
                 )
                 self._emit(result, event="window_recheck_failed")
                 return result
-            # (c) 窗口开放：成功缓存 30s 内直接复用（条款 3）
+            # (c) 窗口开放：成功缓存在有效 TTL 内直接复用（条款 3；P6-3：
+            #     有效 TTL = max(cache_ttl_seconds, 2 × 上次成功 build 时长)）
             cache = state["cache"]
-            if cache.get("ok") and now - cache["checked_at"] < self.config.cache_ttl_seconds:
+            if cache.get("ok") and now - cache["checked_at"] < self._effective_ttl_seconds(state):
                 result = PreflightResult(
                     provider=provider, endpoint=endpoint,
                     probe_kind=self.config.probe_kind,
@@ -472,13 +530,55 @@ class EndpointPreflight:
         }
 
     def invalidate(self, provider_config: Dict[str, Any]) -> bool:
-        """作废成功缓存（如刚观察到该 provider 的调用失败）。返回是否作废。"""
+        """作废成功缓存。返回是否作废。
+
+        [P6-3 修复②] 调用方应仅在 **DNS 相关失败**（``dns_preflight.
+        is_dns_failure`` 为真）时调用——budget/prescreen 拒绝、普通超时与
+        连接层失败不代表解析层劣化，作废只会丢掉仍有效的缓存。
+        """
         key = self.provider_key(provider_config)
         state = self._providers.get(key)
         if state and state["cache"].get("ok"):
             state["cache"] = {"ok": None, "checked_at": None}
             return True
         return False
+
+    # -- 自适应缓存 TTL（P6-3 修复①）--------------------------------------
+    def note_build_success(self, provider_config: Dict[str, Any],
+                           duration_seconds: float) -> float:
+        """回喂一次成功 build 的时长；返回该 provider 的最新有效缓存 TTL。
+
+        build_guard 在每个成功 build 之后调用。有效 TTL =
+        ``max(cache_ttl_seconds, TTL_BUILD_DURATION_MULTIPLIER × 时长)``，
+        自动适应 build 批次节奏（中位间隔 178s >> 固定 30s 下限）。时长
+        <= 0 忽略（同步测试时钟不推进时不清空既有节奏）。节奏随窗口状态
+        落盘，launcher 崩溃重启后自适应 TTL 不丢。
+        """
+        key = self.provider_key(provider_config)
+        state = self._state(key)
+        duration = float(duration_seconds)
+        if duration > 0:
+            state["build_rhythm"]["last_success_duration_seconds"] = duration
+            self._append_event({
+                "event": "build_success_noted", "provider_key": key,
+                "duration_seconds": duration,
+                "effective_cache_ttl_seconds": self._effective_ttl_seconds(state),
+                "at": self.clock.now()})
+            self._save_window_state()
+        return self._effective_ttl_seconds(state)
+
+    def effective_cache_ttl(self, provider_config: Dict[str, Any]) -> float:
+        """该 provider 当前的有效缓存 TTL（无成功 build 记录时 = 配置下限）。"""
+        return self._effective_ttl_seconds(self._state(self.provider_key(
+            provider_config)))
+
+    def _effective_ttl_seconds(self, state: Dict[str, Any]) -> float:
+        duration = (state.get("build_rhythm") or {}).get(
+            "last_success_duration_seconds")
+        if duration is None:
+            return self.config.cache_ttl_seconds
+        return max(self.config.cache_ttl_seconds,
+                   TTL_BUILD_DURATION_MULTIPLIER * float(duration))
 
     def reopen_provider(self, provider_config: Dict[str, Any]) -> bool:
         """操作员显式重开窗口（不经重探，与 P1-B reopen_provider_window 对齐）。"""
@@ -505,7 +605,9 @@ class EndpointPreflight:
         return {
             "schema": WINDOW_STATE_SCHEMA,
             "providers": {
-                key: {"window": dict(state["window"]), "cache": dict(state["cache"])}
+                key: {"window": dict(state["window"]), "cache": dict(state["cache"]),
+                      "build_rhythm": dict(state.get("build_rhythm") or {
+                          "last_success_duration_seconds": None})}
                 for key, state in self._providers.items()
             },
         }
@@ -549,6 +651,8 @@ class EndpointPreflight:
             return
         for key, state in (data.get("providers") or {}).items():
             window = state.get("window") or {}
+            rhythm = state.get("build_rhythm") or {}
+            last = rhythm.get("last_success_duration_seconds")
             self._providers[key] = {
                 "window": {
                     "state": window.get("state") or "open",
@@ -559,6 +663,10 @@ class EndpointPreflight:
                        if window.get("last_error") else {}),
                 },
                 "cache": {"ok": None, "checked_at": None},  # 缓存不跨进程
+                # [P6-3] 批次节奏跨进程保留（缓存本身仍不跨进程）
+                "build_rhythm": {"last_success_duration_seconds": (
+                    float(last) if isinstance(last, (int, float))
+                    and not isinstance(last, bool) and last > 0 else None)},
             }
 
 
@@ -589,7 +697,8 @@ def main(argv=None) -> int:  # pragma: no cover - 操作员入口
 
     parser = argparse.ArgumentParser(description=(
         "HardBench dns_preflight (build 浪费治理 1/3): pre-build DNS/endpoint "
-        "health probe with 5/15/45 backoff, dns_window_closed, 30s cache"))
+        "health probe with 5/15/45 backoff, dns_window_closed, adaptive cache "
+        "TTL (>=30s floor, 2x last successful build duration)"))
     parser.add_argument("--probe", metavar="PROVIDER_JSON",
                         help="network entry: probe this provider config "
                              "(bare HEAD, no credentials) - default_probe")
@@ -635,10 +744,19 @@ def main(argv=None) -> int:  # pragma: no cover - 操作员入口
                 assert third.decision == "proceed" and third.reopened, third.as_dict()
                 cached = await engine.check_endpoint(cfg)
                 assert cached.source == "cache", cached.as_dict()
+                # [P6-3] 自适应 TTL：成功 build 89s -> 有效 TTL 178s（>30s 下限）
+                ttl = engine.note_build_success(cfg, 89.0)
+                assert ttl == 178.0, ttl
+                clock.advance(100)  # 早已过固定 30s，仍在 2×89s 内
+                warm = await engine.check_endpoint(cfg)
+                assert warm.source == "cache", warm.as_dict()
+                clock.advance(79)   # 累计 179s > 178s -> 过期重探
+                fresh = await engine.check_endpoint(cfg)
+                assert fresh.source == "probe", fresh.as_dict()
                 return True
 
             assert asyncio.run(driver())
-        print("self-check OK: close -> refusal -> reopen -> cache")
+        print("self-check OK: close -> refusal -> reopen -> cache -> adaptive ttl")
         return 0
 
     if args.probe:
