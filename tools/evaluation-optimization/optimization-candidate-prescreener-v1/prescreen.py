@@ -895,9 +895,22 @@ def check_c4_coverage(ctx, opts):
                                             "(index.html L2702) but the frozen observe_js projection never read it; v75 fixed by "
                                             "adding events: s.log || []"))
                 elif not persistent and not LOG_TOKEN_RE.search(blob):
-                    findings.append(Finding("C4", "kind-event-no-channel", SEV_FAIL,
-                                            "scenario %s owns event-kind atoms but neither a native persistent log nor an events channel exists" % sid,
-                                            [], "T151 v75 / H02 event-channel class"))
+                    # r10 fix-efficacy F1: on the full 284-candidate approved
+                    # control this rule fired 145 times (33.8% of good
+                    # candidates FAILed) while historical reviewers cleared
+                    # the same shape in over half the cases -- the deciding
+                    # context (whether the contract's event obligation is
+                    # legally satisfiable via a host-recorded input contract
+                    # or a transient channel) is semantic and belongs to the
+                    # independent review, not to a static gate. intake (the
+                    # authoritative feasibility check) treats the same shape
+                    # as NEEDS_REMEDIATION, i.e. continue-with-note. Keep the
+                    # fact, drop the capital charge; kind-event-log-unread
+                    # above stays FAIL (a persistent log that exists but is
+                    # never read is a deterministic defect).
+                    findings.append(Finding("C4", "kind-event-no-channel", SEV_WARN,
+                                            "scenario %s owns event-kind atoms but neither a native persistent log nor an events channel exists (reviewer must confirm the event obligation is satisfiable)" % sid,
+                                            [], "T151 v75 / H02 event-channel class; downgraded FAIL->WARN by r10 F1: 145/284 approved-control false positives vs semantic review discretion"))
         # cadence rules
         if PERFRAME_ZH in case_text and (sc.get("sample_interval_ms") or 0) > 0:
             findings.append(Finding("C4", "per-frame-vs-host-sampler", SEV_FAIL,
@@ -1004,11 +1017,23 @@ def check_c5_fixture(ctx, opts):
                 "source inits panicT to 0 and only does panicT += dt / resets to 0",
             ))
         elif cls == "strict":
+            # r11-c5: on the full three-group replay (284 approved + 9 Q1
+            # rejected + 59 supplementary rejected) this rule never fired on
+            # ANY review-rejected candidate (0/68; the T012/H12 v90 whitelist
+            # rejection is fully carried by behavior-override, which stays
+            # FAIL) while it FAIL-blocked the approved T021/H10 control 25x
+            # for a full-state reset that mirrors the source's own serve
+            # reset (S.rally='Serve' etc., source index.html L697/L1003).
+            # Whether an out-of-whitelist write is a forbidden preset or a
+            # legal source-state restore is semantic review discretion --
+            # keep the finding, drop the capital charge.
             findings.append(Finding(
-                "C5", "beyond-preset-whitelist", SEV_FAIL,
-                "strict-preset case: %s.%s = %s is outside the permitted preset items" % (ent, field, val[:24]),
+                "C5", "beyond-preset-whitelist", SEV_WARN,
+                "strict-preset case: %s.%s = %s is outside the permitted preset items (reviewer must confirm it is a forbidden preset, not a source-state restore)" % (ent, field, val[:24]),
                 ["%s code: %s.%s = %s" % (label, ent, field, val[:24])],
-                "T012/H12 v90 issue 2 whitelist clause (仅预置舰位/朝向/速度/帆档/已装链弹/进水堵漏前置)",
+                "T012/H12 v90 issue 2 whitelist clause (仅预置舰位/朝向/速度/帆档/已装链弹/进水堵漏前置) -- the "
+                "rejection itself was carried by behavior-override (kept FAIL); downgraded FAIL->WARN by r11-c5: "
+                "0 interceptions on 68 rejected candidates vs 25 findings on the approved T021/H10 control",
             ))
     if not findings:
         findings.append(Finding("C5", "stats", SEV_PASS,
