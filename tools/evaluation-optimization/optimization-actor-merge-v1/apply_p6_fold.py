@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -90,8 +91,16 @@ def main():
     v1_fp = json.loads(V1_FP.read_text(encoding="utf-8"))
 
     # 1) copy v1 -> v2 (deterministic, no compiled/env artifacts)
+    # r11 R11-01: a half-built V2 (crash between copytree and the fingerprint
+    # write) used to deadlock the publish-once check forever. Treat
+    # "tree exists but no fingerprint" as UNPUBLISHED: remove and rebuild.
     if V2.exists():
-        die("workdir exists, refusing to touch: %s" % V2)
+        if any(V2.glob("app")):  # looks like a real actor tree, not a stray file
+            print("unpublished half-built v2 tree detected (no fingerprint); "
+                  "removing and rebuilding: %s" % V2)
+        shutil.rmtree(V2, ignore_errors=True)
+        if V2.exists():
+            die("cannot remove half-built v2 tree: %s" % V2)
     shutil.copytree(V1, V2, ignore=shutil.ignore_patterns(
         "__pycache__", "*.pyc", ".venv", ".DS_Store"))
 
@@ -212,8 +221,13 @@ print(json.dumps({"evaluator_code_sha256": code_sha,
             "actor-pe-v1 snapshot, every P6-5 boundary test (10/10, "
             "test_p6_5_prompt_kinds.py) transfers to this actor."),
     }
-    V2_FP.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n",
-                     encoding="utf-8")
+    # r11 R11-11: publish the fingerprint atomically (tmp + rename) so a
+    # crash mid-write can never leave a truncated file that consumers'
+    # is_file() checks would still accept.
+    tmp = V2_FP.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, V2_FP)
     print("published: %s" % V2_FP)
     print("evaluator_fingerprint_sha256:", fp["evaluator_code_sha256"])
 
