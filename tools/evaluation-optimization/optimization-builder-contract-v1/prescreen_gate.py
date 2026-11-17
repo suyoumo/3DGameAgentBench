@@ -141,6 +141,8 @@ def run_gate(work_dir, *, prescreener_path=None, strict_event_hooks=False,
     report = prescreener.screen_parent(str(work), strict_event_hooks=strict_event_hooks)
 
     verdict = report.get("verdict")
+    flags = report.get("flags") or []
+    has_unverifiable = "SKIPPED_NONVERIFIABLE" in flags
     blocked = verdict == "FAIL" or (verdict == "WARN" and warn_mode == "block")
     record = {
         "schema": GATE_SCHEMA,
@@ -150,9 +152,12 @@ def run_gate(work_dir, *, prescreener_path=None, strict_event_hooks=False,
         "strict_event_hooks": strict_event_hooks,
         "warn_mode": warn_mode,
         "prescreen_verdict": verdict,
+        "skipped_nonverifiable": has_unverifiable,
         "gate_decision": "BLOCK" if blocked else ("WARN_ESCALATED_TO_HUMAN"
-                                                  if verdict == "WARN" else "PASS"),
-        "needs_human_adjudication": verdict == "WARN",
+                                                  if verdict == "WARN" else
+                                                  "SKIP_ESCALATED_TO_HUMAN"
+                                                  if has_unverifiable else "PASS"),
+        "needs_human_adjudication": verdict == "WARN" or has_unverifiable,
         "review_call_allowed": not blocked,
         "prescreen_report": report,
         "extra": extra or {},
