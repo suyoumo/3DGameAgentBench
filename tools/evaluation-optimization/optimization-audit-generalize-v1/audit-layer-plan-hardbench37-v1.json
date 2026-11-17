@@ -1,0 +1,564 @@
+{
+  "schema": "hardbench37-audit-layer-plan/v2",
+  "exported_from": "audit_goal_progress.py (v1, hardbench35-final-20261111)",
+  "exported_at": "2026-11-17T04:10:31.511159+00:00",
+  "root": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111",
+  "continuation_parser": {
+    "path": "actor-png-v62/app/services/model_json_envelope.py",
+    "sha256": "5ed4112f4461855898321c5a9bf898dc221cf6470bc34351d1ba2666f6da843a"
+  },
+  "extra_roots": [
+    {
+      "name": "t095_repair",
+      "root": "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112",
+      "scan_depth": 3
+    }
+  ],
+  "base_outputs": [
+    "output-shard-01-v4",
+    "output-shard-02-v4",
+    "output-shard-03-v4",
+    "output-shard-04-v4",
+    "output-shard-05-v3",
+    "output-shard-06-v4",
+    "output-shard-07-v4",
+    "output-shard-08-v5",
+    "output-t095-v3",
+    "output-t097-v3"
+  ],
+  "layers": [
+    {
+      "constant": "STEP_OUTPUTS",
+      "name": "step_v8",
+      "kind": "group",
+      "outputs": [
+        "output-step-pool-1-v8",
+        "output-step-pool-2-v8"
+      ]
+    },
+    {
+      "constant": "MINIMAX_OUTPUTS",
+      "name": "minimax_v10",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-pool-1-v10-fast",
+        "output-minimax-pool-2-v10-fast"
+      ]
+    },
+    {
+      "constant": "MINIMAX_RECOVERY_OUTPUTS",
+      "name": "minimax_v11",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-step-recovery-pool-1-v11b",
+        "output-minimax-step-recovery-pool-2-v11b"
+      ]
+    },
+    {
+      "constant": "MINIMAX_RECOVERY_PRIORITY_OUTPUTS",
+      "name": "minimax_v11_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-step-recovery-pool-1-v11d",
+        "output-minimax-infrastructure-pool-2-v15"
+      ]
+    },
+    {
+      "constant": "MINIMAX_PARTIAL_OUTPUTS",
+      "name": "minimax_v12",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-step-partial-v12",
+        "output-minimax-infrastructure-pool-1-v13",
+        "output-minimax-infrastructure-pool-2-v13b",
+        "output-step-minimax-pilot-1-v14",
+        "output-step-minimax-pilot-2-v14",
+        "output-step-minimax-wave2-1-v15b",
+        "output-step-minimax-wave2-2-v15b",
+        "output-step-judge-only-1-v16b",
+        "output-step-judge-only-2-v16b",
+        "output-step-minimax-wave3-1-v17",
+        "output-step-minimax-wave3-2-v17",
+        "output-step-minimax-wave4-1-v18",
+        "output-step-minimax-wave4-2-v18",
+        "prebuilt-t021-v20/output-H01",
+        "prebuilt-t021-v20/output-H02-v3"
+      ]
+    },
+    {
+      "constant": "MINIMAX_JUDGMENT_PRIORITY_OUTPUTS",
+      "name": "minimax_judgment_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t019-c7-8-retry-v14b",
+        "output-minimax-t092-c10-1-fresh-v22",
+        "output-minimax-t165-h02-retry-v28"
+      ]
+    },
+    {
+      "constant": "MINIMAX_T097_V27_LINEAGE_OUTPUTS",
+      "name": "minimax_t097_v27_lineage",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t097-c10-1-retry-v27"
+      ]
+    },
+    {
+      "constant": "MINIMAX_FRESH_OUTPUTS",
+      "name": "minimax_fresh_v15",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-fresh-pool-2-v15b"
+      ]
+    },
+    {
+      "constant": "MINIMAX_FRESH_PRIORITY_OUTPUTS",
+      "name": "minimax_fresh_v21_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-fresh-unresolved-v21"
+      ]
+    },
+    {
+      "constant": "MINIMAX_FAILED_V27_PRIORITY_OUTPUTS",
+      "name": "minimax_failed_v27_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-failed-v27"
+      ]
+    },
+    {
+      "constant": "MINIMAX_INFRASTRUCTURE_V28_PRIORITY_OUTPUTS",
+      "name": "minimax_infrastructure_v28_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-infrastructure-v28-a",
+        "output-minimax-infrastructure-v28-b"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V29_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v29_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t165-h02-prebuilt-v29",
+        "output-minimax-t009-c5-8-retry-v29"
+      ]
+    },
+    {
+      "constant": "MINIMAX_INFRASTRUCTURE_V30_PRIORITY_OUTPUTS",
+      "name": "minimax_infrastructure_v30_b_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-infrastructure-v30-b"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V33_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v33_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t009-h03-retry-v33",
+        "output-minimax-t027-c7-12-retry-v33",
+        "output-minimax-t023-h08-retry-v33"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V34_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v34_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t020-h02-infrastructure-v34b",
+        "output-minimax-t018-c6-15-retry-v34b",
+        "output-minimax-t023-h08-prebuilt-v34"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V35_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v35_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t115-h01-judge-v35",
+        "output-minimax-t018-c6-15-retry-v35"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V36_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v36_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t018-c6-15-retry-v36"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V37_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v37_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t092-c10-1-infrastructure-v37",
+        "output-minimax-t097-c10-1-retry-v37-key2"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V38_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v38_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t121-c10-7-prebuilt-v38"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V40_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v40_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t092-c10-1-prebuilt-v40"
+      ]
+    },
+    {
+      "constant": "MINIMAX_TARGETED_V45_PRIORITY_OUTPUTS",
+      "name": "minimax_targeted_v45_priority",
+      "kind": "group",
+      "outputs": [
+        "output-minimax-t115-h01-headed-v45"
+      ]
+    },
+    {
+      "constant": "STEP_ZERO_VOTE_PRIORITY_OUTPUTS",
+      "name": "step_zero_vote_v24_priority",
+      "kind": "group",
+      "outputs": [
+        "output-step-t092-c10-1-review-v44",
+        "output-step-t100-c10-7-prebuilt-v42",
+        "output-step-t111-c10-7-prebuilt-v38",
+        "output-step-t102-c10-7-prebuilt-v42",
+        "output-step-t025-h05-review-v45"
+      ]
+    },
+    {
+      "constant": "STEP_ZERO_VOTE_HISTORICAL_OUTPUTS",
+      "name": "step_zero_vote_v23_historical",
+      "kind": "latest_history",
+      "outputs": [
+        "output-step-t092-c10-1-review-v24",
+        "output-step-t009-c5-2-prebuilt-v24",
+        "output-step-t092-c10-1-review-v25",
+        "output-step-t009-c5-2-prebuilt-v25",
+        "output-step-t092-c10-1-review-v26",
+        "output-step-t098-c10-7-prebuilt-v26",
+        "output-step-t092-c10-1-review-v27",
+        "output-step-t098-c10-7-review-v27",
+        "output-step-t092-c10-1-review-v28",
+        "output-step-t102-c10-7-prebuilt-v28",
+        "output-step-t092-c10-1-review-v29",
+        "output-step-t102-c10-7-prebuilt-v29",
+        "output-step-t111-h08-prebuilt-v30",
+        "output-step-t115-h01-prebuilt-v30",
+        "output-step-t102-c10-7-prebuilt-v30",
+        "output-step-t102-c10-7-prebuilt-v31",
+        "output-step-t111-c10-7-prebuilt-v34",
+        "output-step-t115-h01-retry-v34",
+        "output-step-t111-c10-7-prebuilt-v35",
+        "output-step-t111-c10-7-prebuilt-v36b",
+        "output-step-t102-c10-7-prebuilt-v32"
+      ]
+    },
+    {
+      "constant": "CONTINUATION_OUTPUTS",
+      "name": "continuation",
+      "kind": "continuation",
+      "outputs": [
+        "output-step-t092-c10-1-review-v46",
+        "output-step-t100-c10-7-prebuilt-v46",
+        "output-step-t100-c10-7-prebuilt-v47",
+        "output-step-t025-h05-review-v46",
+        "output-minimax-t115-h01-headed-v46",
+        "output-minimax-t115-h01-headed-v48",
+        "output-minimax-t099-c10-21-v48",
+        "output-minimax-t115-h01-sourceproof-v50",
+        "output-minimax-t115-h01-sourceproof-v51",
+        "output-step-t025-h05-review-v51",
+        "output-step-t100-c10-7-prebuilt-v52",
+        "output-minimax-t018-c6-14-infrastructure-v54-jason",
+        "output-step-u032-h05-v55-laplace",
+        "output-step-u032-h05-v56-laplace",
+        "output-step1-t018-c6-10-fresh-v55-poincare",
+        "output-step2-t082-c11-3-fresh-v55-poincare",
+        "output-step2-t018-c6-4-fresh-v56-poincare",
+        "output-step1-t151-h07-fresh-v57-poincare",
+        "pending-temperature-v57-lagrange/t018-c6-10/output",
+        "pending-temperature-v57-lagrange/t082-c11-3/output",
+        "pending-temperature-v57-lagrange-c6-4/output",
+        "output-step-goal-transport-v58-pool1",
+        "output-step-goal-transport-v58-pool2",
+        "output-minimax-t105-h01-sourceproof-v58",
+        "output-minimax-u032-h05-v59-jason",
+        "output-minimax-t082-c11-11-v60-lagrange",
+        "output-minimax-t105-h11-cadence-v60",
+        "output-minimax-t097-h02-v61",
+        "output-minimax-t105-h11-driver-v61",
+        "output-minimax-t105-h11-png-v62",
+        "output-minimax-t097-h02-fixture-v63",
+        "output-step1-t151-h07-frame-v64",
+        "output-minimax-t099-h12-sourceproof-v65",
+        "output-minimax-t105-h11-direction-v66",
+        "output-minimax-t035-c6-12-v67",
+        "output-step2-t151-c5-1-v67",
+        "output-step2-t151-c5-1-v71",
+        "output-minimax-t151-c5-1-v74",
+        "output-glm-t035-c6-11-fixed-v77",
+        "output-glm-t026-c7-5-v76-formal",
+        "output-glm-t021-trio-v83",
+        "output-minimax-t082-h01-native-v82-jason",
+        "output-minimax-t151-c5-1-v78",
+        "output-glm-t021-trio-v85",
+        "output-minimax2-t012-duo-v87",
+        "output-glm-next3-v90",
+        "output-minimax-t009-c5-8-v95",
+        "output-glm-c6x8-v100",
+        "output-minimax-t082-h01-native-v74-jason"
+      ]
+    },
+    {
+      "constant": "T095_PRIORITY_OUTPUTS",
+      "name": "t095_priority",
+      "kind": "t095_priority",
+      "entries": [
+        {
+          "name": "t095_v1",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-step/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ],
+            [
+              "T095",
+              "C10#3"
+            ],
+            [
+              "T095",
+              "C10#4"
+            ],
+            [
+              "T095",
+              "C10#7"
+            ],
+            [
+              "T095",
+              "H01"
+            ],
+            [
+              "T095",
+              "H02"
+            ]
+          ]
+        },
+        {
+          "name": "t095_v2",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-step-v2/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ],
+            [
+              "T095",
+              "C10#7"
+            ]
+          ]
+        },
+        {
+          "name": "t095_v3_c10_4",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-step-c10-4-v3/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#4"
+            ]
+          ]
+        },
+        {
+          "name": "t095_v3_h01",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-step-h01-v3/output-v3"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "H01"
+            ]
+          ]
+        },
+        {
+          "name": "t095_full_run_v4",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-step-full-run-v4/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ],
+            [
+              "T095",
+              "C10#7"
+            ]
+          ]
+        },
+        {
+          "name": "t095_full_run_v5_minimax",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-step-full-run-v5-minimax/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ],
+            [
+              "T095",
+              "C10#7"
+            ]
+          ]
+        },
+        {
+          "name": "t095_c10_7_v6_minimax",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-c10-7-v6-minimax/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#7"
+            ]
+          ]
+        },
+        {
+          "name": "t095_c10_1_v7_minimax",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-c10-1-v7-minimax/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ]
+          ]
+        },
+        {
+          "name": "t095_c10_1_v8_minimax_incomplete",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-c10-1-v8-minimax/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ]
+          ]
+        },
+        {
+          "name": "t095_c10_1_v9_minimax",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-c10-1-v9-minimax/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ]
+          ]
+        },
+        {
+          "name": "t095_c10_1_v10_minimax",
+          "outputs": [
+            "/Users/yuanhang.xiao/Downloads/评估协议优化/t095-repair-20261112/formal-c10-1-v10-minimax/output-concurrent"
+          ],
+          "allowed_parents": [
+            [
+              "T095",
+              "C10#1"
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "resource_only": {
+    "STEP_T092_HISTORICAL_RESOURCE_OUTPUTS": [
+      "output-step-t092-c10-1-review-v41"
+    ],
+    "STEP_T100_HISTORICAL_RESOURCE_OUTPUTS": [
+      "output-step-t100-c10-7-prebuilt-v38",
+      "output-step-t100-c10-7-prebuilt-v40",
+      "output-step-t100-c10-7-prebuilt-v39"
+    ],
+    "STEP_LATEST_HISTORICAL_RESOURCE_OUTPUTS": [
+      "output-step-t102-c10-7-retry-v40",
+      "output-step-t102-c10-7-prebuilt-v33",
+      "output-step-t092-c10-1-review-v42",
+      "output-step-t100-c10-7-infrastructure-v41",
+      "output-step-t102-c10-7-prebuilt-v41",
+      "output-step-t092-c10-1-review-v43"
+    ],
+    "STEP_V36_ORIGINAL_RESOURCE_OUTPUTS": [
+      "output-step-t111-c10-7-prebuilt-v36"
+    ],
+    "MINIMAX_T115_V36_HISTORICAL_RESOURCE_OUTPUTS": [
+      "output-minimax-t115-h01-judge-v36"
+    ],
+    "MINIMAX_V34_FAILED_RESOURCE_OUTPUTS": [
+      "output-minimax-t020-h02-infrastructure-v34",
+      "output-minimax-t018-c6-15-retry-v34"
+    ],
+    "MINIMAX_V37_FAILED_RESOURCE_OUTPUTS": [
+      "output-minimax-t097-c10-1-retry-v37"
+    ],
+    "MINIMAX_INFRASTRUCTURE_V26_RESOURCE_OUTPUTS": [
+      "output-minimax-infrastructure-v26"
+    ]
+  },
+  "registries": {
+    "fresh_v21_source_audit": "manifest-minimax-fresh-unresolved-v21-source-audit.json",
+    "quality_hold": "quality-holds-20261113.json",
+    "supplemental_quality_hold": "quality-holds-supplemental-reviewed-20261114.json",
+    "coverage_quality_hold": "quality-holds-coverage-reviewed-20261114.json",
+    "sourceproof_quality_hold": "quality-holds-sourceproof-reviewed-20261115.json",
+    "h11_quality_hold": "quality-holds-h11-reviewed-20261115.json",
+    "t151_coverage_review_report": "independent-semantic-review-t151-h07-v57-20261114.json",
+    "t151_coverage_review_actor": "/Users/yuanhang.xiao/.codex/worktrees/hardbench35-actor-reuse-20261112/3DGameAgentBench",
+    "event_evidence_hold": "event-evidence-holds-20261113.json",
+    "rubric_contract_review": {
+      "rubric-contract-review-group-1-20261113.json": "items",
+      "rubric-contract-review-group-2-20261113.json": "reviews",
+      "rubric-contract-review-group-3-20261113.json": "classifications",
+      "rubric-contract-review-group-4-20261113.json": "items"
+    },
+    "rubric_final_review": [
+      "rubric-contract-final-review-group-1-20261114.json",
+      "rubric-contract-final-review-group-2-20261114.json",
+      "rubric-contract-final-review-group-3-20261114.json",
+      "rubric-contract-final-review-group-4-20261114.json"
+    ],
+    "t121_h04_final_review": "t121-h04-final-review-20261114.json"
+  },
+  "rubric_contract_review_actions": [
+    "KEEP_EVENT_REQUIREMENT_RECAPTURE",
+    "REVIEW_CONTRACT_STATE_IMAGE_ALTERNATIVE",
+    "KEEP_UNKNOWN_UNOBSERVABLE",
+    "RUBRIC_SEMANTIC_ERROR"
+  ],
+  "new_batch_policy": {
+    "cutoff": "2026-11-16T07:50:50.851061+00:00",
+    "cutoff_basis": "max finished_at over plan-known batches with progress.json",
+    "post_cutoff_action": "apply as continuation (full validation, whole-parent replacement only)",
+    "pre_cutoff_action": "report as discovered_unregistered_batches; never selected"
+  }
+}
