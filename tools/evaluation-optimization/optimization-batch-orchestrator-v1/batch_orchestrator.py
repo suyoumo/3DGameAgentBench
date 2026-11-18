@@ -949,11 +949,33 @@ class Orchestrator:
         guard_path = self.profile.parent / "launch-state.json"
         guard = read_json(guard_path) if guard_path.is_file() else {}
         terminal = guard.get("status")
+        # r15-codereview H1: assemble the per-parent slot facts from the real
+        # run output so step_13's all_parents_slots_completed check works on
+        # the REAL path too (previously only the MOCK branch filled parents,
+        # making every successful real run end in a spurious NEEDS_HUMAN).
+        parents = []
+        if real_output.is_dir():
+            profile_doc = read_json(self.profile)
+            for par in profile_doc.get("parents", []):
+                vs = real_output / par["task"] / par["parent"] / "validation-status.json"
+                row = {"parent": "%s/%s" % (par["task"], par["parent"])}
+                if vs.is_file():
+                    try:
+                        doc = read_json(vs)
+                        row.update({"status": doc.get("status"),
+                                    "planned_slots": doc.get("planned_slots"),
+                                    "completed_slots": doc.get("completed_slots")})
+                    except (OSError, ValueError):
+                        row["status"] = "UNREADABLE"
+                else:
+                    row["status"] = "MISSING_VALIDATION_STATUS"
+                parents.append(row)
         entry["result"] = {"mode": "REAL", "run_output": str(real_output),
                            "exit_code": proc["returncode"],
                            "guard_state": str(guard_path),
                            "guard_terminal": terminal,
                            "first_failure": guard.get("first_failure"),
+                           "parents": parents,
                            "stdout_tail": tail(proc["stdout"], 3000)}
         if terminal == "COMPLETED_NO_RELAUNCH" and proc["returncode"] == 0:
             entry["artifacts"] = [str(guard_path)]
