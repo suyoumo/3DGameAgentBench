@@ -13,6 +13,17 @@ suite covers, in order:
   - the mandatory components: per-call-type guard, three-layer slot
     equivalence, send-gate semaphore bounds, parameter env pinning, latch,
     acceptance synchronization,
+  - the PER-PARENT SELF-HEAL (component 6 amendment, r12-interaction fix):
+    an evaluation-point failure skips that parent only - review rejection
+    (the v103/v108/v109/v111 first-parent batch kills: 4 of 8 p6 waves
+    died while the pool's true defect rate is 20-40%), capture/channel
+    death (the v104/v105/v106 kills) and judgment-stage local infra
+    outage (judge_checkpoint raises JudgeInfrastructureInterrupted after
+    recording per-slot casualties + the unsent queue) - the batch
+    continues, skipped envelopes never send, every parent gets a
+    traceable terminal (COMPLETED/REVIEW_REJECTED/CAPTURE_FAILED/
+    JUDGMENT_FAILED) and the run ends COMPLETED_NO_RELAUNCH (zero
+    failures) or PARTIAL_COMPLETED_WITH_FAILURES,
   - THE SIX HISTORICAL DEFECT NEGATIVE REPRODUCTIONS (P0-A acceptance): every
     fixture is the REAL historical layout, referenced by original path, and
     each test proves the template refuses (or, for N1, accepts exactly what
@@ -48,6 +59,7 @@ from pathlib import Path
 import re
 import socket
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -913,29 +925,41 @@ def test_not_triggered_send_refusal_is_non_latching(tmp_path):
 
 
 def test_mark_capture_runs_trigger_gate_after_channel_gate(tmp_path):
-    """The full capture-completion path: channel gate first (a channel
-    failure still latches a stop - unchanged baseline semantics), then the
-    trigger gate marks without stopping."""
+    """The full capture-completion path: channel gate first, then the
+    trigger gate marks without stopping. A channel gate refusal is a
+    PER-PARENT capture-family skip (component 6 self-heal - the upgraded
+    semantics: an evaluation-point failure never latches the batch); the
+    latching stop survives for the burn/mixing-protection classes, proven
+    here by the first-failure latch on a synthetic stop."""
     profile = make_trigger_profile(tmp_path)
     guard = make_guard(profile, tmp_path)
     key = "T900/H91"
     set_stage(guard, key, stage="capture", review_done=True)
     work = guard.work_dir(key)
-    # Channel gate refusal stays a hard stop (baseline semantics untouched:
-    # stop() latches; the next model call is refused).
+    # Channel gate refusal skips the parent only: nothing latches, the
+    # failure is recorded in the capture ledger, the envelope never sends.
     write_trigger_runtime(work, [{"id": "trig_ok",
                                   "actions": [], "events": []}])
     guard.mark_capture(work, None)
-    assert guard.state["status"] == "STOPPED_NO_REFUND"
-    assert "evidence-channel gate refused judgment" in (
-        guard.state["first_failure"])
+    assert guard.state["status"] == "RESERVED_NO_REFUND"
+    assert guard.state["first_failure"] is None
+    assert guard.state["parents"][key]["failed"].startswith("channel_gate:")
     assert guard.state["parents"][key]["not_triggered"] == []
-    with pytest.raises(T.Stopped, match="Run already stopped"):
+    assert [row["parent"] for row in guard.state["capture_failures"]] == [key]
+    with pytest.raises(T.ParentSkipped, match="capture failure"):
         guard.reserve_call(work, "judgment-0001-r1-a1",
                            profile["policy"]["harness"],
                            profile["policy"]["timeout_seconds"],
                            {"atomic_scope": ("H91.a.trig_ok", "case-1"),
                             "scenario_ids": ["trig_ok"]})
+    # The latching stop itself is intact for the preserved classes: a
+    # synthetic first failure refuses every later call batch-wide.
+    guard3 = make_guard(profile, tmp_path, "g3")
+    guard3.stop("synthetic hard-stop class")
+    set_stage(guard3, key, stage="capture", review_done=True)
+    with pytest.raises(T.Stopped, match="Run already stopped"):
+        guard3.reserve_call(guard3.work_dir(key), "acquire-0001",
+                            profile["policy"]["harness"], 60, {})
     # A channel-clean capture runs the trigger gate beside it.
     guard2 = make_guard(profile, tmp_path, "g2")
     set_stage(guard2, key, stage="capture", review_done=True)
@@ -1445,3 +1469,567 @@ def test_default_single_mode_is_byte_for_byte_baseline(tmp_path):
     records = [{"_stem": "0001-r1", "verdict": "PASS", "judgment_completed": True,
                 "judgment": "judgment-0001-r1-a1-parsed.json"}]
     assert T.plan_rejudge_slots(records) == {}
+
+
+# ======================== per-parent review skip (component 6 amendment)
+#
+# The r12-interaction economics fix: 4 of 8 p6 waves (v103/v108/v109/v111)
+# died to a FIRST-parent independent-review rejection - the old guard's
+# mark_review latched the whole batch, so every later parent's first
+# reserve_call raised Stopped and the driver paused the pool (v111: 15
+# parents, the first one rejected on a real material defect, 14 innocent
+# parents dead beside it; the historical pool's true defect rate is
+# 20-40%, so one rejection is evidence about ONE parent). A rejected
+# parent leaves ZERO downstream calls - no burn risk - so the skip is
+# per-parent and non-latching; capture/judgment-stage transmission,
+# budget and gate failures keep the latching stop.
+
+REJECTED_PARENT_STATUS = {
+    # The REAL v111 shape of a review-rejected parent's driver record
+    # (output-p6wave1-v111/T011/C6#4/validation-status.json): status=ERROR,
+    # CandidateFailure wrapping "Independent acquisition review rejected",
+    # and NO planned_slots/completed_slots judgment accounting.
+    "status": "ERROR", "parent_id": "H91",
+    "error_type": "CandidateFailure",
+    "error": "invalid_scene_attempt: review: invalid_scene_attempt: "
+             "Independent acquisition review rejected: [\"...the observation "
+             "window is bound to the wrong point-phase snapshot...\"]",
+}
+
+
+def make_review_skip_profile(tmp_path, parents=("H91", "H92")):
+    """A synthetic fresh-mode MULTI-parent profile over the trigger-gate
+    scenario set: every parent gets its own registry row against the one
+    frozen plan, so guard-level batch economics (one parent rejected, the
+    rest running) are exercisable offline."""
+    tmp_path = Path(tmp_path)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    make_trigger_profile(tmp_path)  # writes plan.json (6 scenarios) for T900
+    policy = json.loads((tmp_path / "m.json").read_text())["policy"]
+    (tmp_path / "m.json").write_text(json.dumps(
+        {"schema": "trig", "tasks": [{"id": "T900", "parent_ids": list(parents)}],
+         "policy": policy}) + "\n")
+    (tmp_path / "r.json").write_text(json.dumps(
+        {"schema": "trig", "candidates": [
+            {"task_id": "T900", "parent_id": parent,
+             "plan_path": str(tmp_path / "plan.json")}
+            for parent in parents]}) + "\n")
+    channels = {"trig_ok": ["state"], "trig_dead": [], "trig_partial": [],
+                "adaptive_ok": ["state"], "adaptive_dead": ["state"],
+                "src_only": []}
+    document = {
+        "schema": T.PROFILE_SCHEMA, "extension_id": "review-skip",
+        "output_name": "output-review-skip", "policy": policy,
+        "identity": {"policy_mode": "fresh",
+                     "manifest": str(tmp_path / "m.json"),
+                     "registry": str(tmp_path / "r.json")},
+        "parents": [{"task": "T900", "parent": parent,
+                     "scenarios_channels": channels,
+                     "imported_slots": [], "fresh_review_calls": 1}
+                    for parent in parents],
+        "concurrency": {"policy": policy["concurrency"], "effective_send_gate": 2},
+    }
+    return T.load_profile(write_profile(tmp_path, document))
+
+
+def test_review_rejection_skips_parent_batch_completes_partial(tmp_path):
+    """(a) The two-parent economics: the FIRST parent's review is rejected -
+    it is skipped per-parent (recorded in review_rejections, nothing
+    latched) - and the SECOND parent runs review -> capture -> gated
+    judgment to completion; both post-run checks pass and the terminal
+    state is PARTIAL_COMPLETED_REVIEW_REJECTIONS."""
+    profile = make_review_skip_profile(tmp_path)
+    guard = make_guard(profile, tmp_path)
+    key1, key2 = "T900/H91", "T900/H92"
+    work1, work2 = guard.work_dir(key1), guard.work_dir(key2)
+    harness, timeout = (profile["policy"]["harness"],
+                        profile["policy"]["timeout_seconds"])
+    # Parent 1: the review call dispatches and is REJECTED.
+    work1.mkdir(parents=True, exist_ok=True)
+    guard.reserve_call(work1, "review-1", harness, timeout, {})
+    guard.mark_review(work1, False)
+    state1 = guard.state["parents"][key1]
+    assert state1["failed"] == "review_rejected"
+    assert state1["stage"] == "failed"
+    assert guard.state["review_rejections"] == [
+        {"parent": key1, "name": "review-1", "failure": "review_rejected"}]
+    # The old first-failure batch kill is gone: nothing latched.
+    assert guard.state["status"] == "RESERVED_NO_REFUND"
+    assert guard.state["first_failure"] is None
+    # Parent 2 runs the whole pipeline while parent 1 is dead.
+    guard.reserve_call(work2, "review-1", harness, timeout, {})
+    guard.mark_review(work2, True)
+    write_trigger_runtime(work2, [TRIG_SCENARIOS[name]["row"]()
+                                  for name in TRIG_SCENARIOS])
+    guard.mark_capture(work2, None)
+    parent2 = next(p for p in profile["parents"]
+                   if f"{p['task']}/{p['parent']}" == key2)
+    bindings = parent2["_slot_bindings"]
+    gated = set(guard.state["parents"][key2]["not_triggered_slots"])
+    sendable = [stem for stem in parent2["_slots"] if stem not in gated]
+    for stem in sendable:
+        binding = bindings[stem]
+        guard.reserve_call(work2, f"judgment-{stem}-a1", harness, timeout,
+                           {"atomic_scope": (binding["atom_id"], binding["case_id"]),
+                            "scenario_ids": [binding["scenario_id"]]})
+        (work2 / "slots" / f"{stem}.json").write_text(
+            json.dumps(_complete_slot(bindings, stem)))
+    guard.verify_judgments(work2, _FakeFull(work2))
+    assert guard.state["parents"][key2]["judgments_verified"] == len(parent2["_slots"])
+    # Post-run: the rejected parent carries the driver's own failure record
+    # (the real v111 shape); the healthy parent completes planned-minus-gated.
+    (work1 / "validation-status.json").write_text(
+        json.dumps(REJECTED_PARENT_STATUS))
+    (work2 / "validation-status.json").write_text(json.dumps(
+        {"status": "NEEDS_RETRY", "parent_id": "H92",
+         "planned_slots": len(parent2["_slots"]),
+         "completed_slots": len(parent2["_slots"]) - len(gated)}))
+    guard.verify_run_completion(key1, work1)  # accepted as the recorded skip
+    guard.verify_run_completion(key2, work2)
+    guard.verify_run_ledger(key1)             # zero judgment dispatches
+    guard.verify_run_ledger(key2)
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+    assert guard.state["completion"] == {
+        "planned_parents": 2,
+        "parent_terminals": {key1: "REVIEW_REJECTED", key2: "COMPLETED"},
+        "completed_parents": [key2],
+        "failed_parents": {"REVIEW_REJECTED": [key1]}}
+    assert guard.state["parents"][key1]["terminal"] == "REVIEW_REJECTED"
+    assert guard.state["parents"][key2]["terminal"] == "COMPLETED"
+    # No judgment work may hide under the skip: a rejected parent whose
+    # driver record claims COMPLETED slots is refused.
+    (work1 / "validation-status.json").write_text(json.dumps(
+        {"status": "COMPLETED", "parent_id": "H91",
+         "planned_slots": len(parent2["_slots"]),
+         "completed_slots": len(parent2["_slots"])}))
+    with pytest.raises(T.Stopped, match="zero judgment accounting"):
+        guard.verify_run_completion(key1, work1)
+
+
+def test_all_parents_review_rejected_partial_zero_judgments(tmp_path):
+    """(b) Every parent rejected: the run still verifies (each parent's
+    driver record corroborates its skip), ZERO judgment sends dispatch,
+    and the terminal state is PARTIAL - not a latched stop."""
+    profile = make_review_skip_profile(tmp_path)
+    guard = make_guard(profile, tmp_path)
+    harness, timeout = (profile["policy"]["harness"],
+                        profile["policy"]["timeout_seconds"])
+    for key in ("T900/H91", "T900/H92"):
+        work = guard.work_dir(key)
+        work.mkdir(parents=True, exist_ok=True)
+        guard.reserve_call(work, "review-1", harness, timeout, {})
+        guard.mark_review(work, False)
+        (work / "validation-status.json").write_text(
+            json.dumps(REJECTED_PARENT_STATUS))
+        guard.verify_run_completion(key, work)
+        guard.verify_run_ledger(key)
+    # The ledger holds exactly the two authorized review calls: a rejection
+    # spends its one review call and nothing else.
+    assert [row["name"] for row in guard.state["call_ledger"]] == [
+        "review-1", "review-1"]
+    assert not any(row["name"].startswith("judgment-")
+                   for row in guard.state["call_ledger"])
+    assert guard.state["first_failure"] is None
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+    assert guard.state["completion"] == {
+        "planned_parents": 2,
+        "parent_terminals": {"T900/H91": "REVIEW_REJECTED",
+                             "T900/H92": "REVIEW_REJECTED"},
+        "completed_parents": [],
+        "failed_parents": {"REVIEW_REJECTED": ["T900/H91", "T900/H92"]}}
+
+
+def test_review_approval_terminal_state_unchanged(tmp_path):
+    """(c) Regression: an approved review behaves exactly as before - the
+    parent advances to capture, review_rejections stays empty, and a
+    zero-rejection zero-failure run still ends COMPLETED_NO_RELAUNCH."""
+    profile = make_review_skip_profile(tmp_path, parents=("H91",))
+    guard = make_guard(profile, tmp_path)
+    key = "T900/H91"
+    work = guard.work_dir(key)
+    guard.reserve_call(work, "review-1", profile["policy"]["harness"],
+                       profile["policy"]["timeout_seconds"], {})
+    guard.mark_review(work, True)
+    state = guard.state["parents"][key]
+    assert state["failed"] is None and state["stage"] == "capture"
+    assert state["review_done"] is True
+    assert guard.state["review_rejections"] == []
+    assert guard.state["status"] == "RESERVED_NO_REFUND"
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "COMPLETED_NO_RELAUNCH"
+    assert guard.state["completion"] == {
+        "planned_parents": 1,
+        "parent_terminals": {key: "COMPLETED"},
+        "completed_parents": [key],
+        "failed_parents": {}}
+
+
+def test_rejected_parent_slots_never_send_and_batch_continues(tmp_path):
+    """(d) Whitelist deduction, live side: after a review rejection every
+    further model call for that parent - judgment slot, acquire, anything -
+    is refused NON-LATCHING (ParentSkipped, the NotTriggered
+    contract), so a residual attempt can never take the remaining parents
+    down with it; the next parent reserves cleanly and the post-run ledger
+    check expects an empty dispatch set for the rejected parent."""
+    profile = make_review_skip_profile(tmp_path)
+    guard = make_guard(profile, tmp_path)
+    key1, key2 = "T900/H91", "T900/H92"
+    work1, work2 = guard.work_dir(key1), guard.work_dir(key2)
+    harness, timeout = (profile["policy"]["harness"],
+                        profile["policy"]["timeout_seconds"])
+    guard.reserve_call(work1, "review-1", harness, timeout, {})
+    guard.mark_review(work1, False)
+    kwargs = {"atomic_scope": ("H91.a.trig_ok", "case-1"),
+              "scenario_ids": ["trig_ok"]}
+    with pytest.raises(T.ParentSkipped, match="review failure"):
+        guard.reserve_call(work1, "judgment-0001-r1-a1", harness, timeout, kwargs)
+    with pytest.raises(T.ParentSkipped, match="review failure"):
+        guard.reserve_call(work1, "acquire-0001", harness, 60, {"data": "x"})
+    # Non-latching: no stop, no first failure, no phantom ledger entry.
+    assert guard.state["status"] == "RESERVED_NO_REFUND"
+    assert guard.state["first_failure"] is None
+    assert guard.state["call_ledger"] == [{"parent": key1, "name": "review-1"}]
+    # The refusal follows the driver-recordable ValueError family (like
+    # NotTriggered) and is not the latching Stopped.
+    assert issubclass(T.ParentSkipped, ValueError)
+    assert not issubclass(T.ParentSkipped, T.Stopped)
+    # The batch continues: the next parent's review reserves cleanly.
+    guard.reserve_call(work2, "review-1", harness, timeout, {})
+    assert guard.state["call_ledger"][-1] == {"parent": key2, "name": "review-1"}
+    # Post-run deduction: the rejected parent's expected dispatch set is
+    # exactly empty (its whole envelope left the whitelist).
+    guard.verify_run_ledger(key1)
+
+
+def test_capture_and_channel_failures_skip_parents_batch_completes(tmp_path):
+    """(e) The capture family (the v104/v105/v106 batch kills): a capture
+    death (execute_plan raised) and an evidence-channel refusal each latch
+    ONLY their parent - recorded in capture_failures, envelopes never send,
+    driver records corroborate - and the healthy parent runs to completion;
+    the run ends PARTIAL_COMPLETED_WITH_FAILURES with exact per-parent
+    terminals."""
+    profile = make_review_skip_profile(
+        tmp_path, parents=("H91", "H92", "H93"))
+    guard = make_guard(profile, tmp_path)
+    keys = {name: f"T900/{name}" for name in ("H91", "H92", "H93")}
+    harness, timeout = (profile["policy"]["harness"],
+                        profile["policy"]["timeout_seconds"])
+    # H91: capture death - execute_plan raised (plan/environment mismatch,
+    # adaptive transmission death, capture InvalidAttempt class).
+    work1 = guard.work_dir(keys["H91"])
+    work1.mkdir(parents=True, exist_ok=True)
+    guard.reserve_call(work1, "review-1", harness, timeout, {})
+    guard.mark_review(work1, True)
+    guard.mark_capture(work1, "InvalidAttempt")
+    # H92: evidence-channel refusal - the local gate rejects the captured
+    # evidence, the parent never reaches judgment.
+    work2 = guard.work_dir(keys["H92"])
+    write_trigger_runtime(work2, [{"id": "trig_ok", "actions": [], "events": []}])
+    guard.reserve_call(work2, "review-1", harness, timeout, {})
+    guard.mark_review(work2, True)
+    guard.mark_capture(work2, None)
+    for key, work in ((keys["H91"], work1), (keys["H92"], work2)):
+        state = guard.state["parents"][key]
+        assert state["stage"] == "failed" and state["failed"]
+    assert guard.state["parents"][keys["H91"]]["failed"] == (
+        "capture_failure:InvalidAttempt")
+    assert guard.state["parents"][keys["H92"]]["failed"].startswith(
+        "channel_gate:")
+    assert {row["parent"] for row in guard.state["capture_failures"]} == {
+        keys["H91"], keys["H92"]}
+    # Nothing latched: the old v104/v105/v106 capture batch kill is gone.
+    assert guard.state["status"] == "RESERVED_NO_REFUND"
+    assert guard.state["first_failure"] is None
+    # H93 runs the whole pipeline to completion.
+    work3 = guard.work_dir(keys["H93"])
+    guard.reserve_call(work3, "review-1", harness, timeout, {})
+    guard.mark_review(work3, True)
+    write_trigger_runtime(work3, [TRIG_SCENARIOS[name]["row"]()
+                                  for name in TRIG_SCENARIOS])
+    guard.mark_capture(work3, None)
+    parent3 = next(p for p in profile["parents"]
+                   if f"{p['task']}/{p['parent']}" == keys["H93"])
+    bindings = parent3["_slot_bindings"]
+    gated = set(guard.state["parents"][keys["H93"]]["not_triggered_slots"])
+    sendable = [stem for stem in parent3["_slots"] if stem not in gated]
+    for stem in sendable:
+        binding = bindings[stem]
+        guard.reserve_call(work3, f"judgment-{stem}-a1", harness, timeout,
+                           {"atomic_scope": (binding["atom_id"], binding["case_id"]),
+                            "scenario_ids": [binding["scenario_id"]]})
+        (work3 / "slots" / f"{stem}.json").write_text(
+            json.dumps(_complete_slot(bindings, stem)))
+    guard.verify_judgments(work3, _FakeFull(work3))
+    # Residual sends for a capture-dead parent are refused NON-LATCHING
+    # (its whole judgment envelope left the whitelist).
+    with pytest.raises(T.ParentSkipped, match="capture failure"):
+        guard.reserve_call(work1, "judgment-0001-r1-a1", harness, timeout,
+                           {"atomic_scope": ("a", "c"), "scenario_ids": ["trig_ok"]})
+    assert guard.state["first_failure"] is None
+    # Post-run: the two skipped parents carry the driver's per-parent
+    # failure records; the healthy parent completes planned-minus-gated.
+    for key, work in ((keys["H91"], work1), (keys["H92"], work2)):
+        (work / "validation-status.json").write_text(json.dumps(
+            {"status": "ERROR", "parent_id": key.split("/")[1],
+             "error_type": "CandidateFailure",
+             "error": "capture: ..."}))
+        guard.verify_run_completion(key, work)
+        guard.verify_run_ledger(key)  # zero judgment dispatches
+    (work3 / "validation-status.json").write_text(json.dumps(
+        {"status": "NEEDS_RETRY", "parent_id": "H93",
+         "planned_slots": len(parent3["_slots"]),
+         "completed_slots": len(parent3["_slots"]) - len(gated)}))
+    guard.verify_run_completion(keys["H93"], work3)
+    guard.verify_run_ledger(keys["H93"])
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+    assert guard.state["completion"]["parent_terminals"] == {
+        keys["H91"]: "CAPTURE_FAILED", keys["H92"]: "CAPTURE_FAILED",
+        keys["H93"]: "COMPLETED"}
+    assert guard.state["completion"]["failed_parents"] == {
+        "CAPTURE_FAILED": [keys["H91"], keys["H92"]]}
+
+
+def test_mixed_per_parent_failures_traceable_terminals(tmp_path):
+    """(g) The coordinator's mixed batch: one review rejection + one capture
+    death + the rest passing -> PARTIAL_COMPLETED_WITH_FAILURES with each
+    family in its own ledger and an exact per-parent terminal map."""
+    profile = make_review_skip_profile(tmp_path, parents=("H91", "H92", "H93"))
+    guard = make_guard(profile, tmp_path)
+    key1, key2, key3 = "T900/H91", "T900/H92", "T900/H93"
+    harness, timeout = (profile["policy"]["harness"],
+                        profile["policy"]["timeout_seconds"])
+    # H91: review rejected.
+    work1 = guard.work_dir(key1)
+    work1.mkdir(parents=True, exist_ok=True)
+    guard.reserve_call(work1, "review-1", harness, timeout, {})
+    guard.mark_review(work1, False)
+    # H92: capture death.
+    work2 = guard.work_dir(key2)
+    work2.mkdir(parents=True, exist_ok=True)
+    guard.reserve_call(work2, "review-1", harness, timeout, {})
+    guard.mark_review(work2, True)
+    guard.mark_capture(work2, "RuntimeError")
+    # H93: passes.
+    work3 = guard.work_dir(key3)
+    guard.reserve_call(work3, "review-1", harness, timeout, {})
+    guard.mark_review(work3, True)
+    write_trigger_runtime(work3, [TRIG_SCENARIOS[name]["row"]()
+                                  for name in TRIG_SCENARIOS])
+    guard.mark_capture(work3, None)
+    parent3 = next(p for p in profile["parents"]
+                   if f"{p['task']}/{p['parent']}" == key3)
+    bindings = parent3["_slot_bindings"]
+    gated = set(guard.state["parents"][key3]["not_triggered_slots"])
+    for stem in parent3["_slots"]:
+        if stem in gated:
+            continue
+        binding = bindings[stem]
+        guard.reserve_call(work3, f"judgment-{stem}-a1", harness, timeout,
+                           {"atomic_scope": (binding["atom_id"], binding["case_id"]),
+                            "scenario_ids": [binding["scenario_id"]]})
+        (work3 / "slots" / f"{stem}.json").write_text(
+            json.dumps(_complete_slot(bindings, stem)))
+    guard.verify_judgments(work3, _FakeFull(work3))
+    (work1 / "validation-status.json").write_text(
+        json.dumps(REJECTED_PARENT_STATUS))
+    (work2 / "validation-status.json").write_text(json.dumps(
+        {"status": "ERROR", "parent_id": "H92",
+         "error_type": "CandidateFailure", "error": "capture: ..."}))
+    (work3 / "validation-status.json").write_text(json.dumps(
+        {"status": "NEEDS_RETRY", "parent_id": "H93",
+         "planned_slots": len(parent3["_slots"]),
+         "completed_slots": len(parent3["_slots"]) - len(gated)}))
+    for key, work in ((key1, work1), (key2, work2), (key3, work3)):
+        guard.verify_run_completion(key, work)
+        guard.verify_run_ledger(key)
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+    assert guard.state["completion"] == {
+        "planned_parents": 3,
+        "parent_terminals": {key1: "REVIEW_REJECTED", key2: "CAPTURE_FAILED",
+                             key3: "COMPLETED"},
+        "completed_parents": [key3],
+        "failed_parents": {"REVIEW_REJECTED": [key1],
+                           "CAPTURE_FAILED": [key2]}}
+    # Each family keeps its own call_ledger-shaped audit trail.
+    assert [row["parent"] for row in guard.state["review_rejections"]] == [key1]
+    assert [row["parent"] for row in guard.state["capture_failures"]] == [key2]
+    assert guard.state["judgment_failures"] == []
+
+
+def _casualty_slot(bindings, stem, kind="service"):
+    slot = _complete_slot(bindings, stem)
+    slot.update(verdict="UNKNOWN", judgment_completed=False, accepted_attempt=None,
+                first_attempt={"valid": False}, judgment=None, process=None,
+                last_error_type="JudgeUnmeasurable", last_error_kind=kind,
+                attempt_limit=1)
+    return slot
+
+
+def test_judgment_infra_failure_partial_slots_continue_batch(tmp_path):
+    """(f) The judgment family: judge_checkpoint raises on a local infra
+    outage only AFTER recording per-slot casualties (dispatched once,
+    UNKNOWN + infra kind) and the unsent queue (no slot file) in
+    resume-status.json. The launcher owns the failure per-parent: the
+    casualty/unsent shapes are the only incomplete slots accepted, the
+    ledger equals whitelist minus gated minus unsent, and the healthy
+    sibling still completes - PARTIAL with JUDGMENT_FAILED."""
+    profile = make_review_skip_profile(tmp_path)
+    guard = make_guard(profile, tmp_path)
+    key1, key2 = "T900/H91", "T900/H92"
+    work1, work2 = guard.work_dir(key1), guard.work_dir(key2)
+    harness, timeout = (profile["policy"]["harness"],
+                        profile["policy"]["timeout_seconds"])
+    # Parent 1: review + capture pass, then the judgment stage dies mid-run.
+    guard.reserve_call(work1, "review-1", harness, timeout, {})
+    guard.mark_review(work1, True)
+    write_trigger_runtime(work1, [TRIG_SCENARIOS[name]["row"]()
+                                  for name in TRIG_SCENARIOS])
+    guard.mark_capture(work1, None)
+    parent1 = next(p for p in profile["parents"]
+                   if f"{p['task']}/{p['parent']}" == key1)
+    bindings = parent1["_slot_bindings"]
+    gated = set(guard.state["parents"][key1]["not_triggered_slots"])
+    sendable = [stem for stem in parent1["_slots"] if stem not in gated]
+    casualty_stem, unsent_stem = sendable[-1], sendable[-2]
+    for stem in sendable:
+        if stem in (casualty_stem, unsent_stem):
+            continue
+        binding = bindings[stem]
+        guard.reserve_call(work1, f"judgment-{stem}-a1", harness, timeout,
+                           {"atomic_scope": (binding["atom_id"], binding["case_id"]),
+                            "scenario_ids": [binding["scenario_id"]]})
+        (work1 / "slots" / f"{stem}.json").write_text(
+            json.dumps(_complete_slot(bindings, stem)))
+    # The casualty dispatched once and died of the infra outage; the unsent
+    # slot never dispatched and has NO file (the driver's own contract).
+    guard.reserve_call(work1, f"judgment-{casualty_stem}-a1", harness, timeout,
+                       {"atomic_scope": (bindings[casualty_stem]["atom_id"],
+                                         bindings[casualty_stem]["case_id"]),
+                        "scenario_ids": [bindings[casualty_stem]["scenario_id"]]})
+    (work1 / "slots" / f"{casualty_stem}.json").write_text(
+        json.dumps(_casualty_slot(bindings, casualty_stem)))
+    (work1 / "resume-status.json").write_text(json.dumps(
+        {"status": "PAUSED", "planned_slots": len(parent1["_slots"]),
+         "completed_slots": len(sendable) - 2,
+         "unsent_slots": [f"{unsent_stem}.json"],
+         "interruption": {"kind": "service", "slot": f"{unsent_stem}.json"}}))
+    guard.mark_judgment_failure(key1, "service")
+    # The judgment-failed parent's partial slots verify against the
+    # casualty contract (completed + casualty + gated + unsent = planned).
+    guard.verify_judgments(work1, _FakeFull(work1))
+    state1 = guard.state["parents"][key1]
+    assert state1["judgment_unsent_slots"] == [unsent_stem]
+    assert state1["judgment_casualty_slots"] == [casualty_stem]
+    assert state1["failed"] == "judgment_failure:service"
+    # Parent 2 still runs to completion - the batch was never latched.
+    guard.reserve_call(work2, "review-1", harness, timeout, {})
+    guard.mark_review(work2, True)
+    write_trigger_runtime(work2, [TRIG_SCENARIOS[name]["row"]()
+                                  for name in TRIG_SCENARIOS])
+    guard.mark_capture(work2, None)
+    parent2 = next(p for p in profile["parents"]
+                   if f"{p['task']}/{p['parent']}" == key2)
+    gated2 = set(guard.state["parents"][key2]["not_triggered_slots"])
+    for stem in parent2["_slots"]:
+        if stem in gated2:
+            continue
+        binding = parent2["_slot_bindings"][stem]
+        guard.reserve_call(work2, f"judgment-{stem}-a1", harness, timeout,
+                           {"atomic_scope": (binding["atom_id"], binding["case_id"]),
+                            "scenario_ids": [binding["scenario_id"]]})
+        (work2 / "slots" / f"{stem}.json").write_text(
+            json.dumps(_complete_slot(parent2["_slot_bindings"], stem)))
+    guard.verify_judgments(work2, _FakeFull(work2))
+    # Post-run: the judgment-failed parent carries the driver's local-outage
+    # record with no parent-level slot accounting; its ledger equals the
+    # whitelist minus gated minus the unsent queue.
+    (work1 / "validation-status.json").write_text(json.dumps(
+        {"status": "NEEDS_RETRY", "parent_id": "H91",
+         "error_type": "JudgeInfrastructureInterrupted",
+         "error": "Judge infrastructure interrupted: {'kind': 'service', ...}"}))
+    guard.verify_run_completion(key1, work1)
+    guard.verify_run_ledger(key1)
+    (work2 / "validation-status.json").write_text(json.dumps(
+        {"status": "NEEDS_RETRY", "parent_id": "H92",
+         "planned_slots": len(parent2["_slots"]),
+         "completed_slots": len(parent2["_slots"]) - len(gated2)}))
+    guard.verify_run_completion(key2, work2)
+    guard.verify_run_ledger(key2)
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+    assert guard.state["completion"]["parent_terminals"] == {
+        key1: "JUDGMENT_FAILED", key2: "COMPLETED"}
+    assert [row["parent"] for row in guard.state["judgment_failures"]] == [key1]
+    # No judgment work hides under the skip: a fake COMPLETED accounting is
+    # refused, and so is a casualty slot without its infra marker.
+    (work1 / "validation-status.json").write_text(json.dumps(
+        {"status": "COMPLETED", "parent_id": "H91", "planned_slots": 12,
+         "completed_slots": 12}))
+    with pytest.raises(T.Stopped, match="zero judgment accounting"):
+        guard.verify_run_completion(key1, work1)
+
+
+def test_judge_wrapper_infra_kinds_split_per_parent_vs_latch(tmp_path):
+    """(h) The guarded judge_checkpoint interception point: a
+    JudgeInfrastructureInterrupted of the driver's local-outage family
+    (service/rate_limit) is owned per-parent - the guard stays live, the
+    failure lands in judgment_failures - while a credential-class kind
+    (auth) still latches the batch stop (the driver stops the shared
+    credentials pool-wide for those), as does every non-infra exception."""
+    profile = make_review_skip_profile(tmp_path)
+    guard = make_guard(profile, tmp_path)
+    key1, key2 = "T900/H91", "T900/H92"
+    work1 = guard.work_dir(key1)
+
+    class Infra(RuntimeError):
+        def __init__(self, kind):
+            self.kind = kind
+            super().__init__(f"Judge infrastructure interrupted: kind={kind}")
+
+    pending = {}
+
+    async def failing_judge(work, frozen, limiter, **kwargs):
+        raise pending["error"]
+
+    driver = SimpleNamespace(
+        import_prebuilt_candidate=lambda *a, **k: None, execute_plan=None,
+        invoke_json=None, judge_checkpoint=failing_judge,
+        getpass=SimpleNamespace(getpass=None))
+    full = SimpleNamespace(JudgeInfrastructureInterrupted=Infra,
+                           retained_judgment=None, invoke_json=None)
+    scene = SimpleNamespace(invoke_json=None)
+    frozen = {"manifest": {"policy": {"max_attempts": 1}}}
+    set_stage(guard, key1, channel_gate=True)
+    set_stage(guard, key2, channel_gate=True)
+    with T.guarded_runner(profile, (driver, full, scene), guard):
+        wrapped = driver.judge_checkpoint
+        # service: per-parent skip, guard stays live.
+        pending["error"] = Infra("service")
+        with pytest.raises(Infra):
+            asyncio.run(wrapped(work1, frozen, None))
+        assert guard.state["parents"][key1]["failed"] == "judgment_failure:service"
+        assert guard.state["judgment_failures"] == [
+            {"parent": key1, "stage": "judgment",
+             "failure": "judgment_failure:service"}]
+        assert guard.state["status"] == "RESERVED_NO_REFUND"
+        assert guard.state["first_failure"] is None
+        # rate_limit: same local-outage family.
+        pending["error"] = Infra("rate_limit")
+        with pytest.raises(Infra):
+            asyncio.run(wrapped(guard.work_dir(key2), frozen, None))
+        assert guard.state["parents"][key2]["failed"] == "judgment_failure:rate_limit"
+        assert guard.state["first_failure"] is None
+    # auth: credential class - the latch is preserved.
+    guard2 = make_guard(profile, tmp_path, "g2")
+    set_stage(guard2, key1, channel_gate=True)
+    pending["error"] = Infra("auth")
+    with T.guarded_runner(profile, (driver, full, scene), guard2):
+        with pytest.raises(Infra):
+            asyncio.run(driver.judge_checkpoint(guard2.work_dir(key1), frozen, None))
+        assert guard2.state["status"] == "STOPPED_NO_REFUND"
+        assert "judge: Infra" in guard2.state["first_failure"]
+        assert guard2.state["judgment_failures"] == []

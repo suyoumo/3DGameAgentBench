@@ -39,13 +39,42 @@ MANDATORY COMPONENTS (each pinned to a reviewed precedent):
   6. Latch: exclusive launch-claim.json (os.link), exclusive
      <output>.dispatch.json reservation, formal-OUTPUT preexistence refusal,
      first-failure latch ("no further calls"), terminal states
-     RESERVED_NO_REFUND / STOPPED_NO_REFUND / COMPLETED_NO_RELAUNCH.
+     RESERVED_NO_REFUND / STOPPED_NO_REFUND / COMPLETED_NO_RELAUNCH - plus
+     the PER-PARENT SELF-HEAL: an evaluation-point failure latches only
+     ITS parent and the batch continues with the next parent. Families:
+     independent-review rejection or review-call failure (failed=
+     "review_rejected"/"review_exception:<type>", the v103/v108/v109/v111
+     first-parent batch kills), capture death or evidence-channel refusal
+     (failed="capture_failure:<type>"/"channel_gate:<problem>", the
+     v104/v105/v106 batch kills) and judgment-stage local infra outage
+     (failed="judgment_failure:service|rate_limit" - judge_checkpoint
+     raises JudgeInfrastructureInterrupted after recording per-slot
+     casualties and the unsent queue; the casualty/unsent shapes are the
+     only incomplete slots accepted post-run). Every skipped parent is
+     recorded in a call_ledger-shaped per-family ledger, its residual
+     sends are refused non-latching (ParentSkipped), its judgment envelope
+     is deducted from the send whitelist (minus nothing for judgment
+     casualties - their dispatched sends are accounted), and each parent
+     gets a traceable terminal (COMPLETED / REVIEW_REJECTED /
+     CAPTURE_FAILED / JUDGMENT_FAILED). A run with any per-parent failure
+     ends PARTIAL_COMPLETED_WITH_FAILURES; COMPLETED_NO_RELAUNCH demands
+     zero failures. The stop-latch is preserved for the burn/mixing-
+     protection classes ONLY: the global model-call hard ceiling, sends
+     outside the derived whitelist, and identity/acceptance/pinning
+     violations - plus credential/class infra outages (auth/quota/
+     access_denied/binary_missing), where the driver stops the shared
+     credentials pool-wide anyway.
      [precedent: v90/v97 Guard claim+reservation; audited in the v86 carson
-     report "latches" finding]
+     report "latches" finding; demotion of the evaluation-point batch
+     kills: 4 of 8 p6 waves (v103/v108/v109/v111) died to a first-parent
+     review rejection and 3 (v104/v105/v106) to capture deaths, while the
+     historical pool's true material-defect rate is 20-40%]
   7. Anti-resend: every judgment dispatch must be inside the derived-and-
      pinned send whitelist; imported slots may never re-send; duplicate slot
      identity is refused; an imported review permits zero fresh review calls;
-     post-run the ledger must equal the whitelist exactly (one-shot).
+     post-run the ledger must equal the whitelist exactly (one-shot), minus
+     the never-sent gated slots and a review-rejected parent's entire
+     envelope (component 6's per-parent review skip).
      [precedent: GLM next3 v90 T023_ALLOWED_SENDS (preparation-glm-next3-v90-
      poincare/launch_main_once.py:711-714), GLM c6x8 v99 nine-name whitelist,
      T092 v97 review-import]
@@ -160,6 +189,73 @@ class NotTriggered(ValueError):
     batch is not stopped, zero API calls are spent and the case stays
     re-judgeable. This is the conservative counterpart of the latching
     channel gate refusal."""
+
+
+# The per-parent skip failure vocabulary (component 6, the r12-interaction
+# self-heal contract): every EVALUATION-POINT failure is owned by ITS
+# parent - a rejected or failed independent review ("review_rejected" /
+# "review_exception:<type>"), a capture death ("capture_failure:<type>" -
+# plan/environment mismatch, adaptive transmission death, capture
+# InvalidAttempt; v104/v105/v106) or an evidence-channel refusal
+# ("channel_gate:<problem>"), and a judgment-stage infra outage
+# ("judgment_failure:<kind>"). A skipped parent leaves ZERO further
+# authorized calls, so there is no spend left to protect. The latching
+# stop is preserved for the burn/mixing-protection classes ONLY: the
+# global model-call hard ceiling, sends outside the derived whitelist,
+# and identity/acceptance/pinning violations (frozen-material integrity).
+REVIEW_FAILURE_PREFIXES = ("review_rejected", "review_exception:")
+CAPTURE_FAILURE_PREFIXES = ("capture_failure:", "channel_gate:")
+JUDGMENT_FAILURE_PREFIXES = ("judgment_failure:",)
+# The driver's own local-outage family (run_artifact_validation.run_parent
+# local_outage): infra kinds both sides agree never pause the shared pool.
+# Credential/class-quota outages (auth/quota/access_denied/binary_missing)
+# stay latching here - the driver itself stops the shared credentials for
+# them, so per-parent healing would only misreport a pool-wide stop.
+JUDGMENT_CASUALTY_KINDS = ("service", "rate_limit")
+
+PARENT_TERMINAL_BY_FAMILY = {
+    "review": "REVIEW_REJECTED", "capture": "CAPTURE_FAILED",
+    "judgment": "JUDGMENT_FAILED",
+}
+
+
+def failure_family(failed):
+    """Classify a parent's failed marker into its per-parent family
+    ("review" / "capture" / "judgment"); None for anything else."""
+    if not isinstance(failed, str):
+        return None
+    for family, prefixes in (("review", REVIEW_FAILURE_PREFIXES),
+                             ("capture", CAPTURE_FAILURE_PREFIXES),
+                             ("judgment", JUDGMENT_FAILURE_PREFIXES)):
+        if failed.startswith(prefixes):
+            return family
+    return None
+
+
+def is_review_failure(failure) -> bool:
+    """True for the per-parent review-skip failure strings (and only them)."""
+    return isinstance(failure, str) and failure.startswith(REVIEW_FAILURE_PREFIXES)
+
+
+def is_per_parent_failure(failure) -> bool:
+    """True for every per-parent self-heal failure family (component 6)."""
+    return failure_family(failure) is not None
+
+
+class ParentSkipped(ValueError):
+    """A model call was attempted for a parent that was skipped by a
+    per-parent failure (review rejection / capture death / judgment infra
+    outage - component 6's self-heal contract).
+
+    Deliberately NON-LATCHING and ValueError-born (the NotTriggered
+    contract): the frozen driver already treats every evaluation-point
+    failure as per-parent ("let unrelated queued parents run", its own
+    stage_call comment) - the historical batch kills (v103/v108/v109/v111
+    first-parent review rejections; v104/v105/v106 capture deaths) were
+    purely the guard's first-failure latch turning every later parent's
+    first reserve_call into a pool-wide pause. A skipped parent has zero
+    authorized downstream calls, so a residual send attempt is refused
+    per-attempt and the batch moves on to the next parent."""
 
 
 # ------------------------------------------------------------------ io helpers
@@ -1020,6 +1116,13 @@ class Guard:
             "launcher_template_sha256": sha(__file__), "status": "RESERVED_NO_REFUND",
             "effective_send_gate": profile["concurrency"]["effective_send_gate"],
             "parents": parents, "call_ledger": [], "first_failure": None,
+            # Per-parent skip ledgers (call_ledger-shaped audit trails,
+            # component 6 self-heal): one row per parent per failure family -
+            # review rejections, capture/channel deaths, judgment infra
+            # outages. Post-run accounting and the PARTIAL_COMPLETED_WITH_
+            # FAILURES terminal state read these.
+            "review_rejections": [], "capture_failures": [],
+            "judgment_failures": [],
         }
         write(self.state_dir / "launch-claim.json", self.state, exclusive=True)
 
@@ -1038,6 +1141,48 @@ class Guard:
         if not condition:
             self.stop(reason)
             raise Stopped(reason)
+
+    # -- terminal state (component 6) --------------------------------------
+    def finalize_terminal_status(self):
+        """The post-run terminal state, decided only after EVERY per-parent
+        verification has passed (launch() calls this last): zero per-parent
+        failures -> COMPLETED_NO_RELAUNCH; any review rejection / capture
+        death / judgment infra outage -> PARTIAL_COMPLETED_WITH_FAILURES,
+        with a traceable per-parent terminal (COMPLETED / REVIEW_REJECTED /
+        CAPTURE_FAILED / JUDGMENT_FAILED) recorded on every parent and in
+        the completion summary. A parent failure OUTSIDE the per-parent
+        self-heal families may never hide inside a success-shaped terminal
+        state - it latches a stop instead."""
+        parents = self.state["parents"]
+        families = {key: failure_family(parent.get("failed"))
+                    for key, parent in parents.items()}
+        unexplained = sorted(key for key, family in families.items()
+                             if parents[key].get("failed") is not None
+                             and family is None)
+        self.require(not unexplained,
+                     f"Parents failed outside the per-parent self-heal "
+                     f"contract: {unexplained}; no success-shaped terminal "
+                     f"state may cover them")
+        for key, family in families.items():
+            parents[key]["terminal"] = ("COMPLETED" if family is None
+                                        else PARENT_TERMINAL_BY_FAMILY[family])
+        self.state["completion"] = {
+            "planned_parents": len(parents),
+            "parent_terminals": {key: parents[key]["terminal"]
+                                 for key in sorted(parents)},
+            "completed_parents": sorted(
+                key for key, family in families.items() if family is None),
+            "failed_parents": {
+                PARENT_TERMINAL_BY_FAMILY[family]: sorted(
+                    key for key, f in families.items() if f == family)
+                for family in ("review", "capture", "judgment")
+                if any(f == family for f in families.values())},
+        }
+        self.state["status"] = ("PARTIAL_COMPLETED_WITH_FAILURES"
+                                if any(f is not None
+                                       for f in families.values())
+                                else "COMPLETED_NO_RELAUNCH")
+        self.save()
 
     # -- topology ---------------------------------------------------------
     def parent_key(self, work) -> str:
@@ -1076,8 +1221,22 @@ class Guard:
         totals = self.profile["_totals"]
         self.require(self.state["first_failure"] is None,
                      "Run already stopped by an earlier failure; no further calls")
-        self.require(state.get("failed") is None,
-                     f"{key}: parent already failed; no further calls")
+        if state.get("failed") is not None:
+            family = failure_family(state["failed"])
+            if family is not None:
+                # Component 6 per-parent self-heal: a skipped parent
+                # (review rejection / capture death / judgment infra
+                # outage) is EXPECTED to be dead with zero further
+                # authorized calls. The refusal is non-latching (the
+                # NotTriggered contract) so a residual attempt can never
+                # take the remaining healthy parents down with it - the
+                # v103/v108/v109/v111 review-rejection and v104/v105/v106
+                # capture-death batch kills.
+                raise ParentSkipped(
+                    f"{key}: parent skipped - {family} failure "
+                    f"({state['failed']}); zero further calls for this parent, "
+                    f"the batch continues with the next parent")
+            self.require(False, f"{key}: parent already failed; no further calls")
         # COMPONENT 1: the per-call-type model condition. Adaptive decision
         # calls carry the frozen candidate's uniform decision_timeout_s; every
         # other call type carries the policy timeout. The harness binding is
@@ -1211,25 +1370,64 @@ class Guard:
         self.save()
 
     def mark_review(self, work, approved, failure="review_rejected"):
+        """Component 6, per-parent review skip (the original self-heal
+        family): a review rejection (or a review call that itself failed)
+        latches ONLY this parent. The frozen driver already continues the
+        batch after a review-stage per-parent failure; the historical batch
+        kill was this guard's stop() latch, which converted every later
+        parent's first reserve_call into a pool-wide pause (4 of 8 p6
+        waves: v103/v108/v109/v111 - first parent rejected, 14 innocent
+        parents dead beside it in v111; the pool's true material-defect
+        rate is 20-40%, so one rejection is evidence about ONE parent,
+        never about the batch). A rejected parent leaves ZERO downstream
+        calls - nothing to protect. The latching stop survives only for
+        the burn/mixing-protection classes: the global call ceiling,
+        whitelist violations and identity violations."""
         key = self.parent_key(work)
         state = self.state["parents"][key]
         state["review_done"] = True
         if approved is not True:
             state["failed"] = failure
             state["stage"] = "failed"
-            self.stop(f"{key}: independent review failed ({failure})")
+            # The call_ledger-shaped audit row (component 6): which parent,
+            # which call, which review failure - post-run accounting and the
+            # PARTIAL_COMPLETED_WITH_FAILURES terminal state read these.
+            if not any(row["parent"] == key
+                       for row in self.state["review_rejections"]):
+                self.state["review_rejections"].append(
+                    {"parent": key, "name": "review-1", "failure": failure})
         else:
             state["stage"] = "capture"
         self.save()
 
+    def _record_parent_failure(self, ledger, key, stage, failed):
+        """Append one call_ledger-shaped audit row to a per-parent failure
+        ledger (component 6 self-heal), once per parent."""
+        if not any(row["parent"] == key for row in self.state[ledger]):
+            self.state[ledger].append(
+                {"parent": key, "stage": stage, "failure": failed})
+
     def mark_capture(self, work, error=None):
+        """Component 6 self-heal, capture family: a capture death (the
+        guarded execute_plan raised - plan/environment mismatch, adaptive
+        transmission death, capture InvalidAttempt; the v104/v105/v106
+        batch kills) and an evidence-channel refusal latch ONLY this
+        parent. The frozen driver already continues the batch after a
+        capture-stage per-parent failure (CandidateFailure("capture", ...)
+        is terminal for the prebuilt candidate but pool-local); the
+        historical batch kill was this guard's stop() latch. A
+        capture-dead parent never reaches judgment, so its whole judgment
+        envelope is deducted downstream. Capture-before-review stays a
+        latching contract violation (require)."""
         key = self.parent_key(work)
         state = self.state["parents"][key]
         config = self.parent_config(key)
         if error is not None:
             state["failed"] = f"capture_failure:{error}"
             state["stage"] = "failed"
-            self.stop(f"{key}: capture failure {error}")
+            self._record_parent_failure("capture_failures", key,
+                                        "capture", state["failed"])
+            self.save()
             return
         self.require(state["review_done"], f"{key}: capture before review")
         state["capture_done"] = True
@@ -1244,7 +1442,28 @@ class Guard:
         else:
             state["failed"] = f"channel_gate:{problem}"
             state["stage"] = "failed"
-            self.stop(f"{key}: evidence-channel gate refused judgment: {problem}")
+            self._record_parent_failure("capture_failures", key,
+                                        "channel_gate", state["failed"])
+        self.save()
+
+    def mark_judgment_failure(self, key, kind):
+        """Component 6 self-heal, judgment family: judge_checkpoint RAISED
+        JudgeInfrastructureInterrupted (it records per-slot casualties and
+        the unsent queue in resume-status.json BEFORE raising - judgment
+        transmission is NOT fully self-healed inside the driver). For the
+        driver's local-outage kinds (service/rate_limit - the same family
+        run_parent never pauses the pool for) the failure is per-parent:
+        the partial slots are verified against the casualty contract and
+        the batch continues. Credential/class outages (auth/quota/
+        access_denied/binary_missing) stay latching - the driver stops the
+        shared credentials for them, so the whole pool is down anyway."""
+        state = self.state["parents"][key]
+        if state.get("failed") is not None:
+            return  # an earlier per-parent failure already owns this parent
+        state["failed"] = f"judgment_failure:{kind}"
+        state["stage"] = "failed"
+        self._record_parent_failure("judgment_failures", key,
+                                    "judgment", state["failed"])
         self.save()
 
     def mark_imported_capture(self, key):
@@ -1307,9 +1526,13 @@ class Guard:
         == slot files on disk == guard ledger slots (T012 v87 fix) - extended
         for the trigger gate (gated slots are the recorded UNKNOWN-with-reason
         files, never dispatched) and the grouped envelope (fresh sends are
-        group calls; the retained judgment-groups.json is verified against the
-        frozen plan and dual-judgment independence - two votes, two calls -
-        is asserted per case)."""
+        group calls; the retained judgment-groups.json is verified against
+        the frozen plan and dual-judgment independence - two votes, two calls -
+        is asserted per case). A parent whose judgment stage died of a local
+        infra outage (component 6 self-heal) additionally accepts exactly the
+        driver's recorded casualty shapes: dispatched-once transmission
+        casualties (UNKNOWN verdict + infra error kind) and the unsent queue
+        (no slot file at all, corroborated by resume-status.json)."""
         key = self.parent_key(work)
         state = self.state["parents"][key]
         config = self.parent_config(key)
@@ -1317,13 +1540,37 @@ class Guard:
         self.require(state["channel_gate"] is True,
                      f"{key}: judgments without a passed gate")
         expected = set(config["_slots"])
+        # Component 6 self-heal, judgment family: the driver recorded its
+        # per-slot casualties and the unsent queue in resume-status.json
+        # BEFORE raising JudgeInfrastructureInterrupted; a healthy parent
+        # may never show either shape (unsent stays empty outside the
+        # casualty mode, so the strict three-layer equivalence is the
+        # default behavior, byte for byte).
+        casualty_mode = failure_family(state.get("failed")) == "judgment"
+        unsent = set()
+        if casualty_mode:
+            resume_path = Path(work) / "resume-status.json"
+            self.require(resume_path.is_file(),
+                         f"{key}: judgment-failed parent retained no "
+                         f"resume-status.json")
+            resume = read(resume_path)
+            unsent = {name[:-5] for name in resume.get("unsent_slots") or []
+                      if isinstance(name, str) and name.endswith(".json")}
+            self.require(unsent <= expected
+                         and isinstance(resume.get("interruption"), dict)
+                         and resume["interruption"].get("kind")
+                         == state["failed"].split(":", 1)[1],
+                         f"{key}: resume-status.json does not corroborate the "
+                         f"recorded judgment infra outage")
+            state["judgment_unsent_slots"] = sorted(unsent)
         slot_files = sorted((Path(work) / "slots").glob("*.json"))
         stems = {path.stem for path in slot_files}
-        self.require(len(slot_files) == len(stems) == len(expected),
-                     f"{key}: expected {len(expected)} slot files, found {len(slot_files)} "
+        self.require(len(slot_files) == len(stems) == len(expected - unsent),
+                     f"{key}: expected {len(expected - unsent)} slot files, "
+                     f"found {len(slot_files)} "
                      f"(planned = scenarios x atomic_checks x 2; the T012 duo v86 "
                      f"atom-case miscount class)")
-        self.require(stems == expected,
+        self.require(stems == expected - unsent,
                      f"{key}: slot file set != planned judgment slots")
         imported = set(config.get("imported_slots") or [])
         gated = set(state.get("not_triggered_slots") or [])
@@ -1385,15 +1632,17 @@ class Guard:
             dispatched_members = cover & {
                 stem for name in dispatched_groups
                 for stem in stems_by_call.get(name, ())}
-            self.require((expected - imported - gated - dropped)
+            self.require((expected - imported - gated - dropped - unsent)
                          == dispatched_members | single_ledger,
                          f"{key}: ledger judgment coverage != sendable slot files "
-                         f"(planned minus imported, not_triggered and driver drops)")
+                         f"(planned minus imported, not_triggered, driver drops "
+                         f"and the recorded unsent queue)")
         else:
             self.require(single_ledger == stems - imported - gated,
                          f"{key}: ledger judgment slots != freshly dispatched slot files")
         invocations = set()
         per_case = {}
+        casualties = set()
         for path in slot_files:
             slot = read(path)
             stem = path.stem
@@ -1416,6 +1665,14 @@ class Guard:
                              and slot.get("judgment_completed") is False,
                              f"{key}: slot {stem} carries a preflight drop without "
                              f"its UNKNOWN record")
+                continue
+            if (casualty_mode and slot.get("judgment_completed") is not True
+                    and slot.get("verdict") == "UNKNOWN"
+                    and slot.get("last_error_kind") in JUDGMENT_CASUALTY_KINDS):
+                # Component 6 casualty: dispatched once, killed by the
+                # recorded infra outage - an UNKNOWN placeholder with the
+                # error marker, never a verdict, stays re-judgeable.
+                casualties.add(stem)
                 continue
             if slot.get("batch_attempt"):
                 # Grouped member: its accepted vote is the GROUP call.
@@ -1468,6 +1725,8 @@ class Guard:
                 self.require(len(entry["calls"]) == entry["repeats"],
                              f"{key}: case {atom_id}/{case_id} repeats share one "
                              f"judgment call (two votes must be two calls)")
+        if casualty_mode:
+            state["judgment_casualty_slots"] = sorted(casualties)
         state["judgments_verified"] = len(slot_files)
         self.save()
 
@@ -1525,11 +1784,35 @@ class Guard:
 
     def verify_run_completion(self, key, work):
         """The post-run per-parent status check (factored from launch() so the
-        conservative trigger-gate semantics are testable): completed_slots
-        must equal planned minus exactly the tolerated incomplete stems, and
-        the driver status must be COMPLETED when nothing is tolerated."""
+        conservative trigger-gate semantics are testable): a parent skipped
+        by ANY per-parent self-heal family (review rejection, capture death,
+        judgment infra outage) is accepted as exactly that - the driver's
+        own per-parent failure record with zero slot accounting in the
+        parent result (ERROR/NEEDS_RETRY, no planned/completed slots; the
+        real v111 shape; judgment casualties are accounted separately by
+        verify_judgments); every other parent must satisfy completed_slots
+        == planned minus exactly the tolerated incomplete stems, with the
+        driver status COMPLETED when nothing is tolerated. Batch-level,
+        this accepts completed == planned - per-parent failure deductions -
+        gated (an unexplained failure never reaches this check - it
+        latches a stop)."""
         parent = self.parent_config(key)
+        state = self.state["parents"][key]
         status = read(Path(work) / "validation-status.json")
+        if failure_family(state.get("failed")) is not None:
+            # Component 6 self-heal: the guard's skip must be corroborated
+            # by the driver's own per-parent failure record, and no
+            # COMPLETED slot accounting may hide under the skip (judgment
+            # casualties live in the slot-file layer, verified separately).
+            self.require(status.get("status") in {"ERROR", "NEEDS_RETRY"}
+                         and status.get("planned_slots") in (None, 0)
+                         and status.get("completed_slots") in (None, 0),
+                         f"{key}: skipped parent must carry the driver's own "
+                         f"failure record with zero judgment accounting "
+                         f"(found status={status.get('status')!r}, "
+                         f"planned={status.get('planned_slots')!r}, "
+                         f"completed={status.get('completed_slots')!r})")
+            return
         tolerated = self.tolerated_incomplete(key, work)
         self.require(status.get("planned_slots") == len(parent["_slots"])
                      and status.get("completed_slots")
@@ -1540,10 +1823,16 @@ class Guard:
 
     def verify_run_ledger(self, key):
         """The post-run judgment dispatch check (factored from launch()):
-        single mode - the dispatched judgments equal the send whitelist minus
-        the never-sent gated slots, exactly; grouped mode - every dispatched
-        name is an authorized group call or scheduled re-judge send, without
-        duplicates, within the derived envelope."""
+        single mode - the dispatched judgments equal the send whitelist
+        minus the never-sent gated slots, minus a review/capture-skipped
+        parent's ENTIRE envelope (its slots never send - the v90
+        imported-slot deduction pattern applied at run time) and minus a
+        judgment-failed parent's recorded unsent queue (its dispatched
+        slots and casualties are all accounted), exactly; grouped mode -
+        every dispatched name is an authorized group call or scheduled
+        re-judge send, without duplicates, within the derived envelope (a
+        review/capture-skipped parent dispatches none and passes
+        trivially)."""
         parent = self.parent_config(key)
         names = [row["name"] for row in self.state["call_ledger"]
                  if row["parent"] == key]
@@ -1566,14 +1855,27 @@ class Guard:
                          <= len(parent["_whitelist"]) + parent["_rejudge_allowance"],
                          f"{key}: grouped judgment send envelope exceeded")
         else:
+            family = failure_family(self.state["parents"][key].get("failed"))
+            if family in ("review", "capture"):
+                # Component 6 whitelist deduction: a review/capture-skipped
+                # parent's judgment slots are all subtracted - its expected
+                # dispatch set is empty.
+                self.require(judgments == [],
+                             f"{key}: a {family}-skipped parent dispatches zero "
+                             f"judgment sends (its whole envelope is deducted)")
+                return
             gated = set(self.state["parents"][key]["not_triggered_slots"] or [])
+            unsent = (set(self.state["parents"][key].get(
+                "judgment_unsent_slots") or [])
+                if family == "judgment" else set())
             effective = [name for name in parent["_whitelist"]
                          if name.removeprefix("judgment-").removesuffix("-a1")
-                         not in gated]
+                         not in gated and name.removeprefix("judgment-")
+                         .removesuffix("-a1") not in unsent]
             self.require(judgments == effective,
                          f"{key}: the dispatched judgments must equal the send "
                          f"whitelist exactly (one-shot; imported slots never "
-                         f"re-send; not_triggered slots never send)")
+                         f"re-send; not_triggered and unsent slots never send)")
 
 
 @contextmanager
@@ -1619,6 +1921,17 @@ def guarded_runner(profile, modules, guard):
             guard.mark_capture(work, type(error).__name__)
             raise
         guard.mark_capture(work, None)
+        if guard.state["parents"][key].get("failed") is not None:
+            # The channel gate refused judgment for THIS parent (component 6
+            # self-heal): abort the parent's acquisition instead of letting
+            # the driver walk into judge_checkpoint, whose channel-gate
+            # require would latch the whole batch. The driver wraps this
+            # ValueError-born refusal as CandidateFailure("capture", ...) -
+            # terminal per-parent ERROR, batch continues.
+            raise ParentSkipped(
+                f"{key}: capture refused judgment "
+                f"({guard.state['parents'][key]['failed']}); the parent is "
+                f"skipped and the batch continues")
         return runtime
 
     @wraps(original_judge)
@@ -1634,7 +1947,18 @@ def guarded_runner(profile, modules, guard):
         try:
             slots = await original_judge(work, frozen, limiter, **kwargs)
         except BaseException as error:
-            guard.stop(f"{key}: judge: {type(error).__name__}")
+            # Component 6 self-heal, judgment family: judge_checkpoint
+            # raises JudgeInfrastructureInterrupted AFTER recording its
+            # per-slot casualties and the unsent queue (resume-status.json).
+            # The driver's local-outage kinds never pause the pool, so the
+            # launcher owns the failure per-parent; credential/class kinds
+            # stop the shared credentials pool-wide and stay latching, as
+            # does every non-infra exception (identity/integrity class).
+            if (isinstance(error, full.JudgeInfrastructureInterrupted)
+                    and getattr(error, "kind", None) in JUDGMENT_CASUALTY_KINDS):
+                guard.mark_judgment_failure(key, error.kind)
+            else:
+                guard.stop(f"{key}: judge: {type(error).__name__}")
             raise
         guard.verify_judgments(work, full)
         if guard.profile["policy"]["judgment_grouping"] == "grouped":
@@ -1726,7 +2050,14 @@ async def launch(profile, modules, acceptance_path):
                                      profile["identity"]["registry"]))
         for parent in profile["parents"]:
             key = f"{parent['task']}/{parent['parent']}"
-            guard.verify_run_completion(key, output / parent["task"] / parent["parent"])
+            work = output / parent["task"] / parent["parent"]
+            # Component 6 self-heal: a judgment-failed parent keeps partial
+            # slots - verify them against the casualty contract here (the
+            # judge wrapper only verifies parents whose judge_checkpoint
+            # returned).
+            if failure_family(guard.state["parents"][key].get("failed")) == "judgment":
+                guard.verify_judgments(work, modules[1])
+            guard.verify_run_completion(key, work)
         for parent in profile["parents"]:
             key = f"{parent['task']}/{parent['parent']}"
             guard.verify_run_ledger(key)
@@ -1737,8 +2068,11 @@ async def launch(profile, modules, acceptance_path):
             key = f"{document['task']}/{document['parent']}"
             task, name = key.split("/", 1)
             verify_imported_unchanged(profile, document, output / task / name)
-        guard.state["status"] = "COMPLETED_NO_RELAUNCH"
-        guard.save()
+        # Component 6 terminal state: PARTIAL_COMPLETED_WITH_FAILURES when
+        # any parent was skipped by a per-parent failure (review rejection /
+        # capture death / judgment infra outage), else the exact baseline
+        # COMPLETED_NO_RELAUNCH (zero failures).
+        guard.finalize_terminal_status()
         return 0
     except BaseException as error:
         guard.stop(f"Run: {type(error).__name__}")
