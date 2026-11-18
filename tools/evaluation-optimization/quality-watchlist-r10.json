@@ -1,0 +1,58 @@
+{
+ "schema": "hardbench37-quality-watchlist/v1",
+ "created": "2026-11-17",
+ "source": "r10 bridge-audit C-class classification",
+ "entries": [
+  {
+   "task": "T009",
+   "parent": "H02",
+   "output": "output-minimax-pool-1-v10-fast",
+   "class": "C",
+   "bridge": "prepareH02 -> startSlide(offender)",
+   "status": "watch",
+   "action": "待原生重采（fixture 武装被测铲球行为）"
+  },
+  {
+   "task": "T012",
+   "parent": "C5#2",
+   "output": "output-shard-07-v4",
+   "class": "C",
+   "bridge": "prepareDamage -> spawnBall x4 瞄准桅杆",
+   "status": "watch",
+   "action": "修复路径=射程内原生开火重设计"
+  },
+  {
+   "task": "T012",
+   "parent": "H11",
+   "output": "output-minimax-fresh-unresolved-v21",
+   "class": "C",
+   "bridge": "prepareH11 -> spawnBall 水线链弹",
+   "status": "watch",
+   "action": "修复路径=敌 AI 原生齐射"
+  },
+  {
+   "task": "T014",
+   "parent": "C6#5",
+   "output": "output-step-pool-2-v8",
+   "class": "C",
+   "bridge": "prepareWave6 -> startWave(6) 直调",
+   "status": "review-only",
+   "action": "低优先：'past progression can be seeded' 条款 vs 执行被测过渡之辨，人工可辩护，暂不 hold"
+  }
+ ],
+ "cleared": [
+  {
+   "task": "T017",
+   "parent": "C6#3",
+   "verdict": "B 类无需 hold",
+   "reason": "startRace(2)+stepTraffic(0)=原生开赛场景进入，被测物理全原生"
+  },
+  {
+   "task": "T027",
+   "parent": "C7#2",
+   "verdict": "B 类无需 hold",
+   "reason": "startCampaign+洪水前置，criterion 明文授权"
+  }
+ ],
+ "principle": "观察不动数据：raw 状态与原票不改写；解除须新证据+fresh review+完整双判"
+}
