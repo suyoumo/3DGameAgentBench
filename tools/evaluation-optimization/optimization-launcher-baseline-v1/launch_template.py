@@ -58,6 +58,31 @@ MANDATORY COMPONENTS (each pinned to a reviewed precedent):
      to the origin receipt. [precedent: GLM v89 / T092 v96 / c6x8 v99 fixes
      for the duo v88, T092 v95 and c6x8 v98 "Frozen parent changed"
      deadlocks; executable negative proof: test_realpath_template.py]
+  9. Trigger gate (pre-judgment, same layer as the channel gate): for every
+     scenario the captured runtime evidence must show trigger traces - the
+     runtime actions trajectory covers the plan's action sequence (an
+     adaptive scenario instead needs a non-empty actually-decided
+     trajectory), a ready_js achievement snapshot (preparation.validated with
+     its archived readiness), and a non-empty observe projection. A case
+     without trigger traces is NEVER sent for judgment: its slots are
+     pre-written through the driver's own preflight_error skip contract as
+     UNKNOWN-with-reason ("not_triggered: ..."), the guard refuses any
+     residual send non-latching (NotTriggered), and the batch continues.
+     Conservative by design: never stops the batch, spends zero API calls,
+     stays re-judgeable, results land in launch-state next to
+     channel_report for audit.
+ 10. Grouped judgment + re-judge PREP BRANCH (default OFF; experimental value
+     of policy.judgment_grouping, pending the diagnostic-grouped-exp three-
+     threshold conclusion): in "grouped" mode the launcher derives a per-
+     group send envelope (judgment-<group>-rN-a1, one-shot a1; the frozen
+     driver enumerates the compatibility groups itself and the launcher
+     verifies the retained judgment-groups.json against the frozen plan
+     post-run), reuses the trigger gate before any send, and schedules one
+     single re-judge slot (judgment-<slot>-a2, counted in the budget) for
+     every case whose grouped verdict is UNKNOWN or whose accepted group
+     contains a FAIL. The default "single" keeps the exact baseline
+     behavior; dual-judgment independence (two votes, two calls) is asserted
+     in both modes.
 
 --check is strictly offline: zero model calls, zero credential reads, no
 claim or reservation files. MAIN alone may --launch with a fresh
@@ -94,6 +119,7 @@ GUARD_STATE_SCHEMA = "hardbench37-launcher-guard-state/v1"
 DISPATCH_SCHEMA = "hardbench37-launcher-dispatch/v1"
 ACCEPTANCE_SCHEMA = "hardbench37-launcher-main-acceptance/v1"
 JUDGMENT_ALIAS = re.compile(r"^judgment-(\d{4})-r([12])-a(\d+)$")
+GROUP_ALIAS = re.compile(r"^judgment-(g\d{4})-r([12])-a1$")
 ACQUIRE_ALIAS = re.compile(r"^acquire-(\d{4})$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 POLICY_KEYS = (
@@ -102,6 +128,13 @@ POLICY_KEYS = (
     "max_attempts", "concurrency", "browser_concurrency", "parent_concurrency",
     "requests_per_minute", "judgment_grouping",
 )
+# judgment_grouping: "single" (default - the exact baseline behavior) or
+# "grouped" (the experimental diagnostic-grouped-exp value). The frozen
+# driver's own vocabulary for a grouped run is "scene"; DRIVER_GROUPING is
+# the asserted mapping at manifest-policy equality.
+GROUPING_MODES = ("single", "grouped")
+DRIVER_GROUPING = {"single": "single", "grouped": "scene"}
+NOT_TRIGGERED_PREFIX = "not_triggered:"
 IDENTITY_MODES = ("fresh", "frozen-continuation")
 IMPORT_KINDS = ("review", "evidence")
 # Capture-side state a REVIEW-kind import must never carry: the capture runs
@@ -115,6 +148,18 @@ FORBIDDEN_REVIEW_IMPORT_ENTRIES = (
 
 class Stopped(ValueError):
     """The launcher refused to proceed; the run latches STOPPED_NO_REFUND."""
+
+
+class NotTriggered(ValueError):
+    """A judgment send was refused because its scenario shows no trigger
+    trace in the captured runtime evidence (trigger gate, component 9).
+
+    Deliberately NON-LATCHING and ValueError-born: the frozen driver's
+    per-attempt handler catches exactly this exception family, records the
+    slot as UNKNOWN with this reason and moves on to the next case - the
+    batch is not stopped, zero API calls are spent and the case stays
+    re-judgeable. This is the conservative counterpart of the latching
+    channel gate refusal."""
 
 
 # ------------------------------------------------------------------ io helpers
@@ -182,8 +227,9 @@ def load_profile(path) -> dict:
     if not isinstance(policy, dict) or any(key not in policy for key in POLICY_KEYS):
         raise Stopped("Profile policy is missing frozen-policy keys")
     if (policy["max_attempts"] < 1 or policy["timeout_seconds"] <= 0
-            or policy["judgment_grouping"] != "single"):
-        raise Stopped("Profile policy violates the one-shot frozen semantics")
+            or policy["judgment_grouping"] not in GROUPING_MODES):
+        raise Stopped("Profile policy violates the one-shot frozen semantics "
+                      "(judgment_grouping must be single or grouped)")
     identity = profile.get("identity")
     if not isinstance(identity, dict) or identity.get("policy_mode") not in IDENTITY_MODES:
         raise Stopped("identity.policy_mode must be exactly one of "
@@ -279,6 +325,27 @@ def planned_adaptive(profile, parent):
             if scenario.get("acquisition_mode") == "adaptive"}
 
 
+def planned_bindings(profile, parent):
+    """Per-slot frozen identity (slot stem -> scenario/atom/case/repeat) from
+    the registry candidate plan - the layer the trigger gate pre-writes and
+    the grouped envelope verifies against. Same enumeration order as
+    planned_jobs (scenarios x atomic_checks x 2)."""
+    row = registry_row(profile, parent)
+    plan = read(row["plan_path"])
+    bindings, index = {}, 0
+    for scenario in plan["scenarios"]:
+        for binding in scenario.get("atomic_checks") or []:
+            index += 1
+            for repeat in (1, 2):
+                bindings[f"{index:04d}-r{repeat}"] = {
+                    "scenario_id": scenario["id"],
+                    "atom_id": binding.get("atom_id"),
+                    "case_id": binding.get("case_id"),
+                    "repeat": repeat,
+                }
+    return bindings
+
+
 def derived_send_whitelist(profile, parent):
     """Allowed judgment sends = every planned slot minus the imported slots,
     each dispatched as attempt a1 (one-shot; retry sessions are a deliberate
@@ -300,7 +367,8 @@ def derive_profile(profile) -> dict:
     parents_by_key = {}
     for document in identity.get("imports") or []:
         parents_by_key.setdefault(f"{document['task']}/{document['parent']}", []).append(document)
-    totals = {"fresh_review": 0, "judgment_sends": 0, "adaptive": 0, "slots": 0}
+    totals = {"fresh_review": 0, "judgment_sends": 0, "adaptive": 0, "slots": 0,
+              "rejudge_sends": 0}
     for parent in profile["parents"]:
         key = f"{parent['task']}/{parent['parent']}"
         imports_here = parents_by_key.get(key, [])
@@ -338,6 +406,11 @@ def derive_profile(profile) -> dict:
                               f"timeout and within the schema cap 180")
         whitelist = derived_send_whitelist(profile, parent)
         pinned_whitelist = profile.get("guard", {}).get("judgment_send_whitelist")
+        grouping = profile["policy"]["judgment_grouping"]
+        if grouping == "grouped" and pinned_whitelist is not None:
+            raise Stopped(f"{key}: grouped mode cannot pin an exact judgment send "
+                          f"whitelist - the frozen driver derives the compatibility "
+                          f"groups (judgment-<group>-rN-a1); pin the budget instead")
         if pinned_whitelist is not None and sorted(pinned_whitelist) != sorted(whitelist):
             raise Stopped(f"{key}: pinned judgment send whitelist does not equal the "
                           f"derivation (planned minus imported, a1 only)")
@@ -351,26 +424,51 @@ def derive_profile(profile) -> dict:
                           "(import and dispatch cannot be mixed for the same stage)")
         if capture_imported and parent.get("imported_slots") is None:
             raise Stopped(f"{key}: an evidence import must declare its imported slots")
+        bindings = planned_bindings(profile, parent)
+        if set(bindings) != names:
+            raise Stopped(f"{key}: per-slot binding derivation drifted from the planned "
+                          f"slot names (the trigger gate and the grouped envelope share "
+                          f"this enumeration)")
         parent["_slots"] = sorted(names)
         parent["_whitelist"] = sorted(whitelist)
         parent["_acquire_timeout"] = acquire_timeout
         parent["_review_imported"] = review_imported
         parent["_capture_imported"] = capture_imported
+        # Trigger-gate inputs: the frozen plan's action sequence per scenario
+        # (adaptive scenarios plan none - their trace is a non-empty decided
+        # trajectory) plus the per-slot identity and the per-scenario case set
+        # (the grouped envelope's membership check).
+        parent["_plan_triggers"] = {
+            scenario["id"]: {"actions": scenario.get("actions") or [],
+                             "acquisition_mode": scenario.get("acquisition_mode")}
+            for scenario in scenarios}
+        parent["_slot_bindings"] = bindings
+        parent["_scenario_bindings"] = {
+            scenario["id"]: sorted((binding.get("atom_id"), binding.get("case_id"))
+                                   for binding in scenario.get("atomic_checks") or [])
+            for scenario in scenarios}
+        # Grouped send envelope: fresh sends are group calls bounded by the
+        # planned fresh slot count (worst case every case its own group), and
+        # the re-judge allowance is one scheduled single per fresh slot.
+        parent["_rejudge_allowance"] = len(whitelist) if grouping == "grouped" else 0
         totals["fresh_review"] += fresh_review
         totals["judgment_sends"] += len(whitelist)
         totals["adaptive"] += sum(adaptive.values())
         totals["slots"] += len(names)
+        totals["rejudge_sends"] += parent["_rejudge_allowance"]
     budget = profile.get("budget", {})
     if budget:
         derived_total = (totals["fresh_review"] + totals["judgment_sends"]
-                         + totals["adaptive"])
+                         + totals["adaptive"] + totals["rejudge_sends"])
         if (budget.get("judgment_calls") not in (None, totals["judgment_sends"])
                 or budget.get("fresh_review_calls") not in (None, totals["fresh_review"])
                 or budget.get("slot_files") not in (None, totals["slots"])
                 or budget.get("adaptive_decision_ceiling") not in (None, totals["adaptive"])
+                or budget.get("rejudge_calls") not in (None, totals["rejudge_sends"])
                 or budget.get("total_model_call_hard_ceiling") not in (None, derived_total)):
             raise Stopped("Profile budget does not equal the derivation "
-                          "(fresh reviews + judgment sends + adaptive ceiling)")
+                          "(fresh reviews + judgment sends + re-judge allowance "
+                          "+ adaptive ceiling)")
     profile["_totals"] = totals
     return profile
 
@@ -466,6 +564,160 @@ def channel_report(work: Path, parent):
     if problems:
         return None, "; ".join(problems)
     return report, None
+
+
+# ------------------------------------------------------------- trigger gate
+
+def _action_identity(action):
+    """Normalized identity of one planned/native input action for coverage
+    matching. The frozen plan pins JSON floats (x: 640.0) while the runtime
+    trajectory records ints (x: 640); numbers therefore compare as floats and
+    None fields (until_js) are ignored."""
+    if not isinstance(action, dict) or not isinstance(action.get("kind"), str) or not action["kind"]:
+        return None
+    identity = {}
+    for key, value in action.items():
+        if key == "kind" or value is None:
+            continue
+        if isinstance(value, bool):
+            identity[key] = value
+        elif isinstance(value, (int, float)):
+            identity[key] = float(value)
+        else:
+            identity[key] = value
+    return action["kind"], tuple(sorted(identity.items()))
+
+
+def _actions_cover(planned_actions, runtime_actions, *, adaptive=False):
+    """The runtime trajectory must carry the plan's action sequence as an
+    in-order subsequence: extra native inputs (adaptive decisions, reloads)
+    may interleave, but every planned input must have happened, in order. An
+    adaptive scenario plans no actions (the acquisition decides them); its
+    trigger trace is instead a non-empty actually-decided trajectory."""
+    if adaptive:
+        return isinstance(runtime_actions, list) and len(runtime_actions) > 0
+    trajectory = [_action_identity(entry.get("action")) if isinstance(entry, dict) else None
+                  for entry in (runtime_actions or [])]
+    cursor = 0
+    for planned in planned_actions or []:
+        wanted = _action_identity(planned)
+        if wanted is None:
+            return False
+        while cursor < len(trajectory) and trajectory[cursor] != wanted:
+            cursor += 1
+        if cursor >= len(trajectory):
+            return False
+        cursor += 1
+    return True
+
+
+def _ready_snapshot(preparation):
+    """ready_js achievement snapshot. The harness sets preparation.validated
+    =True only after ready_js evaluated true - the publication-wait loop may
+    legitimately move initial_result from false to true (real v97 offline
+    runs show both) - and archives the readiness snapshot beside it. A failed
+    readiness keeps validated absent/false and a preparation_failure marker."""
+    return (isinstance(preparation, dict)
+            and preparation.get("validated") is True
+            and isinstance(preparation.get("readiness"), dict)
+            and bool(preparation["readiness"]))
+
+
+def _observe_projection_nonempty(row):
+    """The observe projection (observe_js events / sample_observe_js samples)
+    must have produced at least one non-empty record - a scenario whose live
+    state was never projected has no trigger trace to judge."""
+    events = row.get("events") or []
+    if any(isinstance(event, dict) and event.get("state") not in (None, {}, [], "")
+           for event in events):
+        return True
+    samples = row.get("samples") or []
+    return any(isinstance(sample, dict) and sample.get("state") not in (None, {}, [], "")
+               for sample in samples)
+
+
+def trigger_report(work: Path, parent):
+    """Component 9 - the pre-judgment TRIGGER gate, channel_report's sibling:
+    for every scenario of the parent, the captured (or imported) runtime
+    evidence must show trigger traces - (1) the runtime actions trajectory
+    covers the plan's action sequence (adaptive: a non-empty decided
+    trajectory), (2) a ready_js achievement snapshot, (3) a non-empty observe
+    projection. Source-evidenced rows never carry a live trigger trace and
+    pass by their source proof (channel-gate parity). Returns (report,
+    problems): report maps scenario -> evidence summary for the launch-state
+    audit; problems maps scenario -> reason for every scenario WITHOUT
+    trigger traces (None when every scenario triggered). Zero API, purely
+    local, never stops anything by itself."""
+    scenarios = parent["scenarios_channels"]
+    runtime_path = work / "runtime.json"
+    if not runtime_path.is_file():
+        return None, {scenario: "capture runtime.json is missing"
+                      for scenario in scenarios}
+    rows = read(runtime_path)
+    by_id = {row.get("id"): row for row in rows} if isinstance(rows, list) else {}
+    triggers = parent.get("_plan_triggers") or {}
+    problems, report = {}, {}
+    for scenario in scenarios:
+        row = by_id.get(scenario)
+        if row is None:
+            problems[scenario] = "no capture row"
+            report[scenario] = {"capture_row": False}
+            continue
+        if (row.get("acquisition_mode") == "source"
+                or row.get("capture_status") == "source_only"):
+            report[scenario] = {"source_evidenced": True}
+            continue
+        planned = triggers.get(scenario)
+        if planned is None:
+            problems[scenario] = "frozen plan triggers unavailable"
+            report[scenario] = {"plan_available": False}
+            continue
+        evidence = {
+            "actions_covered": _actions_cover(
+                planned.get("actions"), row.get("actions"),
+                adaptive=planned.get("acquisition_mode") == "adaptive"),
+            "ready_snapshot": _ready_snapshot(row.get("preparation")),
+            "observe_projection": _observe_projection_nonempty(row),
+        }
+        report[scenario] = evidence
+        missing = sorted(check for check, passed in evidence.items() if not passed)
+        if missing:
+            problems[scenario] = "missing trigger traces: " + ", ".join(missing)
+    return report, (problems or None)
+
+
+def plan_rejudge_slots(slot_records):
+    """Pure derivation of the grouped-mode re-judge schedule (component 10):
+    after the grouped responses are parsed, every case slot whose own verdict
+    is UNKNOWN - or whose accepted group (batch_attempt) contains a FAIL -
+    is scheduled ONE single re-judge send, judgment-<slot>-a2. Unscheduled:
+    incomplete slots (never sent / driver-side drops), which stay the
+    trigger-gate/preflight contracts. Returns {slot stem: {send, reason}}."""
+    by_group = {}
+    for record in slot_records:
+        group = record.get("batch_attempt")
+        if group:
+            by_group.setdefault(group, []).append(record)
+    failing = {group for group, members in by_group.items()
+               if any(member.get("verdict") == "FAIL" for member in members)}
+    plan = {}
+    for record in slot_records:
+        stem = record.get("_stem") or record.get("slot")
+        if (not isinstance(stem, str)
+                or not re.fullmatch(r"\d{4}-r[12]", stem)
+                or not record.get("judgment_completed")
+                or record.get("preflight_error")):
+            continue
+        verdict = record.get("verdict")
+        group = record.get("batch_attempt")
+        if verdict == "UNKNOWN":
+            reason = "unknown_verdict"
+        elif group and group in failing:
+            reason = "group_contains_fail"
+        else:
+            continue
+        plan[stem] = {"send": f"judgment-{stem}-a2", "reason": reason}
+    return plan
 
 
 # ---------------------------------------------------------------- imports
@@ -583,7 +835,16 @@ def validate_material(profile, *, scratch_root=None):
     verify_pins(pins)
     profile["_pins"] = pins
     manifest = read(root_path(profile["identity"]["manifest"]))
-    if manifest["policy"] != profile["policy"]:
+    policy = profile["policy"]
+    manifest_policy = manifest["policy"]
+    # The profile spells the grouping mode in launcher vocabulary; the frozen
+    # manifest carries the driver's own ("scene" == grouped). Everything else
+    # must match field-for-field.
+    if (manifest_policy.get("judgment_grouping") != DRIVER_GROUPING[policy["judgment_grouping"]]
+            or {key: value for key, value in manifest_policy.items()
+                if key != "judgment_grouping"}
+            != {key: value for key, value in policy.items()
+                if key != "judgment_grouping"}):
         raise Stopped("Manifest policy does not equal the profile's frozen policy")
     for document in profile["identity"].get("imports") or []:
         verify_import(profile, document)
@@ -628,12 +889,17 @@ def expected_acceptance(profile) -> dict:
         "slot_files": totals["slots"],
         "total_model_call_hard_ceiling": (totals["fresh_review"]
                                           + totals["judgment_sends"]
-                                          + totals["adaptive"]),
+                                          + totals["adaptive"]
+                                          + totals["rejudge_sends"]),
         "timeout_seconds_review_judgment": profile["policy"]["timeout_seconds"],
         "judgment_concurrency_policy": profile["concurrency"]["policy"],
         "effective_send_gate": profile["concurrency"]["effective_send_gate"],
         "judgments_per_case": 2,
     }
+    grouped = profile["policy"]["judgment_grouping"] == "grouped"
+    if grouped:
+        limits["judgment_grouping"] = "grouped"
+        limits["rejudge_call_allowance"] = totals["rejudge_sends"]
     acquire_timeouts = {p["_acquire_timeout"] for p in profile["parents"]
                         if p.get("_acquire_timeout") is not None}
     if len(acquire_timeouts) > 1:
@@ -650,8 +916,13 @@ def expected_acceptance(profile) -> dict:
         "manifest": str(manifest_path), "manifest_sha256": pins[manifest_path],
         "registry": str(registry_path), "registry_sha256": pins[registry_path],
         "formal_output": str(ROOT / profile["output_name"]),
-        "judgment_send_whitelist": {f"{p['task']}/{p['parent']}": p["_whitelist"]
-                                    for p in profile["parents"]},
+        "judgment_send_whitelist": {
+            f"{p['task']}/{p['parent']}":
+                ({"group_send_envelope": len(p["_whitelist"]),
+                  "group_send_form": "judgment-<group>-rN-a1 (one-shot a1)",
+                  "rejudge_allowance": p["_rejudge_allowance"]}
+                 if grouped else p["_whitelist"])
+            for p in profile["parents"]},
         "limits": limits,
         "history_not_refunded": True,
         "implicit_resume_or_retry": False,
@@ -738,6 +1009,9 @@ class Guard:
                 "capture_done": parent["_capture_imported"],
                 "capture_imported": parent["_capture_imported"],
                 "channel_gate": None, "channel_report": None,
+                "trigger_report": None, "trigger_problems": {},
+                "not_triggered": [], "not_triggered_slots": [],
+                "judgment_groups": None, "rejudge_slots": {},
                 "judgment_slots": [], "adaptive_calls": {}, "failed": None,
             }
         self.state = {
@@ -820,8 +1094,17 @@ class Guard:
                          "Model condition changed")
         self.require(len(self.state["call_ledger"])
                      < totals["fresh_review"] + totals["judgment_sends"]
-                     + totals["adaptive"],
+                     + totals["adaptive"] + totals.get("rejudge_sends", 0),
                      "Total model-call hard ceiling reached")
+        if name == "judgment-prepare":
+            # Grouped-mode local sizing probe (component 10): invoke_json
+            # with prepare_only=True returns before any request is written -
+            # zero API, so no ledger entry and no budget consumption. Only
+            # the frozen driver's grouped path issues it.
+            self.require(policy["judgment_grouping"] == "grouped"
+                         and state["stage"] == "judgment" and state["capture_done"],
+                         f"{key}: judgment-prepare is a grouped-judgment local probe")
+            return
         if name == "review-1":
             self.require(not state["review_imported"],
                          f"{key}: review-1 is imported; zero fresh review calls "
@@ -834,21 +1117,86 @@ class Guard:
                          f"{key}: judgment before a completed capture")
             self.require(state["channel_gate"] is True,
                          f"{key}: judgment before the evidence-channel gate passed")
-            # COMPONENT 7: the send whitelist. Imported slots may never
-            # re-send; every dispatch must be an authorized one-shot a1 send.
-            self.require(name in set(config["_whitelist"]),
-                         f"{key}: {name} is outside the derived judgment send whitelist "
-                         f"(imported slots never re-send; only planned a1 sends dispatch)")
+            # COMPONENT 9: a case whose scenario shows no trigger trace is
+            # never sent for judgment. Non-latching by design (see
+            # NotTriggered): the driver records the slot as UNKNOWN-with-
+            # reason and the batch continues.
+            scenario_ids = kwargs.get("scenario_ids")
+            scenario = scenario_ids[0] if scenario_ids else None
+            if scenario in set(state.get("not_triggered") or []):
+                raise NotTriggered(
+                    f"{key}: {name} not sent: scenario {scenario} shows no trigger "
+                    f"trace ({state.get('trigger_problems', {}).get(scenario)}); the "
+                    f"case is marked not_triggered (UNKNOWN-with-reason) and stays "
+                    f"re-judgeable")
+            if policy["judgment_grouping"] == "grouped":
+                # COMPONENT 10: in grouped mode fresh sends are GROUP calls
+                # (judgment-<group>-rN-a1); a single-name send is authorized
+                # only as an a2 re-judge scheduled by plan_rejudge_slots.
+                stem = name.removeprefix("judgment-").removesuffix("-a2")
+                self.require(JUDGMENT_ALIAS.fullmatch(name).group(3) == "2"
+                             and stem in set(state.get("rejudge_slots") or []),
+                             f"{key}: {name} is outside the grouped re-judge envelope "
+                             f"(fresh single sends are superseded by "
+                             f"judgment-<group>-rN-a1 group calls)")
+            else:
+                # COMPONENT 7: the send whitelist. Imported slots may never
+                # re-send; every dispatch must be an authorized one-shot a1 send.
+                self.require(name in set(config["_whitelist"]),
+                             f"{key}: {name} is outside the derived judgment send whitelist "
+                             f"(imported slots never re-send; only planned a1 sends dispatch)")
             self.require(name not in state["judgment_slots"],
                          f"{key}: duplicate judgment slot identity")
-            self.require(len(state["judgment_slots"]) < len(config["_whitelist"]),
+            self.require(len(state["judgment_slots"])
+                         < len(config["_whitelist"]) + config["_rejudge_allowance"],
                          f"{key}: judgment send ceiling reached")
             scope = kwargs.get("atomic_scope")
-            scenario_ids = kwargs.get("scenario_ids")
             self.require(isinstance(scope, tuple) and len(scope) == 2
                          and scenario_ids
                          and scenario_ids[0] in config["scenarios_channels"],
                          f"{key}: judgment scope is not a frozen parent case")
+            state["judgment_slots"].append(name)
+        elif GROUP_ALIAS.fullmatch(name):
+            # COMPONENT 10, grouped envelope: one judgment-<group>-rN-a1 send
+            # per compatibility group the frozen driver formed over one
+            # scenario's case set. The exact group ids are driver-derived;
+            # the launcher enforces the form, the membership (every triple
+            # is a frozen (scenario, atom, case) binding of ONE scenario that
+            # passed the trigger gate), duplicate identity and the ceiling.
+            self.require(policy["judgment_grouping"] == "grouped",
+                         f"{key}: grouped judgment dispatch requires "
+                         f"policy.judgment_grouping=grouped")
+            self.require(state["stage"] == "judgment" and state["capture_done"],
+                         f"{key}: judgment before a completed capture")
+            self.require(state["channel_gate"] is True,
+                         f"{key}: judgment before the evidence-channel gate passed")
+            scenario_ids = kwargs.get("scenario_ids")
+            group_scenario = scenario_ids[0] if scenario_ids else None
+            if group_scenario in set(state.get("not_triggered") or []):
+                raise NotTriggered(
+                    f"{key}: {name} not sent: the group covers scenario "
+                    f"{group_scenario} which shows no trigger trace; gated cases "
+                    f"never merge into grouped calls")
+            bindings = {tuple(binding) for binding in config["_scenario_bindings"].get(
+                group_scenario, [])}
+            scope = kwargs.get("check_scope")
+            self.require(isinstance(scenario_ids, list) and len(scenario_ids) == 1
+                         and group_scenario in config["scenarios_channels"]
+                         and kwargs.get("atomic_scope") is None
+                         and isinstance(scope, list) and scope
+                         and all(isinstance(triple, (tuple, list)) and len(triple) == 3
+                                 and all(isinstance(value, str) and value
+                                         for value in triple)
+                                 and triple[0] == group_scenario
+                                 and (triple[1], triple[2]) in bindings
+                                 for triple in scope),
+                         f"{key}: grouped judgment scope is not one scenario's "
+                         f"frozen case set")
+            self.require(name not in state["judgment_slots"],
+                         f"{key}: duplicate judgment slot identity")
+            self.require(len(state["judgment_slots"])
+                         < len(config["_whitelist"]) + config["_rejudge_allowance"],
+                         f"{key}: judgment send ceiling reached")
             state["judgment_slots"].append(name)
         elif ACQUIRE_ALIAS.fullmatch(name):
             self.require(state["stage"] == "capture" and not state["capture_done"],
@@ -890,6 +1238,9 @@ class Guard:
         if problem is None:
             state["channel_gate"] = True
             state["stage"] = "judgment"
+            # Component 9 runs beside the passed channel gate: scenarios
+            # without trigger traces are marked (never a batch stop).
+            self.apply_trigger_gate(key)
         else:
             state["failed"] = f"channel_gate:{problem}"
             state["stage"] = "failed"
@@ -907,14 +1258,62 @@ class Guard:
                      f"{key}: imported evidence no longer passes the channel gate: "
                      f"{problem}")
         state["channel_gate"] = True
+        self.apply_trigger_gate(key)
         self.save()
+
+    def apply_trigger_gate(self, key):
+        """Component 9 live pass: compute the trigger report over the captured
+        (or imported) runtime evidence, record it in launch-state beside
+        channel_report, and pre-write the not_triggered slot files through the
+        driver's OWN preflight_error skip contract (slots/*.json with
+        verdict UNKNOWN, judgment_completed False, preflight_error
+        "not_triggered: <reason>") so those cases are never dispatched for
+        judgment - the driver skips preflight-marked slots in both single and
+        grouped mode. Conservative by design: never stops the batch, spends
+        zero API calls, and leaves every gated case re-judgeable (a
+        continuation owns the slot under the documented mutable-slot import
+        contract). Imported slots are never overwritten (byte-pinned
+        evidence)."""
+        state = self.state["parents"][key]
+        config = self.parent_config(key)
+        report, problems = trigger_report(self.work_dir(key), config)
+        state["trigger_report"] = report
+        state["trigger_problems"] = problems or {}
+        gated = sorted(problems or {})
+        state["not_triggered"] = gated
+        imported = set(config.get("imported_slots") or [])
+        slots = sorted(stem for stem, binding in config["_slot_bindings"].items()
+                       if binding["scenario_id"] in set(gated) and stem not in imported)
+        state["not_triggered_slots"] = slots
+        if slots:
+            slots_dir = self.work_dir(key) / "slots"
+            slots_dir.mkdir(parents=True, exist_ok=True)
+            for stem in slots:
+                binding = config["_slot_bindings"][stem]
+                write(slots_dir / f"{stem}.json", {
+                    **binding,
+                    "verdict": "UNKNOWN", "judgment_completed": False,
+                    "accepted_attempt": None, "first_attempt": {"valid": False},
+                    "attempt_limit": 1,
+                    "preflight_error": NOT_TRIGGERED_PREFIX
+                                       + state["trigger_problems"][binding["scenario_id"]],
+                    "not_triggered": True,
+                })
+        self.save()
+        return gated
 
     def verify_judgments(self, work, full):
         """COMPONENT 2: the three-layer set equivalence - planned slot names
-        == slot files on disk == guard ledger slots (T012 v87 fix)."""
+        == slot files on disk == guard ledger slots (T012 v87 fix) - extended
+        for the trigger gate (gated slots are the recorded UNKNOWN-with-reason
+        files, never dispatched) and the grouped envelope (fresh sends are
+        group calls; the retained judgment-groups.json is verified against the
+        frozen plan and dual-judgment independence - two votes, two calls -
+        is asserted per case)."""
         key = self.parent_key(work)
         state = self.state["parents"][key]
         config = self.parent_config(key)
+        grouped = self.profile["policy"]["judgment_grouping"] == "grouped"
         self.require(state["channel_gate"] is True,
                      f"{key}: judgments without a passed gate")
         expected = set(config["_slots"])
@@ -927,37 +1326,254 @@ class Guard:
         self.require(stems == expected,
                      f"{key}: slot file set != planned judgment slots")
         imported = set(config.get("imported_slots") or [])
-        ledger_slots = {name.removeprefix("judgment-").removesuffix("-a1")
-                        for name in state["judgment_slots"]}
-        self.require(ledger_slots == stems - imported,
-                     f"{key}: ledger judgment slots != freshly dispatched slot files")
+        gated = set(state.get("not_triggered_slots") or [])
+        single_ledger = {f"{alias.group(1)}-r{alias.group(2)}"
+                         for name in state["judgment_slots"]
+                         for alias in [JUDGMENT_ALIAS.fullmatch(name)] if alias}
+        if grouped:
+            # The retained grouping manifest is the driver's own group
+            # derivation; the launcher proves it against the frozen plan.
+            groups_path = Path(work) / "judgment-groups.json"
+            self.require(groups_path.is_file(),
+                         f"{key}: grouped run retained no judgment-groups.json")
+            groups_doc = read(groups_path)
+            groups = groups_doc.get("groups") if isinstance(groups_doc, dict) else None
+            self.require(isinstance(groups_doc, dict)
+                         and groups_doc.get("schema") == "atomic-judge-groups/v1"
+                         and isinstance(groups, list) and groups
+                         and isinstance(groups_doc.get("max_cases"), int)
+                         and groups_doc["max_cases"] >= 1,
+                         f"{key}: retained judgment-groups.json is not a valid "
+                         f"atomic-judge-groups/v1 manifest")
+            cover, valid_ids, group_stems = set(), set(), {}
+            for group in groups:
+                members = group.get("slots") if isinstance(group, dict) else None
+                group_id = group.get("id") if isinstance(group, dict) else None
+                # The retained manifest stores slot FILE names (0001-r1.json).
+                stems_here = ({name[:-5] if name.endswith(".json") else name
+                               for name in members}
+                              if isinstance(members, list) else None)
+                self.require(isinstance(group_id, str)
+                             and re.fullmatch(r"g\d{4}-r[12]", group_id or "")
+                             and isinstance(stems_here, set) and stems_here
+                             and stems_here <= expected
+                             and len(stems_here) <= groups_doc["max_cases"],
+                             f"{key}: group {group_id!r} is malformed")
+                scenarios = {config["_slot_bindings"][stem]["scenario_id"]
+                             for stem in stems_here}
+                repeats = {config["_slot_bindings"][stem]["repeat"]
+                           for stem in stems_here}
+                self.require(len(scenarios) == 1 and repeats == {int(group_id[-1])},
+                             f"{key}: group {group_id} spans several scenarios/repeats "
+                             f"(a group is one scenario's case set for one repeat)")
+                group_stems[group_id] = sorted(stems_here)
+                cover |= stems_here
+                valid_ids.add(f"judgment-{group_id}-a1")
+            self.require(cover == expected,
+                         f"{key}: judgment-groups coverage != planned slots")
+            dispatched_groups = {name for name in state["judgment_slots"]
+                                 if GROUP_ALIAS.fullmatch(name)}
+            self.require(dispatched_groups <= valid_ids,
+                         f"{key}: a dispatched group is outside the retained grouping")
+            state["judgment_groups"] = groups_doc
+            # Driver-side drops (grouped capacity/local preflight) are send-
+            # exempt but must be recorded as such on the slot files.
+            dropped = {path.stem for path in slot_files
+                       if read(path).get("preflight_error")} - gated
+            stems_by_call = {f"judgment-{group_id}-a1": stems
+                             for group_id, stems in group_stems.items()}
+            dispatched_members = cover & {
+                stem for name in dispatched_groups
+                for stem in stems_by_call.get(name, ())}
+            self.require((expected - imported - gated - dropped)
+                         == dispatched_members | single_ledger,
+                         f"{key}: ledger judgment coverage != sendable slot files "
+                         f"(planned minus imported, not_triggered and driver drops)")
+        else:
+            self.require(single_ledger == stems - imported - gated,
+                         f"{key}: ledger judgment slots != freshly dispatched slot files")
         invocations = set()
+        per_case = {}
         for path in slot_files:
             slot = read(path)
             stem = path.stem
             if stem in imported:
                 continue  # byte-imported votes carry their own historical identity
-            alias = re.fullmatch(
-                r"judgment-(\d{4})-r([12])-a(\d+)-parsed\.json", slot.get("judgment", ""))
-            self.require(alias is not None
-                         and f"{alias.group(1)}-r{alias.group(2)}" == stem
-                         and alias.group(3) == "1"
-                         and slot.get("judgment_completed") is True
-                         and slot.get("verdict") in {"PASS", "FAIL", "UNKNOWN"}
-                         and slot.get("process") == f"judgment-{stem}-a1-process.json",
-                         f"{key}: slot {stem} not completed as a one-shot a1 judgment")
-            response, validation = full.retained_judgment(work, f"judgment-{stem}-a1")
+            if stem in gated:
+                # Component 9 audit: the gated slot must be exactly the
+                # recorded UNKNOWN-with-reason marker (never dispatched).
+                self.require(slot.get("verdict") == "UNKNOWN"
+                             and slot.get("judgment_completed") is False
+                             and str(slot.get("preflight_error", "")).startswith(
+                                 NOT_TRIGGERED_PREFIX),
+                             f"{key}: slot {stem} is not the recorded not_triggered "
+                             f"UNKNOWN-with-reason")
+                continue
+            if grouped and slot.get("preflight_error"):
+                # Driver-side grouped drop (capacity/local preflight): an
+                # unsent, recorded, re-judgeable case - not a verdict.
+                self.require(slot.get("verdict") == "UNKNOWN"
+                             and slot.get("judgment_completed") is False,
+                             f"{key}: slot {stem} carries a preflight drop without "
+                             f"its UNKNOWN record")
+                continue
+            if slot.get("batch_attempt"):
+                # Grouped member: its accepted vote is the GROUP call.
+                alias = re.fullmatch(r"judgment-(g\d{4})-r([12])-a(\d+)-parsed\.json",
+                                     slot.get("judgment", ""))
+                call = (f"judgment-{alias.group(1)}-r{alias.group(2)}-a{alias.group(3)}"
+                        if alias else None)
+                self.require(alias is not None
+                             and alias.group(2) == stem[-1]
+                             and alias.group(3) == "1"
+                             and slot.get("judgment_completed") is True
+                             and slot.get("verdict") in {"PASS", "FAIL", "UNKNOWN"}
+                             and slot.get("process") == f"{call}-process.json"
+                             and slot.get("batch_attempt")
+                             == f"judgment-batches/{alias.group(1)}-r{alias.group(2)}-a1.json",
+                             f"{key}: slot {stem} not completed as a one-shot a1 "
+                             f"grouped judgment")
+            else:
+                alias = re.fullmatch(
+                    r"judgment-(\d{4})-r([12])-a(\d+)-parsed\.json", slot.get("judgment", ""))
+                call = f"judgment-{stem}-a{alias.group(3)}" if alias else None
+                self.require(alias is not None
+                             and f"{alias.group(1)}-r{alias.group(2)}" == stem
+                             and alias.group(3) == "1"
+                             and slot.get("judgment_completed") is True
+                             and slot.get("verdict") in {"PASS", "FAIL", "UNKNOWN"}
+                             and slot.get("process") == f"judgment-{stem}-a1-process.json",
+                             f"{key}: slot {stem} not completed as a one-shot a1 judgment")
+            response, validation = full.retained_judgment(work, call)
             self.require(response is not None and validation is not None
                          and validation.get("valid") is True,
                          f"{key}: slot {stem} lacks valid host acceptance")
             invocation_path = str(Path(response.invocation_path).resolve()
                                   if Path(response.invocation_path).is_absolute()
                                   else (Path(work) / response.invocation_path).resolve())
-            self.require(invocation_path not in invocations,
-                         "repeated invocation identity")
+            if grouped:
+                # Dual-judgment independence in grouped mode is per case: the
+                # two repeat slots of one case must never share a call (the
+                # group members of ONE repeat legitimately share theirs).
+                entry = per_case.setdefault((slot.get("atom_id"), slot.get("case_id")),
+                                            {"calls": set(), "repeats": 0})
+                entry["calls"].add(call)
+                entry["repeats"] += 1
+            else:
+                self.require(invocation_path not in invocations,
+                             "repeated invocation identity")
             invocations.add(invocation_path)
+        if grouped:
+            for (atom_id, case_id), entry in per_case.items():
+                self.require(len(entry["calls"]) == entry["repeats"],
+                             f"{key}: case {atom_id}/{case_id} repeats share one "
+                             f"judgment call (two votes must be two calls)")
         state["judgments_verified"] = len(slot_files)
         self.save()
+
+    def schedule_rejudge(self, key, work):
+        """COMPONENT 10, grouped mode only: after the grouped responses are
+        parsed and verified, schedule ONE single re-judge send
+        (judgment-<slot>-a2, counted in the budget) for every case slot whose
+        verdict is UNKNOWN or whose accepted group contains a FAIL. The
+        schedule is recorded in launch-state and archived as
+        rejudge-plan.json - the continuation contract. The frozen driver
+        reuses retained grouped receipts, so the re-judge sends dispatch from
+        the continuation profile that owns those slots (the v90
+        imported-slot whitelist pattern); within THIS run the guard accepts
+        exactly the scheduled a2 names should a driver path present them."""
+        state = self.state["parents"][key]
+        config = self.parent_config(key)
+        records = []
+        for path in sorted((Path(work) / "slots").glob("*.json")):
+            slot = read(path)
+            slot["_stem"] = path.stem
+            records.append(slot)
+        imported = set(config.get("imported_slots") or [])
+        gated = set(state.get("not_triggered_slots") or [])
+        plan = {stem: row for stem, row in plan_rejudge_slots(records).items()
+                if stem not in imported and stem not in gated}
+        state["rejudge_slots"] = plan
+        if plan:
+            write(Path(work) / "rejudge-plan.json", {
+                "schema": "hardbench37-launcher-rejudge-plan/v1",
+                "parent": key,
+                "slots": plan,
+                "budget": {"rejudge_calls": len(plan),
+                           "allowance": config["_rejudge_allowance"]},
+                "note": "single re-judge sends (judgment-<slot>-a2); dispatch from "
+                        "the continuation profile that owns these slots",
+            })
+        self.save()
+        return plan
+
+    def tolerated_incomplete(self, key, work):
+        """Slot stems whose incompleteness is a recorded, authorized outcome
+        rather than a broken one-shot run: the trigger gate's not_triggered
+        markers, plus (grouped mode only) the driver's own preflight drops
+        (grouped-call capacity / local payload). Everything else must be
+        completed."""
+        state = self.state["parents"][key]
+        tolerated = set(state.get("not_triggered_slots") or [])
+        if self.profile["policy"]["judgment_grouping"] == "grouped":
+            for path in sorted((Path(work) / "slots").glob("*.json")):
+                slot = read(path)
+                if (path.stem not in tolerated and slot.get("preflight_error")
+                        and slot.get("judgment_completed") is not True):
+                    tolerated.add(path.stem)
+        return tolerated
+
+    def verify_run_completion(self, key, work):
+        """The post-run per-parent status check (factored from launch() so the
+        conservative trigger-gate semantics are testable): completed_slots
+        must equal planned minus exactly the tolerated incomplete stems, and
+        the driver status must be COMPLETED when nothing is tolerated."""
+        parent = self.parent_config(key)
+        status = read(Path(work) / "validation-status.json")
+        tolerated = self.tolerated_incomplete(key, work)
+        self.require(status.get("planned_slots") == len(parent["_slots"])
+                     and status.get("completed_slots")
+                     == len(parent["_slots"]) - len(tolerated)
+                     and status.get("status")
+                     == ("COMPLETED" if not tolerated else "NEEDS_RETRY"),
+                     f"{key}: incomplete one-shot run")
+
+    def verify_run_ledger(self, key):
+        """The post-run judgment dispatch check (factored from launch()):
+        single mode - the dispatched judgments equal the send whitelist minus
+        the never-sent gated slots, exactly; grouped mode - every dispatched
+        name is an authorized group call or scheduled re-judge send, without
+        duplicates, within the derived envelope."""
+        parent = self.parent_config(key)
+        names = [row["name"] for row in self.state["call_ledger"]
+                 if row["parent"] == key]
+        judgments = sorted(name for name in names if name.startswith("judgment-"))
+        self.require(names.count("review-1")
+                     == parent.get("fresh_review_calls", 0),
+                     f"{key}: exactly the authorized review count may dispatch")
+        if self.profile["policy"]["judgment_grouping"] == "grouped":
+            self.require(len(judgments) == len(set(judgments)),
+                         f"{key}: duplicate judgment dispatch identity")
+            self.require(all(GROUP_ALIAS.fullmatch(name)
+                             or (JUDGMENT_ALIAS.fullmatch(name)
+                                 and name.removeprefix("judgment-").removesuffix("-a2")
+                                 in set(self.state["parents"][key]["rejudge_slots"]))
+                             for name in judgments),
+                         f"{key}: a dispatched judgment is outside the grouped "
+                         f"envelope (group a1 calls and scheduled re-judge a2 "
+                         f"sends only)")
+            self.require(len(judgments)
+                         <= len(parent["_whitelist"]) + parent["_rejudge_allowance"],
+                         f"{key}: grouped judgment send envelope exceeded")
+        else:
+            gated = set(self.state["parents"][key]["not_triggered_slots"] or [])
+            effective = [name for name in parent["_whitelist"]
+                         if name.removeprefix("judgment-").removesuffix("-a1")
+                         not in gated]
+            self.require(judgments == effective,
+                         f"{key}: the dispatched judgments must equal the send "
+                         f"whitelist exactly (one-shot; imported slots never "
+                         f"re-send; not_triggered slots never send)")
 
 
 @contextmanager
@@ -1010,7 +1626,8 @@ def guarded_runner(profile, modules, guard):
         key = guard.parent_key(work)
         guard.require(kwargs == {}
                       and frozen["manifest"]["policy"]["max_attempts"] == 1
-                      and frozen["manifest"]["policy"]["judgment_grouping"] == "single",
+                      and frozen["manifest"]["policy"].get("judgment_grouping", "single")
+                      == DRIVER_GROUPING[guard.profile["policy"]["judgment_grouping"]],
                       "Judge retry, partial, or grouping override is forbidden")
         guard.require(guard.state["parents"][key]["channel_gate"] is True,
                       f"{key}: judge_checkpoint reached without a passed channel gate")
@@ -1020,6 +1637,8 @@ def guarded_runner(profile, modules, guard):
             guard.stop(f"{key}: judge: {type(error).__name__}")
             raise
         guard.verify_judgments(work, full)
+        if guard.profile["policy"]["judgment_grouping"] == "grouped":
+            guard.schedule_rejudge(key, work)
         return slots
 
     def no_prompt(*args, **kwargs):
@@ -1080,7 +1699,12 @@ async def launch(profile, modules, acceptance_path):
         "parents": {f"{p['task']}/{p['parent']}": {
             "slots": len(p["_slots"]),
             "judgment_send_whitelist": p["_whitelist"],
-            "imported_slots": p.get("imported_slots") or []}
+            "imported_slots": p.get("imported_slots") or [],
+            **({"judgment_grouping": "grouped",
+                "group_send_envelope": len(p["_whitelist"]),
+                "group_send_form": "judgment-<group>-rN-a1 (one-shot a1)",
+                "rejudge_allowance": p["_rejudge_allowance"]}
+               if profile["policy"]["judgment_grouping"] == "grouped" else {})}
             for p in profile["parents"]},
         "limits": expected_acceptance(profile)["limits"],
         "implicit_resume_or_retry": False,
@@ -1102,23 +1726,10 @@ async def launch(profile, modules, acceptance_path):
                                      profile["identity"]["registry"]))
         for parent in profile["parents"]:
             key = f"{parent['task']}/{parent['parent']}"
-            status = read(output / parent["task"] / parent["parent"]
-                          / "validation-status.json")
-            guard.require(status.get("status") == "COMPLETED"
-                          and status.get("planned_slots") == len(parent["_slots"])
-                          and status.get("completed_slots") == len(parent["_slots"]),
-                          f"{key}: incomplete one-shot run")
-        ledger = guard.state["call_ledger"]
+            guard.verify_run_completion(key, output / parent["task"] / parent["parent"])
         for parent in profile["parents"]:
             key = f"{parent['task']}/{parent['parent']}"
-            names = [row["name"] for row in ledger if row["parent"] == key]
-            judgments = sorted(name for name in names if name.startswith("judgment-"))
-            guard.require(names.count("review-1")
-                          == parent.get("fresh_review_calls", 0),
-                          f"{key}: exactly the authorized review count may dispatch")
-            guard.require(judgments == parent["_whitelist"],
-                          f"{key}: the dispatched judgments must equal the send "
-                          f"whitelist exactly (one-shot; imported slots never re-send)")
+            guard.verify_run_ledger(key)
         guard.require(guard.gate_max_in_flight
                       <= profile["concurrency"]["effective_send_gate"],
                       "Send gate exceeded the effective concurrency")
@@ -1141,6 +1752,7 @@ def check_summary(profile) -> dict:
         "status": "OFFLINE_CHECKED_NOT_LAUNCHED",
         "extension_id": profile["extension_id"],
         "identity_policy": profile["identity"]["policy_mode"],
+        "judgment_grouping": profile["policy"]["judgment_grouping"],
         "model_calls": 0, "credentials_read": False,
         "parents": {f"{p['task']}/{p['parent']}": {
             "slot_files": len(p["_slots"]),
@@ -1148,7 +1760,10 @@ def check_summary(profile) -> dict:
             "imported_slots": p.get("imported_slots") or [],
             "fresh_review_calls": p.get("fresh_review_calls", 0),
             "scenario_channels": {s: sorted(k)
-                                  for s, k in p["scenarios_channels"].items()}}
+                                  for s, k in p["scenarios_channels"].items()},
+            **({"group_send_envelope": len(p["_whitelist"]),
+                "rejudge_allowance": p["_rejudge_allowance"]}
+               if profile["policy"]["judgment_grouping"] == "grouped" else {})}
             for p in profile["parents"]},
         "limits": expected_acceptance(profile)["limits"],
         "three_way_equality": (
