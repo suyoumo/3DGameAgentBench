@@ -222,3 +222,18 @@ gh pr create ... && gh pr merge <n> --repo suyoumo/3DGameAgentBench --merge
 | 工作根/diagnostic-anonymous-*/ | 八轮审核原文（v2/v3/v4a/v4b/v5-qual/v5-rec/v7/v8a/v8b） |
 | 工作根/diagnostic-batch-terminal-adjudication-20261116/ | 111+3 项收口裁决（main-ruling.json） |
 | 远端 tools/evaluation-optimization/ | 全部优化件（main 分支，PR #109-#116） |
+
+
+## 八、封版补充（2026-11-18）
+
+### 新组件与开关
+- `optimization-eff1-observe-v1/`：双闸排队观测（Tier A 零改动），`python3 -I eff1_observe.py <wave-out> <prep> [--json x]`
+- launcher 触发预检 gate：判票前本地触发痕迹检查，无痕迹 case → not_triggered 槽（UNKNOWN-with-reason）不送判，永不停批
+- launcher grouped/复判：profile `judgment_grouping: single(默认)|grouped`；启用前置=三门槛实验（G1/G2/G3）全过；budget 需钉 rejudge_calls
+- 新波次 profile 默认 `reasoning_effort: medium`（r10-absorb 实验采纳；v106 前波次保持 high 作对照）
+
+### 波次重建纪律（v103-v107 教训）
+1. 波次死因三类：review 语义拒（换父项）/ capture 计划-环境失配（换父项+修 plan）/ 传输瞬态（同材料重建+错峰）
+2. 一次性 guard 不 resume；新波次重走 01-08（编排器从不自动重试失败步骤）
+3. GLM 大流量消费者（实验/波次）错峰：同 key 不并行两路大流量
+4. capture 类方差的重 attempt 语义（guard 放宽）为大改 todolist 项，未实施
