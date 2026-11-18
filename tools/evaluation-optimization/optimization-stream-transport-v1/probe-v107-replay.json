@@ -1,0 +1,139 @@
+{
+ "schema": "optimization-stream-transport-v1/probe-v107-replay/v1",
+ "purpose": "Replay the exact v107-killing judgment call (T013/H14 judgment-0001-r1-a1) with stream:true through the shipped actor-merged-v3 SSE transport; byte-reused request payload, single-field delta.",
+ "frozen_request": "output-p6wave1-v107/T013/H14/invocations/78af8ca01b734b679e4a70fb4252c9c8/request.json",
+ "frozen_request_sha256": "b97eeee162a8e7cbf2fde77e387ce957853b45444db118b50eb3f8e82e3d9b67",
+ "frozen_request_bytes": 10086734,
+ "stream_request_sha256": "9691bfd6fac76b79c8ee59318c9738f1b2276fcf274c331f259bf87e51ff2802",
+ "stream_request_bytes": 10086733,
+ "byte_delta": "only \"stream\":false -> \"stream\":true",
+ "v107_non_stream_failure": {
+  "duration_seconds": 124.9066427910002,
+  "error": "curl: (56) Recv failure: Connection reset by peer",
+  "mode": "non-stream",
+  "http_status": null
+ },
+ "endpoint": "https://open.bigmodel.cn/api/anthropic/v1/messages",
+ "model": "GLM-5.3-FlashX",
+ "timeout_s": 600,
+ "budget": {
+  "max_calls": 3,
+  "max_cost_usd": 1.0,
+  "prior_calls_consumed_by_probe_harness_bugs": 2,
+  "note": "two earlier replays completed at the transport layer but their records were lost to probe-script bugs (post-call crash, no salvage); both consumed budget, neither is counted as evidence"
+ },
+ "transport_under_test": "actor-merged-v3/app/services/deepseek_judge.py (_curl_response stream=True + _reassemble_sse_message)",
+ "started_at": "2026-11-18T05:27:06.179256+00:00",
+ "calls": [
+  {
+   "replay": 1,
+   "mode": "timeline",
+   "ttfb_s": 2.906,
+   "chunks": 1,
+   "chunk_times_head": [
+    2.906
+   ],
+   "max_interchunk_gap_s": 0.0,
+   "response_bytes": 4,
+   "http_status": 0,
+   "returncode": 56,
+   "stderr": "curl: (56) Recv failure: Connection reset by peer\n",
+   "status": null,
+   "header_head": [],
+   "duration_s": 2.914,
+   "chunk_times_tail": [],
+   "wire_bytes": 0,
+   "wire_salvage": "salvage-replay-1.sse.bin",
+   "wire_salvage_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "sse_event_census": {},
+   "analysis_error": "_TransportFailure: service: Judge stream ended before message_start"
+  },
+  {
+   "replay": 2,
+   "mode": "v3-_curl_response",
+   "duration_s": 47.566,
+   "status": "_TransportFailure",
+   "error": "service: Judge curl failed (56): curl: (56) Recv failure: Connection reset by peer\n",
+   "partial_raw_bytes": 797686,
+   "sse_event_census": null,
+   "reassembled": null
+  },
+  {
+   "replay": 3,
+   "mode": "v3-_curl_response",
+   "duration_s": 47.885,
+   "status": "_TransportFailure",
+   "error": "service: Judge curl failed (56): curl: (56) Recv failure: Connection reset by peer\n",
+   "partial_raw_bytes": 804034,
+   "sse_event_census": null,
+   "reassembled": null
+  }
+ ],
+ "cumulative_est_cost_usd": 0.0,
+ "findings": {
+  "stream_replays_completed": 0,
+  "stream_replays_attempted": 4,
+  "stream_failure_modes": {
+   "upload_rst_2_9s": 1,
+   "mid_stream_rst_30_9s_800KB_or_460KB_partial": 3
+  },
+  "control_nonstream_v107_exact": "RST after 67.8s, 0 bytes (v107 itself: RST after 124.9s)",
+  "all_stream_survivors": false,
+  "conclusion": "The exact v107 killer call is NOT resurrected by streaming: 0/4 stream replays and 0/1 v107-exact non-stream control completed today. The gateway resets this 10MB/12-image payload class in BOTH modes, including mid-stream while deltas are actively flowing (31-48s) -- so for this payload the reset is payload-correlated gateway behavior, not the >100s idle-silence mechanism the transport change targeted. The stream transport itself is mechanically proven on the real wire: message_start/ping/thinking deltas well-formed, partial wire parses, v3 _reassemble_sse_message correctly raises a loud transport failure (never a verdict) on the truncated stream. exp2 (<=4.2MB) remains the positive evidence for stream viability on this endpoint; the 10MB class needs payload reduction, not transport changes.",
+  "real_calls_total": 7,
+  "budget": "7/10 calls, cumulative billed cost $0.00 (every call died before usage arrived)",
+  "note": "2 additional early calls were consumed by probe-harness bugs (records lost, not evidence); 9 total requests sent."
+ },
+ "finished_at": "2026-11-18T05:40:40.888793+00:00",
+ "differential_calls": {
+  "schema": "optimization-stream-transport-v1/probe-differential/v1",
+  "started_at": "2026-11-18T05:34:07.052596+00:00",
+  "frozen_request_sha256": "b97eeee162a8e7cbf2fde77e387ce957853b45444db118b50eb3f8e82e3d9b67",
+  "calls": [
+   {
+    "call": "A-control-nonstream-v107-exact",
+    "outcome": "_TransportFailure",
+    "duration_s": 67.757,
+    "error": "service: Judge curl failed (56): curl: (56) Recv failure: Connection reset by peer\n",
+    "partial_raw_bytes": 0
+   },
+   {
+    "call": "B-stream-v3-partial-capture",
+    "outcome": "_TransportFailure",
+    "duration_s": 30.942,
+    "error": "service: Judge curl failed (56): curl: (56) Recv failure: Connection reset by peer\n",
+    "partial_raw_bytes": 459795,
+    "sse_event_census_partial": {
+     "message_start": 1,
+     "ping": 1,
+     "content_block_start": 1,
+     "content_block_delta": 3414
+    },
+    "last_event_seen": "content_block_delta",
+    "partial_text_chars": 0,
+    "partial_thinking_chars": 0
+   }
+  ],
+  "finished_at": "2026-11-18T05:39:44.968049+00:00"
+ },
+ "forensics_partial_stream_wire": {
+  "source": "fixtures/stream-partial.sse.bin (call B, RST after 30.9s)",
+  "events": {
+   "message_start": 1,
+   "ping": 1,
+   "content_block_start": 1,
+   "content_block_delta": 3414
+  },
+  "delta_types": {
+   "thinking_delta": 3414
+  },
+  "thinking_chars_delivered": 11507,
+  "message_start_model": "GLM-5.3-FlashX",
+  "block": {
+   "type": "thinking",
+   "signature": ""
+  },
+  "last_event": "content_block_delta (thinking_delta)",
+  "interpretation": "the SSE data plane was fully live (3414 deltas in ~31s) when the gateway reset mid-stream"
+ }
+}
