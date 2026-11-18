@@ -1,0 +1,29 @@
+{
+ "schema": "optimization-stream-transport-v1/offline-test-summary/v1",
+ "interpreter": "actor-evidence-v61/.venv (read-only, python 3.13)",
+ "target": "actor-stream-copy (isolated patched copy) and actor-merged-v3 (published fold)",
+ "groups": {
+  "stream_transport_suite": {
+   "file": "test_stream_transport.py",
+   "isolated_copy": "20 passed",
+   "actor_merged_v3": "20 passed",
+   "junit": "stream-suite-v3-tests.xml",
+   "coverage": [
+    "SSE parser: ping/unknown ignored, CRLF normalized, multi-line data joined",
+    "reassembly: exp2-real-value fixture (event census 80, usage merge, end_turn) isomorphic message",
+    "reassembly: REAL GLM truncated wire (fixtures/stream-partial.sse.bin, 3414 thinking deltas then RST) raises loud _TransportFailure, never a verdict",
+    "incomplete/downgraded streams (no message_start / no message_stop / plain-JSON downgrade / error event) all loud failures",
+    "stream-on: curl gains -N after -sS + Accept: text/event-stream, payload stream:true, transport label -stream, raw SSE wire retained, api-response.json is the reassembled message",
+    "fail-fast ValueError on JUDGE_USE_STREAM=1 without anthropic+curl, no side effects",
+    "ZERO-CHANGE: pristine frozen module vs patched module produce identical curl commands, request bytes and masked process records with the switch unset (urllib and curl paths)",
+    "default curl command byte-equal to the frozen construction"
+   ]
+  },
+  "regression_atomic": {"count": 352, "result": "352 passed", "junit": "regression-atomic-stream-tests.xml"},
+  "regression_certification": {"count": 137, "result": "137 passed", "junit": "regression-certification-stream-tests.xml"},
+  "judge_suites": {"result": "73 passed (test_deepseek_judge.py + test_anthropic_judge.py)", "junit": "regression-judge-tests.xml"}
+ },
+ "known_flake_note": "A single non-canonical 17-file mega-invocation (regression-actor-tests.xml) shows 1 failed / 561 passed for test_long_native_hold_preserves_one_input_and_does_not_enable_dormant_samples; the IDENTICAL invocation on the untouched frozen actor-evidence-v61 reproduces the same 1 failed / 561 passed (order-dependent, pre-existing, unrelated to the patch). Both canonical groupings pass 100% on both trees; the module passes in isolation on both trees.",
+ "api_calls": 0,
+ "captures": 0
+}

@@ -1,0 +1,167 @@
+--- a/app/services/deepseek_judge.py
++++ b/app/services/deepseek_judge.py
+@@ -221,12 +221,19 @@
+     return failure
+ 
+ 
+-def _curl_response(url: str, body: bytes, api_key: str, timeout: int):
+-    command = ["curl", "-sS", "--max-time", str(max(1, int(timeout))),
+-               "--connect-timeout", str(min(30, max(1, int(timeout)))),
+-               "-X", "POST", url,
+-               "-H", "Content-Type: application/json", "--data-binary", "@-",
+-               "-w", "\n%{http_code}"]
++def _curl_response(url: str, body: bytes, api_key: str, timeout: int, stream: bool = False):
++    command = ["curl", "-sS"]
++    if stream:
++        # Keep the connection draining events as they arrive; a buffered curl
++        # holds bytes back exactly on the long generations this mode exists for.
++        command.append("-N")
++    command += ["--max-time", str(max(1, int(timeout))),
++                "--connect-timeout", str(min(30, max(1, int(timeout)))),
++                "-X", "POST", url,
++                "-H", "Content-Type: application/json", "--data-binary", "@-",
++                "-w", "\n%{http_code}"]
++    if stream:
++        command += ["-H", "Accept: text/event-stream"]
+     if url == MINIMAX_MESSAGES_URL + "/count_tokens":
+         command.extend(["-H", "Anthropic-Version: 2023-06-01"])
+     with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as authorization, \
+@@ -258,6 +265,83 @@
+     if status_code >= 400:
+         raise urllib.error.HTTPError(url, status_code, "judge http error", headers, io.BytesIO(raw_response))
+     return _WireResponse(raw_response, status_code, headers, result.stderr)
++
++
++def _parse_sse_events(raw: bytes):
++    """Parse an Anthropic server-sent-events wire into (event, document) pairs."""
++    events = []
++    for block in bytes(raw).replace(b"\r\n", b"\n").split(b"\n\n"):
++        name, data_lines = None, []
++        for line in block.decode("utf-8", errors="replace").split("\n"):
++            if line.startswith("event:"):
++                name = line.split(":", 1)[1].strip()
++            elif line.startswith("data:"):
++                data_lines.append(line.split(":", 1)[1].strip())
++        if name is None and not data_lines:
++            continue
++        document = None
++        if data_lines:
++            try:
++                document = json.loads("\n".join(data_lines))
++            except ValueError:
++                document = None
++        events.append((name, document))
++    return events
++
++
++def _reassemble_sse_message(raw: bytes):
++    """Reassemble an Anthropic SSE stream into the isomorphic non-stream message.
++
++    Validated against the GLM anthropic endpoint (diagnostic-absorb-exp exp2):
++    message_start/message_delta carry identity, stop reason and cumulative
++    usage; text/thinking deltas rebuild the ordered content blocks. A stream
++    that never started, an error event or a missing message_stop is a
++    transport failure, never a verdict; a server that silently drops the
++    stream flag and answers plain JSON fails loudly here by design.
++    """
++    message, blocks = None, {}
++    message_stop_seen = False
++    for name, document in _parse_sse_events(raw):
++        if name == "message_start":
++            candidate = (document or {}).get("message")
++            if not isinstance(candidate, dict):
++                raise _TransportFailure("Judge stream message_start carried no message object")
++            message = dict(candidate)
++        elif name == "content_block_start":
++            block = (document or {}).get("content_block")
++            if not isinstance(block, dict):
++                raise _TransportFailure("Judge stream content_block_start carried no content block")
++            blocks[(document or {}).get("index")] = dict(block)
++        elif name == "content_block_delta":
++            delta = (document or {}).get("delta") or {}
++            block = blocks.get((document or {}).get("index"))
++            if block is not None and delta.get("type") == "text_delta":
++                block["text"] = block.get("text", "") + delta.get("text", "")
++            elif block is not None and delta.get("type") == "thinking_delta":
++                block["thinking"] = block.get("thinking", "") + delta.get("thinking", "")
++        elif name == "message_delta":
++            if message is None:
++                raise _TransportFailure("Judge stream message_delta preceded message_start")
++            delta = (document or {}).get("delta") or {}
++            if delta.get("stop_reason") is not None:
++                message["stop_reason"] = delta["stop_reason"]
++            if "stop_sequence" in delta:
++                message["stop_sequence"] = delta["stop_sequence"]
++            if isinstance((document or {}).get("usage"), dict):
++                usage = dict(message.get("usage") or {})
++                usage.update(document["usage"])
++                message["usage"] = usage
++        elif name == "error":
++            raise _TransportFailure("Judge stream error event: "
++                                    + json.dumps(document, ensure_ascii=False)[:400])
++        elif name == "message_stop":
++            message_stop_seen = True
++    if message is None:
++        raise _TransportFailure("Judge stream ended before message_start")
++    if not message_stop_seen:
++        raise _TransportFailure("Judge stream ended without message_stop")
++    message["content"] = [blocks[index] for index in sorted(blocks)]
++    return message
+ 
+ 
+ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process):
+@@ -347,6 +431,9 @@
+     base_url = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
+     token_capacity = supports_minimax_token_capacity(model, protocol=protocol, base_url=base_url)
+     use_curl = os.environ.get("JUDGE_USE_CURL") == "1"
++    use_stream = os.environ.get("JUDGE_USE_STREAM") == "1"
++    if use_stream and (protocol != "anthropic" or not use_curl):
++        raise ValueError("JUDGE_USE_STREAM=1 requires JUDGE_API_PROTOCOL=anthropic with JUDGE_USE_CURL=1")
+     content = [{"type": "text", "text": prompt}]
+     images = []
+     for index, path in enumerate(image_paths):
+@@ -369,6 +456,8 @@
+         payload = {"model": model,
+                    "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}],
+                    **parameters}
++    if use_stream:
++        payload["stream"] = True
+     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+     if token_capacity and len(body) > MINIMAX_MAX_BODY_BYTES:
+         raise _CapacityExceeded("Complete request exceeds the 64MB provider transport limit")
+@@ -382,6 +471,8 @@
+         "stepfun-openai-chat" if "stepfun" in base_url else TRANSPORT)
+     if use_curl:
+         transport += "-hard-timeout"
++    if use_stream:
++        transport += "-stream"
+     process = {"schema": "judge-invocation/v1", "invocation_id": invocation_id, "name": name,
+                "invocation": str(invocation.relative_to(work)), "transport": transport, "model": model,
+                "endpoint_sha256": hashlib.sha256(base_url.encode()).hexdigest(),
+@@ -427,7 +518,7 @@
+             _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process)
+             save_json("process", process)
+         if use_curl:
+-            raw_response = _curl_response(request.full_url, body, api_key, timeout)
++            raw_response = _curl_response(request.full_url, body, api_key, timeout, stream=use_stream)
+             retain_response(raw_response, getattr(raw_response, "status", 200), getattr(raw_response, "headers", {}))
+             if getattr(raw_response, "stderr", b""):
+                 save_raw("transport-stderr.txt", raw_response.stderr)
+@@ -435,7 +526,16 @@
+             with urllib.request.urlopen(request, timeout=timeout) as response:
+                 raw_response = response.read()
+                 retain_response(raw_response, getattr(response, "status", 200), getattr(response, "headers", {}))
+-        document = json.loads(raw_response)
++        if use_stream:
++            try:
++                document = _reassemble_sse_message(raw_response)
++            except _TransportFailure as error:
++                # The SSE wire already retained is the evidence of what arrived;
++                # keep it attached so the failure path re-retains the same bytes.
++                error.raw, error.headers = bytes(raw_response), getattr(raw_response, "headers", {})
++                raise
++        else:
++            document = json.loads(raw_response)
+         save_json("api-response", document)
+         actual_model = document.get("model")
+         process.update(actual_model=actual_model, usage=document.get("usage"))
