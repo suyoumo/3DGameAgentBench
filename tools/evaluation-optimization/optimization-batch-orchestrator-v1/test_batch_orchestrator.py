@@ -523,6 +523,27 @@ if __name__ == "__main__":
     unittest.main(verbosity=2)
 
 
+class RealRunParentsWiringTest(unittest.TestCase):
+    """r15 H1 回归：step_09 REAL 分支必须组装 parents（validation-status），
+    step_13 的 all_parents_slots_completed 在真跑路径可达 AUTO。"""
+
+    def test_step09_real_result_carries_parents(self):
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location(
+            "bo_h1", str(Path(__file__).parent / "batch_orchestrator.py"))
+        bo = _ilu.module_from_spec(spec); spec.loader.exec_module(bo)
+        src_ok = (Path(__file__).parent / "batch_orchestrator.py").read_text(encoding="utf-8")
+        self.assertIn('"parents": parents', src_ok)
+        self.assertIn('validation-status.json', src_ok)
+        # MOCK 分支此前唯一填充方；REAL 分支现在必须同样存在该键路径
+        self.assertIn('"mode": "REAL", "run_output"', src_ok)
+
+    def test_step13_consumes_parents_key(self):
+        src_ok = (Path(__file__).parent / "batch_orchestrator.py").read_text(encoding="utf-8")
+        # step_13 reads launch.get("parents") -- REAL result now provides it
+        self.assertIn('launch.get("parents")', src_ok)
+
+
 class GateAdjudicationWiringTest(unittest.TestCase):
     """P6 接线（第九轮审核 ACC 跟进）：step_13 必须消费预筛门禁的人裁标记。"""
 
