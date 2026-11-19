@@ -14,6 +14,8 @@ def specification_hash(spec: dict) -> str:
 
 
 def effective_weight(value) -> float:
+    if isinstance(value, bool):
+        raise ValueError("Scored rubric weights cannot be boolean")
     weight = 1.0 if value is None else float(value)
     if not math.isfinite(weight) or weight <= 0:
         raise ValueError("Scored rubric weights must be finite and positive")
@@ -40,6 +42,11 @@ def validate_rubric_specification(spec: dict, criteria=None, *, prompt: str | No
     try:
         request = DecompositionRequest.model_validate(spec["input"])
         detailed = DetailedRubrics.model_validate(spec["detailed_rubrics"])
+        # Pydantic accepts booleans as floats; check the original scored rows.
+        for section in (spec["input"], spec["detailed_rubrics"]):
+            for row in section["rubrics"]:
+                if isinstance(row.get("weight"), bool):
+                    effective_weight(row["weight"])
         if detailed.checkpoint != request.checkpoint:
             raise ValueError("checkpoint changed")
         published = {row.criterion_id: row for row in detailed.rubrics}

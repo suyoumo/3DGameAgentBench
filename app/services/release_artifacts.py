@@ -10,14 +10,15 @@ from collections import Counter
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 
 from app.services.judge_provenance import verify_accepted, verify_invocation
-from app.services.atomic_scene import _runtime_refs, validate_atomic_evidence
+from app.services.atomic_scene import _runtime_refs, _validate_error_attributions, validate_atomic_evidence
 from app.services.evidence_contract import (
     PROTOCOL_VERSION, REPOSITORY, canonical_hash, evaluator_fingerprint, file_sha256, validate_evidence_contract,
 )
 from app.services.rubric_design.coverage_review import verify
-from app.services.scene_harness import InvalidAttempt, Plan, validate_captured_runtime
+from app.services.scene_harness import MODEL_DATA_NOTE, InvalidAttempt, Plan, validate_captured_runtime
 from app.services.rubric_specification import effective_weight, validate_rubric_specification
 from app.services.score_statistics import criterion_tracks, score_tracks
 from scripts.evidence_routing import UNSUPPORTED_RUNTIME_KINDS
@@ -74,8 +75,16 @@ def _raw_checks(raw):
 
 def _repeat_checks(raw, repeat, verified):
     """A partial batch contributes only its host-accepted original checks."""
+    validation = verified.get("host_validation")
     if "case_keys" not in repeat:
-        return _raw_checks(raw)
+        if validation is not None:
+            _require(validation["valid"] is True, "raw judgment was rejected by host validation")
+        checks = _raw_checks(raw)
+        if validation is not None:
+            _require(len(checks) == 1 and len(raw["scenarios"]) == 1
+                     and validation.get("normalized") == raw["scenarios"][0]["checks"][0],
+                     "single host validation differs from original check")
+        return checks
 
     def keys(rows):
         _require(isinstance(rows, list) and rows, "batch case keys must be a nonempty list")
@@ -87,10 +96,10 @@ def _repeat_checks(raw, repeat, verified):
         return set(result)
 
     selected = keys(repeat["case_keys"])
-    validation = verified.get("host_validation") or {}
-    table = validation.get("normalized") or {}
+    table = (validation or {}).get("normalized") or {}
     _require(isinstance(table, dict) and table.get("schema") == "atomic-judge-batch-validation/v1",
              "batch repeat requires retained per-case host validation")
+    _require(table.get("valid") is validation["valid"], "batch host validation decision differs from its table")
     requested = keys(table.get("case_keys"))
     accepted = table.get("accepted")
     _require(isinstance(accepted, list), "batch accepted checks must be a list")
@@ -153,7 +162,7 @@ def _verify_task_scope(document, base, checkpoints, trusted_sha256):
     return True, []
 
 
-def _verify_provider_judgment(directory, files, process_path, process, accepted):
+def _verify_provider_judgment(directory, files, process_path, process, accepted, *, batch):
     """Only retained wire data can establish what the judge actually returned."""
     relative = process.get("invocation")
     _require(isinstance(relative, str), "raw provider invocation missing; legacy judgment requires revalidation")
@@ -165,6 +174,9 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted)
         _require(str((invocation / name).relative_to(directory)) in files,
                  f"provider invocation file not in manifest: {name}")
     verified = verify_invocation(invocation)
+    if "host_validation" in verified:
+        _require(str((invocation / "host-validation.json").relative_to(directory)) in files,
+                 f"{'batch ' if batch else ''}host validation not in manifest")
     _require(verified["process"] == process, "raw process alias differs from retained provider invocation")
     parsed = verified["parsed"]
     if "scenario_id" in parsed:
@@ -180,9 +192,101 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted)
     _require(isinstance(endpoint, str) and len(endpoint) == 64 and
              all(character in "0123456789abcdef" for character in endpoint),
              "raw judge invocation lacks endpoint identity")
+    settings = {key: value for key, value in request.items() if key != "messages"}
+    if "max_tokens" in settings:
+        _require(type(settings["max_tokens"]) is int and settings["max_tokens"] > 0,
+                 "raw judge invocation has an invalid output budget")
+        # A slot can escalate its output cap without changing the scoring policy.
+        # The exact cap is still verified and retained in the original request.
+        settings["max_tokens"] = None
     policy = canonical_hash({"endpoint_sha256": endpoint, "transport": process.get("transport"),
-                             "request": {key: value for key, value in request.items() if key != "messages"}})
+                             "request": settings})
     return {**verified, "judge_policy_sha256": policy, "api_response": provider}
+
+
+def _attached_screenshots(directory, process_path, process):
+    """Map runtime paths to the digests verified against the retained wire request."""
+    images = process.get("images") or []
+    if not images:
+        return {}
+    invocation = (directory / process_path).parent / process["invocation"]
+    prompt = (invocation / "prompt.txt").read_text(encoding="utf-8")
+    _, marker, encoded = prompt.partition(MODEL_DATA_NOTE)
+    # Scoped calls add a batch notice before the trailing JSON data object.
+    material = json.loads(encoded[encoded.index("{"):]) if marker else {}
+    _require(isinstance(material, dict), "invalid judge request data object")
+    paths = material.get("screenshot_files")
+    aliases = material.get("screenshot_aliases", {})
+    if paths is None:
+        # Older archives may have a plain-text prompt and relocated absolute paths.
+        paths = []
+        for image in images:
+            path = Path(image["path"])
+            _require(path.parent.name == "screenshots", "judge request attachment lacks an archived screenshot path")
+            paths.append(f"screenshots/{path.name}")
+    _require(isinstance(paths, list) and len(paths) == len(images) and isinstance(aliases, dict),
+             "invalid judge request screenshot mapping")
+    attached = {}
+    for index, (path, image) in enumerate(zip(paths, images)):
+        _require(isinstance(path, str) and path.startswith("screenshots/") and path not in attached
+                 and image.get("index") == index and image.get("name") == Path(path).name
+                 and Path(image["path"]).as_posix().endswith("/" + path),
+                 "judge request screenshot path differs from attachment")
+        attached[path] = image["sha256"]
+    _require(all(path.startswith("screenshots/") and path not in attached and isinstance(target, str)
+                 and target in attached for path, target in aliases.items()),
+             "invalid judge request screenshot alias")
+    attached.update({path: attached[target] for path, target in aliases.items()})
+    return attached
+
+
+def _repeat_number(repeat, process, verified, checks, planned_indices, read, files):
+    """Recover canonical case order from production jobs, not descriptor arrival order."""
+    name = process.get("name", "")
+    if "case_keys" not in repeat:
+        match = re.fullmatch(r"judgment-(\d{4,})-r([12])-a[1-9]\d*", name)
+        if match:
+            _require(len(checks) == 1 and planned_indices.get(next(iter(checks))) == int(match[1]),
+                     "single judge repeat differs from its planned case")
+            return int(match[2])
+        return None
+
+    match = re.fullmatch(r"judgment-(g\d{4,}-r([12]))-a[1-9]\d*", name)
+    if not match:
+        return None  # Manually archived batches predate reservations and keep descriptor order.
+    number = int(match[2])
+    path = f"judgment-batches/{name.removeprefix('judgment-')}.json"
+    reservation = read(path)
+    inputs = reservation.get("inputs") or {}
+    _require(reservation.get("schema") == "atomic-judge-batch/v1" and reservation.get("name") == name
+             and reservation.get("group_id") == match[1]
+             and reservation.get("prompt_sha256") == process.get("prompt_sha256")
+             and reservation.get("max_output_tokens") == process.get("max_output_tokens")
+             and all(field in files and inputs.get(field) == files[field]
+                     for field in ("request.json", "plan.json", "runtime.json")),
+             "batch reservation differs from original invocation or frozen inputs")
+    members = reservation.get("members")
+    _require(isinstance(members, list) and all(isinstance(member, dict) for member in members),
+             "batch reservation members are invalid")
+    _require([[member.get(field) for field in ("scenario_id", "atom_id", "case_id")] for member in members]
+             == verified["host_validation"]["normalized"]["case_keys"],
+             "batch reservation differs from host-validated membership")
+    for member in members:
+        key = member["atom_id"], member["case_id"]
+        index = planned_indices.get(key)
+        _require(index is not None and member.get("repeat") == number
+                 and member.get("slot") == f"{index:04d}-r{number}.json",
+                 "batch member repeat differs from its planned slot")
+        if key in checks:
+            slot = read(f"slots/{member['slot']}")
+            _require(slot.get("judgment_completed") is True
+                     and slot.get("batch_attempt") == path
+                     and slot.get("accepted_attempt") == member.get("attempt")
+                     and all(slot.get(field) == member[field]
+                             for field in ("scenario_id", "atom_id", "case_id", "repeat"))
+                     and all(slot.get(field) == repeat[field] for field in ("judgment", "process")),
+                     "batch member does not match its completed slot")
+    return number
 
 
 def _and_status(values):
@@ -278,6 +382,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             planned[key], bindings[key] = scenario.id, check
             prerequisites[key] = sorted(inherited | {(p.atom_id, p.case_id) for p in check.prerequisites})
         scenario_cases[scenario.id] = [(c.atom_id, c.case_id) for c in scenario.atomic_checks]
+    planned_indices = {key: index for index, key in enumerate(planned, 1)}
     result = read("result.json")
     _require(result.get("source_sha256") == source_hashes, "result source identity mismatch")
     code_hashes = result.get("evaluator_code_hashes") or {}
@@ -304,7 +409,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     for key in expected_cases & set(planned):
         _require(set(prerequisites[key]) <= expected_cases,
                  f"{key}: selected scope omits a necessary prerequisite")
-    diagnostics, dispositions = {}, set()
+    diagnostics, dispositions, branchless_unknowns = {}, set(), set()
     for parent in result.get("results", []):
         for diagnostic in parent.get("diagnostics", []):
             key = (diagnostic["atom_id"], diagnostic.get("case_id", "default"))
@@ -344,6 +449,11 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                 _require(not route.get("semantic_evidence_gap"),
                          f"{key}: {route.get('semantic_evidence_gap')}")
             required = set(route["selected_evidence"])
+            if (status == "UNKNOWN" and route["selected_evidence_route"] is not None
+                    and contract.get("selected_evidence_route") is None):
+                # Fused UNKNOWN can describe the common requirements without claiming a branch.
+                required = set(route["common_evidence"])
+                branchless_unknowns.add(key)
             _require(contract.get("dimension") == atom.get("dimension"), f"{key}: dimension differs from specification")
             if key not in dispositions and diagnostic.get("failure_basis") != "source_proven_missing":
                 _require(required <= set(contract.get("required_evidence") or []), f"{key}: required evidence was weakened")
@@ -361,7 +471,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     seen_paths, seen_process_paths = set(), set()
     seen_judgments = set() if seen_judgments is None else seen_judgments
     votes = {key: [] for key in expected_cases - dispositions}
-    judge_policies, first_checks = {}, {}
+    judge_policies = {}
     for repeat in repeats:
         raw_path, process_path = repeat["judgment"], repeat["process"]
         raw_file, process_file = (directory / raw_path).resolve(), (directory / process_path).resolve()
@@ -379,7 +489,8 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
         _require(datetime.fromisoformat(process["finished_at"].replace("Z", "+00:00")) >=
                  datetime.fromisoformat(started.replace("Z", "+00:00")), "invalid invocation timestamps")
         accepted = read(raw_path)
-        verified = _verify_provider_judgment(directory, files, process_path, process, accepted)
+        verified = _verify_provider_judgment(directory, files, process_path, process, accepted,
+                                             batch="case_keys" in repeat)
         invocation_key = ("invocation", verified["invocation_id"])
         _require(invocation_key not in seen_judgments, "reused judge invocation cannot count as an independent judgment")
         seen_judgments.add(invocation_key)
@@ -389,14 +500,21 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             response_key = ("provider_response", process["endpoint_sha256"], process["model"], response_id)
             _require(response_key not in seen_judgments, "reused provider response cannot count as an independent judgment")
             seen_judgments.add(response_key)
-        if "case_keys" in repeat:
-            host_path = (process_file.parent / process["invocation"] / "host-validation.json").relative_to(directory)
-            _require(str(host_path) in files, "batch host validation not in manifest")
         checks = _repeat_checks(accepted, repeat, verified)
         _require(set(checks) <= set(planned), "raw judgment contains unplanned cases")
+        repeat_number = _repeat_number(repeat, process, verified, checks, planned_indices, read, files)
         selected_checks = expected_cases & set(checks)
         _require(selected_checks, "raw judgment has no selected cases")
         _require(not selected_checks & dispositions, "capability disposition cannot discard raw judge replies")
+        for sid in {checks[key]["scenario_id"] for key in selected_checks} & runtime.keys():
+            scenario = runtime[sid]
+            rows = [row for row in accepted["scenarios"] if isinstance(row, dict) and row.get("id") == sid]
+            _require(len(rows) == 1, "missing or duplicate raw error attribution scenario")
+            _validate_error_attributions(sid, scenario.get("errors", []),
+                                         rows[0].get("runtime_errors", []), "runtime", work=directory)
+            _validate_error_attributions(sid, scenario.get("console_errors", []),
+                                         rows[0].get("console_error_attributions", []), "console", work=directory)
+        attachments = None
         for key in selected_checks:
             check, diagnostic = checks[key], diagnostics[key]
             contract = diagnostic["evidence_contract"]
@@ -422,17 +540,33 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                                      binding=bindings[key], runtime=scenario, work=directory)
             for ref, event in resolved:
                 if ref["kind"] == "image":
-                    _require(event["screenshot"] in files, "referenced screenshot not hash-bound")
+                    path = event["screenshot"]
+                    _require(path in files, "referenced screenshot not hash-bound")
+                    if attachments is None:
+                        attachments = _attached_screenshots(directory, process_path, process)
+                    _require(files[path] == attachments.get(path),
+                             "referenced screenshot differs from judge request attachment")
                 if ref["kind"] == "source":
                     _require("source/" + ref["path"] in files, "referenced source not hash-bound")
             required = set(contract.get("required_evidence") or [])
             if check["status"] != "UNKNOWN" and check.get("failure_basis") != "source_proven_missing":
+                if key in branchless_unknowns:
+                    route = routes[key[0]]
+                    required.update(route["selected_evidence"])
+                    _require(route["route"] != "runtime_unsupported" and not required & {"audio", "video", "geometry"},
+                             f"{key}: unsupported evidence channel")
+                    _require(not route.get("semantic_evidence_gap"), f"{key}: {route.get('semantic_evidence_gap')}")
                 _require(required <= {ref["kind"] for ref in refs}, f"{key}: required observation absent")
-            votes[key].append(check["status"])
-            first_checks.setdefault(key, check)
+            votes[key].append((repeat_number, check))
     consensus, case_results = {}, []
-    for key, values in votes.items():
-        _require(len(values) >= 2, f"{key}: at least two independent raw judgments required for every selected case")
+    for key, originals in votes.items():
+        _require(len(originals) >= 2, f"{key}: at least two independent raw judgments required for every selected case")
+        numbered = {number for number, _ in originals if number is not None}
+        _require(len(numbered) == sum(number is not None for number, _ in originals),
+                 f"{key}: duplicate original repeat number")
+        if len(numbered) == len(originals):
+            originals.sort(key=lambda vote: vote[0])
+        values = [check["status"] for _, check in originals]
         stable = len(set(values)) == 1
         if strict_certification:
             _require(stable, f"{key}: repeat flip requires UNKNOWN")
@@ -449,7 +583,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                          f"{key}: fused disagreement cannot retain {field}")
         else:
             # Stable results and legacy fusion retain the first original judgment's evidence.
-            first = first_checks[key]
+            _, first = originals[0]
             published = [{k: v for k, v in ref.items() if k != "scenario_id"}
                          for ref in diagnostic["evidence_refs"]]
             _require(published == (first.get("evidence_refs") or []),
@@ -485,7 +619,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     # Require their fully verified, stable PASS across this same archived run.
     if strict_certification:
         for key in expected_cases:
-            _require(all(set(votes[p]) == {"PASS"} for p in prerequisites[key]),
+            _require(all(consensus[p] == "PASS" for p in prerequisites[key]),
                      f"{key}: necessary prerequisite did not pass consistently")
     if model is not None:
         _require(run.get("model") == model, "candidate product model mismatch")

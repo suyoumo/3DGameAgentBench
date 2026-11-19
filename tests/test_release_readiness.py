@@ -464,7 +464,7 @@ def test_specification_with_legacy_review_cannot_bypass_verifier(monkeypatch):
     assert "rubric:verification_failed:ValueError:legacy review is not a verifiable contract" in report["failed_reasons"]
 
 
-def _archive_provider_reply(work, name, raw, model="gpt-test"):
+def _archive_provider_reply(work, name, raw, model="gpt-test", *, attach_images=True):
     """Preserve an independent provider chain using an offline HTTP transport."""
     from io import BytesIO
     from unittest.mock import patch
@@ -478,7 +478,8 @@ def _archive_provider_reply(work, name, raw, model="gpt-test"):
                 "message": {"content": json.dumps(raw)}}]}
     with patch.dict("os.environ", {"JUDGE_API_KEY": "offline-fixture", "JUDGE_USE_CURL": "0"}), \
             patch("urllib.request.urlopen", return_value=BytesIO(json.dumps(provider).encode())):
-        invoke_deepseek_json(repeat_dir, "Offline release fixture", "judgment", model, 1, [])
+        images = sorted((work / "screenshots").glob("*.png")) if attach_images else []
+        invoke_deepseek_json(repeat_dir, "Offline release fixture", "judgment", model, 1, images)
     (repeat_dir / "process.json").write_bytes((repeat_dir / "judgment-process.json").read_bytes())
     return {"judgment": f"{name}/judgment.json", "process": f"{name}/process.json"}
 
@@ -652,6 +653,20 @@ def _verify_fixture_run(tmp_path, document, *, negative=False):
     return _verify_run(run, tmp_path, spec, set(routes), routes, strict_certification=True)
 
 
+def test_strict_archive_requires_attachment_for_cited_screenshot(tmp_path):
+    from app.services.release_artifacts import ArtifactError
+
+    document = archived_release(tmp_path, visual=True)
+    assert _verify_fixture_run(tmp_path, document)["repeats"] == 2
+    run = document["artifacts"]["checkpoints"][0]["candidate"]
+    work = tmp_path / run["directory"]
+    raw = _fixture_batches(tmp_path, run)[0]
+    run["repeats"][0] = _archive_provider_reply(work, "no-attachment", raw, attach_images=False)
+    _refresh_run_manifest(work, run)
+    with pytest.raises(ArtifactError, match="screenshot differs from judge request attachment"):
+        _verify_fixture_run(tmp_path, document)
+
+
 def _fixture_batches(tmp_path, run):
     work = tmp_path / run["directory"]
     return [json.loads((work / row["judgment"]).read_text()) for row in run["repeats"]]
@@ -790,7 +805,7 @@ def _change_fixture_invocation(tmp_path, run, index, *, request_changes=None, pr
     ({}, {"endpoint_sha256": "e" * 64}),
     ({}, {"transport": "different-provider-transport"}),
     ({"temperature": 0.7}, {}),
-    ({"max_tokens": 65536}, {}),
+    ({"max_completion_tokens": 65536}, {}),
     ({"reasoning_effort": "high"}, {}),
     ({"thinking": {"type": "disabled"}}, {}),
     ({"response_format": {"type": "text"}}, {}),
@@ -804,6 +819,17 @@ def test_independent_repeats_require_same_generation_policy(tmp_path, request_ch
     run = document["artifacts"]["checkpoints"][0]["candidate"]
     _change_fixture_invocation(tmp_path, run, 2, request_changes=request_changes, process_changes=process_changes)
     with pytest.raises(ArtifactError, match="judge policy differs"):
+        _verify_fixture_run(tmp_path, document)
+
+
+@pytest.mark.parametrize("invalid_budget", [True, 0, "65536"])
+def test_release_rejects_invalid_archived_output_budget(tmp_path, invalid_budget):
+    from app.services.release_artifacts import ArtifactError
+
+    document = archived_release(tmp_path, visual=True, individual=True)
+    run = document["artifacts"]["checkpoints"][0]["candidate"]
+    _change_fixture_invocation(tmp_path, run, 2, request_changes={"max_tokens": invalid_budget})
+    with pytest.raises(ArtifactError, match="invalid output budget"):
         _verify_fixture_run(tmp_path, document)
 
 
@@ -827,16 +853,21 @@ def test_distinct_invocations_cannot_reuse_the_same_provider_response_id(tmp_pat
 
 
 @pytest.mark.parametrize("positive", [False, True])
-def test_control_generation_policy_must_match_candidate_for_its_atoms(tmp_path, positive):
+@pytest.mark.parametrize("changed", ["max_tokens", "temperature"])
+def test_control_generation_policy_must_match_except_output_budget(tmp_path, positive, changed):
     document = archived_release(tmp_path)
     controls = document["artifacts"]["checkpoints"][0]["controls"]
     run = controls["positive_control"] if positive else controls["negative_controls"][0]
     for index in range(len(run["repeats"])):
-        _change_fixture_invocation(tmp_path, run, index, request_changes={"max_tokens": 65536})
+        _change_fixture_invocation(tmp_path, run, index,
+                                   request_changes={changed: 65536 if changed == "max_tokens" else 0.7})
     report = evaluate_release(document, base_dir=tmp_path,
                               trusted_task_scope_sha256=(tmp_path / "trusted-task-scope.sha256").read_text())
-    assert report["status"] == "REVIEW_REQUIRED"
-    assert any("control judge policy differs" in reason for reason in report["failed_reasons"])
+    if changed == "max_tokens":
+        assert report["status"] == "READY" and report["formal_ranking"]
+    else:
+        assert report["status"] == "REVIEW_REQUIRED"
+        assert any("control judge policy differs" in reason for reason in report["failed_reasons"])
 
 
 @pytest.mark.parametrize("identity", ["provider_response", "invocation"])

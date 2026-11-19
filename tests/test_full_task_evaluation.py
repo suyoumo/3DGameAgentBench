@@ -1,5 +1,6 @@
 """Offline wire-to-release checks for the frozen whole-task driver."""
 import asyncio
+import base64
 from copy import deepcopy
 from io import BytesIO
 import json
@@ -41,7 +42,8 @@ def checkpoint(tmp_path, *, runtime_errors=False):
     return work, spec, frozen, base / "spec.json"
 
 
-def provider_replies(monkeypatch, spec, *, malformed_first=False, malformed_all=False, runtime_errors=False):
+def provider_replies(monkeypatch, spec, *, malformed_first=False, malformed_all=False, runtime_errors=False,
+                     attribution_source="index.html:1"):
     calls = []
     for key, value in {"JUDGE_API_KEY": "offline-fixture", "JUDGE_USE_CURL": "0",
                        "JUDGE_BASE_URL": "https://offline.invalid/v1"}.items():
@@ -59,7 +61,7 @@ def provider_replies(monkeypatch, spec, *, malformed_first=False, malformed_all=
         if runtime_errors:
             raw["scenarios"][0]["runtime_errors"] = [{
                 "index": 0, "origin": "game", "reasoning": f"Independent attribution {index}",
-                "source_evidence": ["index.html:1"],
+                "source_evidence": [attribution_source],
             }]
         if malformed_all or index == 0 and malformed_first:
             raw["scenarios"] = [None]
@@ -71,14 +73,13 @@ def provider_replies(monkeypatch, spec, *, malformed_first=False, malformed_all=
     return calls
 
 
-def release(work, spec_path, slots):
+def release(work, spec_path, slots, *, repeats=None):
     return evaluate({
         "task": "T001", "final_checkpoint": 1, "scope": {"kind": "task"},
         "artifacts": {"checkpoints": [{"checkpoint": 1, "specification": driver.reference(spec_path),
                      "candidate": {"id": "candidate", "model": "opus5.5", "directory": str(work),
                                    "files": driver.files(work),
-                                   "repeats": [{"process": row["process"], "judgment": row["judgment"]}
-                                               for row in slots if row["judgment_completed"]]}}]},
+                                   "repeats": driver.repeat_descriptors(slots) if repeats is None else repeats}}]},
     }, base_dir=work.parent)
 
 
@@ -99,6 +100,142 @@ def test_independent_original_wire_replies_reach_release_and_resume_without_new_
     again = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
     assert again == slots and len(calls) == 4
     assert original == {name: driver.files(work / name) for name in ("invocations", "slots")}
+
+
+@pytest.mark.parametrize("reference", ["invented.js:1", "index.html:999999", "../plan.json:1"])
+def test_fabricated_error_attribution_cannot_supply_a_ranking_vote(tmp_path, monkeypatch, reference):
+    work, spec, frozen, spec_path = checkpoint(tmp_path, runtime_errors=True)
+    provider_replies(monkeypatch, spec, runtime_errors=True, attribution_source=reference)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert not any(slot["judgment_completed"] for slot in slots)
+    assert not release(work, spec_path, slots)["formal_ranking"]
+
+
+@pytest.mark.parametrize("defect", ["rejected", "changed_normalization", "runtime", "console"])
+def test_release_rejects_invalid_original_error_vote(tmp_path, monkeypatch, defect):
+    from app.services.judge_provenance import object_sha256
+
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 2
+    channel = "console_error_attributions" if defect == "console" else "runtime_errors"
+
+    def reply(request, **kwargs):
+        prompt = json.loads(request.data)["messages"][-1]["content"][0]["text"]
+        retry = "Previous response failed host validation" in prompt
+        material = json.loads(prompt[prompt.index('{"request.json"'):])
+        scope = material["judgment_atomic_scope"]
+        raw = verdict(spec)
+        row = raw["scenarios"][0]
+        row["checks"] = [check for check in row["checks"] if check["atom_id"] == scope["atom_id"]]
+        if scope["atom_id"] == "C1.a1" and not retry and not (work / "slots/0001-r1.json").exists():
+            row[channel] = [{"index": 0, "origin": "game", "reasoning": "Invented",
+                             "source_evidence": ["index.html:1"]}]
+        return BytesIO(json.dumps({"id": uuid4().hex, "model": "gpt-test", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(raw)}}]}).encode())
+
+    provider_replies(monkeypatch, spec)
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert slots[0]["accepted_attempt"] == 2 and release(work, spec_path, slots)["formal_ranking"]
+    repeats = driver.repeat_descriptors(slots)
+    if defect != "changed_normalization":
+        repeats[0] = {"process": "judgment-0001-r1-a1-process.json",
+                      "judgment": "judgment-0001-r1-a1-parsed.json"}
+    invocation = driver.read(work / repeats[0]["process"])["invocation"]
+    host_path = work / invocation / "host-validation.json"
+    retained = driver.read(host_path)
+    if defect in {"runtime", "console"}:
+        assert retained["valid"] is False
+        host_path.unlink()  # Replay the original as a legacy wire-only archive.
+    elif defect == "changed_normalization":
+        assert retained["valid"] is True
+        retained["normalized"]["reasoning"] = "Changed after acceptance"
+        retained["normalized_sha256"] = object_sha256(retained["normalized"])
+        driver.write(host_path, retained)
+    else:
+        assert retained["valid"] is False
+    report = release(work, spec_path, slots, repeats=repeats)
+    assert not report["formal_ranking"]
+    expected = {"rejected": "rejected by host", "changed_normalization": "differs from original check",
+                "runtime": "runtime errors require complete", "console": "console errors require complete"}
+    assert any(expected[defect] in reason for reason in report["failed_reasons"]), report
+
+
+@pytest.mark.parametrize("before", ["aliased", "different"])
+def test_release_rejects_screenshot_replacement_even_with_refreshed_manifest(tmp_path, monkeypatch, before):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    action = work / "screenshots/action.png"
+    replacement = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+    (work / "screenshots/0-before.png").write_bytes(action.read_bytes() if before == "aliased" else replacement)
+    runtime = driver.read(work / "runtime.json")
+    runtime[0]["events"][0]["screenshot"] = "screenshots/0-before.png"
+    driver.write(work / "runtime.json", runtime)
+    calls = provider_replies(monkeypatch, spec)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(calls[2]["messages"][-1]["content"][1:]) == (1 if before == "aliased" else 2)
+    assert release(work, spec_path, slots)["formal_ranking"]
+    action.write_bytes(replacement)
+    report = release(work, spec_path, slots)
+    assert not report["formal_ranking"]
+    assert any("screenshot differs from judge request attachment" in reason
+               for reason in report["failed_reasons"]), report
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "disagreement", "off_route_disagreement"])
+def test_release_preserves_completed_unknown_with_evidence_alternatives(tmp_path, monkeypatch, outcome):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    request = driver.read(work / "request.json")
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][1]
+    atom["template"]["numeric_mode"] = None
+    atom["dimension"] = "LOGIC"
+    atom["contract"].update(evidence=[{"kind": "state", "requirement": "Observe projectile state"}],
+                            evidence_any_of=[
+        [{"kind": "image", "requirement": "Rendered projectile"}],
+        [{"kind": "event", "requirement": "Observe the native game event"}],
+    ])
+    runtime = driver.read(work / "runtime.json")
+    runtime[0]["events"][1]["state"]["events"] = ["projectile-spawned"]
+    request["rubric_specification"] = spec
+    driver.write(work / "request.json", request)
+    driver.write(work / "runtime.json", runtime)
+    driver.write(spec_path, spec)
+
+    def reply(request, **kwargs):
+        index = len(calls)
+        calls.append(request)
+        raw = verdict(spec)
+        check = raw["scenarios"][0]["checks"][index // 2]
+        raw["scenarios"][0]["checks"] = [check]
+        if index >= 2:
+            if outcome == "unknown":
+                check.update(status="UNKNOWN", unknown_reason="visibility unclear", evidence_refs=[])
+            else:
+                check["evidence_route"] = 0
+                check["evidence_refs"].append({"kind": "image", "event_index": 1})
+                if index == 3:
+                    check.update(status="FAIL", failure_evidence=failure_evidence(spec, 1))
+                    if outcome == "off_route_disagreement":
+                        check["evidence_route"] = 1
+                        check["evidence_refs"][-1] = {"kind": "event", "event_index": 1}
+        return BytesIO(json.dumps({"id": uuid4().hex, "model": "gpt-test", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(raw)}}]}).encode())
+
+    calls = provider_replies(monkeypatch, spec)
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert all(slot["judgment_completed"] for slot in slots)
+    diagnostic = driver.read(work / "result.json")["results"][0]["diagnostics"][1]
+    assert diagnostic["status"] == "UNKNOWN" and diagnostic["judgment_completed"]
+    assert diagnostic["evidence_contract"]["selected_evidence_route"] is None
+    report = release(work, spec_path, slots)
+    if outcome == "off_route_disagreement":
+        assert not report["formal_ranking"]
+        assert any("required observation absent" in reason for reason in report["failed_reasons"]), report
+    else:
+        assert report["formal_ranking"], report["failed_reasons"]
+        assert report["judgment_completed"] and report["candidate_score_available"]
+        assert not report["candidate_score_exact"] and report["candidate_score"] == 0
 
 
 def test_invalid_original_reply_leaves_missing_slot_and_still_judges_all_siblings(tmp_path, monkeypatch):
