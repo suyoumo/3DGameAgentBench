@@ -15,7 +15,7 @@ Adds two nullable columns to `judge_results`:
   - judge_prompt_hash  VARCHAR(40)  — sha1[:12] of the exact judge prompt text
 
 Existing rows keep NULL (their provenance was never recorded); new judgments populate
-both columns via app/services/judge.py + app/services/orchestrator.py. No score content
+both columns via app/services/deprecated/judge.py and the legacy orchestrator path. No score content
 is touched. Schema-only change.
 """
 

@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel
@@ -13,7 +14,7 @@ from app.config import HARNESS_PRESETS, settings, validate_generation_parameters
 from app.models import EvalTask, ModelRun
 from app.schemas import HarnessPair
 from app.services.suite_runner import list_suites, get_suite, build_prompt_with_assets
-from app.services.orchestrator import run_evaluation
+from app.services.orchestrator import LEGACY_OPT_IN, run_evaluation
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ class SuiteRunConfig(BaseModel):
     """Configuration for running a benchmark suite."""
     suite_id: str
     harness_pairs: list[HarnessPair]
+    scoring_mode: Literal["legacy"] | None = None
     judge_model: str = "qwen3.7-plus"
     judge_harness: str = "qwencli+qwen3.7-plus"
     cli_timeout: int | None = None
@@ -96,6 +98,8 @@ async def get_suite_admission(suite_id: str):
 @router.post("/run", response_model=SuiteRunResponse)
 async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
     """Run a benchmark suite: creates one EvalTask per prompt, runs them with configured concurrency."""
+    if req.scoring_mode != "legacy":
+        raise HTTPException(400, LEGACY_OPT_IN)
     suite = get_suite(req.suite_id)
     if not suite:
         raise HTTPException(404, f"Suite '{req.suite_id}' not found")
@@ -150,7 +154,7 @@ async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession =
                 task_id=task.id,
                 model=pair.harness_id,
                 display_name=pair.display_name,
-                metrics_json={"generation_config": generation_config},
+                metrics_json={"generation_config": generation_config, "scoring_mode": req.scoring_mode},
             )
             db.add(run)
 
@@ -161,7 +165,8 @@ async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession =
         f"row-{index}": pair.concurrency
         for index, pair in enumerate(req.harness_pairs)
     }
-    bg.add_task(_run_suite_batch, task_ids, req.auto_approve, concurrency_limits)
+    bg.add_task(_run_suite_batch, task_ids, req.auto_approve, concurrency_limits,
+                allow_legacy=req.scoring_mode == "legacy")
 
     return SuiteRunResponse(
         suite_id=req.suite_id,
@@ -174,6 +179,8 @@ async def _run_suite_batch(
     task_ids: list[str],
     auto_approve: bool,
     concurrency_limits: dict[str, int],
+    *,
+    allow_legacy: bool = False,
 ):
     """Start all prompts together while enforcing each model row's run limit."""
     run_semaphores = {
@@ -184,6 +191,7 @@ async def _run_suite_batch(
             run_evaluation(
                 task_id,
                 async_session,
+                allow_legacy=allow_legacy,
                 auto_approve=auto_approve,
                 run_semaphores=run_semaphores,
             )

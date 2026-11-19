@@ -743,6 +743,7 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         };
     });
     if (!pairs.length) { alert('Add at least one model'); return; }
+    if (!document.getElementById('eval-legacy-opt-in').checked) return;
     const body = {
         // A version-backed evaluation is defined by its frozen source; the server rejects a prompt alongside it.
         ...(seed ? {authoring_source: {
@@ -753,6 +754,7 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
             source_fingerprint_sha256: seed.fingerprint,
         }} : {prompt}),
         harness_pairs: pairs,
+        scoring_mode: 'legacy',
         judge_model: document.getElementById('judge-model').value,
         judge_harness: document.getElementById('judge-harness').value,
         cli_timeout: parseInt(document.getElementById('cli-timeout').value) || null,
@@ -770,7 +772,7 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         subscribeStream(task.id);
         loadTasks();
     } catch(e) { alert('Failed: '+e.message); }
-    finally { btn.disabled=false; btn.textContent='Start Evaluation'; }
+    finally { btn.disabled=false; btn.textContent='Start Legacy Evaluation'; }
 });
 
 document.getElementById('back-btn').addEventListener('click', () => { showView('tasks'); });
@@ -1191,17 +1193,19 @@ function updateSuiteSummary() {
     document.getElementById('suite-run-summary').innerHTML = pCount > 0 && mCount > 0
         ? `Will create <strong style="color:#4a9eff">${pCount}</strong> prompt task(s) with ${mCount} model config(s) each — ${totalTasks} run(s) total`
         : '';
-    document.getElementById('run-suite-btn').disabled = !(pCount > 0 && mCount > 0);
+    document.getElementById('run-suite-btn').disabled = !(pCount > 0 && mCount > 0 &&
+        document.getElementById('suite-legacy-opt-in').checked);
 }
 
+document.getElementById('suite-legacy-opt-in').addEventListener('change', updateSuiteSummary);
 document.getElementById('run-suite-btn').addEventListener('click', async () => {
-    if (!currentSuite) return;
+    if (!currentSuite || !document.getElementById('suite-legacy-opt-in').checked) return;
     const btn = document.getElementById('run-suite-btn');
     btn.disabled = true; btn.textContent = 'Starting...';
 
     const promptChecks = document.querySelectorAll('#suite-prompt-list input[type="checkbox"]:checked');
     const promptIds = Array.from(promptChecks).map(c => c.value);
-    if (!promptIds.length) { alert('Select at least one prompt'); btn.disabled = false; btn.textContent = 'Run Benchmark'; return; }
+    if (!promptIds.length) { alert('Select at least one prompt'); btn.disabled = false; btn.textContent = 'Run Legacy Benchmark'; return; }
 
     const rowEls = document.querySelectorAll('#suite-model-rows .harness-row');
     const harnessPairs = Array.from(rowEls).map(row => {
@@ -1216,11 +1220,12 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
             temperature: optionalNumber(row, '.hr-temperature', v => parseFloat(v)),
         };
     });
-    if (!harnessPairs.length) { alert('Add at least one model'); btn.disabled = false; btn.textContent = 'Run Benchmark'; return; }
+    if (!harnessPairs.length) { alert('Add at least one model'); btn.disabled = false; btn.textContent = 'Run Legacy Benchmark'; return; }
 
     const body = {
         suite_id: currentSuite.id,
         harness_pairs: harnessPairs,
+        scoring_mode: 'legacy',
         judge_model: document.getElementById('judge-model').value,
         judge_harness: document.getElementById('judge-harness').value,
         prompt_ids: promptIds,
@@ -1236,7 +1241,7 @@ document.getElementById('run-suite-btn').addEventListener('click', async () => {
         alert(`Started ${result.task_ids.length} prompt task(s) with ${harnessPairs.length} model config(s) each.\nCheck the Tasks tab to monitor.`);
         showView('tasks');
     } catch (e) { alert('Failed: ' + e.message); }
-    finally { btn.disabled = false; btn.textContent = 'Run Benchmark'; }
+    finally { updateSuiteSummary(); btn.textContent = 'Run Legacy Benchmark'; }
 });
 
 // Init

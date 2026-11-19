@@ -216,9 +216,20 @@ def test_same_attempt_concurrent_continuation_is_serialized(database, monkeypatc
 
 
 def test_dispatcher_legacy_boolean_compatibility_and_fail_closed(database, monkeypatch):
-    assert orchestrator.run_scoring_mode(SimpleNamespace(metrics_json={})) == "legacy"
-    assert orchestrator.run_scoring_mode(SimpleNamespace(metrics_json={"scene_harness": True})) == "scene_harness"
-    assert orchestrator.run_scoring_mode(SimpleNamespace(metrics_json={"scene_harness": False})) == "legacy"
+    legacy = SimpleNamespace(metrics_json={"scene_harness": False})
+    scene = SimpleNamespace(metrics_json={"scene_harness": True})
+    assert orchestrator.rejudge_scoring_mode([scene]) == "scene_harness"
+    assert orchestrator.rejudge_scoring_mode([legacy], allow_legacy=True) == "legacy"
+    with pytest.raises(ValueError, match="scoring_mode=legacy"):
+        orchestrator.rejudge_scoring_mode([legacy])
+    with pytest.raises(ValueError, match="No runs"):
+        orchestrator.rejudge_scoring_mode([], allow_legacy=True)
+    with pytest.raises(ValueError, match="Missing persisted scoring mode"):
+        orchestrator.rejudge_scoring_mode([SimpleNamespace(metrics_json={})], allow_legacy=True)
+    with pytest.raises(ValueError, match="cannot be rejudged"):
+        orchestrator.rejudge_scoring_mode([
+            SimpleNamespace(metrics_json={"scoring_mode": "legacy", "checkpoint_evidence": {}}),
+        ], allow_legacy=True)
 
     task_id, _ = make_task(database, ("scene_harness", "legacy"))
     emit, records = events()
@@ -227,8 +238,8 @@ def test_dispatcher_legacy_boolean_compatibility_and_fail_closed(database, monke
     async def unexpected(*args, **kwargs):
         pytest.fail("mixed modes must not dispatch a judge")
 
-    monkeypatch.setattr(orchestrator, "_run_judging", unexpected)
-    asyncio.run(orchestrator.run_rejudge(task_id, database))
+    monkeypatch.setattr(orchestrator, "_run_legacy_judging", unexpected)
+    asyncio.run(orchestrator.run_rejudge(task_id, database, allow_legacy=True))
     assert records[-1][1]["phase"] == "failed"
     assert "Mixed scoring modes" in records[-1][1]["error"]
 

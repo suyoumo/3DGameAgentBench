@@ -7,7 +7,7 @@ from test_folder_eval import built, client, payload  # noqa: F401
 def test_report_uses_live_judgments_and_keeps_originals(client, built, tmp_path, monkeypatch):
     from app.config import settings
     api, _, seen = client
-    body = payload(built)
+    body = {**payload(built), "scoring_mode": "legacy"}
     body["display_title"] = "Trajectory / cp1"
     task = api.post("/api/folder-eval", json=body).json()
     assert task["display_title"] == "Trajectory / cp1"

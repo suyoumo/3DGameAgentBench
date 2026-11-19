@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Older channel names → the vocabulary the judge prompt routes on.
@@ -32,6 +33,7 @@ class CreateEvalRequest(BaseModel):
     prompt: str | None = None
     authoring_source: AuthoringPluginSource | None = None
     harness_pairs: list[HarnessPair]
+    scoring_mode: Literal["legacy"] | None = None
     judge_model: str = "qwen3.7-plus"
     judge_harness: str = "qwencli+qwen3.7-plus"
     cli_timeout: int | None = None

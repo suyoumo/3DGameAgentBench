@@ -1,4 +1,4 @@
-// Existing artifacts use the same result page and judge as generated runs.
+// Existing artifacts use the shared result page, with scene judging by default.
 (() => {
     const root = document.getElementById('folder-root');
     const scan = document.getElementById('folder-scan');

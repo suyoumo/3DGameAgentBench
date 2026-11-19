@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from app.services.judge import _read_verdict_file
+from app.services.deprecated.judge import _read_verdict_file
 
 
 def test_utf8_bom_verdict_is_independent_of_windows_locale(tmp_path, monkeypatch):

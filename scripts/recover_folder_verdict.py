@@ -1,4 +1,4 @@
-"""Recover an imported run whose completed UTF-8 verdict failed to persist on Windows.
+"""Recover a legacy imported run whose UTF-8 verdict failed to persist on Windows.
 
 Only handles the specific UnicodeDecodeError/empty-results case. Never launches a
 Judge, changes raw evidence, overwrites existing judgments, or handles fused suites.
@@ -17,7 +17,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import async_session
 from app.models import EvalTask, ModelRun, JudgeResult
-from app.services import judge
+from app.services.deprecated import judge
 from app.services.scoring import score_run
 
 

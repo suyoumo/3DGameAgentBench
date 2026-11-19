@@ -12,6 +12,7 @@ from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _rejudge_in_background, _task_to_response
 from app.schemas import CriterionSchema, EvalTaskResponse
 from app.services.folder_eval import MAX_BYTES, folder_root, scan_folder, snapshot, web_files
+from app.services.orchestrator import LEGACY_OPT_IN
 from app.services.atomic_plugin import AtomicCaseStartPolicy, validate_case_policies
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
@@ -96,8 +97,9 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if not req.prompt.strip() or req.prompt == FolderEvalRequest.model_fields["prompt"].default:
             raise HTTPException(400, "拆分评分点需要填写当前 CP 的原始 prompt。")
         req.scene_harness = True
-    scoring_mode = req.scoring_mode or ("scene_harness" if req.scene_harness else "legacy")
-    req.scoring_mode = scoring_mode
+    if req.scoring_mode is None and not req.scene_harness:
+        raise HTTPException(400, LEGACY_OPT_IN)
+    scoring_mode = req.scoring_mode or "scene_harness"
     if req.checkpoint_bindings and scoring_mode != "scene_harness":
         raise HTTPException(400, "checkpoint_bindings 仅用于带冻结原子规格的 scene_harness")
     if unknown := set(req.checkpoint_bindings) - set(req.entries):
@@ -196,7 +198,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             rubrics=[{"id": c.id, "text": c.description, "weight": c.weight} for c in req.criteria])
         bg.add_task(_decompose_and_rejudge, task.id, request.model_dump(mode="json"), req.judge_timeout, req.judge_harness)
     else:
-        bg.add_task(_rejudge_in_background, task.id)
+        bg.add_task(_rejudge_in_background, task.id, allow_legacy=scoring_mode == "legacy")
     return await _task_to_response(task, db)
 
 

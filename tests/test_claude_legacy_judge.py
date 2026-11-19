@@ -14,7 +14,7 @@ from app.config import (
     HARNESS_PRESETS, EvaluationProfile, get_harness_definition, get_harness_spec,
 )
 from app.services.deprecated import checkpoint_judge
-from app.services import judge
+from app.services.deprecated import judge
 from app.services.scoring import JudgeUnmeasurable
 
 CLAUDE = "claudecode+opus-5.5"

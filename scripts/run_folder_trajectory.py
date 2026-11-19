@@ -118,6 +118,8 @@ def prepare(spec_path):
         raise ValueError("scoring_mode must be legacy or scene_harness")
     if rubric_mode and scoring_mode not in {None, "scene_harness"}:
         raise ValueError("rubric_cp_v1 requires scene_harness")
+    if not rubric_mode and scoring_mode is None:
+        raise ValueError("Set scoring_mode=scene_harness, or explicitly select deprecated scoring_mode=legacy")
     if spec.get("checkpoint_bindings") and not rubric_mode:
         raise ValueError("checkpoint_bindings require rubric_cp_v1 with scene_harness")
     if rubric_mode:
@@ -169,9 +171,9 @@ def prepare(spec_path):
     source_hashes = {p.relative_to(root).as_posix(): digest(p) for p in web_files(root)}
     prepared = {**spec, "rounds": rounds, "input_hashes": inputs, "source_hashes": source_hashes,
             "runner_sha256": digest(Path(__file__)),
-            "judge_sha256": digest(REPOSITORY / "app/services/judge.py"),
-            "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py")}
-    if rubric_mode:
+            "judge_sha256": digest(REPOSITORY / "app/services/deprecated/judge.py") if scoring_mode == "legacy" else None,
+            "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py") if scoring_mode == "legacy" else None}
+    if scoring_mode == "scene_harness":
         names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/scene_repeat.py", "app/services/atomic_scene.py",
                  "app/services/scene_evaluation.py", "app/services/scene_recovery.py", "app/services/rubric_specification.py",
                  "app/services/scoring.py", "app/services/score_statistics.py", "app/services/folder_eval.py",
@@ -255,6 +257,8 @@ def submission_payload(args, data, item):
                "judge_harness": data["judge_harness"], "judge_timeout": data["judge_timeout"],
                "record_video": data["record_video"]}
     scoring_mode = data.get("scoring_mode")
+    if data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL and scoring_mode not in {"scene_harness", "legacy"}:
+        raise ValueError("A new trajectory submission requires explicit scoring_mode=scene_harness or legacy")
     if scoring_mode is not None:
         payload.update(scoring_mode=scoring_mode, scene_harness=scoring_mode == "scene_harness")
         if data.get("progress_harness") is not None:
@@ -287,6 +291,8 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
         keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
+    if prepared.get("scoring_mode") == "scene_harness" and prepared.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
+        keys += ["evaluation_code_hashes", "progress_harness"]
     if prepared.get("checkpoint_bindings") or previous.get("checkpoint_bindings"):
         keys += ["checkpoint_bindings", "checkpoint_binding_identities", "checkpoint_binding_hashes",
                  "evaluation_code_hashes", "progress_harness"]
@@ -400,9 +406,10 @@ async def execute(args, data, path):
                         item.pop("task_status", None)
                         save(path, data)
                 if not item.get("task_id"):
+                    payload = submission_payload(args, data, item)
                     item["submitting"] = True
                     save(path, data)
-                    response = await client.post("/api/folder-eval", json=submission_payload(args, data, item))
+                    response = await client.post("/api/folder-eval", json=payload)
                     response.raise_for_status()
                     task = response.json()
                     item.update(task_id=task["id"], submitting=False)

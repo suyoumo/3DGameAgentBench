@@ -47,6 +47,7 @@ def test_runner_only_imports_judges_and_retains_ids(tmp_path, monkeypatch, termi
         if request.method == "POST":
             body = json.loads(request.content)
             assert body["record_video"] is True
+            assert body["scoring_mode"] == "legacy"
             assert body["entries"] == ["cp1/index.html"]
             return httpx.Response(200, json={"id": "task"})
         if request.url.path == "/api/eval/task":
@@ -55,6 +56,7 @@ def test_runner_only_imports_judges_and_retains_ids(tmp_path, monkeypatch, termi
     client = httpx.AsyncClient
     monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
     data = {"root": str(tmp_path), "source_hashes": {}, "judge_harness": "test", "judge_timeout": 60,
+            "scoring_mode": "legacy",
             "record_video": True, "rounds": [{"round": 1, "entry": "cp1/index.html", "criteria": []}]}
     path = tmp_path / "report.json"
     args = SimpleNamespace(api="http://test", id="test")
@@ -114,6 +116,7 @@ def test_checkpoint_preflight_is_offline_and_reuses_prepared_prompts(tmp_path, m
     monkeypatch.setattr(runner.sys, "argv", ["run_folder_trajectory.py", str(path), "--preflight-only"])
     runner.main()
     data = runner.prepare(path)
+    assert data["judge_sha256"] is data["browser_sha256"] is None
     assert data["judge_harness"] == data["progress_harness"] == data["decomposition_harness"] == runner.DEFAULT_RUBRIC_HARNESS
     assert data["rounds"][1]["prompt"] == "Prepared prompt 2"
     request = data["rounds"][1]["decomposition_request"]
@@ -122,6 +125,23 @@ def test_checkpoint_preflight_is_offline_and_reuses_prepared_prompts(tmp_path, m
     assert "human_score" not in json.dumps(data["rounds"])
     assert len(data["input_hashes"]) == 5
     assert not list(tmp_path.glob("*.specifications"))
+
+
+def test_change_trajectory_requires_explicit_mode(tmp_path, monkeypatch):
+    path = checkpoint_manifest(tmp_path)
+    manifest = json.loads(path.read_text())
+    manifest.update(scoring_protocol="change_v1", judge_harness="codex+gpt-6-astra",
+                    judge_timeout=900, record_video=False)
+    manifest["rounds"] = [{"entry": "cp1/index.html",
+                           "introduce": [{"id": "r1", "description": "Player can move"}]}]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="explicitly select deprecated"):
+        runner.prepare(path)
+    for mode in ("scene_harness", "legacy"):
+        path.write_text(json.dumps({**manifest, "scoring_mode": mode}))
+        data = runner.prepare(path)
+        assert runner.submission_payload(SimpleNamespace(id="fixture"), data, data["rounds"][0])["scoring_mode"] == mode
+        assert bool(data["judge_sha256"]) == (mode == "legacy")
 
 
 def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompose(tmp_path, monkeypatch):

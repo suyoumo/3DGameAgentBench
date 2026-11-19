@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services import judge
+from app.services.deprecated import judge
 
 HTML_URL = "http://local.test/index.html"
 CRITERIA = [{"id": "C1", "description": "Player moves right when pressing D"}]

@@ -130,6 +130,7 @@ class GenerationConfigTests(unittest.TestCase):
             try:
                 async with sessions() as session:
                     request = CreateEvalRequest(
+                        scoring_mode="legacy",
                         prompt="Build a test game",
                         harness_pairs=[{
                             "harness_id": "kimi+kimi-k3",
@@ -150,10 +151,12 @@ class GenerationConfigTests(unittest.TestCase):
         self.assertEqual(response_config["temperature"], 0.2)
         self.assertEqual(response_config["concurrency"], 3)
         self.assertEqual(stored_metrics["generation_config"], response_config)
+        self.assertEqual(stored_metrics["scoring_mode"], "legacy")
 
     def test_create_eval_rejects_unsupported_controls(self):
         async def scenario():
             request = CreateEvalRequest(
+                scoring_mode="legacy",
                 prompt="Build a test game",
                 harness_pairs=[{
                     "harness_id": "codex+gpt-5.6-sol",

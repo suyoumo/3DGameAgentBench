@@ -1,3 +1,5 @@
+"""Deprecated whole-run judge agent. Use scene_harness for current evaluations."""
+
 import asyncio
 import base64
 import hashlib
@@ -23,7 +25,7 @@ from app.services.visual_floor import VISUAL_STATS_JS, asset_kind, classify
 
 log = logging.getLogger(__name__)
 
-BROWSER_TOOL_SRC = Path(__file__).parent / "browser_tool.py"
+BROWSER_TOOL_SRC = Path(__file__).resolve().parents[1] / "browser_tool.py"
 
 
 def _write_browser_wrapper(judge_dir: Path, python_exe: str, *, windows: bool) -> str:
@@ -1082,7 +1084,7 @@ async def judge_run(
         shutil.copy2(BROWSER_TOOL_SRC.with_name("replay_recording.py"), judge_dir / "replay_recording.py")
 
     # Write ./bt wrapper so judge agent can use browser_tool with correct python (has playwright)
-    venv_py = Path(__file__).parent.parent.parent / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
+    venv_py = BROWSER_TOOL_SRC.parents[2] / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
     bt_python = str(venv_py) if venv_py.exists() else sys.executable
     browser_command = _write_browser_wrapper(judge_dir, bt_python, windows=os.name == "nt")
 

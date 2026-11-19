@@ -57,6 +57,7 @@ class AuthoringPluginEvalTests(unittest.TestCase):
         async def admit():
             async with self.sessions() as session:
                 request = CreateEvalRequest(
+                    scoring_mode="legacy",
                     authoring_source=self.source(),
                     harness_pairs=[{
                         "harness_id": "kimi+kimi-k3",
@@ -85,6 +86,7 @@ class AuthoringPluginEvalTests(unittest.TestCase):
         async def admit():
             async with self.sessions() as session:
                 request = CreateEvalRequest(
+                    scoring_mode="legacy",
                     authoring_source=self.source("unknown"),
                     harness_pairs=[{
                         "harness_id": "kimi+kimi-k3",
