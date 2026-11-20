@@ -34,7 +34,8 @@ def checkpoint(tmp_path, *, runtime_errors=False):
         runtime[0]["errors"] = ["Original game error"]
     for name, value in {
         "request.json": {"entry": "index.html", "checkpoint": 1, "rubric_specification": spec},
-        "plan.json": plan, "runtime.json": runtime, "review.json": {}, "interventions.json": [],
+        "plan.json": plan, "runtime.json": runtime, "review.json": {"approved": True, "issues": []},
+        "interventions.json": [],
     }.items():
         driver.write(work / name, value)
     frozen = {"manifest": {"policy": {"harness": "deepseek-api+gpt-test",
