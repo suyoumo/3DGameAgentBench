@@ -2243,8 +2243,14 @@ def aggregate(plan: Plan, verdict: dict, criteria: list[dict]):
 async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specification,
                                source_hashes, game_hashes, harness_id, progress_harness,
                                timeout, model_call, number, emit, max_judgment_attempts=None,
-                               frozen_evaluator_code=None, independent_repeats=2):
-    """Shared judgment/publication artifacts for new captures and verified recovery."""
+                               frozen_evaluator_code=None, independent_repeats=2,
+                               raise_transient_partial=False):
+    """Shared judgment/publication artifacts for new captures and verified recovery.
+
+    raise_transient_partial (targeted advisory loop only): when one independent judgment is lost
+    only to a transient or crashed call, raise that error so the caller can wait and run the
+    accepted plan again, instead of publishing the fused, incomplete result (the default).
+    """
     from app.services.atomic_scene import aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
     from app.services.rubric_specification import specification_hash
 
@@ -2477,7 +2483,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # the accepted plan again, instead of publishing a fused result that lacks a judgment.
         from app.services import model_call_retry
         transient = next((error for error in slot_failures if model_call_retry.transient_kind(error)), None)
-        if transient is not None:
+        if raise_transient_partial and transient is not None:
             raise transient
         if independent_repeats == 1:
             # The dedicated fixed-evidence experiment owns repetition itself.
@@ -2812,7 +2818,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 rubric_specification=rubric_specification, source_hashes=original_hashes,
                 game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
                 timeout=timeout, model_call=model_call, number=number, emit=emit,
-                frozen_evaluator_code=frozen_evaluator_code)
+                frozen_evaluator_code=frozen_evaluator_code, raise_transient_partial=True)
         except asyncio.CancelledError:
             raise
         except Exception as error:

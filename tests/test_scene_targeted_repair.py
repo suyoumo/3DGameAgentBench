@@ -1126,3 +1126,30 @@ def test_batched_judge_exits_and_official_quota_wording_are_classified():
     assert model_call_retry.transient_kind(crash) == 'process_exit'
     assert detect_infra_failure('You have reached your usage limit for this key')[0] == 'quota'
     assert detect_infra_failure('You\u2019ve hit your usage limit. Try again at 3:42 PM.')[0] == 'usage_limit'
+
+
+def test_the_targeted_loop_never_publishes_a_judgment_missing_a_slot(game, tmp_path, monkeypatch, no_real_waits):
+    """The official default publishes the fused partial result; the targeted loop waits and re-runs."""
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    executions, judged_in = [], []
+
+    async def judgment(work, prompt):
+        judged_in.append(len(executions))
+        if judged_in.count(len(executions)) == 1:   # each run's first judgment call succeeds
+            return two_scene_verdict(spec)
+        raise JudgeUnmeasurable('rate_limit', 'Too many requests')    # the other slot never does
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return await judgment(work, prompt)
+
+    _executes(monkeypatch, executions)
+    with pytest.raises(InvalidAttempt, match='model calls kept failing'):
+        run(game, tmp_path, spec, model)
+    assert len(executions) == 1 + len(model_call_retry.BACKOFF_SECONDS)
+    assert not list((tmp_path / 'attempts').glob('*/result.json'))
