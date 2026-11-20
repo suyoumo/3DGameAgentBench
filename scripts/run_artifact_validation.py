@@ -1639,6 +1639,8 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
         if prepare_only:
             source_chars = {}
             for task in tasks:
+                if all((task["id"], parent) in saturated_scope["parents"] for parent in task["parent_ids"]):
+                    continue
                 try:
                     source_chars[task["id"]] = source_prompt_chars(Path(task["source"]), task["entry"])
                 except InvalidAttempt as error:

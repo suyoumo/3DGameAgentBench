@@ -5,7 +5,7 @@ import pytest
 
 from app.services.saturated_parent_scope import MODELS, TREATMENT, load_saturated_parent_scope
 from scripts import run_artifact_validation as driver
-from test_artifact_validation import setup
+from test_artifact_validation import manifest_fixture, setup
 
 
 def scope_document(specification_sha256):
@@ -75,6 +75,32 @@ def test_saturated_scope_rejects_changed_specification(setup, tmp_path):
     })
     with pytest.raises(ValueError, match="specification changed"):
         asyncio.run(driver.run(manifest_path, tmp_path / "output", prepare_only=True))
+
+
+@pytest.mark.parametrize("active_sibling", [False, True])
+def test_prepare_only_budgets_only_tasks_with_active_parents(setup, tmp_path, active_sibling):
+    ids = ("T1", "T2") if active_sibling else ("T1",)
+    manifest, tasks = manifest_fixture(setup, tmp_path, ids, parent_ids=("C1", "C2"))
+    annotation = scope_document(driver.file_sha256(tasks[0]["specification"]))
+    excluded = annotation["parents"][0]
+    annotation["parents"].append({**excluded, "parent_id": "C2"})
+    if active_sibling:
+        annotation["parents"].append({**excluded, "task": "T2"})
+    driver.write(tmp_path / "skip.json", annotation)
+    driver.write(manifest, {**driver.read(manifest), "saturated_parent_scope": "skip.json"})
+    (setup[0] / "index.html").write_text("x" * 950_001)
+
+    output = tmp_path / "output"
+    if active_sibling:
+        with pytest.raises(ValueError, match=r"prompt budget: \['T2'\]"):
+            asyncio.run(driver.run(manifest, output, prepare_only=True))
+    else:
+        asyncio.run(driver.run(manifest, output, prepare_only=True))
+    report = driver.read(output / "preflight.json")
+    assert report["status"] == ("SOURCE_OVER_BUDGET" if active_sibling else "PREPARED")
+    assert set(report["source_prompt_chars"]) == ({"T2"} if active_sibling else set())
+    assert report["evaluated_parents"] == int(active_sibling)
+    assert report["model_calls"] == 0 and not setup[-2]
 
 
 @pytest.mark.parametrize("verdicts", [
