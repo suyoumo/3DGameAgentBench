@@ -1153,3 +1153,73 @@ def test_the_targeted_loop_never_publishes_a_judgment_missing_a_slot(game, tmp_p
         run(game, tmp_path, spec, model)
     assert len(executions) == 1 + len(model_call_retry.BACKOFF_SECONDS)
     assert not list((tmp_path / 'attempts').glob('*/result.json'))
+
+
+# --- fourth review round -------------------------------------------------------------------
+
+def test_a_slot_lost_mostly_to_validation_still_publishes_the_accepted_one(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    calls, executions = [], []
+
+    async def judgment(work, prompt):
+        calls.append(1)
+        if len(calls) == 1:
+            return two_scene_verdict(spec)
+        if len(calls) in (2, 3):
+            return {'valid': True, 'issues': [], 'scenarios': []}           # fails host validation
+        raise TimeoutError('judgment model call timed out after 900s')
+
+    _executes(monkeypatch, executions)
+    results, proof = run(game, tmp_path, spec, _clean_model(spec, plan, judgment))
+    assert len(executions) == 1 and proof['independent_judgments'] == 1
+
+
+def test_validation_failures_rebuild_even_when_the_last_slot_timed_out(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    builds, calls = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(1)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        calls.append(1)
+        if len(builds) == 2:
+            return two_scene_verdict(spec)
+        if len(calls) <= 3:
+            return {'valid': True, 'issues': [], 'scenarios': []}           # slot 1: validation x3
+        raise TimeoutError('judgment model call timed out after 900s')     # slot 2: timeouts
+
+    _executes(monkeypatch)
+    results, proof = run(game, tmp_path, spec, model)
+    assert builds == [1, 1]
+
+
+def test_a_crashed_adaptive_actor_is_waited_out_not_blamed_on_its_scene(game, tmp_path, monkeypatch, no_real_waits):
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    builds, executions = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(1)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        executions.append(work.name)
+        if len(executions) <= 2:
+            (work / 'runtime.json').write_text(json.dumps(_runtime_with_unfinished(['first', 'second'], 'first')))
+            raise InvalidAttempt('acquire-0002 exited 1: Error: stream disconnected before completion')
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    assert builds == [1] and len(executions) == 3
+    assert no_real_waits == [model_call_retry.PROCESS_EXIT_WAIT_SECONDS] * 2
+    assert json.loads((tmp_path / 'attempts' / proof['directory'] / 'blocked-adapter.json').read_text())['cases'] == []

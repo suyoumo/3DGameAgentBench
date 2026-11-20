@@ -2351,7 +2351,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         invocation_prompt = judge_prompt
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
-        judgment_waits, slot_retries = [], {}
+        judgment_waits, slot_retries, slot_transient_only = [], {}, True
         for repair_attempt in range(1, max_judgment_attempts + 1):
             check_integrity()
             judgment_number += 1
@@ -2403,6 +2403,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                     check_integrity()
             if call_error is not None:
                 last_error = call_error
+                from app.services import model_call_retry
+                if model_call_retry.transient_kind(call_error) is None:
+                    slot_transient_only = False
                 if judgment_waits:
                     write_json(archive / "transient-waits.json", judgment_waits)
                 if isinstance(call_error, JudgeUnmeasurable):
@@ -2421,6 +2424,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             except InvalidAttempt as error:
                 check_integrity()
                 last_error = error
+                slot_transient_only = False
                 write_json(archive / "validation-error.json", {"error": str(error)})
                 # An explicitly invalid adapter requires repair/recapture, not
                 # a synthetic UNKNOWN under a supposedly safe execution.
@@ -2469,7 +2473,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             break
         accepted.append(accepted_verdict)
         if accepted_verdict is None and last_error is not None:
-            slot_failures.append(last_error)
+            slot_failures.append((last_error, slot_transient_only))
         slots.append(slot)
         write_json(work / "repeat-slots.json", {"expected_repeats": independent_repeats, "slots": slots})
         # Stop further independent judgments only when THIS slot failed on a non-retryable error;
@@ -2478,11 +2482,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             break
     if plan.scenarios:
         if not any(value is not None for value in accepted):
+            if raise_transient_partial:
+                # A slot that failed on validation or rejection decides (the caller rebuilds); only
+                # when every lost slot was lost to transient calls does a transient error surface.
+                substantive = next((error for error, transient_only in slot_failures if not transient_only), None)
+                raise substantive or last_error or InvalidAttempt("no independently validated judgment")
             raise last_error or InvalidAttempt("no independently validated judgment")
-        # A slot lost only to a transient or crashed call: raise it, so the caller waits and runs
-        # the accepted plan again, instead of publishing a fused result that lacks a judgment.
-        from app.services import model_call_retry
-        transient = next((error for error in slot_failures if model_call_retry.transient_kind(error)), None)
+        # A slot lost ONLY to transient or crashed calls: raise it, so the caller waits and runs the
+        # accepted plan again, instead of publishing a fused result that lacks a judgment.
+        transient = next((error for error, transient_only in slot_failures if transient_only), None)
         if raise_transient_partial and transient is not None:
             raise transient
         if independent_repeats == 1:
@@ -2604,8 +2612,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
     last_request = None
     # Every iteration below counts a model round, a host round or a bounded transient wait; this
     # cap only guards against a defect in that accounting.
-    max_iterations = model_rounds + ADVISORY_HOST_ROUNDS + 2 * (len(model_call_retry.BACKOFF_SECONDS)
-                                                               + model_call_retry.USAGE_LIMIT_MAX_WAITS)
+    max_iterations = (model_rounds + ADVISORY_HOST_ROUNDS
+                      + len(model_call_retry.TRANSIENT_KINDS) * len(model_call_retry.BACKOFF_SECONDS)
+                      + model_call_retry.USAGE_LIMIT_MAX_WAITS + model_call_retry.TIMEOUT_RETRIES
+                      + model_call_retry.PROCESS_EXIT_RETRIES + 1)
     while True:
         number += 1
         if number > max_iterations:
@@ -2806,9 +2816,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 runtime = (await execute_plan(work / "game", entry, safe_plan, work, record_video,
                                               judge_harness=harness_id) if safe_plan.scenarios else [])
             except Exception as error:
-                # An acquisition failure (any host/browser error); model-call failures inside
-                # adaptive acquisition stay JudgeUnmeasurable and are handled as such below.
-                if isinstance(error, InvalidAttempt) or not isinstance(error, JudgeUnmeasurable):
+                # An acquisition failure (any host/browser error). Model-call failures inside
+                # adaptive acquisition, including a crashed actor CLI ('acquire-NNNN exited'), are
+                # transient calls handled below, not defects of the scene.
+                if model_call_retry.transient_kind(error) is None and (
+                        isinstance(error, InvalidAttempt) or not isinstance(error, JudgeUnmeasurable)):
                     capture = error
                 raise
             write_json(work / "runtime.json", runtime)
