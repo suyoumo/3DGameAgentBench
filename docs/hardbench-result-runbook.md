@@ -1,0 +1,46 @@
+# HardBench v5：从跑题产物开始评估
+
+这是**评估方私有包**。不要把这个目录、隐藏评分点、评分原文或运行工作目录给生成游戏的模型。跑题端只交付每轮游戏快照和 runner 的原始 `run.json`。评估机需要本版本仓库、已安装的 Python 环境及可用的本地 Arena 评测服务和 Codex CLI。
+
+在分发包所在目录执行：
+
+```bash
+./evaluate "/路径/到/某题/某模型/某批次" --preflight-only
+./evaluate "/路径/到/某题/某模型/某批次"
+```
+
+第一条只验证，不调用模型；第二条自动绑定、复核评分规格、生成取证计划、运行游戏并评分。相同输入重复执行第二条会复用同一份报告。默认 API 为 `http://127.0.0.1:8404`，可用 `--api` 指定实际端口。换机器先设置 `BENCH_REPO` 为安装了此版本的仓库绝对路径；默认使用该目录的 `.venv/bin/python`。API 服务与启动器需要在可读同一快照路径的机器上运行。
+
+已经有 Arena 服务时直接复用，特别是续跑时要保留原服务数据库。首次部署、且希望数据库和录像缓存也不占用代码仓库时，可在仓库根目录运行：
+
+```bash
+cache="$HOME/Desktop/3DGameAgentBench_DataSet/正式提交/.arena"
+ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_PORT=8404 \
+  .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8404
+```
+
+评估命令返回 `3` 表示已生成报告但未达到完整评分条件，不应用作完成成绩。
+
+| 跑题产物 | 评估器怎样处理 |
+| --- | --- |
+| 正式 `arena-authoring-task-package` 导出目录 | 仅有一个 build 时直接传包根；有多个模型或多次运行时传原包内对应的 `builds/<build>/`，不要把它单独拷走。读取该次生成的模型回执、已发布的逐轮入口，并将冻结题面与评分包对照。 |
+| `run.json` + `checkpoints/cp1/game/index.html` 等 | 读取实际运行标识、adapter、模型和已完成轮次；按准确题名或 `Txxx` 识别题。 |
+| 单个 archive-v3 `builds/<build>/` | 从 `task.json`、`build.json` 取题名和运行身份；逐轮比对原始题面哈希。 |
+| `rounds/cp1/index.html` 或 `每轮快照/round-1/index.html` 等 | 只取本轮网页和资源；不读取旁边的历史评判。无结构化运行回执时只记为未具名产物，不推断模型或思考档。 |
+| 旧题名不含题号 | 已确认同题后加 `--task T003` 等题号。题号冲突、缺轮、重复入口或只有 `final/` 时停止，不猜测。 |
+
+`run.json` 没有逐轮题面哈希时，报告会记录这一限制。题名和轮数相同不代表题面版本相同；正式比较应使用本包的原题面运行新模型。原始生成思考档缺失时也不补填。
+
+`prompt_path` 和 `rubric_path` 已在包内补全，保留原文和 SHA-256。评分以 v5 **当轮活跃的**公开/隐藏父项、权重和原子为准，不用旧分数，不恢复已剔除项。不可按原证据规则判定的事项在导入审计中列明，不伪造得分。独立复核是评估程序的一步，不需要同学手编场景计划或填写审核结果。
+
+默认输出到 `~/Desktop/3DGameAgentBench_DataSet/正式提交/<题号>/<运行ID>/`，不需要把成绩写入评估代码仓库。要换位置，运行 `./evaluate "/跑题产物" --output-dir "/评估结果"`；同一轮续跑沿用同一个输出目录。不同模型或不同内容分别保存，不覆盖同题其他运行。没有搬迁或重算历史结果。
+
+| 同一次运行下的文件 | 用途 |
+| --- | --- |
+| `<运行ID>.json` | 逐轮报告，也是中断续跑的依据。只有 `summary.complete` 和 `source_unchanged` 均为 `true` 才是完整结果；文件存在不等于完成。 |
+| `<运行ID>.specifications/` | 当轮复核记录和冻结的评分规格。 |
+| `result-binding.json`、`inputs/import-audit.json` | 跑题身份、游戏与输入哈希、不可判定项。预检仅准备输入，不生成成绩报告。 |
+
+该目录是评估侧私有运行目录，不应整目录交给跑题模型。Arena 服务的数据库和取证缓存仍由服务自身配置；换输出目录不迁移这些服务数据。此入口使用 `rubric_cp_v1`，不会自动批准发布实验批次。
+
+新包的评估侧固定使用 `codex+gpt-6.1-sol@xhigh`：含评分规格复核、场景构建与评判，以及启用时的进度模型。使用 Codex CLI 传输，不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。这不改变游戏**生成侧**的实测条件：正式 authoring Codex ACP 使用其 preset 的 `xhigh`；旧实验手册中的 `medium` 是历史对照，不应修改旧成绩的标签。

@@ -102,6 +102,8 @@ export ARENA_STRIP_ROUND_HISTORY=1
 
 ### 正式产物
 
+使用 HardBench v5 对已有逐轮产物评分时，从评估方私有包执行 `./evaluate "/跑题产物"`。报告默认按题存入桌面数据集的 `正式提交/`，也可用 `--output-dir` 指定。预检、续跑及完整成绩判定见[从跑题产物开始评估](docs/hardbench-result-runbook.md)。
+
 标准产物是 `arena-authoring-task-package` 任务包目录，而不是 `ws/index.html` 结果目录。任务包根目录应包含 `task.json`、`rounds-and-scoring.json`、`assets/manifest.json`、`package.json`、`manifest.json` 和 `builds/`；每个 build 下保存 `build.json`、逐轮 `checkpoints/cpN/game/`、`logs/`、`conversations/`、`reviews.json` 与 `token-usage.json`。批次目标终态（完成或失败）时会自动调用导出代码生成任务包，落盘在 `sandbox/authoring-task-packages/<package_id>/`。
 
 正式 runner 在 macOS 浏览器验证中使用 `--password-store=basic` 和 `--use-mock-keychain`，不应反复弹出 Chromium Safe Storage 钥匙串密码提示。
