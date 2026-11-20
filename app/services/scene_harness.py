@@ -74,6 +74,21 @@ class InvalidAttempt(JudgeUnmeasurable):
         return f"{self.kind}: {self.detail}"
 
 
+class AdvisoryRepairRequired(InvalidAttempt):
+    """The advisory review asked for an adapter repair before the last attempt.
+
+    JudgeUnmeasurable caps its detail at 2000 characters, and a full review is often longer.
+    The whole review travels separately so the next build sees every issue, not a cut-off one.
+    """
+
+    def __init__(self, review):
+        issues = review.get("issues") if isinstance(review, dict) else None
+        count = len(issues) if isinstance(issues, list) else "unknown"
+        super().__init__(f"Advisory adapter repair required: {count} review issue(s); "
+                         "the complete review is in the `review` field of this feedback entry")
+        self.review = review
+
+
 class TaskCaptureFailure(InvalidAttempt):
     """A task-local acquisition failed without evidence of an integrity or infrastructure stop."""
 
@@ -2589,8 +2604,11 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
     # Retrying a task after a worker restart must not forget already rejected designs.
     for previous in sorted(destination.glob("*/invalid.json"), key=lambda p: p.stat().st_mtime)[-3:]:
         try:
-            detail = json.loads(previous.read_text(encoding="utf-8"))["error"]
-            feedback.append({"attempt": previous.parent.name, "error": str(detail)[:4000]})
+            saved = json.loads(previous.read_text(encoding="utf-8"))
+            entry = {"attempt": previous.parent.name, "error": str(saved["error"])[:4000]}
+            if isinstance(saved.get("review"), dict):
+                entry["review"] = saved["review"]
+            feedback.append(entry)
             for name in ("plan.json", "build.json"):
                 try:
                     saved_candidate = json.loads((previous.parent / name).read_text(encoding="utf-8"))
@@ -2670,7 +2688,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 write_json(work / "review.json", audit.model_dump(mode="json"))
                 check_request()
                 if adapter_findings(audit) and number < attempt_budget:
-                    raise InvalidAttempt("Advisory adapter repair required: " + json.dumps(review, ensure_ascii=False))
+                    raise AdvisoryRepairRequired(review)
                 safe_plan, blocked = safe_subplan(plan, audit)
                 write_json(work / "candidate-plan.json", plan.model_dump())
                 write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
@@ -2722,10 +2740,14 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            write_json(work / "invalid.json", {"error": str(error), "result_updated": False})
+            record = {"error": str(error), "result_updated": False}
+            entry = {"attempt": number, "error": str(error)[:4000]}
+            if isinstance(error, AdvisoryRepairRequired):
+                record["review"] = entry["review"] = error.review
+            write_json(work / "invalid.json", record)
             if isinstance(candidate, dict):
                 previous_candidate = candidate
-            feedback.append({"attempt": number, "error": str(error)[:4000]})
+            feedback.append(entry)
             await emit("scene_invalid", f"Attempt discarded; existing results unchanged: {str(error)[:500]}")
             if isinstance(error, JudgeUnmeasurable) and not error.retryable:
                 raise
