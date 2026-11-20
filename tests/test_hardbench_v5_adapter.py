@@ -7,6 +7,8 @@ import pytest
 
 from app.services import folder_eval
 from app.services import scene_harness
+from app.services.atomic_scene import _evidence_gap
+from scripts.evidence_routing import NATIVE_EVENT_LOG_REQUIREMENT, STATE_TRANSITION_EVENT_REQUIREMENT
 from scripts.prepare_hardbench_v5 import PROJECTION_SCHEMA, prepare_trajectory
 from scripts.run_folder_trajectory import InvalidDecomposition, freeze_specification, prepare
 
@@ -226,3 +228,57 @@ def test_candidate_freeze_requires_review_and_reuses_retained_response(tmp_path,
     with pytest.raises(ValueError, match="differs from the retained review"):
         asyncio.run(freeze_specification(item, prepared, report))
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("declared", "common"), [
+    (["event", "state"], {"kind": "state", "requirement": "Collect the declared state evidence for this check."}),
+    (["event"], {"kind": "state",
+                 "requirement": "Actual runtime observations carrying the selected route's event evidence."}),
+])
+def test_dataset_event_is_decidable_by_native_log_or_timed_state_route(tmp_path, package, declared, common):
+    source, _, bindings = package
+    original = json.loads(source.read_text(encoding="utf-8"))
+    atom = original["rounds"][0]["parents"][0]["atoms"][0]
+    atom.update(evidence=declared, expect="Player respawns after the crash.")
+    write_json(source, original)
+    output = tmp_path / "inputs"
+    manifest = json.loads(prepare_trajectory(source, write_json(tmp_path / "bindings.json", bindings),
+                                             output).read_text(encoding="utf-8"))
+    candidate = json.loads((output / manifest["rounds"][0]["rubric_candidate_file"]).read_text(encoding="utf-8"))
+    converted = candidate["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    assert converted["dimension"] == "LOGIC"
+    assert converted["contract"]["evidence"] == [common]
+    assert converted["contract"]["evidence_any_of"] == [
+        [{"kind": "event", "requirement": NATIVE_EVENT_LOG_REQUIREMENT}],
+        [{"kind": "state", "requirement": STATE_TRANSITION_EVENT_REQUIREMENT}]]
+    audit = json.loads((output / "import-audit.json").read_text(encoding="utf-8"))
+    assert audit["rounds"][0]["atoms"][0]["event_evidence"] == "evidence_any_of: native_event_log | state_transition"
+
+    press = {"kind": "press", "key": "w"}
+    runtime = {"actions": [{"action_index": 0, "action": press, "input_edges": [{"kind": "press", "key": "w"}]}]}
+    crash = {"stage": "action", "t_ms": 100, "action_index": 0, "action": press, "state": {"phase": "crashed"}}
+    respawn = {"stage": "sample", "t_ms": 2100, "state": {"phase": "playing", "respawns": 1}}
+    timed = [({"kind": "state", "event_index": 1}, crash), ({"kind": "state", "sample_index": 0}, respawn)]
+    over = [timed[0], ({"kind": "state", "sample_index": 0}, {**respawn, "state": {"phase": "game_over"}})]
+    proof = {"basis": "observed_counterexample", "contract_quote": "Player respawns",
+             "observed_violation": "The crash with respawns left ends in game_over.",
+             "preconditions": "A native crash was observed with respawns available.",
+             "why_not_pending": "game_over is terminal, so no respawn can still follow."}
+    assert _evidence_gap(converted, timed, "PASS", evidence_route=1, runtime=runtime) is None
+    assert _evidence_gap(converted, over, "FAIL", evidence_route=1, runtime=runtime,
+                         failure_evidence=proof) is None
+    assert "two distinct timed" in _evidence_gap(converted, timed[:1], "PASS", evidence_route=1, runtime=runtime)
+    assert "evidence_route" in _evidence_gap(converted, timed, "PASS", runtime=runtime)
+
+    # The native route and an ordinary native-event contract still need an actual native record.
+    driver = [*timed, ({"kind": "event", "event_index": 1}, crash)]
+    native = deepcopy(converted)
+    native["contract"]["evidence"] = [common, {"kind": "event", "requirement": "native game crash and respawn events"}]
+    del native["contract"]["evidence_any_of"]
+    for contract, route in ((converted, 0), (native, None)):
+        gap = _evidence_gap(contract, driver, "PASS", evidence_route=route, runtime=runtime)
+        assert gap.startswith("Native game event evidence")
+    logged = {**crash, "state": {"phase": "crashed", "events": [{"kind": "crash"}, {"kind": "respawn"}]}}
+    assert _evidence_gap(converted, [({"kind": "state", "event_index": 1}, logged),
+                                     ({"kind": "event", "event_index": 1}, logged)],
+                         "PASS", evidence_route=0, runtime=runtime) is None

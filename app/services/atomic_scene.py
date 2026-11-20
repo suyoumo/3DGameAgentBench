@@ -13,7 +13,8 @@ from app.services.atomic_plugin_capture import plugin_may_have_prepared
 from app.services.input_timing import input_duration_contract_gap, input_duration_gap
 from app.services.action_timing import action_response_contract_gap, action_response_gap
 from app.services.scene_harness import InvalidAttempt
-from scripts.evidence_routing import CODE_KINDS, evidence_selection, selected_evidence_requirements
+from scripts.evidence_routing import (CODE_KINDS, STATE_TRANSITION_EVENT_REQUIREMENT, evidence_selection,
+                                      selected_evidence_requirements)
 from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE, evidence_semantics_gap
 from app.services.scene_source_acquisition import SOURCE_ACQUISITION_RULES, validate_source_scenario
 
@@ -1012,14 +1013,21 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
              if ref["kind"] == "image" or event.get("state") not in (None, {}, [], "")}
     event_refs = [(ref, event) for ref, event in resolved if ref["kind"] == "event"]
     if "event" in required and event_refs:
-        native_events = [event for _, event in event_refs
-                         if event.get("stage") == "host_record"
-                         or (isinstance(event.get("state"), dict)
-                             and any(isinstance(event["state"].get(key), list) and event["state"][key]
-                                     for key in ("events", "native_history")))]
         event_requirements = [entry for entry in requirements if entry["kind"] == "event"]
         event_requirement = " ".join(str(entry.get("requirement", ""))
                                      for entry in event_requirements).casefold()
+        # Host error collections record browser errors, not game behavior. They satisfy
+        # only a contract whose every event requirement asks for console/error records.
+        error_terms = ("console", "pageerror", "page error", "uncaught", "exception", "error",
+                       "控制台", "报错", "异常", "错误")
+        error_contract = all(any(term in str(entry.get("requirement", "")).casefold()
+                                 for term in error_terms) for entry in event_requirements)
+        native_events = [event for _, event in event_refs
+                         if (event.get("stage") == "host_record"
+                             and (error_contract or (event.get("state") or {}).get("record") == "navigation"))
+                         or (isinstance(event.get("state"), dict)
+                             and any(isinstance(event["state"].get(key), list) and event["state"][key]
+                                     for key in ("events", "native_history")))]
         native_result_terms = (
             "native game", "game-internal", "game internal", "caused by", "triggered by",
             "原生游戏", "游戏内", "游戏结果", "导致", "引发", "对应")
@@ -1059,11 +1067,19 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                              and actions[event["action_index"]].get("input_edges")]
         if not native_events and not driver_inputs:
             return ("Native game event evidence requires an actual native game event record; "
-                    "driver input/action records, state and screenshots do not satisfy this modality; use UNKNOWN.")
+                    "driver input/action records, host error collections, state and screenshots "
+                    "do not satisfy this modality; use UNKNOWN"
+                    + (" or another declared evidence_route." if routes else "."))
     if source_refs:
         kinds.add('source')
     if required - {"video"} - kinds:
         return "Missing contract evidence kinds: " + ", ".join(sorted(required - {"video"} - kinds))
+    if any(entry.get("requirement") == STATE_TRANSITION_EVENT_REQUIREMENT for entry in requirements):
+        transitions = [(ref, event) for ref, event in logical if ref["kind"] in {"state", "geometry"}
+                       and event.get("stage") in {"action", "sample"}]
+        if _timed_observation_count(transitions) < 2:
+            return ("The state-transition event route needs at least two distinct timed actual "
+                    "state observations on one clock; otherwise UNKNOWN.")
     # A supported point counterexample need not establish temporal PASS coverage.
     if status == "FAIL":
         return None
