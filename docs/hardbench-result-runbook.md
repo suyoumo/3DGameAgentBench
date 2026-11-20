@@ -21,6 +21,8 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
 
 评估命令返回 `3` 表示已生成报告但未达到完整评分条件，不应用作完成成绩。
 
+正式导出包校验失败时，可在仓库运行 `.venv/bin/python scripts/inspect_authoring_package.py "/导出包根目录"`，查看清单中哪些文件缺失、变更、多出或为链接。该命令只读，不解压日志，不调用 judge。返回 `0` 只说明清单匹配，不能证明题面、模型身份或游戏来源已经核实；它不能生成或授权排名。
+
 只评最后一轮时，预检和正式运行都加 `--final-round-only`。结果仍须包含全部轮次快照以核对跑题身份，但只复核、取证和评判最终检查点；较早轮次只作为该轮题面历史，因此冻结输入与完整运行的最后一轮相同。范围写入运行身份：运行ID不同，不会续跑或混入完整轨迹报告。报告的 `summary.evaluation_scope` 为 `final_checkpoint`，`evaluated_checkpoints` 为最后一轮；此时 `summary.complete` 只表示该轮评分完整，`trajectory` 与 `trajectory_scores` 为 `null`，只使用 `final`/`final_scores`，不能当作轨迹成绩。不加该参数时行为与以前相同。
 
 | 跑题产物 | 评估器怎样处理 |
