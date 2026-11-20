@@ -109,11 +109,11 @@ def test_bounded_adapter_repair_executes_only_safe_scenes(tmp_path, monkeypatch)
         criteria=fixtures['criteria'](spec), prompt=spec['input']['task_prompt'],
         destination=tmp_path / 'attempts', rubric_specification=spec,
         model_call=model, harness_id='mock', max_attempts=8))
-    # One complete build, then targeted repairs of 'first' only; 'second' was accepted once and
-    # is never re-audited. When repairs run out, 'first' is withheld and 'second' runs.
-    assert calls == ['build', 'review', 'build', 'review', 'build', 'review', 'judgment', 'judgment']
-    assert reviewed == [['first', 'second'], ['first'], ['first']]
-    assert proof['attempt'] == 3 and results[0]['scene_status'] == 'EVALUATION_BLOCKED'
+    # One complete build, then one targeted repair of 'first' only (the official advisory budget);
+    # 'second' was accepted once and is not re-audited. 'first' is then withheld and 'second' runs.
+    assert calls == ['build', 'review', 'build', 'review', 'judgment', 'judgment']
+    assert reviewed == [['first', 'second'], ['first']]
+    assert proof['attempt'] == 2 and results[0]['scene_status'] == 'EVALUATION_BLOCKED'
     work = tmp_path / 'attempts' / proof['directory']
     assert json.loads((work / 'blocked-adapter.json').read_text())['cases'][0]['cause'] == 'evaluator_error'
     assert len(json.loads((work / 'candidate-plan.json').read_text())['scenarios']) == 2

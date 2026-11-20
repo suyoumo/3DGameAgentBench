@@ -9,6 +9,7 @@ becomes a non-retryable quota failure so the run stops instead of burning attemp
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from datetime import datetime, timedelta
 
@@ -31,8 +32,16 @@ async def _sleep(seconds):  # Indirection so tests can patch time away.
     await asyncio.sleep(seconds)
 
 
+_MONTHS = {name: index for index, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
 def usage_limit_reset_seconds(detail, now=None):
-    """Seconds until a usage limit resets as stated in the message, or None when unstated."""
+    """Seconds until a usage limit resets as the message states it.
+
+    Returns None when the message states no reset at all, and math.inf when it says "try again"
+    in a form this parser does not understand (treated as a long limit, never as a short one).
+    """
     text = str(detail or "")
     relative = re.search(r"try again in\s+((?:\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)"
                          r"[\s,]*(?:and\s+)?)+)", text, re.IGNORECASE)
@@ -42,21 +51,37 @@ def usage_limit_reset_seconds(detail, now=None):
                                        re.IGNORECASE):
             total += int(amount) * _UNITS[unit.lower()]
         return float(total)
-    clock = re.search(r"try again at\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?", text)
+    clock = re.search(r"try again (?:at|on)\s+(?:(?P<month>[A-Za-z]{3,9})\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?"
+                      r"\s+(?:(?P<year>\d{4}),?\s+)?(?:at\s+)?)?(?P<hour>\d{1,2}):(?P<minute>\d{2})"
+                      r"\s*(?P<meridiem>[ap]\.?m\.?)?", text, re.IGNORECASE)
     if clock:
         now = now or datetime.now()
-        hour, minute = int(clock.group(1)), int(clock.group(2))
-        meridiem = (clock.group(3) or "").lower()
+        hour, minute = int(clock.group("hour")), int(clock.group("minute"))
+        meridiem = (clock.group("meridiem") or "").replace(".", "").lower()
         if meridiem == "pm" and hour != 12:
             hour += 12
         elif meridiem == "am" and hour == 12:
             hour = 0
         if not (0 <= hour < 24 and 0 <= minute < 60):
-            return None
+            return math.inf
+        if clock.group("month"):
+            month = _MONTHS.get(clock.group("month")[:3].lower())
+            if month is None:
+                return math.inf
+            year = int(clock.group("year") or now.year)
+            try:
+                target = datetime(year, month, int(clock.group("day")), hour, minute)
+            except ValueError:
+                return math.inf
+            if target <= now and not clock.group("year"):
+                target = target.replace(year=year + 1)
+            return max(0.0, (target - now).total_seconds())
         target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if target <= now:
             target += timedelta(days=1)
         return (target - now).total_seconds()
+    if re.search(r"try again", text, re.IGNORECASE):
+        return math.inf
     return None
 
 

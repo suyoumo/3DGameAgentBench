@@ -57,7 +57,9 @@ class JudgeUnmeasurable(Exception):
 
     @property
     def retryable(self) -> bool:
-        return self.kind not in self.NON_RETRYABLE
+        # A usage limit is waited out only by callers that do so explicitly (model_call_retry);
+        # everywhere else it stops exactly like exhausted quota.
+        return self.kind not in self.NON_RETRYABLE and self.kind != "usage_limit"
 
 
 # Judge-CLI output patterns that mean "the judge harness itself is broken".

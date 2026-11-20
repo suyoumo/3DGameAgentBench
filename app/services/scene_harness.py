@@ -89,6 +89,10 @@ class AdvisoryRepairRequired(InvalidAttempt):
         self.review = review
 
 
+# Build history the judge never sees: rejected candidates, repair feedback, targeted-repair scope.
+JUDGE_EXCLUDED_REQUEST_KEYS = frozenset({"previous_candidate", "repair_feedback", "targeted_repair"})
+
+
 class JudgeRejectedAttempt(InvalidAttempt):
     """The judge returned valid:false: it considers the executed adapter or capture invalid."""
 
@@ -861,7 +865,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         # evidence. Keep the complete request archived, but never ask the judge to
         # reason about a rejected predecessor alongside the actual frozen plan.
         request = {key: value for key, value in request.items()
-                   if key not in {"previous_candidate", "repair_feedback", "targeted_repair"}}
+                   if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
     material = {"request.json": request}
     if data_images is not None and not data_only:
         raise ValueError("data_images are only for data-only authoring calls")
@@ -2362,6 +2366,13 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 for path in protected + [work / "schema.json", work / "discovery.json"]:
                     if path.is_file() and path.parent == work:
                         shutil.copy2(path, inputs / path.name)
+                # The judge's working copy of request.json omits build history (rejected candidates,
+                # repair feedback), matching what its prompt material already omits.
+                if (inputs / "request.json").is_file():
+                    staged = json.loads((inputs / "request.json").read_text(encoding="utf-8"))
+                    if isinstance(staged, dict) and staged.keys() & JUDGE_EXCLUDED_REQUEST_KEYS:
+                        write_json(inputs / "request.json", {key: value for key, value in staged.items()
+                                                             if key not in JUDGE_EXCLUDED_REQUEST_KEYS})
                 input_hashes = {p.relative_to(inputs).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                 for p in inputs.rglob("*") if p.is_file()}
                 write_json(archive / "input-bindings.json", input_hashes)
@@ -2391,12 +2402,16 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 if isinstance(call_error, JudgeUnmeasurable):
                     if call_error.kind in {"model_mismatch", "process_cleanup"}:
                         raise call_error
-                    if not call_error.retryable:
+                    if call_error.kind == "usage_limit" and repair_attempt == max_judgment_attempts:
+                        raise JudgeUnmeasurable("quota", "usage limit persisted through every judgment "
+                                                         f"attempt: {call_error.detail}")
+                    if not call_error.retryable and call_error.kind != "usage_limit":
                         break
-                # Wait out a transient failure instead of spending the next attempt at once.
-                # A usage limit that will not reset soon raises a non-retryable quota failure.
+                # Wait out a transient failure (or a usage limit that resets soon) before the next
+                # attempt instead of spending it at once; a long usage limit raises quota.
                 from app.services import model_call_retry
-                delay = model_call_retry.retry_delay(call_error, transient_waits, call_name="judgment")
+                delay = (model_call_retry.retry_delay(call_error, transient_waits, call_name="judgment")
+                         if repair_attempt < max_judgment_attempts else None)
                 if delay is not None:
                     transient_waits += 1
                     write_json(archive / "transient-wait.json", {"wait_seconds": delay, "error": str(call_error)[:1000]})
@@ -2511,7 +2526,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                      **metadata}
 
 
-ADVISORY_MODEL_ROUNDS = 3  # one complete build plus up to two targeted repairs
+ADVISORY_MODEL_ROUNDS = 2  # one complete build plus one targeted repair: the official advisory budget
 ADVISORY_HOST_ROUNDS = 3   # re-executions of an accepted plan that need no new build
 ADVISORY_REVIEW_ATTEMPTS = 3  # audits asked for again when their shape or scenario ids are invalid
 
@@ -2554,7 +2569,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
     model_rounds = max(1, min(max_attempts, ADVISORY_MODEL_ROUNDS))
     state = None         # targeted repair state once a plan with scene-scoped findings was audited
     final = None         # {"plan", "audit", "reason", "source_attempt"}: run without a new build
-    model_round = host_round = number = 0
+    model_round = host_round = number = rejected_reexecutions = 0
     last_request = None
     while True:
         number += 1
@@ -2611,6 +2626,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         "\nThe previous audit failed host validation of its shape or scenario ids (not of "
                         "its findings). Return a complete new audit matching schema.json. Validation "
                         "error: " + failures[-1][:2000] + "\n")
+                    raw_audit = None
                     try:
                         raw_audit = await call_with_retry(model_call, work, text, "review", progress_harness,
                                                           timeout, on_wait=on_wait, ledger=waits)
@@ -2618,13 +2634,16 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         if out_of_scope_ids is not None:
                             raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
                         return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan)
-                    except JudgeUnmeasurable as review_error:
-                        if not review_error.retryable:
+                    except InvalidAttempt as review_error:
+                        # Only an unparseable or error-field answer is malformed; a crashed or
+                        # rate-limited call that outlived its waits is not, and propagates.
+                        if not str(review_error.detail).startswith("review:"):
                             raise
                         failures.append(str(review_error))
                     except ValueError as review_error:
                         failures.append(str(review_error))
-                    write_json(work / "review-retries.json", failures)
+                    write_json(work / f"review-retry-{review_attempt}.json",
+                               {"error": failures[-1], "response": raw_audit})
                 raise InvalidAttempt(f"audit failed host validation {ADVISORY_REVIEW_ATTEMPTS} times: {failures[-1]}")
 
             if final is not None:
@@ -2671,8 +2690,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     write_json(work / "plan.json", scoped)  # the re-audit sees only the patch
                     try:
                         raw, out_of_scope, audit = await audit_call(
-                            audit_prompt + targeted.TARGETED_REVIEW_RULES, Plan.model_validate(scoped),
-                            {s["id"] for s in state["carried"]} - set(scope_ids))
+                            audit_prompt + targeted.TARGETED_REVIEW_RULES + targeted.targeted_review_scope(
+                                plan_dump, set(scope_ids), len(state["frozen_insertions"]),
+                                merge_record["rescoped_accepted_scenario_ids"]),
+                            Plan.model_validate(scoped), {s["id"] for s in state["carried"]} - set(scope_ids))
                     finally:
                         write_json(work / "plan.json", plan_dump)
                     if out_of_scope:
@@ -2699,7 +2720,23 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     plan_dump, audit_dump = state["plan"], state["audit"]
                     plan = Plan.model_validate(plan_dump)
                 elif patch:
-                    audit_dump = targeted.combine_audit(state["findings"], plan_dump, audit_dump)
+                    combined = targeted.combine_audit(targeted.findings_outside(state, scope_ids), plan_dump, audit_dump)
+                    regressed = [sid for sid in flagged if sid in {s["id"] for s in state["carried"]}]
+                    if regressed:
+                        # The last repair broke accepted scenes. Run whichever plan withholds fewer cases;
+                        # on a tie keep the earlier acceptance.
+                        state_plan = Plan.model_validate(state["plan"])
+                        merged_withheld = len(safe_subplan(plan, validate_scene_audit(combined, plan))[1])
+                        state_withheld = len(safe_subplan(state_plan, validate_scene_audit(state["audit"], state_plan))[1])
+                        write_json(work / "targeted-fallback.json", {
+                            "reason": "The last targeted re-audit flagged previously accepted scenes.",
+                            "regressed_scenario_ids": regressed, "merged_withheld_cases": merged_withheld,
+                            "accepted_plan_withheld_cases": state_withheld,
+                            "chosen": "accepted_plan" if state_withheld <= merged_withheld else "merged_plan"})
+                    if regressed and state_withheld <= merged_withheld:
+                        plan_dump, audit_dump, plan = state["plan"], state["audit"], state_plan
+                    else:
+                        audit_dump = combined
             audit = validate_scene_audit(audit_dump, plan)
             safe_plan, blocked = safe_subplan(plan, audit)
             write_json(work / "candidate-plan.json", plan.model_dump())
@@ -2756,10 +2793,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 ids = [s["id"] for s in executed["plan"]["scenarios"]]
                 failed = targeted.capture_failure_scenario(capture, ids)
                 reason = str(capture)[:2000]
-                record["capture_failure"] = feedback_entry["capture_failure"] = {"scenario_id": failed}
+                record["capture_failure"] = feedback_entry["capture_failure"] = {"scenario_id": failed, "detail": reason}
                 if failed is not None and model_round < model_rounds:
                     try:
-                        state = targeted.capture_failure_state(executed["plan"], executed["audit"], failed, reason)
+                        state = targeted.capture_failure_state(executed["plan"], executed["audit"], failed)
                     except ValueError:
                         pass
                     else:
@@ -2768,7 +2805,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         final = None
                         continue
                 next_final = {"plan": executed["plan"], "source_attempt": work.name,
-                              "audit": (targeted.withhold(executed["audit"], failed, reason)
+                              "audit": (targeted.withhold(executed["audit"], failed)
                                         if failed is not None else executed["audit"]),
                               "reason": f"acquisition failed{' in ' + failed if failed else ''}: {reason[:300]}"}
             elif rejected is not None and model_round < model_rounds:
@@ -2779,7 +2816,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 feedback.append(feedback_entry)
                 final = None
                 continue
+            elif rejected is not None and rejected_reexecutions:
+                record["judge_rejected"] = True
             elif executed is not None:
+                rejected_reexecutions += rejected is not None
                 next_final = {**executed, "source_attempt": work.name,
                               "reason": f"execution or judgment failed after the plan was accepted: {str(error)[:300]}"}
             elif final is not None:

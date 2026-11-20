@@ -35,24 +35,35 @@ repair_feedback. Return a PATCH in the same schema:
   scenario at it. (If you do replace a frozen definition anyway, every accepted scenario that uses
   it loses its acceptance and is audited again.)
 - scenarios: ONLY corrected scenarios replacing the flagged ones. A flagged scenario may be split
-  into several with new unique ids. Never return or change a carried_forward scenario; a repaired
-  scenario may name one in depends_on.
+  into several with new unique ids, but every id in keep_flagged_ids must still be returned (a
+  carried_forward scenario depends on it). Never return or change a carried_forward scenario; a
+  repaired scenario may name one in depends_on.
 - unplannable: only flagged_cases that genuinely have no safe feasible native route.
 Every flagged case must be covered exactly once, by your scenarios or by unplannable. Do not
 cover any other case.
 """
 
 TARGETED_REVIEW_RULES = """
-TARGETED RE-AUDIT (request.targeted_repair is present): plan.json holds the repaired scenarios,
-any accepted scenario that uses a definition the repair changed, every insertion, and the
-unplannable declarations for flagged cases. The other carried_forward scenarios were already
-audited together with the frozen insertions; they are out of scope, so do not list them in
-checked_scenario_ids or issues. Audit
-every scenario in plan.json as usual. Audit the NEW insertions (after the frozen ones) for bridge
-safety, and check that they do not redefine, overwrite, wrap or mutate anything defined by a
-frozen insertion or by the game. Report any such interference as an adapter issue with empty
-scenario_ids.
+TARGETED RE-AUDIT (request.targeted_repair is present): audit EVERY scenario in plan.json and list
+exactly those in checked_scenario_ids. plan.json holds the repaired scenarios, any accepted
+scenario that uses a definition the repair changed, every insertion, and the unplannable
+declarations for flagged cases. The host states below which insertions are frozen and which
+accepted scenarios are in scope. Accepted scenarios that are not in plan.json were audited with the
+frozen insertions and are out of scope. Audit the NEW insertions for bridge safety, and check that
+they do not redefine, overwrite, wrap or mutate anything defined by a frozen insertion or by the
+game. Report such interference, or any defect the new insertions cause in an out-of-scope accepted
+scenario, as an adapter issue with empty scenario_ids.
 """
+
+
+def targeted_review_scope(plan, scope_ids, frozen_count, rescoped_ids):
+    """Host facts for the scoped re-audit, appended to its prompt (request.json is frozen earlier)."""
+    return ("\nHOST SCOPE FOR THIS RE-AUDIT: plan.json insertions 0.." + str(frozen_count - 1)
+            + " are frozen (already audited); insertions " + str(frozen_count) + " and later are new. "
+            if frozen_count else "\nHOST SCOPE FOR THIS RE-AUDIT: every insertion in plan.json is new. ") + (
+            "Scenarios to audit: " + json.dumps([s["id"] for s in plan["scenarios"] if s["id"] in scope_ids])
+            + ". Of these, previously accepted scenarios re-audited because the repair changed a "
+              "definition they use: " + json.dumps(list(rescoped_ids)) + ".\n")
 
 
 def case_key(row):
@@ -122,6 +133,12 @@ def _state(plan, audit, carried_ids, flagged_ids, findings):
     }
 
 
+def findings_outside(state, scope_ids):
+    """Carried findings for the scenes a scoped re-audit did not cover (rescoped ones lose theirs)."""
+    return _non_adapter_findings({"issues": state["findings"]},
+                                 {s["id"] for s in state["carried"]} - set(scope_ids))
+
+
 def start_state(plan, audit):
     """State after auditing a complete plan whose adapter findings are all scene-scoped."""
     clean, flagged, global_issue = audit_partition(plan, audit, {s["id"] for s in plan["scenarios"]})
@@ -136,18 +153,18 @@ def advance_state(state, merged, scoped_audit, scope_ids):
     if global_issue:
         raise ValueError("a global adapter finding cannot advance a targeted repair")
     still_carried = {s["id"] for s in state["carried"]} - set(scope_ids)
-    old = _non_adapter_findings({"issues": state["findings"]}, still_carried)
+    old = findings_outside(state, scope_ids)
     findings = old + _non_adapter_findings(scoped_audit, set(clean))
     return _state(merged, combine_audit(old, merged, scoped_audit),
                   still_carried | set(clean), flagged, findings)
 
 
-def capture_failure_state(plan, audit, scenario_id, reason):
+def capture_failure_state(plan, audit, scenario_id):
     """State after the scene `scenario_id` of an accepted plan failed host acquisition."""
     ids = [s["id"] for s in plan["scenarios"]]
     if scenario_id not in ids:
         raise ValueError("capture failure names an unknown scenario")
-    audit = withhold(audit, scenario_id, reason)
+    audit = withhold(audit, scenario_id)
     carried = {sid for sid in ids if sid != scenario_id}
     clean, _, global_issue = audit_partition(plan, audit, carried)
     if global_issue or set(clean) != carried:
@@ -155,19 +172,29 @@ def capture_failure_state(plan, audit, scenario_id, reason):
     return _state(plan, audit, carried, [scenario_id], _non_adapter_findings(audit, carried))
 
 
-def withhold(audit, scenario_id, reason):
-    """Audit copy that withholds one scene as an evaluator error (host-observed, not audited)."""
+WITHHELD_CAPTURE_REASON = ("Host acquisition failure in an earlier execution of this accepted scene; "
+                           "withheld as an evaluator error (not an audit finding and not a game verdict). "
+                           "The diagnostic is kept in host-only files.")
+
+
+def withhold(audit, scenario_id):
+    """Audit copy that withholds one scene as an evaluator error (host-observed, not audited).
+
+    The reason is fixed text: the judge reads this audit, and runtime diagnostics from an earlier
+    execution must not reach it.
+    """
     audit = copy.deepcopy(audit)
-    audit["issues"].append({"kind": "adapter", "scenario_ids": [scenario_id],
-                            "reason": "Host acquisition failure, recorded by the host (not an "
-                                      "audit finding and not a game verdict): " + reason})
+    audit["issues"].append({"kind": "adapter", "scenario_ids": [scenario_id], "reason": WITHHELD_CAPTURE_REASON})
     return audit
 
 
 def targeted_request(state):
     """The request.targeted_repair block for a patch build and its scoped re-audit."""
+    flagged_ids = [s["id"] for s in state["flagged"]]
+    needed = {dep for s in state["carried"] for dep in s.get("depends_on") or []}
     return {
-        "flagged_scenario_ids": [s["id"] for s in state["flagged"]],
+        "flagged_scenario_ids": flagged_ids,
+        "keep_flagged_ids": [sid for sid in flagged_ids if sid in needed],
         "flagged_cases": [case for s in state["flagged"] for case in scenario_cases(s)],
         "carried_forward_scenario_ids": [s["id"] for s in state["carried"]],
         "carried_forward_scenarios": copy.deepcopy(state["carried"]),
@@ -176,12 +203,56 @@ def targeted_request(state):
 
 
 _NAME = r"[A-Za-z_$][\w$]*"
-_GLOBAL_DEFINITION = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*(" + _NAME + r")\s*=(?!=)")
+_GLOBAL = r"\b(?:window|globalThis|self)"
+# Any assignment operator (=, +=, ||=, ??=, **=, >>>=, ...), never ==, === or =>.
+_ASSIGN = r"\s*(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^])?=(?![=>])"
+_GLOBAL_DEFINITIONS = [
+    re.compile(_GLOBAL + r"\s*\.\s*(" + _NAME + r")" + _ASSIGN),
+    re.compile(_GLOBAL + r"\s*\[\s*['\"`](" + _NAME + r")['\"`]\s*\]" + _ASSIGN),
+    re.compile(r"\bObject\s*\.\s*defineProperty\s*\(\s*" + _GLOBAL + r"\s*,\s*['\"`](" + _NAME + r")['\"`]"),
+]
+_DECLARATION = re.compile(r"(?<![\w$.])(?:var|let|const|function\*?|class)\s+(" + _NAME + r")")
+
+
+def _top_level(code):
+    """The code with every brace-nested region blanked, so only <script>-level text remains.
+
+    String and comment contents never count as braces. This is a lexical approximation, enough
+    to tell a script-level `var X` (a global) from a local inside a function or IIFE.
+    """
+    out, depth, index, size = [], 0, 0, len(code)
+    while index < size:
+        char = code[index]
+        if char in "'\"`":
+            end = index + 1
+            while end < size and code[end] != char:
+                end += 2 if code[end] == "\\" else 1
+            out.append(" " * (end + 1 - index))
+            index = end + 1
+            continue
+        if code.startswith("//", index) or code.startswith("/*", index):
+            end = code.find("\n" if code[index + 1] == "/" else "*/", index + 2)
+            end = size if end < 0 else end + (0 if code[index + 1] == "/" else 2)
+            out.append(" " * (end - index))
+            index = end
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(0, depth - 1)
+        out.append(char if depth == 0 and char not in "{}" else " ")
+        index += 1
+    return "".join(out)
 
 
 def global_definitions(code):
-    """Names an insertion assigns on the global object (window/globalThis/self.NAME = ...)."""
-    return set(_GLOBAL_DEFINITION.findall(code or ""))
+    """Names an insertion defines on the global object: window/globalThis/self.NAME assignments
+    anywhere, and script-level var/let/const/function/class declarations."""
+    code = code or ""
+    names = set().union(*(set(pattern.findall(code)) for pattern in _GLOBAL_DEFINITIONS))
+    for block in re.split(r"<\s*/?\s*script\b[^>]*>", code, flags=re.IGNORECASE):
+        names |= set(_DECLARATION.findall(_top_level(block)))
+    return names
 
 
 def _word(name):
@@ -189,23 +260,45 @@ def _word(name):
 
 
 def mutated_globals(code, names):
-    """Of `names`, those the code redefines or mutates (NAME.x = ..., Object.assign(NAME, ...))."""
+    """Of `names`, those the code redefines or mutates (NAME.x = ..., delete NAME.x, Object.assign(NAME))."""
     code = code or ""
-    touched = set()
+    touched = global_definitions(code) & set(names)
     for name in names:
         word = _word(name)
-        prefix = r"(?:\b(?:window|globalThis|self)\s*\.\s*)?"
-        if (re.search(r"\b(?:window|globalThis|self)\s*\.\s*" + re.escape(name) + r"\s*=(?!=)", code)
-                or re.search(prefix + word + r"\s*(?:\.\s*[\w$]+|\[[^\]]*\])+\s*=(?!=)", code)
+        prefix = r"(?:" + _GLOBAL + r"\s*\.\s*)?"
+        member = r"\s*(?:\.\s*[\w$]+|\[[^\]]*\])+"
+        if (re.search(prefix + word + member + _ASSIGN, code)
+                or re.search(r"\bdelete\s+" + prefix + word, code)
                 or re.search(r"\bObject\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)"
                              r"\s*\(\s*" + prefix + word, code)):
             touched.add(name)
     return touched
 
 
+def _scene_code(value):
+    """Every JavaScript string of a scenario (boot_js, prepare_js, observe_js, actions[].until_js, ...)."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key.endswith("_js") and isinstance(item, str):
+                yield item
+            else:
+                yield from _scene_code(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _scene_code(item)
+
+
 def scene_uses(scene, names):
-    text = json.dumps(scene, ensure_ascii=False)
-    return {name for name in names if re.search(_word(name), text)}
+    """Of `names`, the globals the scenario's own JavaScript references (not prose, not .properties)."""
+    code = "\n".join(_scene_code(scene))
+    used = set()
+    for name in names:
+        bare = r"(?<![\w$.])" + re.escape(name) + r"(?![\w$])"
+        qualified = (_GLOBAL + r"\s*(?:\.\s*" + re.escape(name) + r"(?![\w$])|\[\s*['\"`]"
+                     + re.escape(name) + r"['\"`]\s*\])")
+        if re.search(bare, code) or re.search(qualified, code):
+            used.add(name)
+    return used
 
 
 def _dependency_order(scenarios):
@@ -229,9 +322,9 @@ def merge_patch(state, patch):
     """Merge a builder patch into the carried plan.
 
     Returns (merged_plan, review_scope_ids, record). The scope is the repaired scenes plus any
-    accepted scene that uses a global definition the patch replaced or mutated. Carried scenes are
-    restored verbatim even if the builder returned (or changed) them, and frozen insertions are
-    kept unless the patch supersedes them; the record lists every such decision.
+    accepted scene that uses a global definition the patch redefines or mutates. Carried scenes and
+    frozen insertions are restored verbatim even if the builder returned (or changed) them; the
+    record lists every such decision.
     """
     carried = {s["id"]: s for s in state["carried"]}
     flagged_keys = {case_key(c) for s in state["flagged"] for c in scenario_cases(s)}
@@ -241,20 +334,14 @@ def merge_patch(state, patch):
     builder_copies = [{"scenario_id": s["id"], "identical": s == carried[s["id"]]}
                       for s in returned if s["id"] in carried]
     new_insertions = [copy.deepcopy(i) for i in patch.get("insertions") or [] if i not in frozen]
-    # A builder that rewrites a frozen definition instead of adding new names (as observed: it
-    # re-emitted the whole window.__evalHarness bridge) would silently change the code accepted
-    # scenes run. Detect it, drop the superseded frozen insertions, and re-audit every accepted
-    # scene that uses a changed definition.
-    defined = {index: global_definitions(i["code"]) for index, i in enumerate(frozen)}
-    all_frozen_names = set().union(*defined.values()) if defined else set()
-    redefined, mutated = set(), set()
-    for insertion in new_insertions:
-        redefined |= global_definitions(insertion["code"]) & all_frozen_names
-        mutated |= mutated_globals(insertion["code"], all_frozen_names)
-    superseded = sorted(index for index, names in defined.items() if names & redefined)
-    affected = redefined | mutated | set().union(*(defined[index] for index in superseded)) if superseded \
-        else redefined | mutated
-    kept_frozen = [copy.deepcopy(i) for index, i in enumerate(frozen) if index not in superseded]
+    # Frozen insertions always stay, first and verbatim; new code runs after them. A builder that
+    # redefines or mutates a frozen definition instead of adding new names (observed: it re-emitted
+    # the whole window.__evalHarness bridge) changes what accepted scenes run, so every accepted
+    # scene that uses such a definition is audited again. Detection over-approximates: a false
+    # positive costs one extra audit, a miss is backstopped by the re-audit's global finding.
+    frozen_names = set().union(*(global_definitions(i["code"]) for i in frozen)) if frozen else set()
+    affected = set().union(*(mutated_globals(i["code"], frozen_names) for i in new_insertions)) \
+        if new_insertions else set()
     rescoped = [sid for sid, scene in carried.items() if scene_uses(scene, affected)]
     carried = {sid: scene for sid, scene in carried.items() if sid not in rescoped}
     rescoped_scenes = {sid: copy.deepcopy(s) for s in state["carried"] if (sid := s["id"]) in rescoped}
@@ -273,7 +360,7 @@ def merge_patch(state, patch):
     merged = {
         "version": state["plan"].get("version", 1),
         "summary": patch.get("summary") or state["plan"].get("summary") or "",
-        "insertions": kept_frozen + new_insertions,
+        "insertions": copy.deepcopy(frozen) + new_insertions,
         "scenarios": _dependency_order(ordered),
         "unplannable": copy.deepcopy(kept_unplannable) + added,
     }
@@ -284,7 +371,6 @@ def merge_patch(state, patch):
         "repaired_scenario_ids": [s["id"] for s in repaired],
         "frozen_insertion_count": len(frozen),
         "new_insertion_count": len(new_insertions),
-        "superseded_frozen_insertions": superseded,
         "changed_global_definitions": sorted(affected),
         "rescoped_accepted_scenario_ids": rescoped,
         "builder_copies_of_carried_scenarios": builder_copies,
@@ -302,10 +388,12 @@ def scope_plan(merged, scope_ids, flagged_keys):
 
 
 def scope_audit(raw, carried_ids):
-    """Remove carried scenes from a scoped audit; any other unknown id is left for validation.
+    """Remove out-of-scope carried scenes from a scoped audit; other unknown ids stay for validation.
 
-    Returns (audit, out_of_scope_issues). An issue naming only carried scenes is dropped and
-    returned; the carried scenes keep the audit that accepted them.
+    Returns (audit, out_of_scope_issues). A measurement/specification issue naming only carried
+    scenes is dropped (they keep the audit that accepted them). An ADAPTER issue naming a carried
+    scene means the repair broke an accepted scene, so it becomes a global adapter issue: the patch
+    is then rejected as a whole and the last accepted plan stays the fallback.
     """
     if not isinstance(raw, dict):
         return raw, []
@@ -316,9 +404,15 @@ def scope_audit(raw, carried_ids):
     for issue in raw.get("issues") or []:
         ids = issue.get("scenario_ids") if isinstance(issue, dict) else None
         if isinstance(ids, list) and ids:
+            outside = [sid for sid in ids if sid in carried_ids]
             kept = [sid for sid in ids if sid not in carried_ids]
-            if not kept:
+            if outside:
                 dropped.append(issue)
+                if issue.get("kind") == "adapter":
+                    issues.append({**issue, "scenario_ids": [], "reason":
+                                   f"Adapter finding on accepted scenes outside the repair scope {outside}: "
+                                   f"{issue.get('reason', '')}"})
+            if not kept:
                 continue
             issue = {**issue, "scenario_ids": kept}
         issues.append(issue)

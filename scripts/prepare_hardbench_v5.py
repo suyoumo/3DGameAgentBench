@@ -324,7 +324,7 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
     is asked for again, at most SPEC_REVIEW_ATTEMPTS times. Every retry is recorded.
     """
     from app.services.model_call_retry import call_with_retry
-    from app.services.scoring import JudgeUnmeasurable
+    from app.services.scene_harness import InvalidAttempt
 
     request_model = DecompositionRequest.model_validate(request)
     waits, failures = [], []
@@ -339,8 +339,10 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
             atomic_write_json(work / "response.json", raw_review)
             review = SemanticReview.model_validate(raw_review)
             review.validate_against(request_model, detailed)
-        except JudgeUnmeasurable as error:
-            if not error.retryable:
+        except InvalidAttempt as error:
+            # Only an unparseable or error-field answer is malformed; a crashed or rate-limited call
+            # that outlived its waits is an infrastructure failure and propagates.
+            if not str(error.detail).startswith("review:"):
                 raise
             failures.append({"attempt": attempt, "error": str(error)[:4000]})
         except ValueError as error:

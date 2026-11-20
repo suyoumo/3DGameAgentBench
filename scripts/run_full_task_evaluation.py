@@ -751,6 +751,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     interruption = {}
     hard_stops = {"auth", "quota", "access_denied", "binary_missing"}
     transient_failures = {"service", "rate_limit"}
+    hard_stops.add("usage_limit")  # A Codex subscription usage limit stops like exhausted quota.
     infrastructure_failures = hard_stops | transient_failures
     exhausted_scopes = set()
     on_hard_failure = getattr(limiter, "on_hard_failure", None)
