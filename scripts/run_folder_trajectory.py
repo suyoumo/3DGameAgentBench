@@ -23,7 +23,7 @@ from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
-from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model, source_prompt_chars
 from app.services.scoring import JudgeUnmeasurable
 from app.services.trajectory_eval import (FINAL_CHECKPOINT_SCOPE, RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
                                           invalidate_rubric_summary)
@@ -554,13 +554,24 @@ def main():
     if args.accept_evaluation_code_change and not args.resume:
         parser.error("--accept-evaluation-code-change requires --resume")
     data = prepare(args.spec.resolve())
+    source_chars = {}
+    if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL or data.get("scoring_mode") == "scene_harness":
+        for item in data["rounds"]:
+            try:
+                source_chars[item["round"]] = source_prompt_chars(*checkpoint_source(data, item))
+            except InvalidAttempt as error:
+                parser.error(f"round {item['round']}: {error}")
     print(json.dumps({"rounds": [{"round": r["round"], "rubrics": len(r["criteria"])}
                                  if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL else
                                  {"round": r["round"], "new": len(r["new_ids"]), "reg": len(r["regression_ids"]),
                                   "rem": len(r["absence_ids"])} for r in data["rounds"]],
                       "source_files": len(data["source_hashes"]), "record_video": data["record_video"],
                       "checkpoint_concurrency": data["checkpoint_concurrency"],
-                      **({"evaluation_scope": data["evaluation_scope"]} if "evaluation_scope" in data else {})}), flush=True)
+                      **({"evaluation_scope": data["evaluation_scope"]} if "evaluation_scope" in data else {}),
+                      "source_prompt_chars": source_chars, "prompt_char_limit": 950_000}), flush=True)
+    over = sorted(round_ for round_, chars in source_chars.items() if chars > 950_000)
+    if over and scene_codex_model(data["judge_harness"], allow_xhigh=True):
+        parser.error(f"Model-view source alone exceeds the 950000-character prompt budget in rounds {over}")
     if args.report_dir is not None:
         directory = args.report_dir.resolve()
         if data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:

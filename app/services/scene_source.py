@@ -90,9 +90,66 @@ def verified_vendor_manifest():
     return json.loads(Path(__file__).with_name("scene_vendor_manifest.json").read_text(encoding="utf-8"))
 
 
+REPOSITORY_ENGINES = ("authoring_module/arena_authoring/vendor/three/build/three.core.min.js",
+                      "authoring_module/arena_authoring/vendor/three/build/three.module.min.js")
+ENGINE_SLICE_MIN_CHARACTERS = 65_536
+_SLICE_ANCHOR_CHARACTERS = 64
+
+
+def repository_engines():
+    root = Path(__file__).resolve().parents[2]
+    engines = []
+    for relative in REPOSITORY_ENGINES:
+        if (root / relative).is_file():
+            raw = (root / relative).read_bytes()
+            engines.append((relative, hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
+    return engines
+
+
+def _common_length(text, start, reference, reference_start, direction):
+    """Exact common run length after (direction 1) or before (direction -1) both positions."""
+    if direction > 0:
+        limit = min(len(text) - start, len(reference) - reference_start)
+        same = lambda n: text[start:start + n] == reference[reference_start:reference_start + n]
+    else:
+        limit = min(start, reference_start)
+        same = lambda n: text[start - n:start] == reference[reference_start - n:reference_start]
+    low, high = 0, 1
+    while high <= limit and same(high):
+        low, high = high, high * 2
+    high = min(high, limit + 1)
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if same(middle) else (low, middle)
+    return low
+
+
+def verbatim_engine_runs(text, reference):
+    """Maximal runs of at least ENGINE_SLICE_MIN_CHARACTERS copied verbatim from reference.
+
+    Anchors are spaced so every such run contains one complete anchor; each anchor hit is
+    then extended exactly in both directions. Returns (start, end, reference_start) tuples.
+    """
+    width = _SLICE_ANCHOR_CHARACTERS
+    runs = set()
+    for anchor in range(0, len(reference) - width + 1, ENGINE_SLICE_MIN_CHARACTERS - width + 1):
+        window = reference[anchor:anchor + width]
+        position = text.find(window)
+        while position >= 0:
+            if not any(start <= position < end and start - origin == position - anchor
+                       for start, end, origin in runs):
+                before = _common_length(text, position, reference, anchor, -1)
+                end = position + _common_length(text, position, reference, anchor, 1)
+                if end - (position - before) >= ENGINE_SLICE_MIN_CHARACTERS:
+                    runs.add((position - before, end, anchor - before))
+            position = text.find(window, position + 1)
+    return runs
+
+
 def project_verified_library_regions(sources):
     """Replace only complete independently verified regions; custom changes stay explicit."""
     manifest = verified_vendor_manifest()
+    engines = repository_engines()
     candidates = manifest["embedded_regions"] + manifest["derived_regions"]
     context_matches = {}
     for record in manifest["derived_regions"]:
@@ -125,10 +182,28 @@ def project_verified_library_regions(sources):
                          "reference": record["reference"], "verification": record["verification"],
                          "package": record["package"]}
                 if "visible_customizations" in record:
-                    proof.update(visible_customizations=record["visible_customizations"],
-                                 build=record["build"], inputs=record["inputs"],
-                                 notice=record["notice"])
+                    proof["visible_customizations"] = record["visible_customizations"]
+                if "build" in record:
+                    proof.update(build=record["build"], inputs=record["inputs"], notice=record["notice"])
                 matches.append((offset, end, marker, proof))
+        runs = sorted(((start, end, origin, engine) for engine in engines
+                       for start, end, origin in verbatim_engine_runs(original, engine[2])),
+                      key=lambda item: (item[0] - item[1], item[0], item[3][0]))
+        for start, end, origin, (reference, reference_sha256, reference_text) in runs:
+            if any(start < other_end and other_start < end for other_start, other_end, _, _ in matches):
+                continue
+            raw = original[start:end].encode("utf-8")
+            digest = hashlib.sha256(raw).hexdigest()
+            marker = f"__ARENA_VERIFIED_LIBRARY_SHA256_{digest}__"
+            matches.append((start, end, marker, {
+                "path": str(path), "byte_offset": len(original[:start].encode("utf-8")),
+                "byte_length": len(raw), "sha256": digest, "marker": marker,
+                "reference": reference, "verification": "exact_repository_engine_slice",
+                "reference_sha256": reference_sha256,
+                "reference_byte_offset": len(reference_text[:origin].encode("utf-8")),
+                "notice": "These bytes are an exact contiguous copy of the repository engine file at "
+                          "reference_byte_offset. Every character outside the marker, including glue "
+                          "code and edits between copies, remains visible."}))
         previous, pieces = 0, []
         for offset, end, marker, proof in sorted(matches, key=lambda item: item[0]):
             if offset < previous:

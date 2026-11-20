@@ -127,6 +127,17 @@ def test_checkpoint_preflight_is_offline_and_reuses_prepared_prompts(tmp_path, m
     assert not list(tmp_path.glob("*.specifications"))
 
 
+def test_checkpoint_preflight_rejects_source_over_the_prompt_budget(tmp_path, monkeypatch, capsys):
+    path = checkpoint_manifest(tmp_path)
+    monkeypatch.setattr(runner, "source_prompt_chars", lambda root, entry: 950_001 if entry == "cp2/index.html" else 10)
+    monkeypatch.setattr(runner.sys, "argv", ["run_folder_trajectory.py", str(path), "--preflight-only"])
+    with pytest.raises(SystemExit):
+        runner.main()
+    output = capsys.readouterr()
+    assert json.loads(output.out)["source_prompt_chars"] == {"1": 10, "2": 950_001}
+    assert "prompt budget in rounds [2]" in output.err
+
+
 def test_change_trajectory_requires_explicit_mode(tmp_path, monkeypatch):
     path = checkpoint_manifest(tmp_path)
     manifest = json.loads(path.read_text())

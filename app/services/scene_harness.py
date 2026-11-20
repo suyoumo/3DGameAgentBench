@@ -746,6 +746,13 @@ def source_bundle(source_dir: Path, entry: str):
     return {p.relative_to(source_dir).as_posix(): sources[p] for p in sorted(included)}, omitted
 
 
+def source_prompt_chars(source_dir: Path, entry: str) -> int:
+    """Encoded model-view source characters: a lower bound for every source-bearing prompt."""
+    sources, _ = source_bundle(source_dir, entry)
+    transport, _ = project_source_for_model(sources)
+    return len(json.dumps(transport, ensure_ascii=False, separators=(",", ":")))
+
+
 def source_inventory(source_dir: Path, sources, omitted):
     """Describe the complete runnable snapshot; filenames confer no library trust."""
     references = _engine_library_references()
