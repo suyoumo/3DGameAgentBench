@@ -2366,13 +2366,6 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 for path in protected + [work / "schema.json", work / "discovery.json"]:
                     if path.is_file() and path.parent == work:
                         shutil.copy2(path, inputs / path.name)
-                # The judge's working copy of request.json omits build history (rejected candidates,
-                # repair feedback), matching what its prompt material already omits.
-                if (inputs / "request.json").is_file():
-                    staged = json.loads((inputs / "request.json").read_text(encoding="utf-8"))
-                    if isinstance(staged, dict) and staged.keys() & JUDGE_EXCLUDED_REQUEST_KEYS:
-                        write_json(inputs / "request.json", {key: value for key, value in staged.items()
-                                                             if key not in JUDGE_EXCLUDED_REQUEST_KEYS})
                 input_hashes = {p.relative_to(inputs).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                 for p in inputs.rglob("*") if p.is_file()}
                 write_json(archive / "input-bindings.json", input_hashes)

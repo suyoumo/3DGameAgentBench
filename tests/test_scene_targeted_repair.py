@@ -607,28 +607,39 @@ def test_a_crashed_audit_call_is_not_re_asked_as_malformed(game, tmp_path, monke
     assert not list((tmp_path / 'attempts').glob('*/review-retry-*.json'))
 
 
-def test_the_judge_working_copy_of_request_has_no_build_history(game, tmp_path, monkeypatch):
-    spec, plan = two_scene_spec()
-    staged, reviews = [], []
+@pytest.mark.parametrize('name', ['judgment', 'review'])
+def test_only_the_judge_material_omits_the_targeted_repair_scope(tmp_path, monkeypatch, name):
+    """Like the official build-history exclusion: the judge prompt never carries repair scope,
+    while the archived request.json (and the judge's working copy) stays byte-identical."""
+    from unittest.mock import AsyncMock
+    from app.services.scene_harness import invoke_json
+    (tmp_path / 'source').mkdir()
+    (tmp_path / 'source/index.html').write_text('<html>game</html>')
+    request = {'entry': 'index.html', 'rubric_specification': {'frozen': 'contract'}, 'repair_feedback': [],
+               'targeted_repair': {'flagged_scenario_ids': ['s'], 'carried_forward_scenarios': []}}
+    (tmp_path / 'request.json').write_text(json.dumps(request))
+    (tmp_path / 'plan.json').write_text(json.dumps({'scenarios': [{'id': 's', 'depends_on': []}]}))
+    (tmp_path / 'runtime.json').write_text(json.dumps([{'id': 's', 'events': [], 'samples': []}]))
 
-    async def model(work, prompt, name, *args):
-        if name == 'build':
-            return plan.model_dump()
-        if name == 'review':
-            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
-            reviews.append(ids)
-            return review_of(ids, ['first'] if len(reviews) == 1 else [])   # forces one targeted repair
-        staged.append(json.loads((work / 'request.json').read_text()))     # the judge's working copy
-        return two_scene_verdict(spec)
+    async def launch(*args, **kwargs):
+        output = Path(args[args.index('--output-last-message') + 1])
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
-        return runtime_for([s.id for s in safe.scenarios])
+        class Process:
+            pid, returncode = 1234, 0
 
-    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
-    results, proof = run(game, tmp_path, spec, model)
-    work = tmp_path / 'attempts' / proof['directory']
-    assert {'repair_feedback', 'targeted_repair'} <= set(json.loads((work / 'request.json').read_text()))
-    assert staged and all(not ({'previous_candidate', 'repair_feedback', 'targeted_repair'} & set(r)) for r in staged)
+            async def communicate(self, payload):
+                prompt = payload.decode()
+                actual = json.loads(prompt[prompt.index('{"request.json":'):])['request.json']
+                assert ('targeted_repair' in actual) == (name == 'review')
+                output.write_text(json.dumps({'valid': True}))
+                return b'', b''
+        return Process()
+    monkeypatch.setattr('app.services.scene_harness.asyncio.create_subprocess_exec', launch)
+    monkeypatch.setattr('app.services.scene_harness.reap_model_process',
+                        AsyncMock(return_value={'status': 'termination_sent_and_leader_reaped'}))
+    monkeypatch.setattr('app.services.scene_harness.shutil.which', lambda _: 'codex')
+    asyncio.run(invoke_json(tmp_path, 'Judge', name, 'codex+gpt-6-astra', 60))
+    assert json.loads((tmp_path / 'request.json').read_text()) == request
 
 
 def test_a_usage_limit_through_every_judgment_attempt_stops_as_quota(game, tmp_path, monkeypatch, no_real_waits):
