@@ -282,3 +282,19 @@ def test_dataset_event_is_decidable_by_native_log_or_timed_state_route(tmp_path,
     assert _evidence_gap(converted, [({"kind": "state", "event_index": 1}, logged),
                                      ({"kind": "event", "event_index": 1}, logged)],
                          "PASS", evidence_route=0, runtime=runtime) is None
+
+    # The first input can cause the only transition; don't require a second action.
+    runtime["preparation"] = {"validated": True, "expression": "null"}
+    after = ({"kind": "state", "event_index": 2}, {**crash, "state": respawn["state"]})
+    before = ({"kind": "state", "event_index": 0},
+              {"stage": "original", "t_ms": 0, "state": crash["state"]})
+    assert _evidence_gap(converted, [before, after], "PASS", evidence_route=1, runtime=runtime) is None
+    prepared = ({"kind": "state", "event_index": 1}, {**before[1], "stage": "prepared", "t_ms": 10})
+    assert _evidence_gap(converted, [prepared, after], "PASS", evidence_route=1, runtime=runtime) is None
+    assert _evidence_gap(converted, [before, prepared], "PASS", evidence_route=1, runtime=runtime)
+    for invalid_after in ({**after[1], "t_ms": 0}, {**after[1], "page_clock": {"time_origin_ms": 5, "now_ms": 10}}):
+        assert _evidence_gap(converted, [before, (after[0], invalid_after)], "PASS", evidence_route=1, runtime=runtime)
+    for unsafe_runtime in ({**runtime, "plugin_preparation": {"invoked": True}},
+                           {**runtime, "preparation": {"validated": True, "expression": "game.respawn()"}}):
+        assert _evidence_gap(converted, [before, after], "PASS", evidence_route=1, runtime=unsafe_runtime)
+        assert _evidence_gap(converted, [prepared, after], "PASS", evidence_route=1, runtime=unsafe_runtime)

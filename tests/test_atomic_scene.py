@@ -352,9 +352,12 @@ def add_host_error_collection(row, key, source, event_key):
     row[event_key] = []
 
 
-@pytest.mark.parametrize("requirement", [
-    "complete errors", EVIDENCE_REQUIREMENTS["console"], "完整的控制台报错收集"])
-@pytest.mark.parametrize("name,key,source,event_key", HOST_ERROR_RECORDS)
+@pytest.mark.parametrize(("name,key,source,event_key,requirement"), [
+    *[(*record, "complete errors") for record in HOST_ERROR_RECORDS],
+    (*HOST_ERROR_RECORDS[0], "uncaught page exceptions"),
+    (*HOST_ERROR_RECORDS[1], EVIDENCE_REQUIREMENTS["console"]),
+    (*HOST_ERROR_RECORDS[1], "完整的控制台报错收集"),
+])
 def test_completed_host_error_collection_is_scoped_native_log_evidence(name, key, source, event_key, requirement):
     spec = specification()
     atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
@@ -384,7 +387,42 @@ def test_host_error_collection_cannot_prove_native_game_event(name, key, source,
     # A console requirement alongside the native one does not let the error record prove both.
     spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"].append(
         {"kind": "event", "requirement": EVIDENCE_REQUIREMENTS["console"]})
-    with pytest.raises(InvalidAttempt, match="Native game event evidence"):
+    with pytest.raises(InvalidAttempt, match="event evidence"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    runtime[0]["events"][1]["state"]["native_history"] = [{"kind": "recovery"}]
+    raw["scenarios"][0]["checks"][0]["evidence_refs"].append({"kind": "event", "event_index": 1})
+    if name != "console_error_collection":
+        with pytest.raises(InvalidAttempt, match="declared error collection"):
+            aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    else:
+        assert aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]["passed"]
+
+
+@pytest.mark.parametrize("record,requirement", [
+    (HOST_ERROR_RECORDS[0], NATIVE_EVENT_LOG_REQUIREMENT),
+    (HOST_ERROR_RECORDS[1], "native game error recovery event"),
+    (HOST_ERROR_RECORDS[0], EVIDENCE_REQUIREMENTS["console"]),
+    (HOST_ERROR_RECORDS[1], "uncaught page exceptions"),
+])
+@pytest.mark.parametrize("status", ["PASS", "FAIL"])
+def test_nonempty_wrong_collector_is_not_event_evidence(record, requirement, status):
+    spec, plan, raw, runtime = native_event_case("wait", requirement)
+    name, key, source, event_key = record
+    row = runtime[0]
+    add_host_error_collection(row, key, source, event_key)
+    row[event_key] = [{"index": 0, "message": "unrelated diagnostic"}]
+    if event_key == "error_events":
+        row["errors"] = ["unrelated diagnostic"]
+    scenario = raw["scenarios"][0]
+    channel = "runtime_errors" if event_key == "error_events" else "console_error_attributions"
+    scenario[channel] = [{"index": 0, "origin": "game", "reasoning": "Unrelated game diagnostic",
+                          "source_evidence": ["index.html:1"]}]
+    check = scenario["checks"][0]
+    check.update(status=status, evidence_refs=[{"kind": "state", "event_index": 1},
+                                                {"kind": "event", "record": name}])
+    if status == "FAIL":
+        check["failure_evidence"] = failure_evidence(spec)
+    with pytest.raises(InvalidAttempt, match="event evidence"):
         aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
 
 
