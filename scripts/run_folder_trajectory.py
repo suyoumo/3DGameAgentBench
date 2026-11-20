@@ -19,19 +19,22 @@ import httpx
 from app.config import settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.atomic_plugin import validate_case_policies
+from app.services import terra_judge
+from app.services.judge_provenance import object_sha256
 from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
-from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model, source_prompt_chars
 from app.services.scoring import JudgeUnmeasurable
-from app.services.trajectory_eval import (RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
+from app.services.trajectory_eval import (FINAL_CHECKPOINT_SCOPE, RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
                                           invalidate_rubric_summary)
 
 DEFAULT_RUBRIC_HARNESS = "codex+gpt-6-astra"
 REPOSITORY = Path(__file__).resolve().parents[1]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
 EVALUATION_CODE_KEYS = ("runner_sha256", "evaluation_code_hashes", "judge_sha256", "browser_sha256")
+MODEL_ROLES = ("judge_harness", "progress_harness", "decomposition_harness")
 
 
 def load_input_file(spec_path, item, field, inputs, *, json_file=False):
@@ -149,10 +152,10 @@ def prepare(spec_path):
     if rubric_mode:
         scoring_mode = "scene_harness"
         spec.setdefault("title", spec.get("game_title", spec_path.stem))
-        for key in ("judge_harness", "progress_harness", "decomposition_harness"):
+        for key in MODEL_ROLES:
             harness = spec.setdefault(key, DEFAULT_RUBRIC_HARNESS)
-            if not scene_codex_model(harness, allow_xhigh=True):
-                raise ValueError(f"rubric_cp_v1 requires a Codex {key}")
+            if harness != terra_judge.HARNESS and not scene_codex_model(harness, allow_xhigh=True):
+                raise ValueError(f"rubric_cp_v1 requires a Codex or direct Terra @xhigh {key}")
         spec.setdefault("judge_timeout", 3600)
         spec.setdefault("record_video", True)
         spec.setdefault("task_timeout", 21600)
@@ -180,11 +183,27 @@ def prepare(spec_path):
                 source = (spec_path.parent / change["introduce_file"]).resolve()
                 change["introduce"] += json.loads(source.read_text(encoding="utf-8"))
                 inputs[str(source)] = digest(source)
+    if any(spec.get(key) == terra_judge.HARNESS for key in MODEL_ROLES):
+        if not rubric_mode:
+            raise ValueError("Direct judge API requires rubric_cp_v1")
+        current = terra_judge.DirectJudge.configured().identity
+        if spec.setdefault("judge_api", current) != current:
+            raise ValueError("Direct judge API settings differ from trajectory binding")
+    elif "judge_api" in spec:
+        raise ValueError("Unexpected judge_api binding without a direct API selector")
     rounds = compile_rounds(spec)
+    selected = list(zip(rounds, spec["rounds"]))
+    if "evaluation_scope" in spec:
+        if (not rubric_mode or spec["evaluation_scope"] != FINAL_CHECKPOINT_SCOPE
+                or spec.get("final_checkpoint") != len(rounds)):
+            raise ValueError("evaluation_scope=final_checkpoint requires rubric_cp_v1 bound through its final checkpoint")
+        # Earlier checkpoints remain history in the final decomposition request; they are not evaluated.
+        selected = selected[-1:]
+        rounds = [rounds[-1]]
     if spec.get("isolated_checkpoints") and (not rubric_mode or spec.get("checkpoint_bindings")):
         raise ValueError("Isolated checkpoint sources require rubric_cp_v1 without external plugin bindings")
     scan = None if spec.get("isolated_checkpoints") else scan_folder(spec["root"])
-    for item, original in zip(rounds, spec["rounds"]):
+    for item, original in selected:
         source, entry = checkpoint_source(spec, item)
         if entry not in (scan or scan_folder(str(source)))["entries"]:
             raise ValueError(f"Missing entry: {item['entry']}")
@@ -222,6 +241,9 @@ def prepare(spec_path):
             names.append("scripts/prepare_hardbench_v5.py")
         if (spec.get("progress_harness") or "").endswith(CODEX_XHIGH_SUFFIX):
             names.append("app/services/scene_adaptive.py")
+        if "judge_api" in spec:
+            names += ["app/services/terra_judge.py", "app/services/deepseek_judge.py",
+                      "app/services/judge_provenance.py", "app/services/judge_request_parameters.py"]
         prepared["evaluation_code_hashes"] = {name: digest(REPOSITORY / name) for name in names}
     if spec.get("checkpoint_bindings"):
         normalized, identities, hashes = checkpoint_binding_fingerprints(
@@ -253,6 +275,7 @@ async def freeze_specification(item, data, path):
     """Publish once, recover a completed publication after interruption, and reuse it."""
     artifact = item.get("rubric_specification")
     artifact_path = item.get("rubric_specification_path")
+    api_review = data["judge_api"] if data["decomposition_harness"] == terra_judge.HARNESS else None
     if artifact is not None:
         artifact = validate_checkpoint_specification(item, artifact, data["decomposition_harness"])
         if specification_hash(artifact) != item["rubric_specification_sha256"]:
@@ -264,7 +287,7 @@ async def freeze_specification(item, data, path):
         if "rubric_candidate" in item:
             from scripts.prepare_hardbench_v5 import validate_publication
 
-            validate_publication(item["rubric_candidate"], artifact, artifact_path)
+            validate_publication(item["rubric_candidate"], artifact, artifact_path, judge_api=api_review)
         return artifact
     cp_directory = path.parent / f"{path.stem}.specifications" / f"cp{item['checkpoint']}"
     publications = sorted(cp_directory.glob("attempt-*/detailed_rubrics.json"))
@@ -301,7 +324,7 @@ async def freeze_specification(item, data, path):
     if "rubric_candidate" in item:
         from scripts.prepare_hardbench_v5 import validate_publication
 
-        validate_publication(item["rubric_candidate"], artifact, artifact_path)
+        validate_publication(item["rubric_candidate"], artifact, artifact_path, judge_api=api_review)
     item.update(rubric_specification=artifact, rubric_specification_sha256=specification_hash(artifact),
                 rubric_specification_path=str(artifact_path.resolve()))
     save(path, data)
@@ -327,6 +350,8 @@ def submission_payload(args, data, item):
         payload.update(scoring_mode="scene_harness", scene_harness=True,
                        progress_harness=data["progress_harness"],
                        rubric_specification=item["rubric_specification"])
+        if terra_judge.HARNESS in (data["judge_harness"], data["progress_harness"]):
+            payload["judge_api_sha256"] = object_sha256(data["judge_api"])
         if item["entry"] in data.get("checkpoint_bindings", {}):
             payload["checkpoint_bindings"] = {item["entry"]: data["checkpoint_bindings"][item["entry"]]}
     return payload
@@ -345,10 +370,11 @@ def has_published_results(rounds):
 
 
 def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
-    keys = ["input_hashes", "source_hashes", "judge_harness", "judge_timeout", "record_video",
+    keys = ["judge_api", "input_hashes", "source_hashes", "judge_harness", "judge_timeout", "record_video",
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint"]
+        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint",
+                 "evaluation_scope"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
     if prepared.get("scoring_mode") == "scene_harness" and prepared.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
@@ -424,6 +450,21 @@ async def check_server_capabilities(client, data):
     if not supported:
         detail = "冻结评分规格与 scene 插件绑定" if rubric else "显式 scoring_mode"
         raise RuntimeError(f"评测服务尚不支持{detail}；请重启更新后的评测服务，再运行本批次。")
+    if terra_judge.HARNESS in (data.get("judge_harness"), data.get("progress_harness")):
+        if "judge_api_sha256" not in properties:
+            raise RuntimeError("Arena does not support pinned direct judge API settings")
+        response = await client.get("/api/folder-eval/judge-api")
+        if response.status_code != 200 or response.json() != data["judge_api"]:
+            raise RuntimeError("Arena judge API settings unavailable or different from the frozen run")
+
+
+def check_api_task(data, task):
+    if terra_judge.HARNESS not in (data.get("judge_harness"), data.get("progress_harness")):
+        return
+    runs = task.get("runs") or []
+    if (any(task.get(k) != data[k] for k in ("judge_harness", "progress_harness")) or len(runs) != 1
+            or (runs[0].get("metrics") or {}).get("judge_api_sha256") != object_sha256(data["judge_api"])):
+        raise ValueError("Arena task differs from the frozen judge API fingerprint")
 
 
 async def execute(args, data, path):
@@ -440,6 +481,7 @@ async def execute(args, data, path):
                 response = await get_task_with_retry(client, f"/api/eval/{item['task_id']}")
                 response.raise_for_status()
                 task = response.json()
+                check_api_task(data, task)
                 if task.get("rubric_specification_sha256") != item.get("rubric_specification_sha256"):
                     raise ValueError("Server specification fingerprint differs from the frozen checkpoint")
                 current = [{"task_status": task["status"], "run": run} for run in task.get("runs", [])]
@@ -488,6 +530,7 @@ async def execute(args, data, path):
                     response.raise_for_status()
                     item.pop("polling_error", None)
                     task = response.json()
+                    check_api_task(data, task)
                     if (data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL and
                             task.get("rubric_specification_sha256") != item["rubric_specification_sha256"]):
                         item["polling_error"] = "Server specification fingerprint differs from the frozen checkpoint"
@@ -506,10 +549,13 @@ async def execute(args, data, path):
                         save(path, data)
                         raise TimeoutError(f"cp{item['round']}: {item['polling_error']}")
                     await asyncio.sleep(15)
-        await asyncio.gather(*(run(item) for item in data["rounds"]))
+        fingerprint = object_sha256(data["judge_api"]) if "judge_api" in data else None
+        with terra_judge.pin_direct_judge(fingerprint):
+            await asyncio.gather(*(run(item) for item in data["rounds"]))
         local_summary = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
         if local_summary:
-            data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"))
+            data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
+                                        scope=data.get("evaluation_scope"))
         else:
             report = await client.get(f"/api/trajectories/{args.id}")
             report.raise_for_status()
@@ -547,12 +593,25 @@ def main():
     if args.accept_evaluation_code_change and not args.resume:
         parser.error("--accept-evaluation-code-change requires --resume")
     data = prepare(args.spec.resolve())
+    source_chars = {}
+    if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL or data.get("scoring_mode") == "scene_harness":
+        for item in data["rounds"]:
+            try:
+                source_chars[item["round"]] = source_prompt_chars(*checkpoint_source(data, item))
+            except InvalidAttempt as error:
+                parser.error(f"round {item['round']}: {error}")
     print(json.dumps({"rounds": [{"round": r["round"], "rubrics": len(r["criteria"])}
                                  if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL else
                                  {"round": r["round"], "new": len(r["new_ids"]), "reg": len(r["regression_ids"]),
                                   "rem": len(r["absence_ids"])} for r in data["rounds"]],
                       "source_files": len(data["source_hashes"]), "record_video": data["record_video"],
-                      "checkpoint_concurrency": data["checkpoint_concurrency"]}), flush=True)
+                      "checkpoint_concurrency": data["checkpoint_concurrency"],
+                      **({"judge_api": data["judge_api"]} if "judge_api" in data else {}),
+                      **({"evaluation_scope": data["evaluation_scope"]} if "evaluation_scope" in data else {}),
+                      "source_prompt_chars": source_chars, "prompt_char_limit": 950_000}), flush=True)
+    over = sorted(round_ for round_, chars in source_chars.items() if chars > 950_000)
+    if over and scene_codex_model(data["judge_harness"], allow_xhigh=True):
+        parser.error(f"Model-view source alone exceeds the 950000-character prompt budget in rounds {over}")
     if args.report_dir is not None:
         directory = args.report_dir.resolve()
         if data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:

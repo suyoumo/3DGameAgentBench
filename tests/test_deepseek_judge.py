@@ -76,6 +76,26 @@ def test_deepseek_actual_model_mismatch_is_not_silent(tmp_path, monkeypatch):
     with pytest.raises(JudgeUnmeasurable) as error:
         invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
     assert error.value.kind == "model_mismatch"
+    # Every later call returns the same model, so retrying only spends the budget.
+    assert not error.value.retryable
+    assert json.loads((tmp_path / "judgment-process.json").read_text())["retryable"] is False
+
+
+@pytest.mark.parametrize("body,kind", [
+    ({"error": {"message": "insufficient balance"}}, "quota"),
+    ({"error": {"message": "upstream error"}}, "service"),
+    ({"error": {"code": 500}, "usage": {"total_tokens": 3}}, "service"),
+])
+def test_http_200_error_body_is_classified_before_the_model_check(tmp_path, monkeypatch, body, kind):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: Response(body))
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    assert error.value.kind == kind
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["http_status"] == 200
+    assert process["error_kind"] == kind and process["actual_model"] is None
+    assert process["usage"] == body.get("usage")
 
 
 def test_empty_deepseek_content_preserves_raw_response_and_finish_reason(tmp_path, monkeypatch):
@@ -117,6 +137,147 @@ def test_deepseek_http_auth_failure_is_not_a_game_verdict(tmp_path, monkeypatch)
         invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
     assert error.value.kind == "auth"
     assert json.loads((tmp_path / "judgment-process.json").read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("status,body,kind", [
+    (400, b'{"error":{"message":"Invalid parameter: response_format"}}', "request_rejected"),
+    (404, b"<html>Not Found</html>", "request_rejected"),
+    (413, b'{"error":"payload too large"}', "request_rejected"),
+    (422, b'{"detail":"unprocessable"}', "request_rejected"),
+    (408, b"request timeout", "service"),
+    (409, b'{"error":"conflict"}', "service"),
+])
+def test_unmatched_client_errors_are_classified_explicitly(tmp_path, monkeypatch, status, body, kind):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
+
+    def rejected(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.deepseek.com/chat/completions", status, "rejected", {},
+                                     io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", rejected)
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    # Resending an identical request the endpoint rejected cannot succeed.
+    assert error.value.kind == kind and error.value.retryable is (kind == "service")
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["error_kind"] == kind and process["retryable"] is (kind == "service")
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps({"model": "deepseek-flash", "usage": {"total_tokens": 1}}).encode(),
+    json.dumps({"model": "deepseek-flash", "choices": []}).encode(),
+    json.dumps({"model": "deepseek-flash", "choices": [{"message": "text"}]}).encode(),
+    b"", b"{}", b'{"error":{}}', b'{"model":null}', b'{"model":"  "}', b'{"model":["other"]}',
+    b"[]", b"<html>gateway ok</html>",
+])
+def test_malformed_2xx_envelope_is_a_retryable_transport_failure(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
+    response = Response(None)
+    response.raw = raw
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: response)
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    assert error.value.kind == "service" and error.value.retryable
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["error_kind"] == "service"
+    assert (tmp_path / process["invocation"] / "response-wire.bin").read_bytes() == raw
+
+
+@pytest.mark.parametrize("status", [401, 200])
+def test_echoed_api_key_is_scrubbed_from_retained_wire_bytes(tmp_path, monkeypatch, status):
+    import hashlib
+    from app.services.judge_provenance import verify_invocation
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-echoed-secret")
+    body = ({"error": {"message": "Incorrect API key provided: sk-echoed-secret"}} if status == 401 else
+            {"model": "deepseek-flash", "choices": [{"message": {"content": '{"ok":true}'}}],
+             "debug": "Authorization: Bearer sk-echoed-secret"})
+    raw = json.dumps(body).encode()
+
+    def reply(request, timeout):
+        if status == 401:
+            raise urllib.error.HTTPError(request.full_url, 401, "denied", {}, io.BytesIO(raw))
+        response = Response(None)
+        response.raw = raw
+        return response
+
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    if status == 401:
+        with pytest.raises(JudgeUnmeasurable) as error:
+            invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+        assert error.value.kind == "auth"
+    else:
+        assert invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, []) == {"ok": True}
+    invocation, = (tmp_path / "invocations").iterdir()
+    process = verify_invocation(invocation, require_completed=status == 200)["process"]
+    stored = (invocation / "response-wire.bin").read_bytes()
+    assert stored == raw.replace(b"sk-echoed-secret", b"[REDACTED]")
+    assert process["response_sha256"] == hashlib.sha256(stored).hexdigest()
+    assert process["received_response_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert process["response_redaction"] == "api_key"
+    assert not any(b"sk-echoed-secret" in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
+@pytest.mark.parametrize("status", [200, 403])
+def test_decoded_key_never_reaches_response_artifacts_or_headers(tmp_path, monkeypatch, encoding, status):
+    from app.services.judge_provenance import sha256, verify_invocation
+
+    key = "sk-echoed-secret"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", key)
+    escaped = r"\u0073k-echoed-secret"
+    # The answer has an additional JSON decoding step after the provider envelope.
+    body = {"model": "deepseek-flash", "usage": {"notes": [key]},
+            "choices": [{"message": {"content": '{"' + escaped + '":"' + escaped + '"}'}}]}
+    raw = json.dumps(body).replace(key, escaped).replace(r"\\u0073", r"\u005cu0073").encode(encoding)
+    headers = {"X-Request-Id": "debug:" + key, "Date": "harmless", "Set-Cookie": key}
+
+    def respond(request, timeout):
+        if status == 403:
+            raise urllib.error.HTTPError(request.full_url, status, "denied", headers, io.BytesIO(raw))
+        response = Response(None)
+        response.raw, response.headers = raw, headers
+        return response
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    if status == 403:
+        with pytest.raises(JudgeUnmeasurable) as error:
+            invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+        assert key not in str(error.value)
+    else:
+        assert invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, []) == {
+            "[REDACTED]": "[REDACTED]"}
+    invocation, = (tmp_path / "invocations").iterdir()
+    process = verify_invocation(invocation, require_completed=status == 200)["process"]
+    assert process["usage"] == {"notes": ["[REDACTED]"]}
+    assert process["response_headers"] == {"x-request-id": "debug:[REDACTED]", "date": "harmless"}
+    assert process["received_response_sha256"] == sha256(raw)
+    assert process["response_sha256"] == sha256((invocation / "response-wire.bin").read_bytes())
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            assert key.encode() not in data
+            if path.name.endswith("wire.bin"):
+                assert escaped not in data.decode(json.detect_encoding(data))
+                content = json.loads(data)["choices"][0]["message"]["content"]
+                assert json.loads(content) == {"[REDACTED]": "[REDACTED]"}
+
+
+def test_partial_wire_redacts_escapes_without_changing_other_bytes(tmp_path, monkeypatch):
+    from app.services.judge_provenance import sha256
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-echoed-secret")
+    prefix = b'\xff\x80{"error":"'
+    raw = prefix + br'\u0073k-echoed-secret'
+    response = Response(None)
+    response.raw = raw
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: response)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    assert caught.value.kind == "service"
+    process = json.loads((tmp_path / "judgment-process.json").read_bytes())
+    assert process["received_response_sha256"] == sha256(raw)
+    assert (tmp_path / "judgment-response-wire.bin").read_bytes() == prefix + b"[REDACTED]"
 
 
 def test_scene_entry_supports_explicit_deepseek_without_codex(tmp_path, monkeypatch):

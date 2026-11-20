@@ -3,9 +3,20 @@ from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
+from math import isfinite
 from os.path import commonprefix
 
+from app.services.frame_state_observer import SOURCE as FRAME_SAMPLE_SOURCE
 from scripts.evidence_routing import CODE_KINDS
+
+
+def _image_only_point(atom):
+    template, contract = atom.get("template") or {}, atom.get("contract") or {}
+    evidence = contract.get("evidence") or []
+    return (bool(evidence) and not contract.get("evidence_any_of") and template.get("throughout") is False
+            and "temporal_mode" in template and template["temporal_mode"] is None
+            and all(entry.get("kind") == "image" and entry.get("temporal_role") != "context"
+                    for entry in evidence))
 
 
 def _judgment_check_snapshot(specification, atom_id, case_id):
@@ -39,6 +50,14 @@ def _judgment_check_snapshot(specification, atom_id, case_id):
             "only to a wholly absent target or necessary implementation, with the required verified "
             "original source references and complete path analysis; it cannot judge an implemented "
             "feature's appearance, parameters or timing. Unresolved evidence remains UNKNOWN.")
+    if _image_only_point(atom):
+        result["image_state_context_notice"] = (
+            "This non-temporal contract declares only rendered image evidence. Event and sample "
+            "states are supplied unchanged as context: use them to establish the real trigger, the "
+            "applicable preconditions (including FAIL preconditions) and the target identity. State, "
+            "HUD text fields and source cannot establish or substitute for rendered appearance: PASS "
+            "and ordinary FAIL still need cited original screenshots that directly show the expected "
+            "result or its violation; otherwise use UNKNOWN.")
     common_video = any(entry.get("kind") == "video" for entry in common)
     video_routes = [index for index, route in enumerate(routes)
                     if any(entry.get("kind") == "video" for entry in route)]
@@ -127,93 +146,6 @@ def scope_check_judgment_material(material, check_scope):
     return result
 
 
-def project_single_image_material(material):
-    """Hide implementation cues only for one native, non-temporal image check."""
-    if any(key in material for key in (
-            "evidence_projection", "runtime_value_pool", "runtime_sample_tables", "runtime_row_tables", "runtime_observation_blocks")):
-        return material
-    request = material.get("request.json") or {}
-    specification = request.get("rubric_specification") or {}
-    plan = material.get("plan.json") or {}
-    scenarios, runtime = plan.get("scenarios", []), material.get("runtime.json", [])
-    if len(scenarios) != 1 or len(runtime) != 1:
-        return material
-    scenario, row = scenarios[0], runtime[0]
-    checks = scenario.get("atomic_checks", [])
-    if (len(checks) != 1 or row.get("id") != scenario.get("id")
-            or plan.get("insertions") or material.get("interventions.json")
-            or request.get("atomic_plugin") or scenario.get("depends_on")
-            or row.get("depends_on") or scenario.get("missing_reason")
-            or scenario.get("prepare_js") != "null"
-            or any(row.get(key) for key in (
-                "plugin_preparation", "plugin_epoch_allocations", "errors",
-                "error_events", "console_errors", "acquisition_failure"))):
-        return material
-    preparation = row.get("preparation") or {}
-    if preparation.get("validated") is not True or preparation.get("expression") != "null":
-        return material
-    check = checks[0]
-    if check.get("prerequisites") or any(check.get(key) is not None for key in (
-            "navigation_deadline_ms", "input_duration", "action_response")):
-        return material
-    atoms = [atom for parent in specification.get("detailed_rubrics", {}).get("rubrics", [])
-             for atom in parent.get("atoms", []) if atom.get("id") == check.get("atom_id")]
-    if len(atoms) != 1:
-        return material
-    atom = atoms[0]
-    template, contract = atom.get("template") or {}, atom.get("contract") or {}
-    evidence = contract.get("evidence") or []
-    if (template.get("throughout") is not False or "temporal_mode" not in template
-            or template["temporal_mode"] is not None
-            or not evidence or contract.get("evidence_any_of")
-            or any(entry.get("kind") != "image" or entry.get("temporal_role") == "context"
-                   for entry in evidence)):
-        return material
-    observations = [observation for key in ("events", "samples") for observation in row.get(key, [])]
-    if any(not isinstance(observation, dict)
-           or (observation.get("state") is not None and not isinstance(observation["state"], dict))
-           or observation.get("read_errors") or observation.get("error") for observation in observations):
-        return material
-
-    removed = [key for key in ("source_files", "source_line_references", "source_projections")
-               if key in material]
-    result = deepcopy({key: value for key, value in material.items() if key not in removed})
-    for entry in result.get("source_inventory", {}).get("files", {}).values():
-        if "source_text_supplied" in entry:
-            entry["source_text_supplied"] = False
-    for key in ("events", "samples"):
-        for observation in result["runtime.json"][0].get(key, []):
-            state = observation.get("state")
-            if isinstance(state, dict):
-                observation["state"] = ({"phase": state["phase"]}
-                    if check.get("required_phase") is not None and "phase" in state else {})
-
-    def digest(value):
-        return hashlib.sha256(json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-    result["evidence_projection"] = {
-        "schema": "single-image-point-transport/v1",
-        "atom_id": check["atom_id"], "case_id": check.get("case_id"),
-        "input_material_sha256": digest(material),
-        "projected_material_sha256": digest(result),
-        "removed_fields": removed,
-        "notice": (
-            "Explicit model-transport projection for one non-temporal image check. "
-            "The complete specification, task, history, requirement context and plan are unchanged. "
-            "Implementation source text, its line table and source projection text are withheld. "
-            "Source inventory and hashes describe archived files, not supplied implementation text. "
-            "Only actual state.phase is retained when required_phase needs it; missing/null values "
-            "are not supplied or repaired. State cannot establish rendered content. Judge appearance "
-            "only from the attached original images, retaining the frozen contract and observation window. "
-            "All events, samples, actions, indices, clocks and image aliases remain in their original order. "
-            "Do not infer omitted fields or treat projection as PASS evidence. Original files remain archived. "
-            "Material hashes identify this function's input/output before this notice and later lossless "
-            "transport encoding; they do not replace the full archived evidence identity."),
-    }
-    return result
-
-
 def _judgment_material_digest(value):
     return hashlib.sha256(json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
@@ -267,7 +199,7 @@ def project_native_evidence_material(material):
         return material
     atoms = [atom for parent in request.get('rubric_specification', {}).get('detailed_rubrics', {}).get('rubrics', [])
              for atom in parent.get('atoms', []) if atom.get('id') == checks[0].get('atom_id')]
-    if len(atoms) != 1:
+    if len(atoms) != 1 or _image_only_point(atoms[0]):
         return material
     contract = atoms[0].get('contract') or {}
     groups = [contract.get('evidence') or []] + (contract.get('evidence_any_of') or [])
@@ -847,8 +779,7 @@ def compact_judgment_material(material):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
     if (material.get('judgment_atomic_scope') or material.get('judgment_check_scope')
-            or material.get('evidence_projection', {}).get('schema') in {
-                'single-native-evidence-source-transport/v1', 'single-image-point-transport/v1'}):
+            or material.get('evidence_projection', {}).get('schema') == 'single-native-evidence-source-transport/v1'):
         return _compact_readable_runtime(material)
 
     best = _compact_runtime_subtrees(material)
@@ -913,3 +844,136 @@ def compact_judgment_material(material):
             'The original runtime.json on disk is unchanged.'}}
     candidate = _compact_runtime_subtrees(candidate)
     return candidate if len(serialized(candidate)) < len(serialized(best)) else best
+
+
+def accepts_sparse_samples(atom, check_dict) -> bool:
+    """Whether this frozen atom and its bound plan check permit omitted sample rows."""
+    if (not isinstance(atom, dict) or not isinstance(check_dict, dict)
+            or any(not isinstance(check_dict.get(k), str) or not check_dict[k] for k in ("atom_id", "case_id"))
+            or atom.get("id") != check_dict["atom_id"]
+            or any(check_dict.get(k) is not None for k in (
+                "action_response", "input_duration", "navigation_deadline_ms", "observe_before_action"))):
+        return False
+    template = atom.get("template")
+    if (not isinstance(template, dict) or template.get("throughout") is not False
+            or "temporal_mode" not in template or template["temporal_mode"] is not None):
+        return False
+    contract = atom.get("contract", {})
+    if not isinstance(contract, dict) or not isinstance(routes := contract.get("evidence_any_of", []), list):
+        return False
+    return all(isinstance(group, list) and all(isinstance(entry, dict) and entry.get("kind") != "video"
+                                                for entry in group)
+               for group in [contract.get("evidence", []), *routes])
+
+
+def _point_sample_scene(material, scene_id):
+    """Resolve every selected plan check to exactly one eligible frozen atom."""
+    scenes = [s for s in material.get("plan.json", {}).get("scenarios", []) if s.get("id") == scene_id]
+    if not scene_id or len(scenes) != 1 or not scenes[0].get("atomic_checks"):
+        return None
+    spec = material.get("request.json", {}).get("rubric_specification", {})
+    atoms = [a for r in spec.get("detailed_rubrics", {}).get("rubrics", []) for a in r.get("atoms", [])]
+    for check in scenes[0]["atomic_checks"]:
+        if not isinstance(check, dict):
+            return None
+        matched = [a for a in atoms if a.get("id") == check.get("atom_id")]
+        if len(matched) != 1 or not accepts_sparse_samples(matched[0], check):
+            return None
+    return scenes[0]
+
+
+def _max_sample_gap(samples, kept):
+    def clock_value(v):
+        return type(v) in (int, float) and 0 <= v and isfinite(v)
+
+    largest = None
+    for i, j in zip(kept, kept[1:]):
+        a, b = samples[i], samples[j]
+        if a["action_index"] != b["action_index"]:
+            continue
+        if a.get("source") == FRAME_SAMPLE_SOURCE or b.get("source") == FRAME_SAMPLE_SOURCE:
+            ca, cb = a.get("page_clock"), b.get("page_clock")
+            if (a.get("source") != b.get("source") or not isinstance(ca, dict) or not isinstance(cb, dict)
+                    or not all(clock_value(c.get("time_origin_ms")) for c in (ca, cb))
+                    or ca["time_origin_ms"] != cb["time_origin_ms"]):
+                return None
+            start, end = ca.get("now_ms"), cb.get("now_ms")
+        else:
+            start, end = a.get("t_ms"), b.get("t_ms")
+        if not clock_value(start) or not clock_value(end) or end < start:
+            return None
+        gap = end - start
+        largest = gap if largest is None else max(largest, gap)
+    return largest
+
+
+def fit_judgment_samples(material, budget, finish=lambda value: value):
+    """Fit one frozen point-check scene; thin only an existing readable samples table."""
+    runtime = material.get("runtime.json") or []
+    if len(runtime) != 1 or "judgment_sample_thinning" in material:
+        return None
+    scene = _point_sample_scene(material, runtime[0].get("id"))
+    samples = runtime[0].get("samples")
+    if scene is None or not isinstance(samples, list) or not samples:
+        return None
+
+    def fits(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) <= budget
+
+    compact = compact_source_inventory(compact_request_material(deepcopy(material)))
+    compact = finish(_compact_readable_runtime(compact))
+    if fits(compact):
+        return compact
+    blocks = compact.get("runtime_observation_blocks")
+    ref = compact["runtime.json"][0]["samples"]
+    if not blocks or not isinstance(ref, dict) or set(ref) != {blocks["reference_key"]}:
+        return None
+    table_id = ref[blocks["reference_key"]]
+    table = blocks["tables"][table_id]
+    if any(type(s.get("action_index")) is not int or s["action_index"] < 0 for s in samples):
+        return None
+    anchors = {0, len(samples) - 1}
+    for i, sample in enumerate(samples):
+        if sample.get("read_errors") or sample.get("error"):
+            anchors.add(i)
+        if i and samples[i - 1]["action_index"] != sample["action_index"]:
+            anchors.update((i - 1, i))
+    optional = [i for i in range(len(samples)) if i not in anchors]
+    if not optional:
+        return None
+
+    def candidate(count):
+        kept = anchors | {i for n, i in enumerate(optional)
+                          if (n + 1) * count // len(optional) != n * count // len(optional)}
+        ordered = sorted(kept)
+        tables = list(blocks["tables"])
+        tables[table_id] = {**table, "blocks": [
+            {**block, "rows": retained} for block in table["blocks"]
+            if (retained := [r for r in block["rows"] if r["row_index"] in kept])]}
+        return {**compact, "runtime_observation_blocks": {**blocks, "tables": tables},
+                "judgment_sample_thinning": {
+                    "schema": "deterministic-sample-thinning/v1", "scenario_id": scene["id"],
+                    "original_sample_count": len(samples), "supplied_sample_count": len(kept),
+                    "omitted_sample_ranges": [[a + 1, b - 1] for a, b in zip(ordered, ordered[1:]) if b > a + 1],
+                    "nominal_sample_interval_ms": scene.get("sample_interval_ms"),
+                    "max_supplied_gap_ms_within_action": _max_sample_gap(samples, ordered),
+                    "notice": "For this scenario's samples only, this disclosure overrides any default "
+                        "scope or transport notice claiming complete sample coverage. Only listed row_index "
+                        "values were supplied; original indices in omitted_sample_ranges (inclusive) "
+                        "were NOT supplied. Never cite or interpolate them; use each supplied "
+                        "original row_index. Events, images, actions, polls, action boundaries and read "
+                        "errors remain intact. The maximum gap uses same-action host t_ms or same-document "
+                        "frame page_clock.now_ms; null means unknown. Missing proof remains UNKNOWN."}}
+
+    best = candidate(0)
+    if not fits(best):
+        return None
+    low, high = 1, len(optional) - 1
+    while low <= high:
+        count = (low + high) // 2
+        trial = candidate(count)
+        if fits(trial):
+            best, low = trial, count + 1
+        else:
+            high = count - 1
+    return best

@@ -8,6 +8,8 @@ import pytest
 
 from app.services.atomic_scene import _evidence_gap, aggregate_atomic, atomic_cases
 from app.services.scene_harness import InvalidAttempt, Plan, evaluate_scenes, execute_plan
+from scripts.evidence_routing import NATIVE_EVENT_LOG_REQUIREMENT
+from scripts.prepare_hardbench_v5 import EVIDENCE_REQUIREMENTS
 
 
 def specification(*, cases=None, visual=False, unresolved=False):
@@ -337,20 +339,32 @@ def test_navigation_trigger_has_a_referenceable_host_event(defect):
         assert result["diagnostics"][0]["evidence_refs"][-1] == {"scenario_id": "shot", **ref}
 
 
-@pytest.mark.parametrize("name,key,source,event_key", [
+HOST_ERROR_RECORDS = [
     ("pageerror_collection", "error_collection", "playwright.pageerror", "error_events"),
     ("console_error_collection", "console_error_collection", "playwright.console.error", "console_errors"),
+]
+
+
+def add_host_error_collection(row, key, source, event_key):
+    row[key] = {"completed": True, "source": source,
+                "start": {"monotonic_ms": 0, "wall_time_ms": 10000},
+                "end": {"monotonic_ms": 200, "wall_time_ms": 10200}}
+    row[event_key] = []
+
+
+@pytest.mark.parametrize(("name,key,source,event_key,requirement"), [
+    *[(*record, "complete errors") for record in HOST_ERROR_RECORDS],
+    (*HOST_ERROR_RECORDS[0], "uncaught page exceptions"),
+    (*HOST_ERROR_RECORDS[1], EVIDENCE_REQUIREMENTS["console"]),
+    (*HOST_ERROR_RECORDS[1], "完整的控制台报错收集"),
 ])
-def test_completed_host_error_collection_is_scoped_native_log_evidence(name, key, source, event_key):
+def test_completed_host_error_collection_is_scoped_native_log_evidence(name, key, source, event_key, requirement):
     spec = specification()
     atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
     atom["template"].update(observable="runtime errors", throughout=True)
-    atom["contract"].update(expected="no recorded errors", evidence=[{"kind": "event", "requirement": "complete errors"}])
+    atom["contract"].update(expected="no recorded errors", evidence=[{"kind": "event", "requirement": requirement}])
     runtime = records()
-    runtime[0][key] = {"completed": True, "source": source,
-                       "start": {"monotonic_ms": 0, "wall_time_ms": 10000},
-                       "end": {"monotonic_ms": 200, "wall_time_ms": 10200}}
-    runtime[0][event_key] = []
+    add_host_error_collection(runtime[0], key, source, event_key)
     raw = verdict(spec)
     check = raw["scenarios"][0]["checks"][0]
     check.update(evidence_refs=[{"kind": "event", "record": name}],
@@ -359,6 +373,57 @@ def test_completed_host_error_collection_is_scoped_native_log_evidence(name, key
     runtime[0][key]["completed"] = False
     with pytest.raises(InvalidAttempt, match="missing or incomplete"):
         aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, runtime)
+
+
+@pytest.mark.parametrize("name,key,source,event_key", HOST_ERROR_RECORDS)
+@pytest.mark.parametrize("event_requirement", ["native game recovery event", NATIVE_EVENT_LOG_REQUIREMENT])
+def test_host_error_collection_cannot_prove_native_game_event(name, key, source, event_key, event_requirement):
+    spec, plan, raw, runtime = native_event_case("wait", event_requirement)
+    add_host_error_collection(runtime[0], key, source, event_key)
+    raw["scenarios"][0]["checks"][0]["evidence_refs"] = [
+        {"kind": "state", "event_index": 1}, {"kind": "event", "record": name}]
+    with pytest.raises(InvalidAttempt, match="Native game event evidence.*host error collections"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    # A console requirement alongside the native one does not let the error record prove both.
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"].append(
+        {"kind": "event", "requirement": EVIDENCE_REQUIREMENTS["console"]})
+    with pytest.raises(InvalidAttempt, match="event evidence"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    runtime[0]["events"][1]["state"]["native_history"] = [{"kind": "recovery"}]
+    raw["scenarios"][0]["checks"][0]["evidence_refs"].append({"kind": "event", "event_index": 1})
+    if name != "console_error_collection":
+        with pytest.raises(InvalidAttempt, match="declared error collection"):
+            aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
+    else:
+        assert aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)[0]["passed"]
+
+
+@pytest.mark.parametrize("record,requirement", [
+    (HOST_ERROR_RECORDS[0], NATIVE_EVENT_LOG_REQUIREMENT),
+    (HOST_ERROR_RECORDS[1], "native game error recovery event"),
+    (HOST_ERROR_RECORDS[0], EVIDENCE_REQUIREMENTS["console"]),
+    (HOST_ERROR_RECORDS[1], "uncaught page exceptions"),
+])
+@pytest.mark.parametrize("status", ["PASS", "FAIL"])
+def test_nonempty_wrong_collector_is_not_event_evidence(record, requirement, status):
+    spec, plan, raw, runtime = native_event_case("wait", requirement)
+    name, key, source, event_key = record
+    row = runtime[0]
+    add_host_error_collection(row, key, source, event_key)
+    row[event_key] = [{"index": 0, "message": "unrelated diagnostic"}]
+    if event_key == "error_events":
+        row["errors"] = ["unrelated diagnostic"]
+    scenario = raw["scenarios"][0]
+    channel = "runtime_errors" if event_key == "error_events" else "console_error_attributions"
+    scenario[channel] = [{"index": 0, "origin": "game", "reasoning": "Unrelated game diagnostic",
+                          "source_evidence": ["index.html:1"]}]
+    check = scenario["checks"][0]
+    check.update(status=status, evidence_refs=[{"kind": "state", "event_index": 1},
+                                                {"kind": "event", "record": name}])
+    if status == "FAIL":
+        check["failure_evidence"] = failure_evidence(spec)
+    with pytest.raises(InvalidAttempt, match="event evidence"):
+        aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, runtime)
 
 
 @pytest.mark.parametrize("origin", ["game", "adapter", None])

@@ -33,12 +33,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serial
 
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
+from app.services import terra_judge
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scene_payload import (
     compact_judgment_material, compact_request_material, compact_source_inventory,
-    judgment_image_material, project_single_image_material,
-    label_judgment_events, project_native_evidence_material,
+    fit_judgment_samples, judgment_image_material, label_judgment_events, project_native_evidence_material,
     scope_atomic_judgment_material, scope_check_judgment_material, scope_judgment_material)
 from app.services.scene_source import (
     is_offline_node_tool, project_verified_library_regions, remove_source_display_labels,
@@ -49,6 +49,7 @@ from app.services.scene_source_acquisition import (
     validate_source_shape,
 )
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
+from app.services.judgment_sample_visibility import sample_visibility, validate_check_visibility
 from app.services.evaluation_record import record_scene_evaluation
 from app.services.input_timing import InputDuration
 from app.services.action_timing import ActionResponse
@@ -552,7 +553,7 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 
 def judgment_image_limit(harness_id=None):
     """Local tested transport budget; other model/endpoint combinations retain 48."""
-    if harness_id and harness_id.startswith("deepseek-api+"):
+    if harness_id and harness_id != terra_judge.HARNESS and harness_id.startswith("deepseek-api+"):
         from app.services.deepseek_judge import supports_minimax_token_capacity
         if supports_minimax_token_capacity(harness_id.split("+", 1)[1]):
             # 64 original 1280x720 PNGs passed the native endpoint probe.
@@ -769,6 +770,13 @@ def source_bundle(source_dir: Path, entry: str):
     return {p.relative_to(source_dir).as_posix(): sources[p] for p in sorted(included)}, omitted
 
 
+def source_prompt_chars(source_dir: Path, entry: str) -> int:
+    """Encoded model-view source characters: a lower bound for every source-bearing prompt."""
+    sources, _ = source_bundle(source_dir, entry)
+    transport, _ = project_source_for_model(sources)
+    return len(json.dumps(transport, ensure_ascii=False, separators=(",", ":")))
+
+
 def source_inventory(source_dir: Path, sources, omitted):
     """Describe the complete runnable snapshot; filenames confer no library trust."""
     references = _engine_library_references()
@@ -795,15 +803,15 @@ def source_inventory(source_dir: Path, sources, omitted):
 
 
 CODEX_XHIGH_SUFFIX = "@xhigh"
-HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-sol{CODEX_XHIGH_SUFFIX}"
+HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-terra{CODEX_XHIGH_SUFFIX}"
 
 
 def scene_codex_model(harness_id: str, *, allow_xhigh: bool = False) -> str | None:
     """Resolve scene-only Codex selectors without adding generation presets."""
     if allow_xhigh:
         harness_id = harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
-    if harness_id == "codex+gpt-6.1-sol":
-        return "gpt-6.1-sol"
+    if harness_id in ("codex+gpt-6.1-sol", "codex+gpt-6.1-terra"):
+        return harness_id.removeprefix("codex+")
     spec = get_harness_spec(harness_id)
     if spec and spec.binary == "codex":
         args = spec.args_template
@@ -815,23 +823,52 @@ def scene_codex_reasoning_effort(harness_id: str) -> str:
     return "xhigh" if harness_id.endswith(CODEX_XHIGH_SUFFIX) else "medium"
 
 
+def _encode_judgment(material, prefix, *, labeled=False, allow_fit=False):
+    def finish(value):
+        return label_judgment_events(value) if labeled else value
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    budget = 950_000 - len(prefix)
+    packed = finish(compact_judgment_material(material))
+    encoded = encode(packed)
+    if len(encoded) > budget:
+        encoded = encode(remove_source_display_labels(packed))
+    if len(encoded) > budget and allow_fit:
+        fitted = fit_judgment_samples(remove_source_display_labels(material), budget, finish)
+        if fitted is not None:
+            return encode(fitted), sample_visibility(fitted)
+    return encoded, None
+
+
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
                       scenario_ids=None, *, data_only=False, data_images=None, atomic_scope=None,
-                      check_scope=None, prepare_only=False):
+                      check_scope=None, prepare_only=False, defer_sample_validation=False):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     if prepare_only and (data_only or not scenario_ids):
         raise ValueError("prepare_only requires explicit judgment scenarios")
+    if defer_sample_validation and atomic_scope is None and check_scope is None:
+        raise ValueError("deferred host validation requires an explicit check scope")
     image_limit = judgment_image_limit(harness_id)
     deepseek_api = harness_id.startswith("deepseek-api+")
     reasoning_effort = scene_codex_reasoning_effort(harness_id)
     # Rubric-only selection: do not change global archive execution presets.
     if deepseek_api:
         from app.services.deepseek_judge import supports_minimax_token_capacity
-        model = harness_id.split("+", 1)[1]
+        direct = None
+        if harness_id == terra_judge.HARNESS:
+            try:
+                direct = terra_judge.DirectJudge.configured()
+            except ValueError as error:
+                raise JudgeUnmeasurable("unsupported_judge_configuration", str(error)) from error
+        elif reasoning_effort == "xhigh":
+            raise JudgeUnmeasurable("unsupported_judge_configuration", "Unsupported @xhigh API selector")
+        model = terra_judge.MODEL if direct else harness_id.split("+", 1)[1]
         if not model:
             raise JudgeUnmeasurable("binary_missing", "deepseek-api requires an explicit model")
         binary = None
-        token_capacity = supports_minimax_token_capacity(model)
+        token_capacity = direct is None and supports_minimax_token_capacity(model)
     else:
         token_capacity = False
         model = scene_codex_model(harness_id, allow_xhigh=True)
@@ -949,12 +986,14 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             "independent judgment per check, not both repeats.\n")
     material = compact_request_material(material)
     if judgment_call:
-        material = project_single_image_material(material)
         material = project_native_evidence_material(material)
     material = compact_source_inventory(material)
     data_note = MODEL_DATA_NOTE
+    # A single-atom reply must hold exactly one check (validate_single); never ask it for every subclaim.
+    scope_rule = ("using all attached evidence" if atomic_scope is not None
+                  else "with every subclaim and all attached evidence")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
-                  "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
+                  f"in judgment_scope, {scope_rule}. Other scenarios "
                   "and criteria are context only; their images will be judged in separate batches. "
                   "Do not reject because images of out-of-scope scenarios are absent. The host "
                   "merges all batches and propagates dependencies before publishing any result.\n")
@@ -994,12 +1033,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                              if event.get("screenshot")})
             image_material, _ = judgment_image_material(work, [work / path for path in wanted])
             scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
-            scoped = compact_judgment_material(scoped)
-            chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
-            if chars > 950_000:
-                scoped = remove_source_display_labels(scoped)
-                chars = len(prompt + batch_note) + len(json.dumps(scoped, ensure_ascii=False, separators=(",", ":")))
-            measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted)}
+            prefix = prompt + batch_note
+            encoded, visibility = _encode_judgment(scoped, prefix, allow_fit=len(ids) == 1 and not token_capacity)
+            chars = len(prefix) + len(encoded)
+            measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted),
+                             **({"samples_thinned": True} if visibility else {})}
             return chars
 
         batches = judgment_batches(material["runtime.json"], limit=image_limit,
@@ -1011,7 +1049,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             measure_batch(ids)
             capacity.append(measured[tuple(ids)])
         write_json(work / "judgment-capacity.json", {"limit": 950_000,
-            'measurement': 'complete_lossless_transport_with_prompt', "batches": capacity})
+            'measurement': ('scoped_transport_with_disclosed_sample_thinning'
+                            if any(b.get("samples_thinned") for b in capacity)
+                            else 'complete_lossless_transport_with_prompt'), "batches": capacity})
         for batch in capacity:
             if batch["prompt_chars"] > 950_000 and not token_capacity:
                 raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
@@ -1060,13 +1100,12 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         material.update(image_material)
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
+    visibility = None
     if judgment_call:
-        material = compact_judgment_material(material)
-        if atomic_scope is not None or check_scope is not None:
-            material = label_judgment_events(material)
-    encoded = json.dumps(material, ensure_ascii=False, separators=(",", ":"))
-    if len(prompt) + len(encoded) > 950_000 and judgment_call:
-        material = remove_source_display_labels(material)
+        encoded, visibility = _encode_judgment(
+            material, prompt, labeled=atomic_scope is not None or check_scope is not None,
+            allow_fit=not token_capacity and (check_scope is None or len(check_scope) == 1))
+    else:
         encoded = json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     prompt += encoded
     if prepare_only:
@@ -1080,13 +1119,40 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if len(prompt) > 950_000 and not token_capacity:
         raise InvalidAttempt("source/evidence bundle exceeds the model input character budget")
     write_json(work / f"{name}-request.json", {"model": model, "prompt": prompt})
+    if visibility is not None:
+        write_json(work / f"{name}-sample-visibility.json", {
+            "schema": "judgment-sample-visibility/v1",
+            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "scenario_id": visibility["scenario_id"], "original_sample_count": visibility["original_sample_count"],
+            "visible_sample_indices": sorted(visibility["visible_indices"])})
+
+    def checked_answer(answer):
+        if visibility is not None and isinstance(answer, dict) and answer.get("valid") is True:
+            rows = answer.get("scenarios")
+            if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+                    or rows[0].get("id") != visibility["scenario_id"] or not isinstance(rows[0].get("checks"), list)):
+                raise InvalidAttempt("thinned judgment must return its original scenario and checks")
+            for check in rows[0]["checks"]:
+                if not isinstance(check, dict):
+                    raise InvalidAttempt("invalid check in thinned judgment")
+                try:
+                    validate_check_visibility(visibility, rows[0]["id"], check)
+                except ValueError as error:
+                    raise InvalidAttempt(str(error)) from error
+        return answer
+
     if deepseek_api:
         from app.services.deepseek_judge import invoke_deepseek_json, run_judge_api
+        from app.services.judge_provenance import InvocationResult
         images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
-        call = asyncio.create_task(run_judge_api(
-            invoke_deepseek_json, work, prompt, name, model, timeout, images))
+        invoke = partial(invoke_deepseek_json, direct=direct) if direct else invoke_deepseek_json
+        call = asyncio.create_task(run_judge_api(invoke, work, prompt, name, model, timeout, images))
         try:
-            return await asyncio.shield(call)
+            answer = await asyncio.shield(call)
+            # The full-task validator records per-check rejections against this exact receipt.
+            if defer_sample_validation and isinstance(answer, InvocationResult):
+                return answer
+            return checked_answer(answer)
         except asyncio.CancelledError as error:
             # Cancelling an asyncio wrapper does not stop its provider thread.
             # Keep inputs alive and retain its final writes before outer cleanup.
@@ -1133,7 +1199,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             parsed, _ = parse_model_object(answer.decode("utf-8-sig"))
             write_json(output, parsed)
             status = "completed"
-            return parsed
+            return checked_answer(parsed)
         except asyncio.CancelledError:
             status = "cancelled"
             raise
@@ -1246,7 +1312,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             write_json(work / f'{name}-parse-envelope.json', envelope)
         if isinstance(parsed, dict) and "error" in parsed:
             raise InvalidAttempt(f"{name}: {parsed['error']}")
-        return parsed
+        return checked_answer(parsed)
     except ValueError as error:
         raise InvalidAttempt(f"{name}: non-JSON response") from error
 
@@ -1794,7 +1860,7 @@ def _check_atomic_plugin_plan(context, plan):
 
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
                        *, atomic_plugin_context=None, plugin_epoch_ledger=None, acquisition_model_call=None,
-                       scene_checkpoints=None, judge_harness=None):
+                       acquisition_request_slot=None, scene_checkpoints=None, judge_harness=None):
     """Capture native inputs or explicit original-source scenes without browser work."""
     validate_plan_image_budget(plan, harness_id=judge_harness)
     source_rows = {}
@@ -2093,7 +2159,8 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         pending = list(scenario.actions)
                         adaptive = (AdaptiveCapture(scenario, row, work, timing,
                                     acquisition_model_call or invoke_json,
-                                    lambda: write_json(work / "runtime.json", runtime))
+                                    lambda: write_json(work / "runtime.json", runtime),
+                                    request_slot=acquisition_request_slot)
                                     if scenario.acquisition_mode == "adaptive" else None)
                         while pending or adaptive:
                             if not pending:
@@ -3015,7 +3082,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         review_prompt += ATOMIC_PLUGIN_PLAN_RULES
     elif atomic_start_policies is not None:
         raise InvalidAttempt("atomic plugin policies require an explicit saved or supplied binding")
-    progress_harness = progress_harness or harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
+    progress_harness = progress_harness or (harness_id if harness_id == terra_judge.HARNESS
+                                            else harness_id.removesuffix(CODEX_XHIGH_SUFFIX))
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     original_hashes = await asyncio.to_thread(digest_files, source)

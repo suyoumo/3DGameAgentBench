@@ -1,12 +1,16 @@
 """Run a frozen whole-task manifest through native capture, atomic repeats and release.
 
-Plans and specifications are inputs, not generated approval. Existing game sources
-are preserved; optional checkpoint.atomic_start files bind a reviewed progress overlay.
+Plans and specifications are inputs, not generated approval: each plan passes the same
+review gate, advisory safe subset and reviewed bridge as run_artifact_validation. Existing
+game sources are preserved; optional checkpoint.atomic_start files bind a reviewed progress overlay.
 A terminal missing slot stays missing; a rerun does not
 silently reset its attempt budget. No model call is made by --capture-only.
 Use --acquire-only for adaptive browser acquisition without subsequent judging.
 New captures record scene video by default; policy.record_video=false opts out.
 Retained captures are reused as-is, including older captures without video.
+Each checkpoint supplies the public track. The final checkpoint may include `hidden` (a
+release bundle with a hash-bound specification and candidate archive, paths relative to
+the release output) or `hidden_empty_authoring` (an audited empty table), never both.
 """
 from __future__ import annotations
 
@@ -47,15 +51,17 @@ from app.services.judge_provenance import (
     InvocationResult, atomic_write_json, record_host_validation, verify_invocation,
 )
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
+from app.services.judgment_sample_visibility import visibility_from_prompt, validate_check_visibility
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.progress_plugin import install_plugin
 from app.services.scene_checkpoint import SceneCheckpointStore
 from app.services.scene_harness import (
     ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, TaskCaptureFailure, _atomic_plugin_material,
     _check_atomic_plugin_plan, execute_plan, invoke_json, validate_captured_runtime, validate_captured_scene,
-    bind_plan_actor, plan_actor_binding_record,
+    bind_plan_actor, plan_actor_binding_record, apply_insertions,
 )
-from app.services.scene_syntax import check_inserted_javascript
+from app.services.scene_payload import accepts_sparse_samples
+from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.release_readiness import evaluate
@@ -64,6 +70,9 @@ from scripts.evidence_routing import evidence_selection
 
 
 AUTO_JUDGE_RETRY = "auto-judge-pass-2"
+JUDGE_HARD_STOPS = frozenset({"auth", "quota", "access_denied", "binary_missing", "model_mismatch"})
+# A credential this process prompted for is stored in os.environ; bind it to its endpoint.
+_PROMPTED_CREDENTIAL = {}
 
 
 class EvaluationInterrupted(RuntimeError):
@@ -135,7 +144,8 @@ def files(root):
             for p in sorted(Path(root).rglob("*")) if p.is_file()}
 
 
-def initialize_checkpoint(work, source, source_files, staging, *, plugin_context, plugin_start):
+def initialize_checkpoint(work, source, source_files, staging, *, plugin_context, plugin_start,
+                          plan, game_files):
     """Finish only an exact, pre-acquisition initialization."""
     retained = {path.name for path in work.iterdir()}
 
@@ -151,7 +161,7 @@ def initialize_checkpoint(work, source, source_files, staging, *, plugin_context
             if (not tree.is_dir() or tree.is_symlink()
                     or any(path.is_symlink() or not (path.is_dir() or path.is_file())
                            for path in tree.rglob("*"))
-                    or files(tree) != source_files):
+                    or files(tree) != (game_files if name == "game" else source_files)):
                 refuse(f"has a missing or changed {name} tree")
         for name in retained & staging.keys():
             path = work / name
@@ -165,6 +175,9 @@ def initialize_checkpoint(work, source, source_files, staging, *, plugin_context
             write(work / "atomic-start.json", plugin_start)
             write(work / "atomic-plugin-overlay.json",
                   install_atomic_overlay((work / "source").resolve(), (work / "game").resolve(), plugin_context))
+        # The game copy receives only the reviewed plan's additive insertions.
+        if apply_insertions(work / "game", plan) != staging["interventions.json"]:
+            refuse("differs from the reviewed bridge")
     # request.json is the commit marker for fresh staging; leave matching legacy bytes untouched.
     for name, value in staging.items():
         if name not in retained:
@@ -238,7 +251,32 @@ def find_original_check(raw, scenario_id, atom_id, case_id):
     return row, matches[0]
 
 
-def _validate_original_check(row, check, scenario, binding, atom, runtime, work):
+def _invocation_visibility(raw, work):
+    # Plain legacy verdicts have no native receipt. Never downgrade a native result.
+    if not isinstance(raw, InvocationResult):
+        return None
+    try:
+        relative = Path(raw.invocation_path)
+        root = Path(work).resolve()
+        path = root / relative
+        if (relative.parent != Path("invocations") or relative.name == ".."
+                or path.resolve(strict=True) != path):
+            raise ValueError("invalid judgment invocation path")
+        process_path, prompt_path = path / "process.json", path / "prompt.txt"
+        if process_path.is_symlink() or prompt_path.is_symlink():
+            raise ValueError("symlinked judgment invocation record")
+        process = read(process_path)
+        prompt = prompt_path.read_bytes()
+        if (not isinstance(process, dict) or process.get("invocation_id") != path.name
+                or process.get("invocation") != relative.as_posix()
+                or process.get("prompt_sha256") != hashlib.sha256(prompt).hexdigest()):
+            raise ValueError("judgment invocation identity or prompt hash mismatch")
+        return visibility_from_prompt(prompt.decode("utf-8"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as error:
+        raise InvalidAttempt(f"Invalid judgment prompt binding: {error}") from error
+
+
+def _validate_original_check(row, check, scenario, binding, atom, runtime, work, visibility):
     if runtime.get("id") != scenario.id:
         raise InvalidAttempt("atomic evidence runtime belongs to a different scenario")
     if (check.get("status") not in {"PASS", "FAIL", "UNKNOWN"}
@@ -251,6 +289,16 @@ def _validate_original_check(row, check, scenario, binding, atom, runtime, work)
                                 "runtime", work=work)
     _validate_error_attributions(scenario.id, runtime.get("console_errors", []),
                                 row.get("console_error_attributions", []), "console", work=work)
+    if visibility is not None:
+        samples = runtime.get("samples")
+        if not isinstance(samples, list):
+            raise InvalidAttempt("thinned judgment lacks original runtime samples")
+        try:
+            validate_check_visibility(visibility, scenario.id, check, original_count=len(samples))
+        except ValueError as error:
+            raise InvalidAttempt(str(error)) from error
+        if not accepts_sparse_samples(atom, binding.model_dump()):
+            raise InvalidAttempt(f"{scenario.id}/{binding.atom_id}/{binding.case_id}: contract requires complete samples")
     resolved = _runtime_refs(check.get("evidence_refs", []), runtime, work,
                              allow_navigation=binding.trigger_phase == "navigation")
     validate_atomic_evidence(atom, check, resolved, binding=binding, runtime=runtime, work=work)
@@ -272,7 +320,8 @@ def validate_single(raw, scenario, binding, atom, runtime, work):
     check = checks[0]
     if (check.get("atom_id"), check.get("case_id")) != (binding.atom_id, binding.case_id):
         raise InvalidAttempt("single-atom reply changed its atom/case")
-    return _validate_original_check(row, check, scenario, binding, atom, runtime, work)
+    return _validate_original_check(row, check, scenario, binding, atom, runtime, work,
+                                    _invocation_visibility(raw, work))
 
 
 def validate_batch(raw, members, work):
@@ -298,6 +347,11 @@ def validate_batch(raw, members, work):
     if not isinstance(rows, list) or raw.get("valid") is not True:
         return {**metadata, "valid": False, "errors": ["invalid/rejected batch envelope"],
                 "accepted": [], "missing": [list(key) for key in expected]}
+    try:
+        visibility = _invocation_visibility(raw, work)
+    except InvalidAttempt as error:
+        return {**metadata, "valid": False, "errors": [str(error)],
+                "accepted": [], "missing": [list(key) for key in expected]}
     errors, accepted, missing = [], [], []
     scenario_ids = {key[0] for key in expected}
     for row in rows:
@@ -322,7 +376,7 @@ def validate_batch(raw, members, work):
     for key, (scenario, binding, atom, runtime) in expected.items():
         try:
             row, check = find_original_check(raw, *key)
-            _validate_original_check(row, check, scenario, binding, atom, runtime, work)
+            _validate_original_check(row, check, scenario, binding, atom, runtime, work, visibility)
             accepted.append({**check, "scenario_id": scenario.id})
         except (InvalidAttempt, ValueError, TypeError, KeyError) as error:
             errors.append({"case": list(key), "error": str(error)})
@@ -454,6 +508,29 @@ def advisory_blocked_cases(work, plan=None):
         raise ValueError("Advisory execution projection or blocked cases changed")
     safe.check_coverage(request["criteria"], request["rubric_specification"], blocked_cases=blocked)
     return blocked
+
+
+def reviewed_acquisition(item, plugin_context=None):
+    """Apply run_artifact_validation's review gate, advisory safe subset and reviewed bridge.
+
+    Returns the execution plan, its advisory projection, the bridged game hashes and interventions.
+    """
+    from app.services.scene_advisory import safe_subplan, validate_scene_audit
+    from scripts.run_artifact_validation import reviewed_bridge
+
+    plan, review, projection = Plan.model_validate(read(item["plan"])), read(item["review"]), {}
+    check_plan_javascript(plan, require_node=True)
+    if read(item["specification"]).get("assurance_mode") == "advisory_audit":
+        # A frozen manifest has no candidate repair; keep the safe subset, as a final candidate does.
+        safe, blocked = safe_subplan(plan, validate_scene_audit(review, plan))
+        if blocked:
+            projection = {"candidate-plan.json": plan.model_dump(mode="json"), "blocked-adapter.json": {
+                "cause": "evaluator_error", "cases": blocked,
+                "note": "Withheld before execution; not a completed judgment or a game failure"}}
+        plan = safe
+    elif review.get("approved") is not True:
+        raise ValueError(f'cp{item["checkpoint"]}: independent acquisition review rejected: {review.get("issues")}')
+    return (plan, projection, *reviewed_bridge(Path(item["source"]), plan, plugin_context))
 
 
 def partial_capture_scope(plan, runtime, work, *, record_video=False):
@@ -617,10 +694,15 @@ def needs_automatic_retry(work, slots):
             and any(automatic_retry_eligible(slot) for slot in slots))
 
 
+def judge_attempt_budget(policy):
+    """Per-slot judge calls; manifests without judge_max_attempts keep their original meaning."""
+    return policy.get("judge_max_attempts", policy.get("max_attempts", 4))  # Initial call plus three retries.
+
+
 def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3, *,
                    retry_infrastructure_only=False):
     """Persist each retry allowance once; resuming never refills it."""
-    base = policy.get("max_attempts", 4)  # Initial call plus three retries.
+    base = judge_attempt_budget(policy)
     if type(base) is not int or base < 1 or type(extra_attempts) is not int or extra_attempts < 1:
         raise ValueError("Attempt budgets must be positive integers")
     limits = {f"{index:04d}-r{repeat}.json": base for index, _, _, repeat in jobs}
@@ -749,7 +831,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     active_jobs = (jobs if capture_scope is None else
                    [job for job in jobs if job[1].id in capture_scope["available_scenario_ids"]])
     interruption = {}
-    hard_stops = {"auth", "quota", "access_denied", "binary_missing"}
+    hard_stops = JUDGE_HARD_STOPS
     transient_failures = {"service", "rate_limit"}
     hard_stops.add("usage_limit")  # A Codex subscription usage limit stops like exhausted quota.
     infrastructure_failures = hard_stops | transient_failures
@@ -910,7 +992,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                         or (slot.get("last_error_kind") == "truncated"
                             and not slot.get("output_budget_pending"))
                         or (slot.get("resume_state") != "paused" and limit <=
-                            slot.get("attempt_limit", policy.get("max_attempts", 4)))):
+                            slot.get("attempt_limit", judge_attempt_budget(policy)))):
                     return slot
                 archive = work / "slot-history" / f"{slot_path.stem}-{canonical_hash(slot)}.json"
                 if not archive.exists():
@@ -975,7 +1057,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                                 break
                             invocation = asyncio.create_task(invoke_json(
                                 work, prompt, name, policy["harness"], policy["timeout_seconds"],
-                                scenario_ids=[scenario.id], atomic_scope=key))
+                                scenario_ids=[scenario.id], atomic_scope=key, defer_sample_validation=True))
                         try:
                             response = await asyncio.shield(invocation)
                             exhausted_scopes.clear()
@@ -1029,9 +1111,10 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                                 continue
                             slot.pop("output_budget_pending", None)
                             break
+                        if error.kind in hard_stops:
+                            stop_for_hard_failure(error.kind, slot_path.name)
+                            break
                         if not error.retryable:
-                            if error.kind in hard_stops:
-                                stop_for_hard_failure(error.kind, slot_path.name)
                             break
                     kind = error.kind if isinstance(error, JudgeUnmeasurable) else (
                         "service" if isinstance(error, TimeoutError) else None)
@@ -1321,7 +1404,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     with output_token_budget(tokens):
                         invocation = asyncio.create_task(invoke_json(
                             work, prompt, call_name, policy["harness"], policy["timeout_seconds"],
-                            scenario_ids=[scope[0][0]], check_scope=scope))
+                            scenario_ids=[scope[0][0]], check_scope=scope, defer_sample_validation=True))
                     try:
                         await asyncio.shield(invocation)
                         exhausted_scopes.clear()
@@ -1464,6 +1547,18 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
     sources = {str(row["checkpoint"]): files(Path(row["source"])) for row in manifest["checkpoints"]}
     inputs = {str(Path(row[field]).resolve()): file_sha256(row[field])
               for row in manifest["checkpoints"] for field in ("specification", "plan", "review")}
+    final_item = manifest["checkpoints"][-1]
+    if any("hidden" in row or "hidden_empty_authoring" in row for row in manifest["checkpoints"][:-1]):
+        raise ValueError("Only the final checkpoint can declare hidden evidence")
+    if "hidden" in final_item and "hidden_empty_authoring" in final_item:
+        raise ValueError("Specify either hidden or hidden_empty_authoring, not both")
+    if "hidden" in final_item and (not isinstance(final_item["hidden"], dict)
+                                   or not {"specification", "candidate"} <= final_item["hidden"].keys()
+                                   or "empty_authoring" in final_item["hidden"]):
+        raise ValueError("Final hidden bundle requires a specification and candidate")
+    if "hidden_empty_authoring" in final_item:
+        inputs[str(Path(final_item["hidden_empty_authoring"]).resolve())] = file_sha256(
+            final_item["hidden_empty_authoring"])
     plugin_starts, plugin_contexts, games = {}, {}, {}
     for item in manifest["checkpoints"]:
         if "atomic_start" not in item:
@@ -1479,11 +1574,19 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         overlay = install_plugin(source, context.package) if context.package is not None else {}
         games[cp] = {**sources[cp], **{name: hashlib.sha256(body).hexdigest()
                                       for name, body in overlay.items()}}
+    reviewed = {}
+    for item in manifest["checkpoints"]:
+        cp = str(item["checkpoint"])
+        reviewed[cp] = reviewed_acquisition(item, plugin_contexts.get(cp))
+        if reviewed[cp][0].insertions:
+            games[cp] = reviewed[cp][2]
     frozen = {"manifest": manifest, "manifest_sha256": file_sha256(manifest_path), "sources": sources,
               "inputs": inputs, "driver_sha256": file_sha256(__file__),
               "evaluator_code_sha256": evaluator_fingerprint()[1]}
     if plugin_contexts:
         frozen.update(games=games, atomic_plugin_code=atomic_plugin_code_hashes())
+    elif games:
+        frozen["games"] = games
     if frozen_path.exists():
         previous = read(frozen_path)
         if previous != frozen:
@@ -1519,6 +1622,17 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         transport = policy.get("transport", "stepfun-openai-chat")
         if protocol not in {"openai", "anthropic"} or not isinstance(transport, str) or not transport.strip():
             raise ValueError("Judge policy requires a supported api_protocol and nonempty transport")
+        # Resolve the credential before changing the process-wide endpoint or other settings.
+        key = os.environ.get("JUDGE_API_KEY")
+        prompted = not key
+        if prompted:
+            key = getpass.getpass(f"{model} credential (not echoed): ")
+            if not key.strip():
+                raise ValueError("A nonempty judge credential is required")
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        if _PROMPTED_CREDENTIAL.get("sha256") == digest and _PROMPTED_CREDENTIAL["base_url"] != policy["base_url"]:
+            raise ValueError("The judge credential prompted in this process belongs to another base_url; "
+                             "run each judge endpoint in its own process")
         os.environ.update(JUDGE_BASE_URL=policy["base_url"], JUDGE_TRANSPORT=transport,
                           JUDGE_API_PROTOCOL=protocol,
                           JUDGE_MAX_OUTPUT_TOKENS=str(policy["max_output_tokens"]), JUDGE_USE_CURL="1",
@@ -1528,8 +1642,9 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         else:
             os.environ["JUDGE_REASONING_EFFORT"] = policy["reasoning_effort"]
         generation_request_parameters(model)
-        if not os.environ.get("JUDGE_API_KEY"):
-            os.environ["JUDGE_API_KEY"] = getpass.getpass(f"{model} credential (not echoed): ")
+        if prompted:
+            os.environ["JUDGE_API_KEY"] = key
+            _PROMPTED_CREDENTIAL.update(sha256=digest, base_url=policy["base_url"])
     limiter = asyncio.Semaphore(policy["concurrency"])
     started = time.monotonic()
     bundles = []
@@ -1554,6 +1669,9 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
             route = routing[entry.atom_id]
             if route["route"] != "runtime_unsupported" or not set(route["selected_evidence"]) & {"geometry", "video", "audio"}:
                 raise ValueError("Supported cases must have an actual capture and two judgments")
+        plan, projection, _, interventions = reviewed[str(cp)]
+        if projection:
+            plan.check_coverage(criteria, spec, blocked_cases=projection["blocked-adapter.json"]["cases"])
         request = {"entry": item.get("entry", "index.html"),
                    "checkpoint": cp, "task_prompt": spec["input"]["task_prompt"], "criteria": criteria,
                    "rubric_specification": spec, "judge_harness": policy["harness"], "progress_harness": policy["harness"],
@@ -1562,19 +1680,34 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         if plugin_context is not None:
             request["atomic_plugin"] = _atomic_plugin_material(plugin_context)
         capture_bindings = {"plan.json": plan.model_dump(mode="json"), "review.json": review,
-                            "interventions.json": [], "request.json": request}
+                            "interventions.json": interventions, **projection, "request.json": request}
         required_staging = tuple(capture_bindings) + (
             ("atomic-start.json", "atomic-plugin-overlay.json") if plugin_context is not None else ())
         if not all((work / name).exists() for name in required_staging):
             initialize_checkpoint(work, item["source"], sources[str(cp)], capture_bindings,
-                                  plugin_context=plugin_context, plugin_start=plugin_starts.get(str(cp)))
+                                  plugin_context=plugin_context, plugin_start=plugin_starts.get(str(cp)),
+                                  plan=plan, game_files=games.get(str(cp), sources[str(cp)]))
+        completed = work / "capture-completed.json"
         if plugin_context is not None:
             if (read(work / "atomic-start.json") != plugin_starts[str(cp)]
                     or read(work / "request.json").get("atomic_plugin") != _atomic_plugin_material(plugin_context)
                     or files(work / "source") != sources[str(cp)] or files(work / "game") != games[str(cp)]
                     or any(file_sha256(path) != digest for path, digest in inputs.items())):
                 raise ValueError("Frozen atomic plugin inputs or installed game changed")
-        if not (work / "capture-completed.json").exists():
+        syntax_path = work / "adapter-syntax.json"
+        if plugin_context is not None or (
+                not completed.exists() and plan.scenarios and not (work / "scene-capture-identity.json").exists()):
+            paths = {edit.path for edit in plan.insertions}
+            if plugin_context is not None and plugin_context.package:
+                paths.update(edit["path"] for edit in plugin_context.package["plan"]["insertions"])
+            syntax = await run_local_check(check_inserted_javascript, work / "source", work / "game", sorted(paths))
+            if paths and syntax["status"] != "checked":
+                raise ValueError("Reviewed insertions require a JavaScript syntax check before capture or reuse")
+            if syntax_path.exists() and read(syntax_path) != syntax:
+                raise ValueError("Retained adapter syntax preflight changed")
+            if not completed.exists() and not syntax_path.exists():
+                write(syntax_path, syntax)
+        if not completed.exists():
             scene_checkpoints = None
             can_resume_capture = plugin_context is None and bool(plan.scenarios)
             marker = work / "scene-capture-identity.json"
@@ -1590,13 +1723,10 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                             "driver_sha256": file_sha256(__file__),
                             "evaluator_code_sha256": evaluator_fingerprint()[1]}
 
-                if (files(work / "source") != sources[str(cp)] or files(work / "game") != sources[str(cp)]):
+                if (files(work / "source") != sources[str(cp)]
+                        or files(work / "game") != games.get(str(cp), sources[str(cp)])):
                     raise ValueError("Frozen whole-task source or game changed")
                 await run_local_check(capture_identity)
-                if not marker.exists() and not (work / "adapter-syntax.json").exists():
-                    # Whole-task native capture uses the original game without additive edits.
-                    write(work / "adapter-syntax.json",
-                          await run_local_check(check_inserted_javascript, work / "source", work / "game", []))
                 scene_checkpoints = SceneCheckpointStore(work, identity=capture_identity)
             capture_options = {}
             if scene_checkpoints is not None:
@@ -1620,12 +1750,16 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                         or any(file_sha256(path) != digest for path, digest in inputs.items())
                         or atomic_plugin_code_hashes() != frozen["atomic_plugin_code"]):
                     raise ValueError("Atomic plugin capture changed frozen inputs or code")
-            write(work / "capture-completed.json", {
+            write(completed, {
                 "files": files(work), "judge_calls": 0, "record_video": record_video})
         else:
-            for name, digest in read(work / "capture-completed.json")["files"].items():
+            for name, digest in read(completed)["files"].items():
                 if file_sha256(work / name) != digest:
                     raise ValueError("Retained capture changed")
+            if (Plan.model_validate(read(work / "plan.json")) != plan
+                    or read(work / "interventions.json") != interventions
+                    or set(advisory_input_hashes(work)) != projection.keys()):
+                raise ValueError("Retained capture differs from the reviewed acquisition; use a new output root")
             if plugin_context is not None:
                 validate_plugin_capture(work, read(work / "request.json"), plan, read(work / "runtime.json"))
         if evidence_only:
@@ -1648,6 +1782,13 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                                       "repeats": repeat_descriptors(slots)}})
         write(output / "progress.json", {"finished_checkpoint": cp, "wall_seconds": time.monotonic() - started})
     if not evidence_only and (capture_failure or len(bundles) == manifest["final_checkpoint"]):
+        bundles = [{"checkpoint": row["checkpoint"], "tracks": {"public": row}} for row in bundles]
+        if not capture_failure:
+            if "hidden" in final_item:
+                bundles[-1]["tracks"]["hidden"] = final_item["hidden"]
+            elif "hidden_empty_authoring" in final_item:
+                path = str(Path(final_item["hidden_empty_authoring"]).resolve())
+                bundles[-1]["tracks"]["hidden"] = {"empty_authoring": {"path": path, "sha256": inputs[path]}}
         document = {"task": manifest["task"], "final_checkpoint": manifest["final_checkpoint"],
                     "scope": {"kind": "task"}, "artifacts": {"checkpoints": bundles}}
         if capture_failure:

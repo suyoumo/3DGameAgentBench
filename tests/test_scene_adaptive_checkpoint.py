@@ -226,9 +226,9 @@ def test_adaptive_tampering_refuses_before_browser_or_actor(resumed, tmp_path, m
 
 
 @pytest.mark.parametrize("remove_actor_tree", [False, True])
-def test_incomplete_actor_cannot_receive_fresh_allowance(tmp_path, remove_actor_tree):
+def test_interrupted_actor_scene_restarts_whole_and_retains_paid_decisions(tmp_path, remove_actor_tree):
     work = tmp_path / "capture"
-    fixture(work)
+    plan = fixture(work)
     first = run_worker(work, "interrupt-actor")
     assert first["error"]["type"] == "CancelledError"
     assert first["counts"]["actor_calls"] == 1
@@ -237,12 +237,23 @@ def test_incomplete_actor_cannot_receive_fresh_allowance(tmp_path, remove_actor_
     if remove_actor_tree:
         import shutil
         shutil.rmtree(initial / "acquisition")
-    before = hashes(work)
+    before = hashes(initial)
     second = run_worker(work, "resume")
-    assert second["error"]["type"] == "ContinuationRefused"
-    assert "allowance is not renewed" in second["error"]["message"]
-    assert second["counts"] == {} and hashes(work) == before
-    assert not (work / "scene-assembly.json").exists()
+    assert second["error"] is None
+    # A new browser session and actor allowance; nothing interrupted is continued.
+    assert second["counts"]["actor_calls"] == 2 and second["counts"]["contexts"] == 2
+    assert hashes(initial) == before
+    restarted, = (path for path in (work / "capture-runs").iterdir() if path != initial)
+    label = read(restarted / "run.json")["restarted_adaptive_scenes"]
+    actor_records = {} if remove_actor_tree else {
+        path.relative_to(initial / "acquisition/first").as_posix():
+            {"size": path.stat().st_size, "sha256": file_sha256(path)}
+        for path in (initial / "acquisition/first").rglob("*") if path.is_file()}
+    assert label == {"first": [{"run_id": initial.name, "run_sha256": file_sha256(initial / "run.json"),
+                                "acquisition": actor_records}]}
+    assert {s["run_id"] for s in read(work / "scene-assembly.json")["scenes"]} == {restarted.name}
+    assert hashes(work / "acquisition") == hashes(restarted / "acquisition")
+    harness.validate_captured_runtime(plan, read(work / "runtime.json"), work, True)
 
 
 if __name__ == "__main__":

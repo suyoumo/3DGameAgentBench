@@ -44,6 +44,7 @@ EVALUATOR_FILES = (
     "app/services/action_timing.py",
     "app/services/browser_keys.py",
     "app/services/scene_payload.py",
+    "app/services/judgment_sample_visibility.py",
     "app/services/scene_source.py",
     "app/services/scene_source_acquisition.py",
     "app/services/scene_vendor_manifest.json",

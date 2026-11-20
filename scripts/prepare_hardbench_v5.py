@@ -15,6 +15,7 @@ from app.services.judge_provenance import atomic_write_json
 from app.services.rubric_decomposition.schema import DecompositionRequest, DetailedRubrics, SemanticReview, VERSION
 from app.services.rubric_specification import effective_weight, specification_hash, validate_rubric_specification
 from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds
+from scripts.evidence_routing import NATIVE_EVENT_LOG_REQUIREMENT, STATE_TRANSITION_EVENT_REQUIREMENT
 
 
 SOURCE_SCHEMA = "rubric-decomposition/v1"
@@ -129,11 +130,21 @@ def project_round(row, request, projections):
                 raise ValueError(f"{aid}: atom's parent link differs from its enclosing parent")
             evidence = {}
             for kind in kinds:
+                if kind == "event":
+                    continue  # Encoded as explicit alternative routes below.
                 native = EVIDENCE[kind]
                 requirement = EVIDENCE_REQUIREMENTS.get(kind)
                 if requirement or native not in evidence:
                     evidence[native] = requirement or f"Collect the declared {kind} evidence for this check."
-            modalities = set(evidence)
+            routes = []
+            if "event" in kinds:
+                # A native event log or timed state transitions; most games keep no such log.
+                routes = [[{"kind": "event", "requirement": NATIVE_EVENT_LOG_REQUIREMENT}],
+                          [{"kind": "state", "requirement": STATE_TRANSITION_EVENT_REQUIREMENT}]]
+                evidence = evidence or {
+                    "state": "Actual runtime observations carrying the selected route's event evidence."}
+                record["event_evidence"] = "evidence_any_of: native_event_log | state_transition"
+            modalities = {EVIDENCE[kind] for kind in kinds}
             dimension = ("AUDIO" if modalities == {"audio"} else
                          "VISUAL" if modalities <= {"image", "video"} else "LOGIC")
             refs = [{"kind": "rubric", "checkpoint": checkpoint, "criterion_id": pid,
@@ -162,6 +173,7 @@ def project_round(row, request, projections):
                              "conditions": [fields["when"]], "input_or_trigger": fields["do"],
                              "expected": fields["expect"],
                              "evidence": [{"kind": k, "requirement": v} for k, v in evidence.items()],
+                             **({"evidence_any_of": routes} if routes else {}),
                              "observation": {"start": fields["when"], "end": "After the declared check window.",
                                              "clock": None, "sampling": None},
                              "tolerance": {"value": None, "basis": fields["tolerance"] or "Not declared in the export."},
@@ -182,7 +194,7 @@ def validate_candidate(document, request, criteria):
     return detailed
 
 
-def validate_publication(candidate, artifact, path):
+def validate_publication(candidate, artifact, path, *, judge_api=None):
     detailed = DetailedRubrics.model_validate(candidate["detailed_rubrics"]).model_dump(mode="json")
     origin = artifact.get("review_origin", {})
     if (path is None or artifact.get("assurance_mode") != "advisory_audit"
@@ -196,6 +208,18 @@ def validate_publication(candidate, artifact, path):
     if (origin.get("response_sha256") != specification_hash(raw)
             or artifact["semantic_audit"] != SemanticReview.model_validate(raw).model_dump(mode="json")):
         raise ValueError("Published HardBench specification differs from the retained review")
+    if judge_api is not None:
+        from app.services.judge_provenance import verify_invocation
+
+        calls = list((path.parent / "invocations").glob("*/process.json"))
+        if len(calls) != 1:
+            raise ValueError("Direct judge review requires exactly one provider invocation")
+        verified = verify_invocation(calls[0].parent)
+        process = verified["process"]
+        actual = {k: process.get(k) for k in ("api_protocol", "model", "endpoint_sha256", "transport")}
+        actual["request_parameters"] = process.get("request_parameters", {}).get("sent")
+        if verified["parsed"] != raw or process["name"] != "review" or actual != judge_api:
+            raise ValueError("Published review differs from its frozen direct judge API settings or response")
 
 
 def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
@@ -231,9 +255,16 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     if isolated:
         manifest["isolated_checkpoints"] = True
     for key in ("judge_harness", "progress_harness", "decomposition_harness", "judge_timeout",
-                "task_timeout", "record_video", "checkpoint_concurrency"):
+                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope"):
         if key in binding:
             manifest[key] = binding[key]
+    if "judge_api" in binding:
+        from app.services import terra_judge
+
+        identity = terra_judge.DirectJudge.configured().identity
+        if binding["judge_api"] != identity:
+            raise ValueError("Unexpected judge API binding")
+        manifest["judge_api"] = identity
     source_ref = {"schema": SOURCE_SCHEMA, "task": text(source["task_key"], "task_key"),
                   "sha256": hashlib.sha256(raw).hexdigest()}
     projections, projection_sha256 = {}, None

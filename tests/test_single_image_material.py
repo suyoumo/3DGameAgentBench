@@ -1,14 +1,11 @@
-"""Narrow visual transport isolation; no model/browser execution or accuracy claim."""
+"""Exercise the image-only judge prompt without a browser or provider."""
 import asyncio
-from copy import deepcopy
-import hashlib
 import json
 
 import pytest
 
-from app.services.atomic_scene import _pre_input_window_gap, _required_phase_gap
-from app.services.scene_harness import invoke_json
-from app.services.scene_payload import compact_judgment_material, project_single_image_material
+from app.services.scene_harness import InvalidAttempt, invoke_json
+from app.services.scene_payload import scope_atomic_judgment_material
 from test_judgment_input_projection import read_material
 from test_pre_input_window import observations
 from test_scene_payload import expand
@@ -64,205 +61,77 @@ def material():
     }
 
 
-def digest(value):
-    return hashlib.sha256(json.dumps(
-        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def test_projection_preserves_complete_meaning_and_original_evidence_identity():
-    original = material()
-    before = deepcopy(original)
-    result = project_single_image_material(original)
-    assert result is not original and original == before
-    assert result["request.json"] == original["request.json"]
-    assert result["plan.json"] == original["plan.json"]
-    assert result["source_file_sha256"] == original["source_file_sha256"]
-    for field in ("screenshot_files", "screenshot_aliases", "screenshot_alias_notice"):
-        assert result[field] == original[field]
-    for field in ("source_files", "source_line_references", "source_projections"):
-        assert field not in result
-    inventory = result["source_inventory"]["files"]["index.html"]
-    assert inventory == {**original["source_inventory"]["files"]["index.html"], "source_text_supplied": False}
-    old, new = original["runtime.json"][0], result["runtime.json"][0]
-    for key in old.keys() - {"events", "samples"}:
-        assert new[key] == old[key]
-    for key in ("events", "samples"):
-        for old_observation, new_observation in zip(old[key], new[key], strict=True):
-            assert new_observation == {**old_observation, "state": {"phase": old_observation["state"]["phase"]}}
-    projection = result.pop("evidence_projection")
-    assert projection["input_material_sha256"] == digest(original)
-    assert projection["projected_material_sha256"] == digest(result)
-    assert projection["schema"] == "single-image-point-transport/v1"
-    assert projection["atom_id"] == "a" and projection["case_id"] == "default"
-    assert "complete specification" in projection["notice"]
-    # A caller modifying this transport must not mutate its archived input object.
-    result["request.json"]["history"][0]["text"] = "changed transport"
-    assert original == before
-
-
-@pytest.mark.parametrize("missing", ["no_state", "null_state", "no_phase", "null_phase"])
-def test_projection_never_fills_missing_or_null_phase(missing):
-    original = material()
-    event = original["runtime.json"][0]["events"][0]
-    if missing == "no_state":
-        event.pop("state")
-    elif missing == "null_state":
-        event["state"] = None
-    elif missing == "no_phase":
-        event["state"].pop("phase")
-    else:
-        event["state"]["phase"] = None
-    result = project_single_image_material(original)
-    projected = result["runtime.json"][0]["events"][0]
-    if missing == "no_state":
-        assert "state" not in projected
-    else:
-        assert projected["state"] == {
-            "null_state": None, "no_phase": {}, "null_phase": {"phase": None}}[missing]
-
-
-def test_phase_is_not_supplied_without_phase_prerequisite_and_dimension_does_not_choose_route():
-    original = material()
-    original["plan.json"]["scenarios"][0]["atomic_checks"][0]["required_phase"] = None
-    original["request.json"]["rubric_specification"]["detailed_rubrics"]["rubrics"][0]["atoms"][0]["dimension"] = "LOGIC"
-    result = project_single_image_material(original)
-    assert "evidence_projection" in result
-    assert all(event["state"] == {} for event in result["runtime.json"][0]["events"])
-
-
-@pytest.mark.parametrize("event_index", [0, 2])
-@pytest.mark.parametrize("include_phase", [False, True])
-def test_actual_phase_and_pre_input_guards_have_identical_results(event_index, include_phase):
-    original = material()
-    projected = project_single_image_material(original)
-    from app.services.scene_harness import AtomicCheck
-    binding = AtomicCheck.model_validate(original["plan.json"]["scenarios"][0]["atomic_checks"][0])
-    refs = [{"kind": "image", "event_index": event_index}]
-    if include_phase:
-        refs.append({"kind": "state", "event_index": event_index})
-    results = []
-    for data in (original, projected):
-        row = data["runtime.json"][0]
-        resolved = [(ref, row["events"][event_index]) for ref in refs]
-        results.append((_required_phase_gap(resolved, binding, row),
-                        _pre_input_window_gap(resolved, binding, row)))
-    assert results[0] == results[1]
-
-
-SCENE = ("plan.json", "scenarios", 0)
-CHECK = SCENE + ("atomic_checks", 0)
-ATOM = ("request.json", "rubric_specification", "detailed_rubrics", "rubrics", 0, "atoms", 0)
-ROW = ("runtime.json", 0)
-
-
-@pytest.mark.parametrize("path,value", [
-    (("plan.json", "scenarios"), [{}, {}]),
-    (SCENE + ("atomic_checks",), [{}, {}]),
-    (ROW + ("id",), "another-capture"),
-    (SCENE + ("depends_on",), ["setup"]),
-    (ROW + ("depends_on",), ["setup"]),
-    (CHECK + ("prerequisites",), [{"atom_id": "earlier", "case_id": "default"}]),
-    (("plan.json", "insertions"), [{"code": "injected"}]),
-    (("interventions.json",), [{"code": "injected"}]),
-    (("request.json", "atomic_plugin"), {"active": True}),
-    (SCENE + ("prepare_js",), "window.reset()"),
-    (SCENE + ("missing_reason",), "Requires source review"),
-    (ROW + ("preparation", "expression"), "window.reset()"),
-    (ROW + ("preparation", "validated"), False),
-    (ROW + ("plugin_preparation",), {"invoked": True}),
-    (ROW + ("plugin_epoch_allocations",), [{"atom_id": "a"}]),
-    (ROW + ("errors",), ["Game or adapter exception"]),
-    (ROW + ("error_events",), [{"message": "Game or adapter exception"}]),
-    (ROW + ("console_errors",), [{"text": "Game or adapter console failure"}]),
-    (ROW + ("acquisition_failure",), {"state": {"title": "Implementation"}}),
-    (ROW + ("events", 0, "read_errors"), {"phase": "not readable"}),
-    (ROW + ("events", 0, "state"), ["unsupported state shape"]),
-    (ATOM + ("template", "throughout"), True),
-    (ATOM + ("template", "temporal_mode"), "duration"),
-    (CHECK + ("navigation_deadline_ms",), 500),
-    (CHECK + ("input_duration",), {"maximum_ms": 500}),
-    (CHECK + ("action_response",), {"maximum_ms": 500}),
-    (ATOM + ("contract", "evidence"), [{"kind": "image"}, {"kind": "state"}]),
-    (ATOM + ("contract", "evidence"), [{"kind": "video"}]),
-    (ATOM + ("contract", "evidence"), []),
-    (ATOM + ("contract", "evidence", 0, "temporal_role"), "context"),
-    (ATOM + ("contract", "evidence_any_of"), [[{"kind": "image"}]]),
-    (CHECK + ("atom_id",), "unknown-atom"),
-    (("runtime_value_pool",), {"encoding": "already_encoded"}),
-    (("runtime_sample_tables",), {"encoding": "already_encoded"}),
-])
-def test_other_requests_keep_the_original_complete_material(path, value):
-    original = material()
-    target = original
-    for key in path[:-1]:
-        target = target[key]
-    target[path[-1]] = value
-    before = deepcopy(original)
-    assert project_single_image_material(original) is original
-    assert original == before
-
-
-@pytest.mark.parametrize("missing", ["throughout", "temporal_mode"])
-def test_legacy_missing_temporal_metadata_keeps_full_material(missing):
-    original = material()
-    atom = original["request.json"]["rubric_specification"]["detailed_rubrics"]["rubrics"][0]["atoms"][0]
-    atom["template"].pop(missing)
-    assert project_single_image_material(original) is original
-
-
-def test_words_do_not_override_frozen_temporal_metadata_for_projection():
-    original = material()
-    atom = original["request.json"]["rubric_specification"]["detailed_rubrics"]["rubrics"][0]["atoms"][0]
-    atom["contract"]["expected"] = 'The title reads "The camera follows smoothly."'
-    assert project_single_image_material(original)["evidence_projection"]["schema"] == "single-image-point-transport/v1"
-    atom["template"]["throughout"] = True
-    assert project_single_image_material(original) is original
-
-
-def test_projection_is_idempotent_and_later_compaction_preserves_projected_observations():
-    projected = project_single_image_material(material())
-    assert project_single_image_material(projected) is projected
-    compact = compact_judgment_material(projected)
-    assert expand(compact) == projected["runtime.json"]
-    assert compact["evidence_projection"] == projected["evidence_projection"]
-
-
-@pytest.mark.parametrize("phase", ["judgment", "review", "build"])
-def test_real_harness_applies_only_to_judgment_and_keeps_archives_and_attachment_aliases(tmp_path, monkeypatch, phase):
-    original = material()
-    (tmp_path / "source").mkdir()
-    # Above the prompt limit but below the existing source-bundle limit: judgment
-    # capacity must be measured against the same projection that will be sent.
-    source = ("<!-- implementation-only -->\n" * 36_000 if phase == "judgment" else "<html>implementation</html>")
-    (tmp_path / "source/index.html").write_text(source)
-    (tmp_path / "screenshots").mkdir()
-    images = [b"first-frame", b"first-frame", b"after-input-frame"]
-    for index, image in enumerate(images):
-        (tmp_path / f"screenshots/{index}.png").write_bytes(image)
+def write_scene(work, original):
+    (work / "source").mkdir()
+    (work / "source/index.html").write_text("<html>IMPLEMENTATION_TITLE</html>")
+    (work / "screenshots").mkdir()
+    for index, frame in enumerate([b"first-frame", b"first-frame", b"after-input-frame"]):
+        (work / f"screenshots/{index}.png").write_bytes(frame)
     for filename in ("request.json", "plan.json", "runtime.json", "interventions.json"):
-        (tmp_path / filename).write_text(json.dumps(original[filename]))
-    before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
-    sent = {}
+        (work / filename).write_text(json.dumps(original[filename]))
 
-    def offline_provider(work, prompt, name, model, timeout, attached_images):
-        sent.update(material=read_material(prompt), images=[path.read_bytes() for path in attached_images],
-                    prompt_length=len(prompt))
-        return {"valid": True, "scenarios": []}
 
-    monkeypatch.setattr("app.services.deepseek_judge.invoke_deepseek_json", offline_provider)
-    asyncio.run(invoke_json(tmp_path, "Judge only the frozen check.", phase, "deepseek-api+offline", 60))
-    actual = sent["material"]
-    assert actual["request.json"] == original["request.json"]
-    assert actual["plan.json"] == original["plan.json"]
-    if phase == "judgment":
-        assert "source_files" not in actual and "source_line_references" not in actual
-        assert "source_projections" not in actual and "evidence_projection" in actual
-        assert actual["source_inventory"]["files"]["index.html"]["source_text_supplied"] is False
-        assert sent["prompt_length"] < 950_000
-        assert sent["images"] == [images[0], images[2]]
-        assert actual["screenshot_aliases"] == {"screenshots/1.png": "screenshots/0.png"}
-        assert expand(actual) == project_single_image_material(original)["runtime.json"]
+def call(work, *, prepare_only=True, grouped=False):
+    scope = {"check_scope": [("ready", "a", "default")]} if grouped else {"atomic_scope": ("a", "default")}
+    return asyncio.run(invoke_json(
+        work, "Judge only the frozen check.", "judgment-0001-r1-a1", "deepseek-api+offline", 60,
+        scenario_ids=["ready"], prepare_only=prepare_only, **scope))
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("noisy", [False, True])
+def test_image_only_judgment_keeps_state_source_and_screenshots(tmp_path, grouped, noisy):
+    original = material()
+    if noisy:
+        original["runtime.json"][0]["errors"] = ["original page error"]
+        original["plan.json"]["scenarios"][0]["prepare_js"] = "window.reset()"
+    write_scene(tmp_path, original)
+    prepared = call(tmp_path, grouped=grouped)
+    actual = read_material(prepared["prompt"])
+    assert prepared["within_character_budget"]
+    assert [p.read_bytes() for p in prepared["images"]] == [b"first-frame", b"after-input-frame"]
+    assert actual["screenshot_aliases"] == original["screenshot_aliases"]
+    assert actual["request.json"] == original["request.json"] and actual["plan.json"] == original["plan.json"]
+    assert "evidence_projection" not in actual
+    assert "IMPLEMENTATION_TITLE" in actual["source_files"]["index.html"]
+    assert actual["source_inventory"]["files"]["index.html"]["source_text_supplied"]
+    assert "source_line_references" in actual and "source_projections" in actual
+    scope = actual["judgment_check_scope"]["checks"][0] if grouped else actual["judgment_atomic_scope"]
+    notice = scope["image_state_context_notice"]
+    assert all(text in notice for text in ("real trigger", "preconditions", "target identity",
+                                          "cited original screenshots", "UNKNOWN"))
+    rows = expand(actual)
+    for index, event in enumerate(rows[0]["events"]):
+        assert event.pop(actual["runtime_event_indices"]["label_key"]) == index
+    assert rows == original["runtime.json"] == json.loads((tmp_path / "runtime.json").read_bytes())
+
+
+@pytest.mark.parametrize("field,changes", [
+    ("contract", {"evidence": [{"kind": "image"}, {"kind": "state"}]}),
+    ("contract", {"evidence": [{"kind": "image", "temporal_role": "context"}]}),
+    ("contract", {"evidence_any_of": [[{"kind": "image"}]]}),
+    ("template", {"throughout": True}), ("template", {"temporal_mode": "duration"}),
+    ("template", {}),
+])
+def test_context_notice_requires_a_frozen_non_temporal_image_contract(field, changes):
+    original = material()
+    atom = original["request.json"]["rubric_specification"]["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    if changes:
+        atom[field].update(changes)
     else:
-        assert "source_files" in actual and "evidence_projection" not in actual
-        assert actual["runtime.json"] == original["runtime.json"]
-    assert all((tmp_path / path).read_bytes() == value for path, value in before.items())
+        atom[field].pop("temporal_mode")
+    scope = scope_atomic_judgment_material(original, "ready", "a", "default")["judgment_atomic_scope"]
+    assert "image_state_context_notice" not in scope
+
+
+def test_oversized_image_atom_keeps_every_sample_and_refuses_dispatch(tmp_path):
+    original = material()
+    samples = [{"t_ms": i, "action_index": 0, "state": {"detail": f"{i:04d}" * 250}}
+               for i in range(1000)]
+    original["runtime.json"][0]["samples"] = samples
+    write_scene(tmp_path, original)
+    prepared = call(tmp_path)
+    assert not prepared["within_character_budget"]
+    assert expand(read_material(prepared["prompt"]))[0]["samples"] == samples
+    with pytest.raises(InvalidAttempt, match="character budget"):
+        call(tmp_path, prepare_only=False)

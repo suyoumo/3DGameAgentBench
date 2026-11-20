@@ -327,6 +327,9 @@ def test_completed_receipt_hashes_only_referenced_files_once(tmp_path, monkeypat
 
 def test_legacy_partial_is_not_imported_and_failed_candidate_is_not_reopened(captures, monkeypatch):
     root, work = restore(captures)
+    # Legacy captures kept partial evidence at the candidate root, not in capture-runs/.
+    initial, = (work / "capture-runs").iterdir()
+    shutil.copyfile(initial / "runtime.json", work / "runtime.json")
     shutil.rmtree(work / "capture-runs")
     (work / "scene-capture-identity.json").unlink()
     before = driver.files(work / "game")
