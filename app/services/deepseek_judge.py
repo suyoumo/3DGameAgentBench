@@ -187,6 +187,16 @@ def _safe_transport_text(text, api_key, url):
     return re.sub(r"https?://[^\s<>\"']+", "[REDACTED_URL]", text, flags=re.IGNORECASE)
 
 
+def _without_api_key(raw, api_key, record):
+    """Never persist an echoed bearer token; record the hash of the bytes actually received."""
+    raw = bytes(raw)
+    secret = api_key.encode() if api_key else b""
+    if not secret or secret not in raw:
+        return raw
+    record.update(received_response_sha256=hashlib.sha256(raw).hexdigest(), response_redaction="api_key")
+    return raw.replace(secret, b"[REDACTED]")
+
+
 def _retry_after_seconds(headers, *, now=None):
     value = _safe_headers(headers).get("retry-after", "").strip()
     try:
@@ -356,9 +366,11 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
         _retain_transport_diagnostics(record, response)
         if getattr(response, "stderr", b""):
             atomic_write_bytes(invocation / "capacity-transport-stderr.txt", response.stderr)
-        atomic_write_bytes(invocation / "capacity-response-wire.bin", bytes(raw))
+        raw = _without_api_key(raw, api_key, record)
+        atomic_write_bytes(invocation / "capacity-response-wire.bin", raw)
         record.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
                       response_headers=_safe_headers(headers))
+        return raw
 
     try:
         try:
@@ -367,14 +379,13 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
                 "Anthropic-Version": "2023-06-01"})
             if use_curl:
                 raw = _curl_response(request.full_url, count_body, api_key, timeout)
-                retain(raw, raw.status, raw.headers)
+                raw = retain(raw, raw.status, raw.headers)
             else:
                 with _capacity_urlopen(request, timeout) as response:
-                    raw = response.read()
-                    retain(raw, getattr(response, "status", 200), getattr(response, "headers", {}))
+                    raw = retain(response.read(), getattr(response, "status", 200),
+                                 getattr(response, "headers", {}))
         except urllib.error.HTTPError as error:
-            raw = error.read()
-            retain(raw, error.code, error.headers, transport=error)
+            raw = retain(error.read(), error.code, error.headers, transport=error)
             raise _http_failure(error.code, error.headers, raw, record,
                                 api_key=api_key, url=record["endpoint"]) from error
         except _TransportFailure as error:
@@ -486,11 +497,12 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         atomic_write_bytes(work / f"{name}-{suffix}", raw)
 
     def retain_response(raw, status=None, headers=None):
-        raw = bytes(raw)
+        raw = _without_api_key(raw, api_key, process)
         save_raw("response-wire.bin", raw)
         process.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
                        response_headers=_safe_headers(headers))
         save_json("process", process)
+        return raw
 
     def failed(error, status="failed"):
         if isinstance(error, JudgeUnmeasurable):
@@ -511,15 +523,15 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process)
             save_json("process", process)
         if use_curl:
-            raw_response = _curl_response(request.full_url, body, api_key, timeout)
-            _retain_transport_diagnostics(process, raw_response)
-            retain_response(raw_response, getattr(raw_response, "status", 200), getattr(raw_response, "headers", {}))
-            if getattr(raw_response, "stderr", b""):
-                save_raw("transport-stderr.txt", raw_response.stderr)
+            wire = _curl_response(request.full_url, body, api_key, timeout)
+            _retain_transport_diagnostics(process, wire)
+            raw_response = retain_response(wire, getattr(wire, "status", 200), getattr(wire, "headers", {}))
+            if getattr(wire, "stderr", b""):
+                save_raw("transport-stderr.txt", wire.stderr)
         else:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw_response = response.read()
-                retain_response(raw_response, getattr(response, "status", 200), getattr(response, "headers", {}))
+                raw_response = retain_response(response.read(), getattr(response, "status", 200),
+                                               getattr(response, "headers", {}))
         try:
             document = json.loads(raw_response)
         except (ValueError, UnicodeDecodeError) as error:
@@ -532,7 +544,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         save_json("process", process)
         if document.get("error"):
             # Some gateways return provider errors with HTTP 200; that is not a model mismatch.
-            raise _http_failure(process["http_status"], process["response_headers"], bytes(raw_response),
+            raise _http_failure(process["http_status"], process["response_headers"], raw_response,
                                 process, api_key=api_key, url=request.full_url)
         if actual_model != model:
             raise JudgeUnmeasurable("model_mismatch", f"Judge returned model {actual_model!r}, expected {model!r}")
@@ -573,8 +585,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         _retain_transport_diagnostics(process, error)
         if getattr(error, "stderr", b""):
             save_raw("transport-stderr.txt", error.stderr)
-        raw = error.read()
-        retain_response(raw, error.code, error.headers)
+        raw = retain_response(error.read(), error.code, error.headers)
         try:
             document = json.loads(raw)
         except (ValueError, UnicodeDecodeError):

@@ -182,6 +182,41 @@ def test_malformed_2xx_envelope_is_a_retryable_transport_failure(tmp_path, monke
     assert (tmp_path / process["invocation"] / "response-wire.bin").read_bytes() == raw
 
 
+@pytest.mark.parametrize("status", [401, 200])
+def test_echoed_api_key_is_scrubbed_from_retained_wire_bytes(tmp_path, monkeypatch, status):
+    import hashlib
+    from app.services.judge_provenance import verify_invocation
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-echoed-secret")
+    body = ({"error": {"message": "Incorrect API key provided: sk-echoed-secret"}} if status == 401 else
+            {"model": "deepseek-flash", "choices": [{"message": {"content": '{"ok":true}'}}],
+             "debug": "Authorization: Bearer sk-echoed-secret"})
+    raw = json.dumps(body).encode()
+
+    def reply(request, timeout):
+        if status == 401:
+            raise urllib.error.HTTPError(request.full_url, 401, "denied", {}, io.BytesIO(raw))
+        response = Response(None)
+        response.raw = raw
+        return response
+
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    if status == 401:
+        with pytest.raises(JudgeUnmeasurable) as error:
+            invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+        assert error.value.kind == "auth"
+    else:
+        assert invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, []) == {"ok": True}
+    invocation, = (tmp_path / "invocations").iterdir()
+    process = verify_invocation(invocation, require_completed=status == 200)["process"]
+    stored = (invocation / "response-wire.bin").read_bytes()
+    assert stored == raw.replace(b"sk-echoed-secret", b"[REDACTED]")
+    assert process["response_sha256"] == hashlib.sha256(stored).hexdigest()
+    assert process["received_response_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert process["response_redaction"] == "api_key"
+    assert not any(b"sk-echoed-secret" in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+
+
 def test_scene_entry_supports_explicit_deepseek_without_codex(tmp_path, monkeypatch):
     (tmp_path / "request.json").write_text('{"entry":"index.html"}')
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
