@@ -18,7 +18,7 @@ from test_folder_trajectory_runner import artifact_for, checkpoint_manifest
 from test_hardbench_v5_adapter import package
 
 
-@pytest.mark.parametrize("base", ["codex+gpt-6.1-sol", "codex+gpt-6.1-terra"])
+@pytest.mark.parametrize("base", ["codex+gpt-6.1-sol", "codex+gpt-6.1-terra", "codex+gpt-6.2-sol"])
 @pytest.mark.parametrize("effort", ["medium", "xhigh"])
 def test_folder_judge_selector_reaches_codex_and_receipt(tmp_path, monkeypatch, effort, base):
     harness = base + scene_harness.CODEX_XHIGH_SUFFIX if effort == "xhigh" else base
@@ -61,6 +61,7 @@ def test_folder_judge_selector_reaches_codex_and_receipt(tmp_path, monkeypatch, 
 def test_resume_fingerprints_keep_xhigh_distinct_from_medium(tmp_path):
     path = checkpoint_manifest(tmp_path)
     manifest = json.loads(path.read_text())
+    path.write_text(json.dumps({**manifest, "judge_harness": "codex+gpt-6.1-terra"}))
     medium = runner.prepare(path)
     harness = scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS
     path.write_text(json.dumps({**manifest, "judge_harness": harness}))
@@ -79,6 +80,7 @@ def test_resume_fingerprints_keep_xhigh_distinct_from_medium(tmp_path):
 def test_xhigh_selector_is_validated_and_fingerprinted_for_each_role(tmp_path, key):
     path = checkpoint_manifest(tmp_path)
     manifest = json.loads(path.read_text())
+    path.write_text(json.dumps({**manifest, key: "codex+gpt-6.1-terra"}))
     base = runner.prepare(path)
     harness = scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS
     path.write_text(json.dumps({**manifest, key: harness}))

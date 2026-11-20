@@ -8,7 +8,7 @@
 
 已有 `Task Prompts` 下的逐轮文件直接复用。`scripts/prepare_rubric_cp_inputs.py` 从原评分表提取标题和判据，排除人工得分和备注；不会生成或重写题目。标题与判据冲突时两者都保留。现有三条游戏轨迹共 20 个 CP、128 条父评分点；猫咖的生成模型未记录，清单不猜测其身份。
 
-每个 CP 默认由 `codex+gpt-6-astra` 拆分和独立调用复核，再保存完整 `detailed_rubrics.json`。随后默认使用同一模型生成场景、审查和判分，共享调用层的 reasoning effort 为 `medium`；浏览器负责执行原生输入。清单可显式指定 `decomposition_harness`、`progress_harness` 和 `judge_harness`，这些条件进入恢复身份，不能在原结果目录混用模型。
+命令行轨迹默认使用 `codex+gpt-6.1-terra@xhigh` 拆分、复核、生成场景和判分；浏览器负责执行原生输入。清单可显式指定 `decomposition_harness`、`progress_harness` 和 `judge_harness`，这些条件进入恢复身份，不能在原结果目录混用模型。通用网页的单 CP 自动拆分不使用此默认值。
 
 规格随任务持久化，原始父项 ID、文本、权重必须对应。每个原子及其 case 都要映射到测试场景；同一场景可同时检查同一父项的多个原子，各自判定。跨模型比较应使用相同的 `rubric_specification_file`，避免为每个模型重新拆分评分标准。
 
@@ -61,10 +61,10 @@ python scripts/prepare_owner_check_inputs.py --package-root /path/to/owner-check
 .venv/Scripts/python.exe -X utf8 scripts/run_folder_trajectory.py data/rubric-cp-inputs/three-games-20261004/dirge.json --preflight-only
 ```
 
-启动更新后的 Arena 服务，让 CLI 和服务使用同一个 `ARENA_DATA_DIR`。新的数据库字段由服务启动时自动添加。正式执行会先检查服务的 OpenAPI 是否支持固定规格，再调用模型：
+从同一次发布启动 Arena 服务，让 CLI 和服务使用同一个 `ARENA_DATA_DIR`。正式执行会在模型调用前核对 Arena 的 evaluator 指纹；恢复时旧任务或缺少发布指纹的结果也不能混入：
 
 ```powershell
-.venv/Scripts/python.exe -X utf8 scripts/run_folder_trajectory.py data/rubric-cp-inputs/three-games-20261004/dirge.json --id dirge-astra-cp-v1 --api http://127.0.0.1:8430
+.venv/Scripts/python.exe -X utf8 scripts/run_folder_trajectory.py data/rubric-cp-inputs/three-games-20261004/dirge.json --id dirge-terra-cp-v1 --api http://127.0.0.1:8430
 ```
 
 枪战、猫咖使用各自清单和不同 report ID。上述正式执行命令会启动模型调用；本次准备和离线预检没有执行它。

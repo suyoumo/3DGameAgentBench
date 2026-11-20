@@ -11,6 +11,8 @@ import pytest
 
 from app.services.trajectory_eval import compile_rounds, summarize
 
+AsyncClient = httpx.AsyncClient
+
 
 @pytest.fixture
 def runner():
@@ -62,21 +64,31 @@ def _run(row):
                               for c in row["criteria"]]}
 
 
-def _offline_http(runner, monkeypatch, data, *, change_source=False):
+def _offline_http(runner, monkeypatch, data, *, change_source=False, task_evaluator="current",
+                  judge_harness=None, receipt=True, missing_task=False):
     async def dispatch(request):
         assert request.method == "GET"
         if request.url.path == "/openapi.json":
             return httpx.Response(200, json={"components": {"schemas": {
                 "FolderEvalRequest": {"properties": {"rubric_specification": {}}},
                 "EvalTaskResponse": {"properties": {"rubric_specification_sha256": {}}}}}})
+        if request.url.path == "/api/folder-eval/evaluator":
+            return httpx.Response(200, json={"evaluator_sha256": data["evaluator_sha256"]})
+        if missing_task:
+            return httpx.Response(404, json={"detail": "Task not found"})
         cp = int(request.url.path[-1])
         row = data["rounds"][cp - 1]
         if change_source and cp == 1:
             (Path(data["root"]) / row["entry"]).write_text("Changed game")
-        return httpx.Response(200, json={"status": "completed", "runs": [_run(row)],
+        fingerprint = data["evaluator_sha256"] if task_evaluator == "current" else task_evaluator
+        return httpx.Response(200, json={"id": row["task_id"], "status": "completed",
+                                       "judge_harness": judge_harness or data["judge_harness"],
+                                       "progress_harness": data["progress_harness"],
+                                       "runs": [{**_run(row), "metrics": {"evaluator_sha256": fingerprint,
+                                           "scoring": {"evaluator_sha256": fingerprint} if receipt else {}}}],
                                        "rubric_specification_sha256": row["rubric_specification_sha256"]})
-    client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(dispatch)))
+    monkeypatch.setattr(runner.httpx, "AsyncClient",
+                        lambda **kw: AsyncClient(**kw, transport=httpx.MockTransport(dispatch)))
 
 
 def _assert_invalid(summary, reason):
@@ -151,6 +163,23 @@ def test_runner_withdraws_all_aggregate_views_on_source_change(runner, manifest,
         asyncio.run(runner.execute(SimpleNamespace(api="http://fixture", id="tracks"), data, path))
     archived = json.loads(path.read_text())
     _assert_invalid(archived["summary"], "source_changed")
+
+
+@pytest.mark.parametrize("mismatch", [
+    {"task_evaluator": None}, {"task_evaluator": "0" * 64},
+    {"judge_harness": "codex+gpt-6.2-sol@xhigh"}, {"receipt": False}, {"missing_task": True},
+])
+def test_runner_rejects_stale_task_and_withdraws_cached_scores(runner, manifest, tmp_path, monkeypatch, mismatch):
+    data = runner.prepare(manifest)
+    _frozen_inputs(runner, data)
+    path = tmp_path / "report.json"
+    args = SimpleNamespace(api="http://fixture", id="tracks")
+    _offline_http(runner, monkeypatch, data)
+    asyncio.run(runner.execute(args, data, path))
+    _offline_http(runner, monkeypatch, data, **mismatch)
+    with pytest.raises(ValueError, match="frozen evaluator|cannot find the bound task"):
+        asyncio.run(runner.execute(args, data, path))
+    _assert_invalid(json.loads(path.read_text())["summary"], "evaluator_mismatch")
 
 
 @pytest.mark.parametrize("integrity", [None, "source_changed", "specification_mismatch"])

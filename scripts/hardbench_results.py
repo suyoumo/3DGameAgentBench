@@ -19,6 +19,7 @@ from app.services.folder_eval import scan_folder, web_files
 from app.services import terra_judge
 from app.services.judge_provenance import atomic_write_json, object_sha256
 from app.services.scene_harness import CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JUDGE_HARNESS, scene_codex_model
+from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256, require_loaded_evaluator
 from app.services.trajectory_eval import FINAL_CHECKPOINT_SCOPE
 from scripts.prepare_hardbench_v5 import prepare_trajectory
 
@@ -97,8 +98,20 @@ def build(group, assignments, dest, projections=None):
         launcher = stage / "evaluate"
         launcher.write_text(
             '#!/bin/sh\nset -eu\nhere=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-            f'default_repo={shlex.quote(str(REPO))}\nrepo=${{BENCH_REPO:-"$default_repo"}}\n'
-            'exec "${BENCH_PYTHON:-$repo/.venv/bin/python}" "$repo/scripts/hardbench_results.py" '
+            f'default_repo={shlex.quote(str(REPO))}\n'
+            'repo=$(CDPATH= cd -- "${BENCH_REPO:-$default_repo}" && pwd -P)\n'
+            'python=${BENCH_PYTHON:-"$repo/.venv/bin/python"}\n'
+            'export PYTHONPATH="$repo:$repo/runtime_module:$repo/authoring_module${PYTHONPATH:+:$PYTHONPATH}"\n'
+            f'expected={shlex.quote(require_loaded_evaluator(LOADED_EVALUATOR_SHA256))}\n'
+            'actual=$(cd "$repo" && "$python" -c '
+            "'from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256; print(LOADED_EVALUATOR_SHA256)') || {\n"
+            '  printf "HardBench: evaluator identity unavailable; check BENCH_REPO and BENCH_PYTHON\\n" >&2\n'
+            '  exit 2\n}\n'
+            'if [ "$actual" != "$expected" ]; then\n'
+            '  printf "HardBench: wrong evaluator checkout (expected %s, got %s)\\n" "$expected" "$actual" >&2\n'
+            '  exit 2\nfi\n'
+            'exec "$python" "$repo/scripts/hardbench_results.py" '
+            '--expected-evaluator "$expected" '
             'run --package "$here" "$@"\n', encoding="utf-8")
         launcher.chmod(0o755)
         shutil.copyfile(REPO / "docs/hardbench-result-runbook.md", stage / "README.md")
@@ -430,10 +443,11 @@ def bind(package, result, requested, work_base, *, authoring=None,
     outputs = list(game_files(result, len(rows), receipt.get("checkpoint_hashes"), authoring=authoring))
     source_hashes = {dest.as_posix(): sha(src) for _, _, mapping in outputs for dest, src in mapping.items()}
     harnesses = dict.fromkeys(("judge_harness", "decomposition_harness", "progress_harness"), judge_harness)
-    binding = {"task": key, "result": str(selected),
+    evaluator = require_loaded_evaluator(LOADED_EVALUATOR_SHA256)
+    binding = {"task": key, "result": str(selected), "evaluator_sha256": evaluator,
                "run": receipt, "package_hash": object_sha256(index),
                "source_hashes": source_hashes, "harnesses": harnesses, **api}
-    # Absent means the whole trajectory, so existing run IDs are unchanged.
+    # Absent means the whole trajectory; final-only runs have a separate identity.
     scope = {"evaluation_scope": FINAL_CHECKPOINT_SCOPE} if final_round_only else {}
     binding.update(scope)
     run_id = f"hb5-{key}-{object_sha256(binding)[:20]}"
@@ -465,7 +479,8 @@ def bind(package, result, requested, work_base, *, authoring=None,
                 copy_evaluation_file(original, path)
                 if sha(path) != source_hashes[dest.as_posix()]:
                     raise ValueError(f"Game changed while copying: {original}")
-        bindings = {**harnesses, **scope, **api, "root": str(game_root), "isolated_checkpoints": True, "rounds": [
+        bindings = {**harnesses, **scope, **api, "evaluator_sha256": evaluator, "root": str(game_root),
+                    "isolated_checkpoints": True, "rounds": [
             {"checkpoint": cp, "entry": entry, "prompt_file": str(private / row["prompt_path"]),
              "rubric_file": str(private / row["rubric_path"])}
             for row, (cp, entry, _) in zip(rows, outputs)]}
@@ -483,6 +498,7 @@ def bind(package, result, requested, work_base, *, authoring=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expected-evaluator", help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="action", required=True)
     pack = sub.add_parser("build")
     for opt in ("group", "assignments", "output"):
@@ -502,6 +518,8 @@ def main():
     run.add_argument("--api", default="http://127.0.0.1:8404")
     args = parser.parse_args()
     try:
+        if args.expected_evaluator is not None:
+            require_loaded_evaluator(args.expected_evaluator)
         if args.action == "build":
             print(build(args.group, args.assignments, args.output, args.projections))
             return

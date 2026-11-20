@@ -25,12 +25,17 @@ from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
-from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model, source_prompt_chars
+from app.services.scene_harness import (CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JUDGE_HARNESS,
+                                        InvalidAttempt, scene_codex_model, source_prompt_chars)
 from app.services.scoring import JudgeUnmeasurable
 from app.services.trajectory_eval import (FINAL_CHECKPOINT_SCOPE, RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
                                           invalidate_rubric_summary)
+from app.services.trajectory_evaluator import (
+    EVALUATOR_MISMATCH, EvaluatorMismatch, LOADED_EVALUATOR_SHA256, evaluator_files,
+    require_loaded_evaluator, require_pinned_judge, require_task_evaluator,
+)
 
-DEFAULT_RUBRIC_HARNESS = "codex+gpt-6-astra"
+DEFAULT_RUBRIC_HARNESS = HARDBENCH_V5_XHIGH_JUDGE_HARNESS
 REPOSITORY = Path(__file__).resolve().parents[1]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
 EVALUATION_CODE_KEYS = ("runner_sha256", "evaluation_code_hashes", "judge_sha256", "browser_sha256")
@@ -151,6 +156,8 @@ def prepare(spec_path):
         raise ValueError("checkpoint_bindings require rubric_cp_v1 with scene_harness")
     if rubric_mode:
         scoring_mode = "scene_harness"
+        spec["evaluator_sha256"] = require_loaded_evaluator(
+            spec.get("evaluator_sha256", LOADED_EVALUATOR_SHA256))
         spec.setdefault("title", spec.get("game_title", spec_path.stem))
         for key in MODEL_ROLES:
             harness = spec.setdefault(key, DEFAULT_RUBRIC_HARNESS)
@@ -226,7 +233,9 @@ def prepare(spec_path):
             "runner_sha256": digest(Path(__file__)),
             "judge_sha256": digest(REPOSITORY / "app/services/deprecated/judge.py") if scoring_mode == "legacy" else None,
             "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py") if scoring_mode == "legacy" else None}
-    if scoring_mode == "scene_harness":
+    if rubric_mode:
+        prepared["evaluation_code_hashes"] = {name: digest(REPOSITORY / name) for name in evaluator_files()}
+    elif scoring_mode == "scene_harness":
         names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/scene_repeat.py", "app/services/atomic_scene.py",
                  "app/services/scene_evaluation.py", "app/services/scene_recovery.py", "app/services/rubric_specification.py",
                  "app/services/scoring.py", "app/services/score_statistics.py", "app/services/folder_eval.py",
@@ -248,17 +257,6 @@ def prepare(spec_path):
         prepared["checkpoint_bindings"] = normalized
         prepared["checkpoint_binding_identities"] = identities
         prepared["checkpoint_binding_hashes"] = hashes
-        names = set(prepared["evaluation_code_hashes"]) | {
-            "app/services/atomic_plugin.py", "app/services/atomic_plugin_capture.py",
-            "app/services/atomic_plugin_runtime.py", "app/services/checkpoint_start.py",
-            "app/services/plugin_starts.py", "app/services/progress_build.py",
-            "app/services/progress_discovery.py", "app/services/progress_validation.py",
-            "app/services/progress_plugin.py", "app/services/progress_contract.py",
-            "app/services/scene_start.py", "app/services/scene_checkpoint.py",
-            "app/services/start_mapping.py", "app/services/orchestrator.py",
-        }
-        prepared["evaluation_code_hashes"] = {
-            name: digest(REPOSITORY / name) for name in sorted(names)}
     return prepared
 
 
@@ -345,6 +343,7 @@ def submission_payload(args, data, item):
             payload["progress_harness"] = data["progress_harness"]
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         payload.update(scoring_mode="scene_harness", scene_harness=True,
+                       evaluator_sha256=data["evaluator_sha256"],
                        progress_harness=data["progress_harness"],
                        rubric_specification=item["rubric_specification"])
         if terra_judge.HARNESS in (data["judge_harness"], data["progress_harness"]):
@@ -370,7 +369,7 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
     keys = ["judge_api", "input_hashes", "source_hashes", "judge_harness", "judge_timeout", "record_video",
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint",
+        keys += ["scoring_protocol", "evaluator_sha256", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint",
                  "evaluation_scope"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
@@ -447,6 +446,19 @@ async def check_server_capabilities(client, data):
     if not supported:
         detail = "冻结评分规格与 scene 插件绑定" if rubric else "显式 scoring_mode"
         raise RuntimeError(f"评测服务尚不支持{detail}；请重启更新后的评测服务，再运行本批次。")
+    if rubric:
+        expected = data["evaluator_sha256"]
+        require_loaded_evaluator(expected)
+        require_pinned_judge()
+        response = await client.get("/api/folder-eval/evaluator")
+        try:
+            attested = response.status_code == 200 and response.json() == {"evaluator_sha256": expected}
+        except ValueError:
+            attested = False
+        if not attested:
+            raise EvaluatorMismatch(
+                f"Arena does not attest to evaluator {expected} (HTTP {response.status_code}); "
+                "restart it from the same release checkout. No checkpoint was submitted.")
     if terra_judge.HARNESS in (data.get("judge_harness"), data.get("progress_harness")):
         if "judge_api_sha256" not in properties:
             raise RuntimeError("Arena does not support pinned direct judge API settings")
@@ -456,6 +468,9 @@ async def check_server_capabilities(client, data):
 
 
 def check_api_task(data, task):
+    if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
+        roles = {key: data[key] for key in ("judge_harness", "progress_harness")}
+        require_task_evaluator(data["evaluator_sha256"], roles, task)
     if terra_judge.HARNESS not in (data.get("judge_harness"), data.get("progress_harness")):
         return
     runs = task.get("runs") or []
@@ -466,26 +481,47 @@ def check_api_task(data, task):
 
 async def execute(args, data, path):
     semaphore = asyncio.Semaphore(data.get("checkpoint_concurrency", 2))
+    rubric = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
     async with httpx.AsyncClient(base_url=args.api, trust_env=False, timeout=120) as client:
         await check_server_capabilities(client, data)
+        def verified_task(response, item):
+            if rubric and response.status_code == 404:
+                raise EvaluatorMismatch("Arena cannot find the bound task; check the Arena database for this run")
+            response.raise_for_status()
+            task = response.json()
+            if rubric and task.get("id") != item["task_id"]:
+                raise EvaluatorMismatch("Arena returned the wrong task ID")
+            check_api_task(data, task)
+            if rubric and task.get("rubric_specification_sha256") != item.get("rubric_specification_sha256"):
+                raise EvaluatorMismatch("Server specification fingerprint differs from the frozen checkpoint")
+            return task
+
+        def record_mismatch(item, error):
+            item["polling_error"] = str(error)
+            if "summary" in data:
+                invalidate_rubric_summary(data["summary"], EVALUATOR_MISMATCH)
+            save(path, data)
+
         revision = getattr(args, "evaluation_code_revision", None)
-        if revision:
-            # A stopped runner's cached report may be older than the API results.
-            # Check all existing tasks before accepting new code or starting work.
+        verify_before_dispatch = rubric and any(not item.get("task_id") for item in data["rounds"])
+        if revision or verify_before_dispatch:
             for item in data["rounds"]:
                 if not item.get("task_id"):
                     continue
                 response = await get_task_with_retry(client, f"/api/eval/{item['task_id']}")
-                response.raise_for_status()
-                task = response.json()
-                check_api_task(data, task)
-                if task.get("rubric_specification_sha256") != item.get("rubric_specification_sha256"):
-                    raise ValueError("Server specification fingerprint differs from the frozen checkpoint")
+                try:
+                    task = verified_task(response, item)
+                except EvaluatorMismatch as error:
+                    record_mismatch(item, error)
+                    raise
+                if not revision:
+                    continue
                 current = [{"task_status": task["status"], "run": run} for run in task.get("runs", [])]
                 if task["status"] == "completed" or has_published_results(current):
                     raise ValueError("Cannot change evaluator code after a published evaluation result")
                 if task["status"] not in TERMINAL_STATUSES:
                     raise ValueError("Wait for existing evaluations to stop before changing evaluator code")
+        if revision:
             apply_evaluation_code_revision(data, revision)
             save(path, data)
             args.evaluation_code_revision = None
@@ -493,7 +529,8 @@ async def execute(args, data, path):
             async with semaphore:
                 if item.get("submitting") and not item.get("task_id"):
                     raise RuntimeError("Uncertain prior POST; inspect Tasks and reconcile task_id before resuming")
-                if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
+                if rubric:
+                    require_loaded_evaluator(data["evaluator_sha256"])
                     try:
                         await freeze_specification(item, data, path)
                     except InvalidDecomposition as error:
@@ -508,7 +545,20 @@ async def execute(args, data, path):
                     payload = submission_payload(args, data, item)
                     item["submitting"] = True
                     save(path, data)
-                    response = await client.post("/api/folder-eval", json=payload)
+                    endpoint = "/api/folder-eval/bound" if rubric else "/api/folder-eval"
+                    response = await client.post(endpoint, json=payload)
+                    if rubric and response.status_code == 409:
+                        try:
+                            detail = response.json()["detail"]
+                        except (ValueError, KeyError, TypeError):
+                            detail = None
+                        if isinstance(detail, dict) and detail.get("code") == EVALUATOR_MISMATCH:
+                            # Arena signals this only before task creation. A transport
+                            # error or an unrecognized response remains uncertain.
+                            item["submitting"] = False
+                            error = EvaluatorMismatch(detail.get("message", "Arena rejected the evaluator fingerprint"))
+                            record_mismatch(item, error)
+                            raise error
                     response.raise_for_status()
                     task = response.json()
                     item.update(task_id=task["id"], submitting=False)
@@ -524,15 +574,12 @@ async def execute(args, data, path):
                                                  "resume reuses the saved task ID")
                         save(path, data)
                         raise
-                    response.raise_for_status()
                     item.pop("polling_error", None)
-                    task = response.json()
-                    check_api_task(data, task)
-                    if (data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL and
-                            task.get("rubric_specification_sha256") != item["rubric_specification_sha256"]):
-                        item["polling_error"] = "Server specification fingerprint differs from the frozen checkpoint"
-                        save(path, data)
-                        raise ValueError(item["polling_error"])
+                    try:
+                        task = verified_task(response, item)
+                    except EvaluatorMismatch as error:
+                        record_mismatch(item, error)
+                        raise
                     if task["status"] != last:
                         last = task["status"]
                         print(f"cp{item['round']} {last}", flush=True)
@@ -549,10 +596,16 @@ async def execute(args, data, path):
         fingerprint = object_sha256(data["judge_api"]) if "judge_api" in data else None
         with terra_judge.pin_direct_judge(fingerprint):
             await asyncio.gather(*(run(item) for item in data["rounds"]))
-        local_summary = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
+        local_summary = rubric
         if local_summary:
             data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
                                         scope=data.get("evaluation_scope"))
+            try:
+                require_loaded_evaluator(data["evaluator_sha256"])
+            except EvaluatorMismatch:
+                invalidate_rubric_summary(data["summary"], EVALUATOR_MISMATCH)
+                save(path, data)
+                raise
         else:
             report = await client.get(f"/api/trajectories/{args.id}")
             report.raise_for_status()
@@ -603,6 +656,8 @@ def main():
                                   "rem": len(r["absence_ids"])} for r in data["rounds"]],
                       "source_files": len(data["source_hashes"]), "record_video": data["record_video"],
                       "checkpoint_concurrency": data["checkpoint_concurrency"],
+                      **({"evaluator_sha256": data["evaluator_sha256"],
+                          "judge_harness": data["judge_harness"]} if "evaluator_sha256" in data else {}),
                       **({"judge_api": data["judge_api"]} if "judge_api" in data else {}),
                       **({"evaluation_scope": data["evaluation_scope"]} if "evaluation_scope" in data else {}),
                       "source_prompt_chars": source_chars, "prompt_char_limit": 950_000}), flush=True)
