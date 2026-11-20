@@ -34,6 +34,9 @@ def fused_release(tmp_path, statuses, *, unknown_refs=False):
         Plan.model_validate(json.loads((work / "plan.json").read_text())),
         raw, criteria(spec), spec, json.loads((work / "runtime.json").read_text()), work)
     assert raw == before
+    # Production scene runs identify their accepted judge calls through repeat slots.
+    (work / "repeat-slots.json").write_text(json.dumps({"expected_repeats": 2, "slots": [
+        {"accepted_attempt": 1, "archive": repeat["process"].rsplit("/", 1)[0]} for repeat in run["repeats"]]}))
     result = json.loads((work / "result.json").read_text())
     result.update(results=results, repeat_summary=summary)
     result.update(attach_evidence_contracts(

@@ -617,10 +617,15 @@ def needs_automatic_retry(work, slots):
             and any(automatic_retry_eligible(slot) for slot in slots))
 
 
+def judge_attempt_budget(policy):
+    """Per-slot judge calls; manifests without judge_max_attempts keep their original meaning."""
+    return policy.get("judge_max_attempts", policy.get("max_attempts", 4))  # Initial call plus three retries.
+
+
 def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3, *,
                    retry_infrastructure_only=False):
     """Persist each retry allowance once; resuming never refills it."""
-    base = policy.get("max_attempts", 4)  # Initial call plus three retries.
+    base = judge_attempt_budget(policy)
     if type(base) is not int or base < 1 or type(extra_attempts) is not int or extra_attempts < 1:
         raise ValueError("Attempt budgets must be positive integers")
     limits = {f"{index:04d}-r{repeat}.json": base for index, _, _, repeat in jobs}
@@ -749,7 +754,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     active_jobs = (jobs if capture_scope is None else
                    [job for job in jobs if job[1].id in capture_scope["available_scenario_ids"]])
     interruption = {}
-    hard_stops = {"auth", "quota", "access_denied", "binary_missing"}
+    hard_stops = {"auth", "quota", "access_denied", "binary_missing", "model_mismatch"}
     transient_failures = {"service", "rate_limit"}
     infrastructure_failures = hard_stops | transient_failures
     exhausted_scopes = set()
@@ -909,7 +914,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                         or (slot.get("last_error_kind") == "truncated"
                             and not slot.get("output_budget_pending"))
                         or (slot.get("resume_state") != "paused" and limit <=
-                            slot.get("attempt_limit", policy.get("max_attempts", 4)))):
+                            slot.get("attempt_limit", judge_attempt_budget(policy)))):
                     return slot
                 archive = work / "slot-history" / f"{slot_path.stem}-{canonical_hash(slot)}.json"
                 if not archive.exists():

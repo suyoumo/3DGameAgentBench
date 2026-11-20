@@ -746,6 +746,13 @@ def source_bundle(source_dir: Path, entry: str):
     return {p.relative_to(source_dir).as_posix(): sources[p] for p in sorted(included)}, omitted
 
 
+def source_prompt_chars(source_dir: Path, entry: str) -> int:
+    """Encoded model-view source characters: a lower bound for every source-bearing prompt."""
+    sources, _ = source_bundle(source_dir, entry)
+    transport, _ = project_source_for_model(sources)
+    return len(json.dumps(transport, ensure_ascii=False, separators=(",", ":")))
+
+
 def source_inventory(source_dir: Path, sources, omitted):
     """Describe the complete runnable snapshot; filenames confer no library trust."""
     references = _engine_library_references()
@@ -772,15 +779,15 @@ def source_inventory(source_dir: Path, sources, omitted):
 
 
 CODEX_XHIGH_SUFFIX = "@xhigh"
-HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-sol{CODEX_XHIGH_SUFFIX}"
+HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-terra{CODEX_XHIGH_SUFFIX}"
 
 
 def scene_codex_model(harness_id: str, *, allow_xhigh: bool = False) -> str | None:
     """Resolve scene-only Codex selectors without adding generation presets."""
     if allow_xhigh:
         harness_id = harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
-    if harness_id == "codex+gpt-6.1-sol":
-        return "gpt-6.1-sol"
+    if harness_id in ("codex+gpt-6.1-sol", "codex+gpt-6.1-terra"):
+        return harness_id.removeprefix("codex+")
     spec = get_harness_spec(harness_id)
     if spec and spec.binary == "codex":
         args = spec.args_template
@@ -930,8 +937,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         material = project_native_evidence_material(material)
     material = compact_source_inventory(material)
     data_note = MODEL_DATA_NOTE
+    # A single-atom reply must hold exactly one check (validate_single); never ask it for every subclaim.
+    scope_rule = ("using all attached evidence" if atomic_scope is not None
+                  else "with every subclaim and all attached evidence")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
-                  "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
+                  f"in judgment_scope, {scope_rule}. Other scenarios "
                   "and criteria are context only; their images will be judged in separate batches. "
                   "Do not reject because images of out-of-scope scenarios are absent. The host "
                   "merges all batches and propagates dependencies before publishing any result.\n")

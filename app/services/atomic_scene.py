@@ -518,8 +518,7 @@ check or scenario status into this check. Parent rubric weights remain unchanged
 exactly once, with all their checks exactly once.
 If a runtime scenario has errors, also return runtime_errors:[{"index":0,
 "origin":"game|adapter","reasoning":"source-grounded attribution",
-"source_evidence":["index.html:12"]}] for EVERY errors entry. Cite an original file as
-path:line (optionally path:first-last), or use the structured source reference above.
+"source_evidence":["original source path and location"]}] for EVERY errors entry.
 Generated adapter errors invalidate the attempt. Original game errors require explicit
 source attribution before any check can pass; do not silently ignore exceptions.
 For EVERY console_errors entry also return console_error_attributions using the same
@@ -563,6 +562,10 @@ JUDGE_PROMPT = _PRE_CASE_POLARITY_JUDGE_PROMPT.replace(
     "trial still needs its own trigger evidence and the expected rejection/response; do\n"
     "not replace an unperformed trial with an assumption.\n"
     "Distinguish representative case inputs from explicit numeric obligations using the frozen\n",
+).replace(
+    '"source_evidence":["original source path and location"]}] for EVERY errors entry.\n',
+    '"source_evidence":["index.html:12"]}] for EVERY errors entry. Cite an original file as\n'
+    "path:line (optionally path:first-last), or use the structured source reference above.\n",
 )
 JUDGE_PROMPT_VERSIONS = (JUDGE_PROMPT, _PRE_CASE_POLARITY_JUDGE_PROMPT, LEGACY_JUDGE_PROMPT)
 

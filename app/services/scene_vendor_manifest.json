@@ -3128,6 +3128,82 @@
         "compiler_artifacts": "build_tools"
       },
       "notice": "This is a reproducible generated library, not byte-identical upstream source. Supply visible_customizations with any omission marker; retain every other source character and all original file hashes."
+    },
+    {
+      "id": "three-r160-three-min-esbuild-0.25.12-transform",
+      "sha256": "96308d18d1c53f7cfcbc7093fde9686a5cce7cd297f2d3cdc96f78e40d2480f3",
+      "bytes": 878238,
+      "characters": 878238,
+      "candidate_prefix": "console.warn('Scripts \"build/three.js\" and \"build/three.min.js\" are deprecated w",
+      "candidate_suffix": "= 0, t._SRGBAFormat = Kt, t.createCanvasElement = Me, t.sRGBEncoding = Bt;\n}));\n",
+      "package": "three@r160",
+      "verification": "exact_independently_reproduced_library_transform",
+      "reference": "https://github.com/mrdoob/three.js/blob/r160/build/three.min.js",
+      "match_policy": "Require exact UTF-8 byte SHA256 and length of the complete region, including leading/trailing newlines. Script ids and filenames confer no trust.",
+      "inputs": [
+        {
+          "sha256": "170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa",
+          "bytes": 669884,
+          "package": "three@r160",
+          "upstream_path": "build/three.min.js",
+          "reference": "https://github.com/mrdoob/three.js/blob/r160/build/three.min.js",
+          "verification": "exact_upstream_file"
+        }
+      ],
+      "build": {
+        "esbuild_version": "0.25.12",
+        "bundle": false,
+        "command": "esbuild three.min.js",
+        "postprocessing": "None; the region is the complete standard output.",
+        "compiler_artifacts": "build_tools"
+      },
+      "notice": "This is esbuild's reproducible reformatting of verified upstream engine bytes, as inlined by operator offline-file-url conversions; it is not byte-identical upstream source. Any operator glue outside the region, every other source character and all original file hashes remain visible."
+    },
+    {
+      "id": "three-r180-core-esm-bundle-module-esbuild-0.25.12",
+      "sha256": "a577c68de1af74895c4fd72abce3693726796bbf658174bd0a6076f58825a243",
+      "bytes": 510028,
+      "characters": 510028,
+      "candidate_prefix": "/**\n * @license\n * Copyright 2010-2025 Three.js Authors\n * SPDX-License-Identifi",
+      "candidate_suffix": "NING: Multiple instances of Three.js being imported.\") : window.__THREE__ = t);\n",
+      "package": "three@r180",
+      "verification": "exact_independently_reproduced_library_transform",
+      "reference": "https://github.com/mrdoob/three.js/blob/r180/build/three.core.min.js",
+      "match_policy": "Require exact UTF-8 byte SHA256 and length of the complete region, including leading/trailing newlines. Script ids and filenames confer no trust.",
+      "inputs": [
+        {
+          "sha256": "61ba0df005b05991361d040d8ff670e1aadfd0ce7aeebd1fdb0725957a8957de",
+          "bytes": 381124,
+          "package": "three@r180",
+          "upstream_path": "build/three.core.min.js",
+          "reference": "https://github.com/mrdoob/three.js/blob/r180/build/three.core.min.js",
+          "verification": "exact_upstream_file"
+        },
+        {
+          "sha256": "e2b5ee6bccd38fd6d8a2428546b83c5f2426d84b152ef82be8055556e3b40eb6",
+          "bytes": 338908,
+          "package": "three@r180",
+          "upstream_path": "build/three.module.min.js",
+          "reference": "https://github.com/mrdoob/three.js/blob/r180/build/three.module.min.js",
+          "verification": "exact_upstream_file"
+        }
+      ],
+      "build": {
+        "esbuild_version": "0.25.12",
+        "bundle": true,
+        "format": "esm",
+        "tree_shaking": false,
+        "legal_comments": "inline",
+        "minify": false,
+        "entry": "import * as THREE from \"three\";\nglobalThis.T = THREE;\n",
+        "alias": {
+          "three": "./assets/_shared/three/build/three.module.min.js"
+        },
+        "layout": "Both inputs at assets/_shared/three/build/ beside the entry.",
+        "postprocessing": "The region is the output after the line comment naming three.core.min.js, through the newline ending that module's last statement (the following blank separator line is excluded).",
+        "compiler_artifacts": "build_tools"
+      },
+      "notice": "This is esbuild's reproducible reformatting of verified upstream engine bytes, as inlined by operator offline-file-url conversions; it is not byte-identical upstream source. Any operator glue outside the region, every other source character and all original file hashes remain visible."
     }
   ],
   "build_tools": {

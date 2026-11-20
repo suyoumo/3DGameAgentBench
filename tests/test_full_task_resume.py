@@ -8,6 +8,7 @@ import shutil
 import threading
 from types import SimpleNamespace
 import urllib.error
+import urllib.request
 from uuid import uuid4
 
 import pytest
@@ -269,6 +270,53 @@ def test_outage_stops_queue_then_only_failed_and_unsent_slots_resume(tmp_path, m
     assert release(work, spec_path, slots)["status"] == "READY"
     assert judge(work, frozen, retry_failed="network-restored") == slots
     assert len(calls) == 16  # The same retry id never grants a fresh allowance.
+
+
+def test_model_mismatch_stops_the_queue_without_spending_retries(tmp_path, monkeypatch):
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 4
+    calls, _ = wire(monkeypatch, spec, {})
+    reply = urllib.request.urlopen
+
+    def dated(request, **kwargs):
+        document = json.loads(reply(request, **kwargs).read())
+        document["model"] = "gpt-test-2026-11-01"
+        return BytesIO(json.dumps(document).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", dated)
+    stopped = []
+    limiter = asyncio.Semaphore(1)
+    limiter.on_hard_failure = stopped.append
+    with pytest.raises(driver.JudgeInfrastructureInterrupted) as error:
+        asyncio.run(driver.judge_checkpoint(work, frozen, limiter))
+    assert error.value.kind == "model_mismatch" and stopped == ["model_mismatch"]
+    assert calls == ["judgment-0001-r1-a1"]
+    slot = driver.read(work / "slots/0001-r1.json")
+    assert slot["last_error_kind"] == "model_mismatch" and slot["resume_state"] == "paused"
+    assert driver.read(work / "resume-status.json")["status"] == "PAUSED"
+
+
+@pytest.mark.parametrize("first_body", [{"model": "gpt-test"}, {}, {"model": ""}])
+def test_malformed_2xx_envelope_retries_its_slot_without_cancelling_siblings(tmp_path, monkeypatch, first_body):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 2
+    calls, waits = wire(monkeypatch, spec, {})
+    reply = urllib.request.urlopen
+
+    def first_without_choices(request, **kwargs):
+        document = json.loads(reply(request, **kwargs).read())
+        if calls == ["judgment-0001-r1-a1"]:
+            document = first_body
+        return BytesIO(json.dumps(document).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", first_without_choices)
+    slots = judge(work, frozen)
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert [slot["accepted_attempt"] for slot in slots] == [2, 1, 1, 1]
+    assert len(calls) == 5 and waits == [1]
+    failed = driver.read(work / "judgment-0001-r1-a1-process.json")
+    assert failed["status"] == "failed" and failed["error_kind"] == "service"
+    assert release(work, spec_path, slots)["status"] == "READY"
 
 
 def test_completed_pass_fail_and_unknown_are_never_selected_for_retry(tmp_path, monkeypatch):

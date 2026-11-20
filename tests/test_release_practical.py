@@ -128,7 +128,7 @@ def unavailable(tmp_path, data, by_atom, *, unplannable=False):
         if row["atom_id"] in by_atom:
             row.update(status="UNKNOWN", judgment_completed=False,
                        unknown_reason="unplannable_adapter_route" if unplannable else "capability_unavailable",
-                       evidence_refs=[])
+                       evidence_refs=[], repeat_judgments=[])
             # Native unplannable diagnostics do not copy the atom's contract.
             row.pop("contract", None)
     result.update(attach_evidence_contracts(

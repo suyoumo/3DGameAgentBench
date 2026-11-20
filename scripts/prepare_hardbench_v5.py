@@ -243,7 +243,7 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     if isolated:
         manifest["isolated_checkpoints"] = True
     for key in ("judge_harness", "progress_harness", "decomposition_harness", "judge_timeout",
-                "task_timeout", "record_video", "checkpoint_concurrency"):
+                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope"):
         if key in binding:
             manifest[key] = binding[key]
     source_ref = {"schema": SOURCE_SCHEMA, "task": text(source["task_key"], "task_key"),

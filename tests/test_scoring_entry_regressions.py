@@ -217,6 +217,10 @@ def test_formal_dependency_keeps_raw_pass_but_excludes_its_weight(tmp_path, depe
     parsed = Plan.model_validate(plan)
     parsed.check_coverage(criteria(spec), spec)
     rows = aggregate_atomic(parsed, batches[0], criteria(spec), spec, runtime, work)
+    for parent in rows:
+        for diagnostic in parent["diagnostics"]:
+            diagnostic["repeat_judgments"] = [
+                {**repeat, "judgment_completed": True, "accepted_attempt": 1} for repeat in run["repeats"]]
     source = json.loads((work / "result.json").read_text())["source_sha256"]
     metadata = attach_evidence_contracts(
         rows, work=work, harness_id="codex+gpt-test", spec_sha256=canonical_hash(spec),
@@ -245,12 +249,6 @@ def test_formal_release_shares_the_narrow_native_absence_proof(tmp_path, defect,
     write(tmp_path / "spec.json", spec)
     write(work / "plan.json", plan.model_dump(mode="json"))
     write(work / "runtime.json", runtime)
-    write(work / "judgment-request.json", {"model": "gpt-test"})
-    source = {"index.html": file_sha256(work / "source/index.html")}
-    metadata = attach_evidence_contracts(
-        rows, work=work, harness_id="codex+gpt-test", spec_sha256=canonical_hash(spec),
-        source_hashes=source, plan_path=work / "plan.json", runtime_path=work / "runtime.json")
-    write(work / "result.json", {"results": rows, "source_sha256": source, **metadata})
     check = raw["scenarios"][0]["checks"][0]
     if defect == "appearance":
         check["missing_feature_evidence"]["scope"] = "appearance_quality"
@@ -260,6 +258,14 @@ def test_formal_release_shares_the_narrow_native_absence_proof(tmp_path, defect,
         check.pop("failure_basis")
     run = {"id": "candidate", "model": "opus5.5", "directory": "candidate",
            "repeats": [_archive_provider_reply(work, f"repeat-{n}", raw) for n in (1, 2)]}
+    for diagnostic in rows[0]["diagnostics"]:
+        diagnostic["repeat_judgments"] = [
+            {**repeat, "judgment_completed": True, "accepted_attempt": 1} for repeat in run["repeats"]]
+    source = {"index.html": file_sha256(work / "source/index.html")}
+    metadata = attach_evidence_contracts(
+        rows, work=work, harness_id="codex+gpt-test", spec_sha256=canonical_hash(spec),
+        source_hashes=source, plan_path=work / "plan.json", runtime_path=work / "runtime.json")
+    write(work / "result.json", {"results": rows, "source_sha256": source, **metadata})
     _refresh_run_manifest(work, run)
     data = {"task": "T001", "final_checkpoint": 1, "scope": {"kind": "task"}, "artifacts": {"checkpoints": [
         {"checkpoint": 1, "specification": {"path": "spec.json", "sha256": file_sha256(tmp_path / "spec.json")},

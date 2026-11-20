@@ -159,6 +159,27 @@ def test_multiple_builds_require_explicit_selection(exported):
         hb.model_binding(sorted((root / "builds").iterdir())[1])
 
 
+def test_manifest_diagnostic_never_waives_game_or_log_changes(exported):
+    from scripts.inspect_authoring_package import inspect
+
+    pack, work, _ = exported
+    root = export()
+    report = inspect(root)
+    assert report["manifest_matches"] and report["usable_for_ranking"] is False
+    build, = (root / "builds").iterdir()
+    game = build / "checkpoints/cp1/game/rounds/cp1/index.html"
+    game.write_text("different game")
+    (root / "task.json").unlink()
+    (root / "round-01.tar.zst").write_bytes(b"not extracted")
+    (root / "linked").symlink_to(root.parent, target_is_directory=True)
+    report = inspect(root)
+    assert report == {"diagnostic_only": True, "usable_for_ranking": False, "header_matches": True,
+                      "manifest_matches": False, "changed": [game.relative_to(root).as_posix()],
+                      "missing": ["task.json"], "unlisted": ["round-01.tar.zst"], "unsafe": ["linked"]}
+    with pytest.raises(ValueError):
+        hb.bind(pack, build, None, work)
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_authoring_prompt_conflicts_and_official_batch_wrapper(exported, batch):
     from arena_authoring.services.authoring_batch import _effective_prompt
