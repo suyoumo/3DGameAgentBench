@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serial
 
 from app.config import browser_launch_args, get_harness_spec
 from app.services.folder_eval import snapshot, web_files
+from app.services import terra_judge
 from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scene_payload import (
@@ -528,7 +529,7 @@ otherwise any UNDISCOVER makes parent UNDISCOVER. Parent weights remain unchange
 
 def judgment_image_limit(harness_id=None):
     """Local tested transport budget; other model/endpoint combinations retain 48."""
-    if harness_id and harness_id.startswith("deepseek-api+"):
+    if harness_id and harness_id != terra_judge.HARNESS and harness_id.startswith("deepseek-api+"):
         from app.services.deepseek_judge import supports_minimax_token_capacity
         if supports_minimax_token_capacity(harness_id.split("+", 1)[1]):
             # 64 original 1280x720 PNGs passed the native endpoint probe.
@@ -810,11 +811,19 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     # Rubric-only selection: do not change global archive execution presets.
     if deepseek_api:
         from app.services.deepseek_judge import supports_minimax_token_capacity
-        model = harness_id.split("+", 1)[1]
+        direct = None
+        if harness_id == terra_judge.HARNESS:
+            try:
+                direct = terra_judge.DirectJudge.configured()
+            except ValueError as error:
+                raise JudgeUnmeasurable("unsupported_judge_configuration", str(error)) from error
+        elif reasoning_effort == "xhigh":
+            raise JudgeUnmeasurable("unsupported_judge_configuration", "Unsupported @xhigh API selector")
+        model = terra_judge.MODEL if direct else harness_id.split("+", 1)[1]
         if not model:
             raise JudgeUnmeasurable("binary_missing", "deepseek-api requires an explicit model")
         binary = None
-        token_capacity = supports_minimax_token_capacity(model)
+        token_capacity = direct is None and supports_minimax_token_capacity(model)
     else:
         token_capacity = False
         model = scene_codex_model(harness_id, allow_xhigh=True)
@@ -1068,8 +1077,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if deepseek_api:
         from app.services.deepseek_judge import invoke_deepseek_json, run_judge_api
         images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
-        call = asyncio.create_task(run_judge_api(
-            invoke_deepseek_json, work, prompt, name, model, timeout, images))
+        invoke = partial(invoke_deepseek_json, direct=direct) if direct else invoke_deepseek_json
+        call = asyncio.create_task(run_judge_api(invoke, work, prompt, name, model, timeout, images))
         try:
             return await asyncio.shield(call)
         except asyncio.CancelledError as error:
@@ -2562,7 +2571,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         review_prompt += ATOMIC_PLUGIN_PLAN_RULES
     elif atomic_start_policies is not None:
         raise InvalidAttempt("atomic plugin policies require an explicit saved or supplied binding")
-    progress_harness = progress_harness or harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
+    progress_harness = progress_harness or (harness_id if harness_id == terra_judge.HARNESS
+                                            else harness_id.removesuffix(CODEX_XHIGH_SUFFIX))
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     original_hashes = await asyncio.to_thread(digest_files, source)

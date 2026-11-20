@@ -180,8 +180,17 @@ def verify_invocation(path, *, require_completed=True):
     _require(protocol in {"openai", "anthropic"}, "unsupported API protocol")
     _require(isinstance(payload, dict), "request is not an object")
     _require(payload.get("model") == process.get("model"), "request model mismatch")
+    token_field = "max_tokens"
+    if process.get("transport") == "openai-chat-direct":
+        from app.services.terra_judge import MODEL, request_parameters
+        token_field = "max_completion_tokens"
+        _require(protocol == "openai" and process.get("api_protocol") == protocol and payload["model"] == MODEL
+                 and type(payload.get(token_field)) is int and payload[token_field] > 0
+                 and {k: v for k, v in payload.items() if k not in {"model", "messages"}}
+                 == request_parameters(payload[token_field])
+                 and "request_parameters" in process, "invalid direct judge request")
     _require(payload.get("temperature") == process.get("temperature") and
-             payload.get("max_tokens") == process.get("max_output_tokens"), "request generation settings mismatch")
+             payload.get(token_field) == process.get("max_output_tokens"), "request generation settings mismatch")
     if "request_parameters" in process:
         _require(process["request_parameters"] == generation_parameters(payload, source="api_request"),
                  "request parameter record mismatch")

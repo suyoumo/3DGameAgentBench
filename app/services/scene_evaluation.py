@@ -1,5 +1,6 @@
 """Transactional publication for rubric-driven scene evaluations."""
 import asyncio
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from app.services.folder_eval import entry_path
 from app.services.plugin_starts import acquire_plugin_starts
 from app.services.scene_harness import evaluate_scenes
 from app.services.scoring import score_run
+from app.services import terra_judge
 from app.services.start_mapping import case_items
 
 
@@ -78,7 +80,13 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
             for run in runs:
                 async def on_step(info):
                     await emit(task_id, {"phase": "judge_step", "run_id": run.id, **info})
+                api_context = ExitStack()
                 try:
+                    if terra_judge.HARNESS in (task.judge_harness, task.progress_harness):
+                        fingerprint = (run.metrics_json or {}).get("judge_api_sha256")
+                        if not fingerprint:
+                            raise ValueError("Missing direct judge API fingerprint")
+                        api_context.enter_context(terra_judge.pin_direct_judge(fingerprint))
                     start_binding = None
                     start_policies = None
                     previous_attempt = dict((run.metrics_json or {}).get("evaluation_attempt") or {})
@@ -181,6 +189,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         await db.commit()
                     await emit(task_id, {"phase": "scene_retry_required", "error": str(error),
                                          "detail": "No result updated. Retry after resolving the evaluation error."})
+                finally:
+                    api_context.close()
             if completed:
                 task.status = "completed"
                 await db.commit()

@@ -1,6 +1,6 @@
 # HardBench v5：从跑题产物开始评估
 
-这是**评估方私有包**。不要把这个目录、隐藏评分点、评分原文或运行工作目录给生成游戏的模型。跑题端只交付每轮游戏快照和 runner 的原始 `run.json`。评估机需要本版本仓库、已安装的 Python 环境及可用的本地 Arena 评测服务和 Codex CLI。
+这是**评估方私有包**。不要把这个目录、隐藏评分点、评分原文或运行工作目录给生成游戏的模型。跑题端只交付每轮游戏快照和 runner 的原始 `run.json`。评估机需要本版本仓库、已安装的 Python 环境及可用的本地 Arena 评测服务。默认通过 Codex CLI 调用 judge；也可以显式选择下述直连 API。
 
 在分发包所在目录执行：
 
@@ -10,6 +10,10 @@
 ```
 
 第一条只验证，不调用模型；第二条自动绑定、复核评分规格、生成取证计划、运行游戏并评分。预检输出每轮模型可见源码的字符数 `source_prompt_chars`；仅源码就超过 950000 字符上限的轮次无法评分，预检直接失败。相同输入重复执行第二条会复用同一份报告。默认 API 为 `http://127.0.0.1:8404`，可用 `--api` 指定实际端口。换机器先设置 `BENCH_REPO` 为安装了此版本的仓库绝对路径；默认使用该目录的 `.venv/bin/python`。API 服务与启动器需要在可读同一快照路径的机器上运行。
+
+**直连 Terra API**：在预检和正式命令中都加 `--judge-harness deepseek-api+gpt-6.1-terra@xhigh`，可与 `--final-round-only` 合用。`deepseek-api+` 是现有执行器的命名前缀，不会把请求送到 DeepSeek。启动器和 Arena 服务都需要从环境取得 `JUDGE_API_KEY` 和 `JUDGE_BASE_URL`；后者须为获准使用该模型的服务商 HTTPS API 基址（如 `https://api.openai.com/v1`）或完整 Chat Completions 地址，不要填代理地址、URL 密钥或查询参数。不要将密钥写入命令、配置文件或评估包。
+
+规格复核、场景构建、进度和判分使用同一模型；直接发送 `reasoning_effort=xhigh` 和 `max_completion_tokens`（默认 32768，可通过 `JUDGE_MAX_OUTPUT_TOKENS` 调整），不发送 `max_tokens` 或 `temperature`。不支持其他协议、禁用推理、curl 或替代传输。预检只检查本地配置，不验证账号权限；正式运行在复核前核对 Arena 的非密设置。端点哈希、协议、模型和实发参数属于运行身份；改变端点或预算需新运行，只轮换密钥不改变运行 ID。连接失败或服务商返回不同模型时不切换到 Codex。
 
 已经有 Arena 服务时直接复用，特别是续跑时要保留原服务数据库。首次部署、且希望数据库和录像缓存也不占用代码仓库时，可在仓库根目录运行：
 
@@ -49,4 +53,4 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
 
 HardBench v5 `evaluate` 入口默认使用 `codex+gpt-6.1-terra@xhigh`：评分规格复核、场景构建、判分及启用的进度模型使用同一选择器。CLI 发出 `-m gpt-6.1-terra -c model_reasoning_effort="xhigh"`。所选模型写入运行身份；新运行不会覆盖或续跑旧 Sol 报告。复现旧条件时，在预检和正式命令中都显式加 `--judge-harness codex+gpt-6.1-sol@xhigh`，并使用对应的冻结代码版本。
 
-更新后重启 Arena；启动器和服务的 `PATH` 都需要能访问已登录、获准使用目标模型的 `codex`。不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。此入口当前只接受 Codex `@xhigh` 选择器。judge 默认值不改变游戏生成侧的模型或历史成绩。
+更新后重启 Arena；使用 Codex 时，启动器和服务的 `PATH` 都需要能访问已登录、获准使用目标模型的 `codex`。不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。judge 默认值不改变游戏生成侧的模型或历史成绩。

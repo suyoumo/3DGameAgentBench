@@ -128,6 +128,10 @@ def adaptive_capture_files(work):
 
 
 def _model_settings(harness_id):
+    from app.services import terra_judge
+    if harness_id == terra_judge.HARNESS:
+        identity = terra_judge.DirectJudge.configured().identity
+        return {key: identity[key] for key in ("model", "endpoint_sha256", "request_parameters")}
     if harness_id.startswith("deepseek-api+"):
         from app.services.deepseek_judge import DEFAULT_BASE_URL, generation_request_parameters
         from app.services.judge_request_parameters import generation_parameters
