@@ -112,25 +112,46 @@ def retry_delay(error, retry_index, *, call_name=None, now=None):
     if error.kind in TRANSIENT_KINDS:
         return float(BACKOFF_SECONDS[retry_index]) if retry_index < len(BACKOFF_SECONDS) else None
     # A CLI that exited without a recognisable cause or any answer (crash, dropped connection).
-    if (error.kind == "invalid_scene_attempt" and call_name
-            and str(error.detail).startswith(f"{call_name} exited ")):
+    if error.kind == "invalid_scene_attempt" and _process_exit(error, call_name):
         return float(PROCESS_EXIT_WAIT_SECONDS) if retry_index < PROCESS_EXIT_RETRIES else None
     return None
 
 
+def _process_exit(error, call_name=None):
+    """'<call>[-NNN] exited <code>: ...' from invoke_json (batched judgments add -NNN)."""
+    name = re.escape(call_name) if call_name else r"[A-Za-z_]+"
+    return re.match(name + r"(?:-\d+)? exited ", str(getattr(error, "detail", ""))) is not None
+
+
+def transient_kind(error):
+    """The wait budget a failed call belongs to, or None when waiting cannot help."""
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, JudgeUnmeasurable):
+        if error.kind in TRANSIENT_KINDS or error.kind == "usage_limit":
+            return error.kind
+        if error.kind == "invalid_scene_attempt" and _process_exit(error):
+            return "process_exit"
+    return None
+
+
 async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, on_wait=None, ledger=None,
-                          **call_kwargs):
+                          retries=None, retry_timeouts=True, **call_kwargs):
     """Run one model call, waiting out transient failures. Every wait is appended to `ledger`.
 
-    Each failure kind has its own retry count, so a rate limit does not use up the timeout retry.
+    Each failure kind has its own retry count (pass `retries` to share the budget across several
+    calls), so a rate limit does not use up the timeout retry. With retry_timeouts=False a timeout
+    is raised at once, for callers that already count timeouts as attempts.
     """
-    retries = {}
+    retries = {} if retries is None else retries
     while True:
         try:
             return await model_call(work, prompt, name, harness, timeout, **call_kwargs)
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            if isinstance(error, TimeoutError) and not retry_timeouts:
+                raise
             kind = "timeout" if isinstance(error, TimeoutError) else getattr(error, "kind", type(error).__name__)
             delay = retry_delay(error, retries.get(kind, 0), call_name=name)
             if delay is None:

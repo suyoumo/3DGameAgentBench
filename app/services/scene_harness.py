@@ -2337,7 +2337,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
 
     from app.services.evidence_contract import judge_identity
     from app.services.scene_repeat import fusion_repeat_judgments
-    accepted, slots = [], []
+    accepted, slots, slot_failures = [], [], []
     judgment_number, last_error = 0, None
     # Each slot starts from the same prompt, with no earlier verdict or repair
     # feedback. Sequential slots preserve invoke_json's existing batch limit.
@@ -2345,7 +2345,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         invocation_prompt = judge_prompt
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
-        transient_waits = 0
+        judgment_waits, slot_retries = [], {}
         for repair_attempt in range(1, max_judgment_attempts + 1):
             check_integrity()
             judgment_number += 1
@@ -2371,7 +2371,12 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 write_json(archive / "input-bindings.json", input_hashes)
                 try:
                     try:
-                        verdict = await model_call(inputs, invocation_prompt, "judgment", harness_id, timeout)
+                        from app.services import model_call_retry
+                        # Transient failures wait in place without spending a judgment attempt; a
+                        # usage limit that resets soon is waited for, a long one raises quota.
+                        verdict = await model_call_retry.call_with_retry(
+                            model_call, inputs, invocation_prompt, "judgment", harness_id, timeout,
+                            ledger=judgment_waits, retries=slot_retries, retry_timeouts=False)
                     except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
                         call_error = error
                         write_json(archive / "call-error.json", {"type": type(error).__name__, "error": str(error)})
@@ -2392,24 +2397,13 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                     check_integrity()
             if call_error is not None:
                 last_error = call_error
+                if judgment_waits:
+                    write_json(archive / "transient-waits.json", judgment_waits)
                 if isinstance(call_error, JudgeUnmeasurable):
-                    if call_error.kind in {"model_mismatch", "process_cleanup"}:
+                    if call_error.kind in {"model_mismatch", "process_cleanup", "quota", "usage_limit"}:
                         raise call_error
-                    if call_error.kind == "usage_limit" and repair_attempt == max_judgment_attempts:
-                        raise JudgeUnmeasurable("quota", "usage limit persisted through every judgment "
-                                                         f"attempt: {call_error.detail}")
-                    if not call_error.retryable and call_error.kind != "usage_limit":
-                        break
-                # Wait out a transient failure (or a usage limit that resets soon) before the next
-                # attempt instead of spending it at once; a long usage limit raises quota.
-                from app.services import model_call_retry
-                delay = (model_call_retry.retry_delay(call_error, transient_waits, call_name="judgment")
-                         if repair_attempt < max_judgment_attempts else None)
-                if delay is not None:
-                    transient_waits += 1
-                    write_json(archive / "transient-wait.json", {"wait_seconds": delay, "error": str(call_error)[:1000]})
-                    await emit("scene_wait", f"Judgment {repeat_index}: transient failure, retrying in {delay:.0f}s")
-                    await model_call_retry._sleep(delay)
+                if isinstance(call_error, JudgeUnmeasurable) and not call_error.retryable:
+                    break
                 continue
             write_json(archive / "parsed-verdict.json", verdict)
             try:
@@ -2468,13 +2462,23 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             accepted_verdict = verdict
             break
         accepted.append(accepted_verdict)
+        if accepted_verdict is None and last_error is not None:
+            slot_failures.append(last_error)
         slots.append(slot)
         write_json(work / "repeat-slots.json", {"expected_repeats": independent_repeats, "slots": slots})
-        if isinstance(last_error, JudgeUnmeasurable) and not last_error.retryable:
+        # Stop further independent judgments only when THIS slot failed on a non-retryable error;
+        # an accepted slot may have waited out an error on the way.
+        if accepted_verdict is None and isinstance(last_error, JudgeUnmeasurable) and not last_error.retryable:
             break
     if plan.scenarios:
         if not any(value is not None for value in accepted):
             raise last_error or InvalidAttempt("no independently validated judgment")
+        # A slot lost only to a transient or crashed call: raise it, so the caller waits and runs
+        # the accepted plan again, instead of publishing a fused result that lacks a judgment.
+        from app.services import model_call_retry
+        transient = next((error for error in slot_failures if model_call_retry.transient_kind(error)), None)
+        if transient is not None:
+            raise transient
         if independent_repeats == 1:
             # The dedicated fixed-evidence experiment owns repetition itself.
             # Do not turn each of its observations into an already-fused pair.
@@ -2531,10 +2535,12 @@ def _unfinished_runtime_scene(work: Path, scenario_ids):
         rows = json.loads((work / "runtime.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    for row in reversed(rows if isinstance(rows, list) else []):
-        if (isinstance(row, dict) and row.get("id") in scenario_ids
-                and not (row.get("error_collection") or {}).get("completed")):
-            return row["id"]
+    row = rows[-1] if isinstance(rows, list) and rows else None
+    # Only a browser capture row records error collection; source and hint rows never do, so a
+    # teardown failure after them must stay unattributed.
+    if (isinstance(row, dict) and row.get("id") in scenario_ids and isinstance(row.get("error_collection"), dict)
+            and not row["error_collection"].get("completed")):
+        return row["id"]
     return None
 
 
@@ -2780,6 +2786,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             if digest_files(work / "source") != original_hashes:
                 raise InvalidAttempt("model modified the source copy")
             executed = {"plan": plan.model_dump(), "audit": audit.model_dump(mode="json")}
+            if final is None:  # A newly built or merged plan: earlier failures were another plan's.
+                capture_failures.clear()
+                judgment_failures = 0
             await asyncio.to_thread(snapshot, work / "source", web_files(work / "source"), work / "game")
             write_json(work / "interventions.json", apply_insertions(work / "game", safe_plan))
             syntax = await asyncio.to_thread(check_inserted_javascript, work / "source", work / "game",
@@ -2817,22 +2826,29 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             # A transient model-call failure after the plan was accepted (adaptive actor, judge):
             # wait as for any other call, then run the same plan again. Waits are bounded per kind;
             # a usage limit that will not reset soon stops the evaluation as quota.
-            if (executed is not None and isinstance(error, JudgeUnmeasurable)
-                    and error.kind in model_call_retry.TRANSIENT_KINDS | {"usage_limit"}):
+            wait_kind = model_call_retry.transient_kind(error) if executed is not None and capture is None else None
+            if wait_kind is not None:
                 try:
-                    delay = model_call_retry.retry_delay(error, transient_waits.get(error.kind, 0))
+                    delay = model_call_retry.retry_delay(error, transient_waits.get(wait_kind, 0))
                 except JudgeUnmeasurable:
                     write_json(work / "invalid.json", record)
                     raise
+                if delay is None:
+                    # The call kept failing through every wait: an infrastructure failure, which
+                    # a rebuild of the accepted plan would not fix.
+                    write_json(work / "invalid.json", record)
+                    feedback.append(feedback_entry)
+                    raise InvalidAttempt(f"{number} attempts; model calls kept failing after the plan was "
+                                         f"accepted: {feedback_entry['error']}") from error
                 if delay is not None:
-                    transient_waits[error.kind] = transient_waits.get(error.kind, 0) + 1
+                    transient_waits[wait_kind] = transient_waits.get(wait_kind, 0) + 1
                     record["wait_before_reexecution_seconds"] = delay
                     write_json(work / "invalid.json", record)
                     feedback.append(feedback_entry)
-                    await emit("scene_wait", f"{error.kind} after the plan was accepted; re-executing in {delay:.0f}s")
+                    await emit("scene_wait", f"{wait_kind} after the plan was accepted; re-executing in {delay:.0f}s")
                     await model_call_retry._sleep(delay)
                     final = {**executed, "source_attempt": work.name, "transient": True,
-                             "reason": f"transient {error.kind} during execution or judgment: {str(error)[:300]}"}
+                             "reason": f"transient {wait_kind} during execution or judgment: {str(error)[:300]}"}
                     continue
             if isinstance(error, JudgeUnmeasurable) and not error.retryable:
                 write_json(work / "invalid.json", record)

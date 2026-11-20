@@ -72,6 +72,7 @@ PROMPT_NAME = re.compile(
 NON_RETRYABLE_INFRA = {
     "auth",
     "quota",
+    "usage_limit",
     "binary_missing",
     "cancelled",
     "session_evidence",

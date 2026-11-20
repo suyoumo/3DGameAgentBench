@@ -36,7 +36,8 @@ repair_feedback. Return a PATCH in the same schema:
   it loses its acceptance and is audited again.)
 - scenarios: ONLY corrected scenarios replacing the flagged ones. A flagged scenario may be split
   into several with new unique ids, but every id in keep_flagged_ids must still be returned (a
-  carried_forward scenario depends on it). Never return or change a carried_forward scenario; a
+  carried_forward scenario depends on it), and every case in keep_flagged_cases must be covered by
+  one of your scenarios, never declared unplannable (an accepted check uses it as a prerequisite). Never return or change a carried_forward scenario; a
   repaired scenario may name one in depends_on.
 - unplannable: only flagged_cases (or open_unplannable_cases) that genuinely have no safe
   feasible native route.
@@ -191,6 +192,13 @@ def withhold(audit, scenario_id):
     return audit
 
 
+def required_flagged_cases(state):
+    """Flagged cases an accepted scene names as a check prerequisite: they must stay planned."""
+    flagged = {case_key(c) for s in state["flagged"] for c in scenario_cases(s)}
+    return sorted({case_key(p) for s in state["carried"] for c in s.get("atomic_checks") or []
+                   for p in c.get("prerequisites") or []} & flagged)
+
+
 def targeted_request(state):
     """The request.targeted_repair block for a patch build and its scoped re-audit."""
     flagged_ids = [s["id"] for s in state["flagged"]]
@@ -198,6 +206,7 @@ def targeted_request(state):
     return {
         "flagged_scenario_ids": flagged_ids,
         "keep_flagged_ids": [sid for sid in flagged_ids if sid in needed],
+        "keep_flagged_cases": [{"atom_id": key[0], "case_id": key[1]} for key in required_flagged_cases(state)],
         "flagged_cases": [case for s in state["flagged"] for case in scenario_cases(s)],
         "open_unplannable_cases": [{"atom_id": u["atom_id"], "case_id": u["case_id"]}
                                    for u in state["unplannable"]],
@@ -387,6 +396,9 @@ def merge_patch(state, patch):
     added = [copy.deepcopy(u) for u in patch_unplannable
              if case_key(u) in patchable and case_key(u) not in repaired_keys]
     ignored_unplannable = [copy.deepcopy(u) for u in patch_unplannable if case_key(u) not in patchable]
+    missing = [key for key in required_flagged_cases(state) if key not in repaired_keys]
+    if missing:
+        raise ValueError(f"targeted repair must keep prerequisite cases of accepted scenes planned: {missing}")
     replaced = flagged_keys | repaired_keys | {case_key(u) for u in added}
     kept_unplannable = [u for u in state["unplannable"] if case_key(u) not in replaced]
     repaired_by_id = {s["id"]: s for s in repaired}
@@ -416,6 +428,8 @@ def merge_patch(state, patch):
         "builder_copies_of_carried_scenarios": builder_copies,
         "ignored_unplannable_outside_flagged_cases": ignored_unplannable,
         "patched_unplannable_cases": [list(case_key(u)) for u in added],
+        "dropped_unplannable_also_covered": [copy.deepcopy(u) for u in patch_unplannable
+                                             if case_key(u) in patchable and case_key(u) in repaired_keys],
         "covered_formerly_unplannable_cases": sorted(list(k) for k in open_keys & repaired_keys),
     }
     return merged, [s["id"] for s in repaired] + rescoped, record

@@ -662,7 +662,8 @@ def test_a_usage_limit_through_every_judgment_attempt_stops_as_quota(game, tmp_p
     with pytest.raises(JudgeUnmeasurable) as caught:
         run(game, tmp_path, spec, model)
     assert caught.value.kind == 'quota'
-    assert no_real_waits == [600 + model_call_retry.USAGE_LIMIT_MARGIN_SECONDS] * 2
+    # Waited in place up to the per-call budget, then stopped as quota (never a partial result).
+    assert no_real_waits == [600 + model_call_retry.USAGE_LIMIT_MARGIN_SECONDS] * model_call_retry.USAGE_LIMIT_MAX_WAITS
 
 
 def test_a_judge_rejection_without_repairs_left_is_re_executed_once(game, tmp_path, monkeypatch):
@@ -953,3 +954,175 @@ def test_a_reset_time_that_just_passed_means_now_and_capacity_is_transient():
 def test_the_new_modules_are_part_of_the_evaluator_fingerprint():
     from app.services.evidence_contract import EVALUATOR_FILES
     assert {'app/services/scene_targeted_repair.py', 'app/services/model_call_retry.py'} <= set(EVALUATOR_FILES)
+
+
+
+# --- third review round --------------------------------------------------------------------
+
+def _clean_model(spec, plan, judgment):
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return await judgment(work, prompt)
+    return model
+
+
+def _executes(monkeypatch, record=None):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        if record is not None:
+            record.append(work.name)
+        return runtime_for([s.id for s in safe.scenarios])
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+
+
+def test_a_transient_burst_in_one_judgment_is_waited_out_in_place(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    calls = []
+
+    async def judgment(work, prompt):
+        calls.append(1)
+        if len(calls) <= 3:
+            raise JudgeUnmeasurable('service', 'Selected model is at capacity. Please try a different model.')
+        return two_scene_verdict(spec)
+
+    _executes(monkeypatch)
+    results, proof = run(game, tmp_path, spec, _clean_model(spec, plan, judgment))
+    assert proof['independent_judgments'] == 2 and no_real_waits == list(model_call_retry.BACKOFF_SECONDS[:3])
+
+
+def test_a_usage_limit_waited_out_in_the_first_judgment_still_runs_the_second(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    calls = []
+
+    async def judgment(work, prompt):
+        calls.append(1)
+        if len(calls) == 1:
+            raise JudgeUnmeasurable('usage_limit', "You\u2019ve hit your usage limit. Try again in 10 minutes.")
+        return two_scene_verdict(spec)
+
+    _executes(monkeypatch)
+    results, proof = run(game, tmp_path, spec, _clean_model(spec, plan, judgment))
+    assert proof['independent_judgments'] == 2 and len(calls) == 3
+
+
+def test_a_short_usage_limit_on_the_last_judgment_attempt_is_waited_for(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    calls = []
+
+    async def judgment(work, prompt):
+        calls.append(1)
+        if len(calls) <= 2:
+            return {'valid': True, 'issues': [], 'scenarios': []}          # fails host validation
+        if len(calls) == 3:
+            raise JudgeUnmeasurable('usage_limit', "You\u2019ve hit your usage limit. Try again in 5 minutes.")
+        return two_scene_verdict(spec)
+
+    _executes(monkeypatch)
+    results, proof = run(game, tmp_path, spec, _clean_model(spec, plan, judgment))
+    assert proof['independent_judgments'] == 2 and no_real_waits == [300 + model_call_retry.USAGE_LIMIT_MARGIN_SECONDS]
+
+
+def test_a_crashing_judge_is_re_run_on_the_accepted_plan_never_rebuilt(game, tmp_path, monkeypatch, no_real_waits):
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    builds, executions = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(1)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        raise InvalidAttempt('judgment-002 exited 1: Error: stream disconnected before completion')
+
+    _executes(monkeypatch, executions)
+    with pytest.raises(InvalidAttempt, match='model calls kept failing'):
+        run(game, tmp_path, spec, model)
+    assert builds == [1] and len(executions) == 1 + model_call_retry.PROCESS_EXIT_RETRIES
+
+
+def test_a_judge_timeout_is_retried_without_a_rebuild(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    builds, calls = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(1)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        calls.append(1)
+        if len(calls) == 1:
+            raise TimeoutError('judgment model call timed out after 900s')
+        return two_scene_verdict(spec)
+
+    _executes(monkeypatch)
+    results, proof = run(game, tmp_path, spec, model)
+    assert builds == [1] and proof['independent_judgments'] == 2
+
+
+def test_failure_counts_start_again_for_a_rebuilt_plan(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    builds, executions, judged = [], [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(1)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        judged.append(1)
+        if len(builds) == 1:
+            return {'valid': False, 'issues': ['stale observation'], 'scenarios': []}
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        executions.append(len(builds))
+        if executions.count(len(builds)) == 1:     # every plan's first execution fails once
+            raise TaskCaptureFailure('first: game boot readiness timed out')
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    # Plan 2's first failure is re-run like plan 1's, not counted as a repeat and withheld.
+    assert executions == [1, 1, 2, 2] and json.loads(
+        (tmp_path / 'attempts' / proof['directory'] / 'blocked-adapter.json').read_text())['cases'] == []
+
+
+def test_a_teardown_failure_after_completed_scenes_is_not_blamed_on_one(tmp_path):
+    from app.services.scene_harness import _unfinished_runtime_scene
+    rows = [{'id': 'source_scene', 'capture_status': 'source'},
+            {'id': 'second', 'error_collection': {'completed': True}}]
+    (tmp_path / 'runtime.json').write_text(json.dumps(rows))
+    assert _unfinished_runtime_scene(tmp_path, ['source_scene', 'second']) is None
+    rows.append({'id': 'third', 'error_collection': {'completed': False}})
+    (tmp_path / 'runtime.json').write_text(json.dumps(rows))
+    assert _unfinished_runtime_scene(tmp_path, ['source_scene', 'second', 'third']) == 'third'
+
+
+def test_a_prerequisite_case_of_an_accepted_scene_must_stay_planned():
+    _, dump = _plan_dump()
+    first_key = targeted.scenario_cases(dump['scenarios'][0])[0]
+    dump['scenarios'][1]['atomic_checks'][0]['prerequisites'] = [
+        {'atom_id': first_key['atom_id'], 'case_id': first_key['case_id']}]
+    state = targeted.start_state(dump, review_of(['first', 'second'], ['first']))
+    assert targeted.targeted_request(state)['keep_flagged_cases'] == [
+        {'atom_id': first_key['atom_id'], 'case_id': first_key['case_id']}]
+    with pytest.raises(ValueError, match='prerequisite cases'):
+        targeted.merge_patch(state, {'summary': 'p', 'insertions': [], 'scenarios': [], 'unplannable': [
+            {'atom_id': first_key['atom_id'], 'case_id': first_key['case_id'], 'reason': 'no route'}]})
+
+
+def test_batched_judge_exits_and_official_quota_wording_are_classified():
+    from app.services.scene_harness import InvalidAttempt
+    crash = InvalidAttempt('judgment-002 exited 1: Error: stream disconnected')
+    assert model_call_retry.retry_delay(crash, 0, call_name='judgment') == model_call_retry.PROCESS_EXIT_WAIT_SECONDS
+    assert model_call_retry.transient_kind(crash) == 'process_exit'
+    assert detect_infra_failure('You have reached your usage limit for this key')[0] == 'quota'
+    assert detect_infra_failure('You\u2019ve hit your usage limit. Try again at 3:42 PM.')[0] == 'usage_limit'
