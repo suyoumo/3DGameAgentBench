@@ -45,4 +45,6 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
 
 该目录是评估侧私有运行目录，不应整目录交给跑题模型。Arena 服务的数据库和取证缓存仍由服务自身配置；换输出目录不迁移这些服务数据。此入口使用 `rubric_cp_v1`，不会自动批准发布实验批次。
 
-新包的评估侧默认使用 `codex+gpt-6.1-sol@xhigh`：含评分规格复核、场景构建与评判，以及启用时的进度模型。要改用 gpt-6.1-terra，在两条命令后都加 `--judge-harness codex+gpt-6.1-terra@xhigh`（即 `-m gpt-6.1-terra -c model_reasoning_effort="xhigh"`，同样作用于上述全部角色）；只接受 Codex `@xhigh` 选择器。所选 harness 写入运行身份：换 harness 会得到新的运行ID和目录，不会续跑或混入原报告，续跑须用同一参数。不加该参数时运行ID与以前相同。更新代码后需重启 Arena 服务。启动器与 Arena 服务的 `PATH` 中都要有已登录（ChatGPT 账号或 API key）且可用该模型的 `codex`。使用 Codex CLI 传输，不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。此入口目前不接受 `deepseek-api+` API 选择器。这不改变游戏**生成侧**的实测条件：正式 authoring Codex ACP 使用其 preset 的 `xhigh`；旧实验手册中的 `medium` 是历史对照，不应修改旧成绩的标签。
+HardBench v5 `evaluate` 入口默认使用 `codex+gpt-6.1-terra@xhigh`：评分规格复核、场景构建、判分及启用的进度模型使用同一选择器。CLI 发出 `-m gpt-6.1-terra -c model_reasoning_effort="xhigh"`。所选模型写入运行身份；新运行不会覆盖或续跑旧 Sol 报告。复现旧条件时，在预检和正式命令中都显式加 `--judge-harness codex+gpt-6.1-sol@xhigh`，并使用对应的冻结代码版本。
+
+更新后重启 Arena；启动器和服务的 `PATH` 都需要能访问已登录、获准使用目标模型的 `codex`。不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。此入口当前只接受 Codex `@xhigh` 选择器。judge 默认值不改变游戏生成侧的模型或历史成绩。

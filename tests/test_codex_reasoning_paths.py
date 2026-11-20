@@ -65,7 +65,7 @@ def test_resume_fingerprints_keep_xhigh_distinct_from_medium(tmp_path):
     harness = scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS
     path.write_text(json.dumps({**manifest, "judge_harness": harness}))
     xhigh = runner.prepare(path)
-    assert xhigh["judge_harness"] == "codex+gpt-6.1-sol@xhigh"
+    assert xhigh["judge_harness"] == "codex+gpt-6.1-terra@xhigh"
     assert runner.check_resume(json.loads(json.dumps(xhigh)), runner.prepare(path)) is None
     assert xhigh["input_hashes"] != medium["input_hashes"]
     with pytest.raises(ValueError, match="input_hashes"):
@@ -104,7 +104,7 @@ def test_progress_xhigh_changes_adaptive_receipt_and_start_mapping_identity(tmp_
     assert original != binding_file(tmp_path, plugin, items, harness_id=harness, prompt_sha256="prompt")
 
 
-@pytest.mark.parametrize("harness", [scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS, "codex+gpt-6.1-terra@xhigh"])
+@pytest.mark.parametrize("harness", ["codex+gpt-6.1-sol@xhigh", "codex+gpt-6.1-terra@xhigh"])
 def test_v5_semantic_review_uses_xhigh_data_only_transport(tmp_path, monkeypatch, package, harness):
     from scripts.prepare_hardbench_v5 import prepare_trajectory
 

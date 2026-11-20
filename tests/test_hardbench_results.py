@@ -59,15 +59,15 @@ def test_result_only_binding_and_native_request(example):
 
 def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch):
     pack, result, workspace = example
-    sol, terra = hb.HARDBENCH_V5_XHIGH_JUDGE_HARNESS, "codex+gpt-6.1-terra@xhigh"
+    terra, sol = "codex+gpt-6.1-terra@xhigh", "codex+gpt-6.1-sol@xhigh"
     keys = ("judge_harness", "decomposition_harness", "progress_harness")
     default = hb.bind(pack, result, None, workspace)
-    assert hb.bind(pack, result, None, workspace, judge_harness=sol) == default
-    selected = hb.bind(pack, result, None, workspace, judge_harness=terra)
+    assert hb.bind(pack, result, None, workspace, judge_harness=terra) == default
+    selected = hb.bind(pack, result, None, workspace, judge_harness=sol)
     assert selected[0] != default[0] and selected[1] != default[1]
-    for (work, run_id), harness in ((default, sol), (selected, terra)):
+    for (work, run_id), harness in ((default, terra), (selected, sol)):
         identity = hb.read(work / "result-binding.json")["identity"]
-        # The default identity keeps its original shape, so existing run IDs are unchanged.
+        # Explicit Sol retains its historical binding shape, separate from Terra.
         assert set(identity) == {"task", "result", "run", "package_hash", "source_hashes", "harnesses"}
         assert identity["harnesses"] == dict.fromkeys(keys, harness)
         assert run_id == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
@@ -76,12 +76,12 @@ def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch)
         assert all(bindings[key] == data[key] == harness for key in keys)
     for key in keys:
         with pytest.raises(ValueError, match=key):
-            runner.check_resume({**data, key: sol}, data)
+            runner.check_resume({**data, key: terra}, data)
     calls = []
     monkeypatch.setattr(hb.subprocess, "run", lambda command, **_: calls.append(command) or SimpleNamespace(returncode=1))
     (default[0] / f"{default[1]}.json").write_text("{}")
     args = ["evaluate", "run", "--package", str(pack), str(result), "--output-dir", str(workspace)]
-    for extra in ([], ["--judge-harness", sol], ["--judge-harness", terra]):
+    for extra in ([], ["--judge-harness", terra], ["--judge-harness", sol]):
         monkeypatch.setattr(hb.sys, "argv", args + extra)
         assert hb.main() == 1
     assert [(c[c.index("--id") + 1], "--resume" in c) for c in calls] == [
@@ -92,9 +92,9 @@ def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch)
             hb.main()
     assert len(calls) == 3
     assert sorted(p.name for p in (workspace / "T001").iterdir()) == sorted([default[1], selected[1]])
-    (selected[0] / "bindings.json").write_text(json.dumps({**bindings, "judge_harness": sol}))
+    (selected[0] / "bindings.json").write_text(json.dumps({**bindings, "judge_harness": terra}))
     with pytest.raises(ValueError, match="Prepared input changed"):
-        hb.bind(pack, result, None, workspace, judge_harness=terra)
+        hb.bind(pack, result, None, workspace, judge_harness=sol)
 
 
 def test_final_round_only_scope_is_bound_into_run_identity(example, monkeypatch):

@@ -772,7 +772,7 @@ def source_inventory(source_dir: Path, sources, omitted):
 
 
 CODEX_XHIGH_SUFFIX = "@xhigh"
-HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-sol{CODEX_XHIGH_SUFFIX}"
+HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-terra{CODEX_XHIGH_SUFFIX}"
 
 
 def scene_codex_model(harness_id: str, *, allow_xhigh: bool = False) -> str | None:
