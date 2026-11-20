@@ -298,7 +298,7 @@ def test_rate_wait_cancellation_and_stop_do_not_consume_attempts_or_leak_slots(t
         cancelled.cancel()
         with pytest.raises(asyncio.CancelledError):
             await cancelled
-        pool.stopped = "Infrastructure unavailable"
+        pool.stop("Infrastructure unavailable")
         with pytest.raises(driver.EvaluationInterrupted):
             await asyncio.wait_for(stopped, 1)
         assert pool.limiter._value == 3
@@ -572,8 +572,8 @@ def test_pacing_counts_all_transmission_retries_but_not_cached_stages(setup, tmp
         before_dispatch = pool.limiter.before_dispatch
         dispatches = []
 
-        async def paced():
-            await before_dispatch()
+        async def paced(**kwargs):
+            await before_dispatch(**kwargs)
             dispatches.append(time.monotonic())
 
         monkeypatch.setattr(pool.limiter, "before_dispatch", paced)
@@ -679,7 +679,7 @@ def test_stage_timeout_exhaustion_preserves_inflight_and_runs_queued_work(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("kind", ["auth", "quota", "access_denied", "model_mismatch"])
+@pytest.mark.parametrize("kind", ["auth", "quota", "access_denied", "model_mismatch", "binary_missing"])
 def test_shared_credential_failure_still_stops_queued_work(tmp_path, monkeypatch, kind):
     sent = []
 
@@ -694,6 +694,9 @@ def test_shared_credential_failure_still_stops_queued_work(tmp_path, monkeypatch
         with pytest.raises(JudgeUnmeasurable):
             await pool.call("first")
         assert pool.stopped == kind
+        with pytest.raises(driver.EvaluationInterrupted):
+            async with pool.request_slot(in_flight=True):
+                await pool.dispatch("next-actor-decision")
         with pytest.raises(driver.EvaluationInterrupted):
             await pool.call("queued", _attempt_path=tmp_path / "queued.json",
                             _attempt_record={"attempt": 1})
@@ -855,6 +858,44 @@ def test_inflight_actor_slot_passes_stop_but_still_shares_slots(tmp_path, monkey
         assert not pool.limiter.locked()
         with pytest.raises(driver.EvaluationInterrupted):
             await pool.call("queued")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("wait_for", ["slot", "pacing", "dispatch"])
+def test_hard_stop_supersedes_operator_pause_before_actor_send(tmp_path, monkeypatch, wait_for):
+    async def run():
+        stop = tmp_path / "stop"
+        pool = driver.Pool(1, stop)
+        sends = []
+
+        async def remote(name):
+            sends.append(name)
+
+        async def actor():
+            async with pool.request_slot(in_flight=True):
+                if wait_for == "dispatch":
+                    pool.limiter.on_hard_failure("quota")
+                await pool.dispatch("continuation")
+
+        monkeypatch.setattr(driver, "invoke_json", remote)
+        if wait_for == "slot":
+            await pool.limiter.acquire()
+        elif wait_for == "pacing":
+            pool.limiter.next_dispatch = time.monotonic() + .1
+        stop.touch()
+        with pytest.raises(driver.EvaluationInterrupted, match="Stop file"):
+            pool.check_stopped()
+        queued = asyncio.create_task(actor())
+        await asyncio.sleep(0)
+        if wait_for != "dispatch":
+            assert not queued.done()
+            pool.limiter.on_hard_failure("quota")
+        if wait_for == "slot":
+            pool.limiter.release()
+        with pytest.raises(driver.EvaluationInterrupted, match="quota"):
+            await asyncio.wait_for(queued, 1)
+        assert not sends and not pool.limiter.locked() and pool.stopped == "quota"
 
     asyncio.run(run())
 
@@ -1500,7 +1541,7 @@ def test_explicit_pool_stop_drains_cancelled_writer_and_stops_queued_requests(tm
         await started.wait()
         # The batch owner distinguishes external shutdown from a single
         # scenario's watchdog cancellation.
-        pool.stopped = "External batch cancellation"
+        pool.stop("External batch cancellation")
         call.cancel()
         await asyncio.sleep(0)
         assert not call.done()
@@ -1744,11 +1785,19 @@ def test_frozen_identity_failure_stops_all_new_dispatch(setup, tmp_path):
                 "sources": {"T1": driver.digest_files(setup[0])},
                 "evaluator_code_sha256": driver.evaluator_fingerprint()[1]}
     (setup[0] / "index.html").write_text("changed after preflight")
-    pool = driver.Pool(10)
+    stop = tmp_path / "stop"
+    pool = driver.Pool(10, stop)
+    stop.touch()
+    with pytest.raises(driver.EvaluationInterrupted, match="Stop file"):
+        pool.check_stopped()
     result = asyncio.run(driver.run_parent(task, "C1", tmp_path / "output", setup[4], pool, identity))
     assert result["status"] == "PAUSED" and result["error_type"] == "IntegrityError"
-    with pytest.raises(driver.EvaluationInterrupted):
-        pool.check_stopped()
+    async def continuation():
+        async with pool.request_slot(in_flight=True):
+            pytest.fail("Integrity failure allowed another adaptive decision")
+
+    with pytest.raises(driver.EvaluationInterrupted, match="Original task changed"):
+        asyncio.run(continuation())
     assert not setup[-2]
 
 
@@ -1844,7 +1893,8 @@ def test_judgment_retry_and_migration_use_selected_repair(setup, tmp_path, monke
 
 @pytest.mark.parametrize("grouping", ["single", "scene"])
 @pytest.mark.parametrize("concurrency", [1, 2])
-def test_judge_auth_stops_queued_parent_before_recap(setup, tmp_path, monkeypatch, grouping, concurrency):
+@pytest.mark.parametrize("kind", ["auth", "model_mismatch"])
+def test_judge_hard_stop_blocks_queued_parent_before_recap(setup, tmp_path, monkeypatch, grouping, concurrency, kind):
     setup[4].update(concurrency=concurrency, parent_concurrency=2, judgment_grouping=grouping)
     manifest, _ = manifest_fixture(setup, tmp_path)
     output = tmp_path / "output"
@@ -1869,6 +1919,9 @@ def test_judge_auth_stops_queued_parent_before_recap(setup, tmp_path, monkeypatc
         repeat, started, hard_stop = current_invocation.get()
         sends.append((current_work.get(), repeat))
         if current_work.get() == sibling or repeat == 1:
+            if kind == "model_mismatch":
+                return json.dumps({"model": "wrong-model", "choices": [
+                    {"finish_reason": "stop", "message": {"content": json.dumps(verdict(setup[1]))}}]}).encode()
             raise urllib.error.HTTPError(url, 401, "unauthorized", {}, BytesIO(b"unauthorized"))
         started()
         assert hard_stop.wait(5), "The in-flight response must follow the hard stop"
@@ -1887,11 +1940,11 @@ def test_judge_auth_stops_queued_parent_before_recap(setup, tmp_path, monkeypatc
         original_stop = getattr(pool.limiter, "on_hard_failure", None)
         original_write = driver.write
 
-        async def acquire():
+        async def acquire(**kwargs):
             if current_work.get(None) == sibling and not sibling_queued.is_set():
                 assert pool.limiter.locked()
                 sibling_queued.set()
-            return await original_acquire()
+            return await original_acquire(**kwargs)
 
         async def judge(work, frozen, limiter, **kwargs):
             assert limiter is pool.limiter
@@ -1962,7 +2015,7 @@ def test_judge_auth_stops_queued_parent_before_recap(setup, tmp_path, monkeypatc
     assert len(list(parent.glob("judgment-*-request.json"))) == concurrency
     if concurrency == 2:
         assert driver.read(parent / "slots/0001-r2.json")["judgment_completed"]
-    assert driver.read(parent / "resume-status.json")["interruption"]["kind"] == "auth"
+    assert driver.read(parent / "resume-status.json")["interruption"]["kind"] == kind
     assert driver.read(parent / "validation-status.json")["status"] == "PAUSED"
     assert driver.read(sibling / "validation-status.json")["status"] == "PAUSED"
     assert driver.read(output / "progress.json")["status"] == "PAUSED"

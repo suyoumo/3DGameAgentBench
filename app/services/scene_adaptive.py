@@ -307,12 +307,15 @@ class AdaptiveCapture:
         """One decision's request, resent only after a failed send; every send is retained."""
         name = f"acquire-{step:04d}"
 
-        def decide():
+        def decide(check_dispatch=None):
+            async def send():
+                if check_dispatch is not None:
+                    check_dispatch()
+                return await self.model_call(directory, PROMPT, name, self.policy.harness_id,
+                                             self.policy.decision_timeout_s, data_only=True,
+                                             data_images=[directory / "observation.png"])
             return self.timing.run(
-                "adaptive decision",
-                lambda: self.model_call(directory, PROMPT, name, self.policy.harness_id,
-                                        self.policy.decision_timeout_s, data_only=True,
-                                        data_images=[directory / "observation.png"]),
+                "adaptive decision", send,
                 limit_ms=self.policy.decision_timeout_s * 1000)
 
         for attempt in range(1, DECISION_SEND_ATTEMPTS + 1):
@@ -322,13 +325,13 @@ class AdaptiveCapture:
                     return await decide()
                 async with AsyncExitStack() as slot:
                     # Waiting for a shared slot and pacing is a separate host step,
-                    # not actor time. A stop is honoured before a scene's first
-                    # decision; once one is archived, the live session finishes.
-                    _, record["queue"] = await self.timing.run(
+                    # not actor time. Only a continuing decision's initial send
+                    # may pass an operator pause; retries are new requests.
+                    check_dispatch, record["queue"] = await self.timing.run(
                         "adaptive decision queue",
-                        lambda: slot.enter_async_context(self.request_slot(in_flight=step > 1)),
+                        lambda: slot.enter_async_context(self.request_slot(in_flight=step > 1 and attempt == 1)),
                         limit_ms=QUEUE_LIMIT_MS)
-                    return await decide()
+                    return await decide(check_dispatch)
             except Exception as error:
                 attempted = sorted(set(directory.glob("invocations/*")) - sent)
                 integrity = self.row.get("integrity_error")

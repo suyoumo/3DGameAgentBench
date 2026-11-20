@@ -64,6 +64,7 @@ from scripts.evidence_routing import evidence_selection
 
 
 AUTO_JUDGE_RETRY = "auto-judge-pass-2"
+JUDGE_HARD_STOPS = frozenset({"auth", "quota", "access_denied", "binary_missing", "model_mismatch"})
 
 
 class EvaluationInterrupted(RuntimeError):
@@ -749,7 +750,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     active_jobs = (jobs if capture_scope is None else
                    [job for job in jobs if job[1].id in capture_scope["available_scenario_ids"]])
     interruption = {}
-    hard_stops = {"auth", "quota", "access_denied", "binary_missing"}
+    hard_stops = JUDGE_HARD_STOPS
     transient_failures = {"service", "rate_limit"}
     infrastructure_failures = hard_stops | transient_failures
     exhausted_scopes = set()
@@ -1028,9 +1029,10 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                                 continue
                             slot.pop("output_budget_pending", None)
                             break
+                        if error.kind in hard_stops:
+                            stop_for_hard_failure(error.kind, slot_path.name)
+                            break
                         if not error.retryable:
-                            if error.kind in hard_stops:
-                                stop_for_hard_failure(error.kind, slot_path.name)
                             break
                     kind = error.kind if isinstance(error, JudgeUnmeasurable) else (
                         "service" if isinstance(error, TimeoutError) else None)

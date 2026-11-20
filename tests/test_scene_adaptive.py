@@ -510,6 +510,42 @@ def test_slot_queue_is_outside_the_decision_clock_and_later_decisions_are_in_fli
         assert decision["host_end"]["monotonic_ms"] - decision["host_start"]["monotonic_ms"] < 1000
 
 
+@pytest.mark.parametrize("hard_stop", [False, True])
+def test_second_decision_cannot_resend_after_stop(tmp_path, monkeypatch, hard_stop):
+    import urllib.error
+    from scripts import run_artifact_validation as driver
+
+    game, work = fixture(tmp_path)
+    stop = tmp_path / "STOP"
+    pool = driver.Pool(1, stop)
+    sends = []
+
+    def wire(request, **kwargs):
+        sends.append(request.data)
+        if len(sends) == 2:
+            stop.touch()
+            raise urllib.error.HTTPError(request.full_url, 503, "offline failure", {}, BytesIO(b""))
+        answer = ({"decision": "act", "actions": [{"kind": "wait", "ms": 1}]}
+                  if len(sends) == 1 else {"decision": "stop"})
+        return BytesIO(json.dumps({"model": "adaptive-test", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}).encode())
+
+    async def model_call(*args, **kwargs):
+        try:
+            return await pool.dispatch(*args, **kwargs)
+        finally:
+            if hard_stop and len(sends) == 2:
+                pool.limiter.on_hard_failure("auth")
+
+    monkeypatch.setattr("urllib.request.urlopen", wire)
+    with pytest.raises(driver.EvaluationInterrupted, match="auth" if hard_stop else "Stop file"):
+        asyncio.run(execute_plan(game, "index.html", plan(), work, record_video=False,
+                                 acquisition_model_call=model_call, acquisition_request_slot=pool.request_slot))
+    decision = work / "acquisition/look/0002"
+    assert len(sends) == 2 and len(list((decision / "invocations").iterdir())) == 1
+    assert json.loads((decision / "decision.json").read_text())["status"] == "failed"
+
+
 @pytest.mark.parametrize("sends,outcome", [
     (["503", "garbage", "stop"], "completed"),
     (["slow", "stop"], "completed"),
