@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
@@ -133,10 +134,11 @@ def test_decomposition_option_requires_prompt_and_freezes_before_judging(client,
 
 @pytest.mark.parametrize("harness", ["codex+gpt-6.1-sol@xhigh", "codex+gpt-6.1-terra@xhigh"])
 @pytest.mark.parametrize("explicit_progress", [False, True])
-def test_scene_xhigh_selector_preserves_explicit_progress(client, built, explicit_progress, harness):
+def test_scene_xhigh_selector_preserves_explicit_progress(client, built, explicit_progress, harness, monkeypatch):
     from test_rubric_specification import specification, parent_criteria
 
     api, _, _ = client
+    monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", AsyncMock())
     artifact = specification()
     body = {**payload(built), "scoring_mode": "scene_harness", "judge_harness": harness,
             "rubric_specification": artifact, "prompt": artifact["input"]["task_prompt"],
