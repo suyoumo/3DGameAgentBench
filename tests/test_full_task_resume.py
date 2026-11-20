@@ -365,6 +365,13 @@ def test_changed_identity_cannot_reuse_success_or_send_new_calls(tmp_path, monke
     assert not (work / "retry-budgets/changed.json").exists()
 
 
+def audited_empty_hidden(tmp_path, task, spec):
+    """The final checkpoint's frozen empty hidden table, bound to its public specification."""
+    from test_release_tracks import empty_authoring
+
+    return empty_authoring(tmp_path, {"1": driver.canonical_hash(spec)}, task=task)["empty_authoring"]["path"]
+
+
 def prepared_task(tmp_path):
     work, spec, frozen, spec_path = checkpoint(tmp_path)
     output = tmp_path / "output"
@@ -379,7 +386,8 @@ def prepared_task(tmp_path):
                    "max_output_tokens": 4096, "concurrency": 1},
         "checkpoints": [{"checkpoint": 1, "source": str(work / "source"),
                          "specification": str(spec_path), "plan": str(work / "plan.json"),
-                         "review": str(work / "review.json")}],
+                         "review": str(work / "review.json"),
+                         "hidden_empty_authoring": audited_empty_hidden(tmp_path, "T001", spec)}],
     }
     manifest_path = tmp_path / "manifest.json"
     driver.write(manifest_path, manifest)

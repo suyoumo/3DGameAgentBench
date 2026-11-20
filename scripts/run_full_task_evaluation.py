@@ -8,6 +8,8 @@ silently reset its attempt budget. No model call is made by --capture-only.
 Use --acquire-only for adaptive browser acquisition without subsequent judging.
 New captures record scene video by default; policy.record_video=false opts out.
 Retained captures are reused as-is, including older captures without video.
+A final specification without hidden-track parents is released as the public track; it ranks
+only with the final checkpoint's hidden_empty_authoring (an audited empty hidden table).
 """
 from __future__ import annotations
 
@@ -50,6 +52,7 @@ from app.services.judge_provenance import (
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.progress_plugin import install_plugin
+from app.services.score_statistics import criterion_tracks
 from app.services.scene_checkpoint import SceneCheckpointStore
 from app.services.scene_harness import (
     ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, TaskCaptureFailure, _atomic_plugin_material,
@@ -1492,6 +1495,10 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
     sources = {str(row["checkpoint"]): files(Path(row["source"])) for row in manifest["checkpoints"]}
     inputs = {str(Path(row[field]).resolve()): file_sha256(row[field])
               for row in manifest["checkpoints"] for field in ("specification", "plan", "review")}
+    final_item = manifest["checkpoints"][-1]
+    if "hidden_empty_authoring" in final_item:
+        inputs[str(Path(final_item["hidden_empty_authoring"]).resolve())] = file_sha256(
+            final_item["hidden_empty_authoring"])
     plugin_starts, plugin_contexts, games = {}, {}, {}
     for item in manifest["checkpoints"]:
         if "atomic_start" not in item:
@@ -1702,6 +1709,15 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                                       "repeats": repeat_descriptors(slots)}})
         write(output / "progress.json", {"finished_checkpoint": cp, "wall_seconds": time.monotonic() - started})
     if not evidence_only and (capture_failure or len(bundles) == manifest["final_checkpoint"]):
+        final_spec = read(final_item["specification"])
+        if "hidden" not in criterion_tracks(final_spec["input"]["rubrics"], final_spec).values():
+            # A public-only final table is not the hidden track. The dual-track reader requires
+            # the final hidden table or an audited empty one (final hidden_empty_authoring).
+            hidden = ({"hidden": {"empty_authoring": reference(final_item["hidden_empty_authoring"])}}
+                      if "hidden_empty_authoring" in final_item else {})
+            bundles = [{"checkpoint": row["checkpoint"], "tracks": {
+                "public": row, **(hidden if row["checkpoint"] == final_item["checkpoint"] else {})}}
+                for row in bundles]
         document = {"task": manifest["task"], "final_checkpoint": manifest["final_checkpoint"],
                     "scope": {"kind": "task"}, "artifacts": {"checkpoints": bundles}}
         if capture_failure:

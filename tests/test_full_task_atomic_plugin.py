@@ -12,6 +12,7 @@ from app.services.progress_plugin import fingerprint
 from scripts import run_full_task_evaluation as driver
 from test_atomic_plugin_runtime import fixture as plugin_fixture
 from test_atomic_scene import verdict
+from test_full_task_resume import audited_empty_hidden
 
 
 def inputs(tmp_path, plugin_fixture):
@@ -37,7 +38,8 @@ def inputs(tmp_path, plugin_fixture):
         "checkpoints": [{"checkpoint": 1, "source": str(source), "entry": "index.html",
                          **{key: str(tmp_path / f"{key if key != 'specification' else 'spec'}.json")
                             for key in ("specification", "plan", "review")},
-                         "atomic_start": "atomic-start-input.json"}],
+                         "atomic_start": "atomic-start-input.json",
+                         "hidden_empty_authoring": audited_empty_hidden(tmp_path, "plugin-fixture", spec)}],
     }
     path = tmp_path / "manifest.json"
     driver.write(path, manifest)
@@ -254,6 +256,7 @@ def test_unbound_capture_keeps_original_identity_and_has_no_plugin_files(tmp_pat
     manifest, output, _ = inputs(tmp_path, plugin_fixture)
     document = driver.read(manifest)
     document["checkpoints"][0].pop("atomic_start")
+    document["checkpoints"][0].pop("hidden_empty_authoring")  # Original manifest shape.
     driver.write(manifest, document)
     plan = driver.read(tmp_path / "plan.json")
     plan["scenarios"][0]["ready_js"] = "true"
