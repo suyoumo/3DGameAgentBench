@@ -1,0 +1,110 @@
+"""Wait out transient model-call failures instead of spending a plan or judgment attempt.
+
+A plan attempt is an expensive, bounded resource: losing one to a 429, a dropped stream or a
+crashed CLI process used to cost a whole build/review cycle, and on the last attempt the whole
+evaluation. These helpers decide whether a failed call is worth waiting for and for how long.
+A Codex subscription usage limit is waited out only when it resets soon; a long (weekly) limit
+becomes a non-retryable quota failure so the run stops instead of burning attempts.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import datetime, timedelta
+
+from app.services.scoring import JudgeUnmeasurable
+
+TRANSIENT_KINDS = {"rate_limit", "service", "stream_idle"}
+BACKOFF_SECONDS = (60, 180, 600, 1200)
+TIMEOUT_RETRIES = 1
+PROCESS_EXIT_RETRIES = 2
+PROCESS_EXIT_WAIT_SECONDS = 30
+USAGE_LIMIT_MAX_WAIT_SECONDS = 6 * 3600
+USAGE_LIMIT_DEFAULT_WAIT_SECONDS = 1800
+USAGE_LIMIT_MAX_WAITS = 12
+USAGE_LIMIT_MARGIN_SECONDS = 120
+
+_UNITS = {"day": 86400, "hour": 3600, "hr": 3600, "minute": 60, "min": 60, "second": 1, "sec": 1}
+
+
+async def _sleep(seconds):  # Indirection so tests can patch time away.
+    await asyncio.sleep(seconds)
+
+
+def usage_limit_reset_seconds(detail, now=None):
+    """Seconds until a usage limit resets as stated in the message, or None when unstated."""
+    text = str(detail or "")
+    relative = re.search(r"try again in\s+((?:\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)"
+                         r"[\s,]*(?:and\s+)?)+)", text, re.IGNORECASE)
+    if relative:
+        total = 0
+        for amount, unit in re.findall(r"(\d+)\s*(day|hour|hr|minute|min|second|sec)", relative.group(1),
+                                       re.IGNORECASE):
+            total += int(amount) * _UNITS[unit.lower()]
+        return float(total)
+    clock = re.search(r"try again at\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?", text)
+    if clock:
+        now = now or datetime.now()
+        hour, minute = int(clock.group(1)), int(clock.group(2))
+        meridiem = (clock.group(3) or "").lower()
+        if meridiem == "pm" and hour != 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            return None
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        return (target - now).total_seconds()
+    return None
+
+
+def retry_delay(error, retry_index, *, call_name=None, now=None):
+    """Seconds to wait before retry number `retry_index` (0-based), or None to stop retrying.
+
+    Raises JudgeUnmeasurable("quota") for a usage limit that will not reset soon, so callers
+    stop instead of spending attempts against an exhausted subscription.
+    """
+    if isinstance(error, TimeoutError):
+        return float(BACKOFF_SECONDS[0]) if retry_index < TIMEOUT_RETRIES else None
+    if not isinstance(error, JudgeUnmeasurable):
+        return None
+    if error.kind == "usage_limit":
+        if retry_index >= USAGE_LIMIT_MAX_WAITS:
+            raise JudgeUnmeasurable("quota", f"usage limit persisted after {retry_index} waits: {error.detail}")
+        reset = usage_limit_reset_seconds(error.detail, now=now)
+        if reset is None:
+            return float(USAGE_LIMIT_DEFAULT_WAIT_SECONDS)
+        if reset > USAGE_LIMIT_MAX_WAIT_SECONDS:
+            raise JudgeUnmeasurable("quota", f"usage limit resets in {reset / 3600:.1f} h: {error.detail}")
+        return reset + USAGE_LIMIT_MARGIN_SECONDS
+    if error.kind in TRANSIENT_KINDS:
+        return float(BACKOFF_SECONDS[retry_index]) if retry_index < len(BACKOFF_SECONDS) else None
+    # A CLI that exited without a recognisable cause or any answer (crash, dropped connection).
+    if (error.kind == "invalid_scene_attempt" and call_name
+            and str(error.detail).startswith(f"{call_name} exited ")):
+        return float(PROCESS_EXIT_WAIT_SECONDS) if retry_index < PROCESS_EXIT_RETRIES else None
+    return None
+
+
+async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, on_wait=None, ledger=None):
+    """Run one model call, waiting out transient failures. Every wait is appended to `ledger`."""
+    retry_index = 0
+    while True:
+        try:
+            return await model_call(work, prompt, name, harness, timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            delay = retry_delay(error, retry_index, call_name=name)
+            if delay is None:
+                raise
+            entry = {"call": name, "retry": retry_index + 1, "wait_seconds": delay,
+                     "error_type": type(error).__name__, "error": str(error)[:1000]}
+            if ledger is not None:
+                ledger.append(entry)
+            if on_wait is not None:
+                await on_wait(entry)
+            await _sleep(delay)
+            retry_index += 1

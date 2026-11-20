@@ -75,6 +75,9 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
     ("auth", r"not logged in|please run\s*/login|unauthorized|invalid api ?key|authentication failed"
              r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
              r"|http 401|未登录|请先登录"),
+    # A ChatGPT/Codex subscription window ("You've hit your usage limit ... try again at 5:14 PM").
+    # It resets on its own, unlike exhausted API credit; model_call_retry decides how long to wait.
+    ("usage_limit", r"hit your usage limit|reached your usage limit|your usage limit (?:has been )?reached"),
     ("quota", r"quota exceeded|insufficient balance|out of credits|insufficient[_ ]quota"
               r"|exceeded your (?:current )?quota|额度(不足|用尽)|配额(不足|超限)"
               r"|已达到\s*Token\s+Plan\s*用量上限"),

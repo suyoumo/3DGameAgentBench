@@ -857,7 +857,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         # evidence. Keep the complete request archived, but never ask the judge to
         # reason about a rejected predecessor alongside the actual frozen plan.
         request = {key: value for key, value in request.items()
-                   if key not in {"previous_candidate", "repair_feedback"}}
+                   if key not in {"previous_candidate", "repair_feedback", "targeted_repair"}}
     material = {"request.json": request}
     if data_images is not None and not data_only:
         raise ValueError("data_images are only for data-only authoring calls")
@@ -2337,6 +2337,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         invocation_prompt = judge_prompt
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
+        transient_waits = 0
         for repair_attempt in range(1, max_judgment_attempts + 1):
             check_integrity()
             judgment_number += 1
@@ -2388,6 +2389,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         raise call_error
                     if not call_error.retryable:
                         break
+                # Wait out a transient failure instead of spending the next attempt at once.
+                # A usage limit that will not reset soon raises a non-retryable quota failure.
+                from app.services import model_call_retry
+                delay = model_call_retry.retry_delay(call_error, transient_waits, call_name="judgment")
+                if delay is not None:
+                    transient_waits += 1
+                    write_json(archive / "transient-wait.json", {"wait_seconds": delay, "error": str(call_error)[:1000]})
+                    await emit("scene_wait", f"Judgment {repeat_index}: transient failure, retrying in {delay:.0f}s")
+                    await model_call_retry._sleep(delay)
                 continue
             write_json(archive / "parsed-verdict.json", verdict)
             try:
@@ -2495,6 +2505,265 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                      "progress_harness": progress_harness, "judge_harness": harness_id,
                      "judge_prompt_hash": hashlib.sha1(prompt_identity.encode()).hexdigest()[:12],
                      **metadata}
+
+
+ADVISORY_MODEL_ROUNDS = 3  # one complete build plus up to two targeted repairs
+ADVISORY_HOST_ROUNDS = 3   # re-executions of an accepted plan that need no new build
+
+
+def _dry_run_insertions(source: Path, plan: Plan):
+    """Apply and syntax-check the insertions on a scratch copy before the audit.
+
+    An anchor or syntax failure is deterministic. Found here it is a repairable build defect;
+    found after the audit it would fail every re-execution of the same plan.
+    """
+    with tempfile.TemporaryDirectory(prefix="arena-insertion-check-") as scratch:
+        root = Path(scratch) / "game"
+        snapshot(source, web_files(source), root)
+        apply_insertions(root, plan)
+        check_inserted_javascript(source, root, sorted({edit.path for edit in plan.insertions}))
+
+
+async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destination, harness_id,
+                                      progress_harness, timeout, record_video, on_step, max_attempts,
+                                      model_call, rubric_specification, manifest, specification_metadata,
+                                      build_prompt, feedback, previous_candidate, original_hashes,
+                                      frozen_evaluator_code):
+    """Advisory scene evaluation with targeted adapter repair and host-side recovery.
+
+    See app/services/scene_targeted_repair.py. Compared with the original advisory loop:
+    - repairs keep every audited scene and its insertions; the builder patches only flagged scenes,
+      and the re-audit covers only the patch;
+    - when repairs run out, or the last repair is unusable, the last accepted plan runs with the
+      still-flagged scenes withheld, instead of the evaluation ending without any judgment;
+    - a scene whose acquisition fails is repaired (or withheld) on its own, and the rest re-run;
+    - transient model-call failures are waited out instead of spending an attempt.
+    """
+    from app.services.atomic_scene import EVIDENCE_CAPABILITIES, NATIVE_ROUTE_RULES
+    from app.services.evidence_contract import evaluator_fingerprint
+    from app.services.model_call_retry import call_with_retry
+    from app.services.scene_advisory import AUDIT_PROMPT, SceneAdvisoryAudit, safe_subplan, validate_scene_audit
+    from app.services import scene_targeted_repair as targeted
+
+    audit_prompt = AUDIT_PROMPT + EVIDENCE_CAPABILITIES + NATIVE_ROUTE_RULES + SOURCE_ACQUISITION_RULES
+    model_rounds = max(1, min(max_attempts, ADVISORY_MODEL_ROUNDS))
+    state = None         # targeted repair state once a plan with scene-scoped findings was audited
+    final = None         # {"plan", "audit", "reason", "source_attempt"}: run without a new build
+    model_round = host_round = number = 0
+    last_request = None
+    while True:
+        number += 1
+        work = destination / f"attempt-{number}-{uuid.uuid4().hex[:8]}"
+        work.mkdir()
+
+        async def emit(action, detail, number=number):
+            if on_step:
+                await on_step({"action": action, "detail": detail, "scene_attempt": number})
+
+        candidate, waits, capture, executed = None, [], None, None
+        patch = final is None and state is not None
+        try:
+            await asyncio.to_thread(snapshot, source, web_files(source), work / "source")
+            if final is None:
+                model_round += 1
+                await emit("scene_build", f"Attempt {number}: " + (
+                    f"targeted repair of {len(state['flagged'])} scenario(s)" if patch
+                    else "building rubric-driven adapter"))
+                request = {"entry": entry, "criteria": criteria, "progress_harness": progress_harness,
+                           "judge_harness": harness_id, "task_prompt": prompt, "repair_feedback": feedback}
+                if patch:
+                    request["previous_candidate"] = state["plan"]
+                    request["targeted_repair"] = targeted.targeted_request(state)
+                elif previous_candidate is not None:
+                    request["previous_candidate"] = previous_candidate
+                request.update(rubric_specification=rubric_specification, atomic_cases=manifest,
+                               **specification_metadata)
+            else:
+                host_round += 1
+                await emit("scene_build", f"Attempt {number}: re-executing an accepted plan without a new "
+                                          f"build ({final['reason'][:200]})")
+                request = last_request
+            write_json(work / "request.json", request)
+            last_request = request
+            frozen_request = (work / "request.json").read_bytes()
+
+            def check_request():
+                if (work / "request.json").read_bytes() != frozen_request:
+                    raise InvalidAttempt("frozen rubric request changed during evaluation")
+                if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
+                    raise InvalidAttempt("evaluator code changed during scene evaluation")
+
+            async def on_wait(wait):
+                write_json(work / "transient-waits.json", waits)
+                await emit("scene_wait", f"{wait['call']}: transient failure, retrying in "
+                                         f"{wait['wait_seconds']:.0f}s: {wait['error'][:200]}")
+
+            if final is not None:
+                plan_dump, audit_dump = final["plan"], final["audit"]
+                plan = Plan.model_validate(plan_dump)
+                write_json(work / "host-reexecution.json", {key: final[key] for key in ("reason", "source_attempt")})
+            else:
+                write_json(work / "schema.json", plan_schema_for_request(request))
+                if not manifest:
+                    candidate = {"summary": "Only unresolved requirements; no executable atoms", "scenarios": []}
+                else:
+                    candidate = await call_with_retry(
+                        model_call, work, build_prompt + (targeted.TARGETED_BUILD_RULES if patch else ""),
+                        "build", progress_harness, timeout, on_wait=on_wait, ledger=waits)
+                check_request()
+                if patch:
+                    merged, scope_ids, merge_record = targeted.merge_patch(
+                        state, Plan.model_validate(candidate).model_dump())
+                    write_json(work / "targeted-merge.json", merge_record)
+                    plan = Plan.model_validate(merged)
+                else:
+                    plan = Plan.model_validate(candidate)
+                    scope_ids = [s.id for s in plan.scenarios]
+                check_plan_javascript(plan)
+                actor_changes = bind_plan_actor(plan, request)
+                if actor_changes:
+                    write_json(work / "actor-binding.json", plan_actor_binding_record(candidate, actor_changes))
+                validate_plan_actor_binding(plan, request)
+                plan.check_coverage(criteria, rubric_specification)
+                await asyncio.to_thread(_dry_run_insertions, work / "source", plan)
+                plan_dump = plan.model_dump()
+                write_json(work / "plan.json", plan_dump)
+                await emit("scene_review", "Independent source/adapter intervention review"
+                                           + (" of the repaired scenarios" if patch else ""))
+                write_json(work / "schema.json", SceneAdvisoryAudit.model_json_schema())
+                if not manifest:
+                    raw = {"checked_scenario_ids": [], "bridge_safety": "inert",
+                           "bridge_reason": "No executable atoms or insertions", "issues": []}
+                    audit = validate_scene_audit(raw, plan)
+                elif patch:
+                    flagged_keys = {targeted.case_key(c) for s in state["flagged"] for c in targeted.scenario_cases(s)}
+                    scoped = targeted.scope_plan(plan_dump, set(scope_ids), flagged_keys)
+                    write_json(work / "review-scope-plan.json", scoped)
+                    write_json(work / "plan.json", scoped)  # the re-audit sees only the patch
+                    try:
+                        raw = await call_with_retry(model_call, work, audit_prompt + targeted.TARGETED_REVIEW_RULES,
+                                                    "review", progress_harness, timeout, on_wait=on_wait, ledger=waits)
+                    finally:
+                        write_json(work / "plan.json", plan_dump)
+                    raw, out_of_scope = targeted.scope_audit(
+                        raw, {s["id"] for s in state["carried"]} - set(scope_ids))
+                    if out_of_scope:
+                        write_json(work / "review-out-of-scope.json", out_of_scope)
+                    audit = validate_scene_audit(raw, Plan.model_validate(scoped))
+                else:
+                    raw = await call_with_retry(model_call, work, audit_prompt, "review", progress_harness,
+                                                timeout, on_wait=on_wait, ledger=waits)
+                    audit = validate_scene_audit(raw, plan)
+                check_request()
+                audit_dump = audit.model_dump(mode="json")
+                write_json(work / "review-scope.json", audit_dump)
+                clean, flagged, global_issue = targeted.audit_partition(plan_dump, audit_dump, set(scope_ids))
+                if (flagged or global_issue) and model_round < model_rounds:
+                    if not global_issue:
+                        state = (targeted.advance_state(state, plan_dump, audit_dump, set(scope_ids)) if patch
+                                 else targeted.start_state(plan_dump, audit_dump))
+                    elif not patch:
+                        state = None  # A global defect in a complete plan needs a complete rebuild.
+                    # A global defect in a patch implicates only its new insertions: keep the state.
+                    raise AdvisoryRepairRequired(raw)
+                if patch and global_issue:
+                    write_json(work / "targeted-fallback.json", {
+                        "reason": "The last targeted re-audit found a global adapter issue in the new "
+                                  "insertions; the last accepted plan runs with its flagged scenes withheld.",
+                        "rejected_audit": audit_dump})
+                    plan_dump, audit_dump = state["plan"], state["audit"]
+                    plan = Plan.model_validate(plan_dump)
+                elif patch:
+                    audit_dump = targeted.combine_audit(state["findings"], plan_dump, audit_dump)
+            audit = validate_scene_audit(audit_dump, plan)
+            safe_plan, blocked = safe_subplan(plan, audit)
+            write_json(work / "candidate-plan.json", plan.model_dump())
+            write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
+                "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
+            safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)
+            write_json(work / "review.json", audit.model_dump(mode="json"))
+            write_json(work / "plan.json", safe_plan.model_dump())
+            write_json(work / "schema.json", plan_schema_for_request(request))
+            check_request()
+            if digest_files(work / "source") != original_hashes:
+                raise InvalidAttempt("model modified the source copy")
+            executed = {"plan": plan.model_dump(), "audit": audit.model_dump(mode="json")}
+            await asyncio.to_thread(snapshot, work / "source", web_files(work / "source"), work / "game")
+            write_json(work / "interventions.json", apply_insertions(work / "game", safe_plan))
+            syntax = await asyncio.to_thread(check_inserted_javascript, work / "source", work / "game",
+                                             sorted({edit.path for edit in safe_plan.insertions}))
+            write_json(work / "adapter-syntax.json", syntax)
+            frozen = digest_files(work / "game")
+            await emit("scene_execute", f"Executing {len(safe_plan.scenarios)} frozen scenarios with evidence")
+            try:
+                runtime = (await execute_plan(work / "game", entry, safe_plan, work, record_video,
+                                              judge_harness=harness_id) if safe_plan.scenarios else [])
+            except InvalidAttempt as error:
+                capture = error
+                raise
+            write_json(work / "runtime.json", runtime)
+            check_request()
+            return await _judge_scene_attempt(
+                work=work, source=source, plan=safe_plan, criteria=criteria,
+                rubric_specification=rubric_specification, source_hashes=original_hashes,
+                game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
+                timeout=timeout, model_call=model_call, number=number, emit=emit,
+                frozen_evaluator_code=frozen_evaluator_code)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            record = {"error": str(error), "result_updated": False}
+            feedback_entry = {"attempt": number, "error": str(error)[:4000]}
+            if isinstance(error, AdvisoryRepairRequired):
+                record["review"] = feedback_entry["review"] = error.review
+            if waits:
+                record["transient_waits"] = waits
+            await emit("scene_invalid", f"Attempt discarded; existing results unchanged: {str(error)[:500]}")
+            if isinstance(error, JudgeUnmeasurable) and not error.retryable:
+                write_json(work / "invalid.json", record)
+                raise
+            next_final = None
+            if capture is not None:
+                ids = [s["id"] for s in executed["plan"]["scenarios"]]
+                failed = targeted.capture_failure_scenario(capture, ids)
+                reason = str(capture)[:2000]
+                record["capture_failure"] = feedback_entry["capture_failure"] = {"scenario_id": failed}
+                if failed is not None and model_round < model_rounds:
+                    try:
+                        state = targeted.capture_failure_state(executed["plan"], executed["audit"], failed, reason)
+                    except ValueError:
+                        pass
+                    else:
+                        write_json(work / "invalid.json", record)
+                        feedback.append(feedback_entry)
+                        final = None
+                        continue
+                next_final = {"plan": executed["plan"], "source_attempt": work.name,
+                              "audit": (targeted.withhold(executed["audit"], failed, reason)
+                                        if failed is not None else executed["audit"]),
+                              "reason": f"acquisition failed{' in ' + failed if failed else ''}: {reason[:300]}"}
+            elif executed is not None:
+                next_final = {**executed, "source_attempt": work.name,
+                              "reason": f"execution or judgment failed after the plan was accepted: {str(error)[:300]}"}
+            elif final is not None:
+                next_final = {**final, "source_attempt": work.name}
+            elif model_round < model_rounds:
+                if isinstance(candidate, dict) and not patch:
+                    previous_candidate = candidate
+                write_json(work / "invalid.json", record)
+                feedback.append(feedback_entry)
+                continue
+            elif state is not None:
+                next_final = {"plan": state["plan"], "audit": state["audit"], "source_attempt": work.name,
+                              "reason": "repair attempts are exhausted; the last accepted plan runs with "
+                                        f"its flagged scenes withheld (last error: {str(error)[:300]})"}
+            write_json(work / "invalid.json", record)
+            feedback.append(feedback_entry)
+            if next_final is not None and host_round < ADVISORY_HOST_ROUNDS:
+                final = next_final
+                continue
+            raise InvalidAttempt(f"{number} invalid attempts; no result updated. "
+                                 f"Last error: {feedback_entry['error']}") from error
 
 
 @record_scene_evaluation
@@ -2620,6 +2889,15 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                     continue
         except (OSError, ValueError, KeyError):
             continue
+    if advisory_mode and plugin_context is None:
+        return await _evaluate_advisory_targeted(
+            source=source, entry=entry, criteria=criteria, prompt=prompt, destination=destination,
+            harness_id=harness_id, progress_harness=progress_harness, timeout=timeout,
+            record_video=record_video, on_step=on_step, max_attempts=max_attempts, model_call=model_call,
+            rubric_specification=rubric_specification, manifest=manifest,
+            specification_metadata=specification_metadata, build_prompt=build_prompt, feedback=feedback,
+            previous_candidate=previous_candidate, original_hashes=original_hashes,
+            frozen_evaluator_code=frozen_evaluator_code)
     attempt_budget = min(max_attempts, 2) if advisory_mode else max_attempts
     for number in range(1, attempt_budget + 1):
         work = destination / f"attempt-{number}-{uuid.uuid4().hex[:8]}"
