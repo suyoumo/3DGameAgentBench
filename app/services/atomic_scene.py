@@ -13,7 +13,8 @@ from app.services.atomic_plugin_capture import plugin_may_have_prepared
 from app.services.input_timing import input_duration_contract_gap, input_duration_gap
 from app.services.action_timing import action_response_contract_gap, action_response_gap
 from app.services.scene_harness import InvalidAttempt
-from scripts.evidence_routing import CODE_KINDS, evidence_selection, selected_evidence_requirements
+from scripts.evidence_routing import (CODE_KINDS, STATE_TRANSITION_EVENT_REQUIREMENT, evidence_selection,
+                                      selected_evidence_requirements)
 from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE, evidence_semantics_gap
 from app.services.scene_source_acquisition import SOURCE_ACQUISITION_RULES, validate_source_scenario
 
@@ -927,6 +928,22 @@ def _required_phase_gap(resolved, binding, runtime):
     return None
 
 
+def _error_collectors(entry):
+    """Return the host channels named by a diagnostic requirement, never by its payload."""
+    text = str(entry.get("requirement", "")).casefold()
+    if entry.get("event_source") or any(term in text for term in (
+            "native game", "game-internal", "game internal", "原生游戏", "游戏内")):
+        return set()
+    if any(term in text for term in ("console_error_collection", "console.error", "console error",
+                                     "控制台报错", "控制台错误")):
+        return {"console_error_collection"}
+    if any(term in text for term in ("pageerror", "page error", "uncaught", "未捕获")):
+        return {"pageerror_collection"}
+    if text.strip() == "complete errors":
+        return {"pageerror_collection", "console_error_collection"}
+    return set()
+
+
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
                   evidence_route=None, failure_evidence=None, runtime=None):
     phase_gap = _required_phase_gap(resolved, binding, runtime)
@@ -1015,14 +1032,22 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
              if ref["kind"] == "image" or event.get("state") not in (None, {}, [], "")}
     event_refs = [(ref, event) for ref, event in resolved if ref["kind"] == "event"]
     if "event" in required and event_refs:
-        native_events = [event for _, event in event_refs
-                         if event.get("stage") == "host_record"
-                         or (isinstance(event.get("state"), dict)
-                             and any(isinstance(event["state"].get(key), list) and event["state"][key]
-                                     for key in ("events", "native_history")))]
         event_requirements = [entry for entry in requirements if entry["kind"] == "event"]
+        records = {event["state"]["record"] for _, event in event_refs if event.get("stage") == "host_record"}
+        other_requirements = []
+        for entry in event_requirements:
+            collectors = _error_collectors(entry)
+            if not collectors:
+                other_requirements.append(entry)
+            elif not records & collectors:
+                return "Host error event evidence requires the declared error collection; use UNKNOWN."
+        event_requirements = other_requirements
         event_requirement = " ".join(str(entry.get("requirement", ""))
                                      for entry in event_requirements).casefold()
+        native_events = [event for _, event in event_refs
+                         if event.get("stage") != "host_record" and isinstance(event.get("state"), dict)
+                         and any(isinstance(event["state"].get(key), list) and event["state"][key]
+                                 for key in ("events", "native_history"))]
         native_result_terms = (
             "native game", "game-internal", "game internal", "caused by", "triggered by",
             "原生游戏", "游戏内", "游戏结果", "导致", "引发", "对应")
@@ -1060,13 +1085,32 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                              and actions[event["action_index"]].get("action") == event.get("action")
                              and event["action"].get("kind") != "wait"
                              and actions[event["action_index"]].get("input_edges")]
-        if not native_events and not driver_inputs:
+        if event_requirements and not native_events and not driver_inputs and "navigation" not in records:
             return ("Native game event evidence requires an actual native game event record; "
-                    "driver input/action records, state and screenshots do not satisfy this modality; use UNKNOWN.")
+                    "driver input/action records, host error collections, state and screenshots "
+                    "do not satisfy this modality; use UNKNOWN"
+                    + (" or another declared evidence_route." if routes else "."))
     if source_refs:
         kinds.add('source')
     if required - {"video"} - kinds:
         return "Missing contract evidence kinds: " + ", ".join(sorted(required - {"video"} - kinds))
+    states = [(ref, event) for ref, event in logical if ref["kind"] in {"state", "geometry"}
+              and event.get("stage") in {"action", "sample"}]
+    if any(entry.get("requirement") == STATE_TRANSITION_EVENT_REQUIREMENT for entry in requirements):
+        # A genuine pre-input read can bracket the first action. Never count two
+        # setup snapshots, or a change caused by adapter/plugin preparation.
+        prep = (runtime or {}).get("preparation") or {}
+        if (_timed_observation_count(states) == 1 and prep.get("validated") is True and prep.get("expression") == "null"
+                and not plugin_may_have_prepared(runtime)):
+            for ref, event in resolved:
+                if (ref["kind"] in {"state", "geometry"} and event.get("stage") in {"original", "prepared"}
+                        and event.get("state") not in (None, {}, [], "")
+                        and _timed_observation_count([*states, (ref, event)]) >= 2):
+                    states = [*states, (ref, event)]
+                    break
+        if _timed_observation_count(states) < 2:
+            return ("The state-transition event route needs at least two distinct timed actual "
+                    "state observations on one clock; otherwise UNKNOWN.")
     # A supported point counterexample need not establish temporal PASS coverage.
     if status == "FAIL":
         return None
@@ -1087,8 +1131,6 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         if (basis == "rendered_sequence" and not navigation_images
                 and _timed_observation_count(images, images=True) < 2):
             return "rendered_sequence needs at least two distinct timed rendered images on a common clock."
-        states = [(ref, event) for ref, event in logical if ref["kind"] in {"state", "geometry"}
-                  and event.get("stage") in {"action", "sample"}]
         action_upper_bound = (binding is not None and binding.action_response is not None
                               and not template["throughout"])
         if basis == "sampled_state" and not action_upper_bound and _timed_observation_count(states) < 2:
