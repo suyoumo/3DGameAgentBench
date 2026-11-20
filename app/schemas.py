@@ -98,6 +98,7 @@ class RunMetrics(BaseModel):
     checkpoint_evidence: dict | None = None
     evaluation_attempt: dict | None = None
     scoring_mode: str | None = None
+    judge_api_sha256: str | None = None
     checkpoint_binding: dict | None = None
 
 

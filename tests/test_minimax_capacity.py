@@ -238,7 +238,7 @@ def test_capacity_redirect_rejected_with_original_response_retained():
     request = api.urllib.request.Request(ENDPOINT + "/count_tokens", data=b"complete", method="POST")
     response = io.BytesIO(b"redirect diagnostic")
     with pytest.raises(urllib.error.HTTPError) as caught:
-        api._CapacityNoRedirect().redirect_request(
+        api._NoRedirect().redirect_request(
             request, response, 302, "redirect", {}, "https://elsewhere.example/count_tokens")
     assert caught.value.read() == b"redirect diagnostic"
     assert caught.value.url == ENDPOINT + "/count_tokens"

@@ -28,6 +28,7 @@ from app.services.judge_provenance import (InvocationResult, anthropic_response_
 from app.services.judge_request_parameters import generation_parameters
 from app.services.model_json_envelope import parse_model_object
 from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
+from app.services import terra_judge
 
 TRANSPORT = "deepseek-openai-chat"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -139,14 +140,14 @@ class _CapacityExceeded(JudgeUnmeasurable):
         return False
 
 
-class _CapacityNoRedirect(urllib.request.HTTPRedirectHandler):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, newurl):
-        raise urllib.error.HTTPError(request.full_url, code, "Capacity redirects are forbidden",
+        raise urllib.error.HTTPError(request.full_url, code, "Judge redirects are forbidden",
                                      headers, response)
 
 
 def _capacity_urlopen(request, timeout):
-    return urllib.request.build_opener(_CapacityNoRedirect()).open(request, timeout=timeout)
+    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
 
 
 class _WireResponse(bytes):
@@ -488,17 +489,20 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
 
 
 def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout: int,
-                         image_paths: list[Path]) -> dict:
+                         image_paths: list[Path], *, direct: terra_judge.DirectJudge | None = None) -> dict:
     work = Path(work)
     if Path(name).name != name:
         raise ValueError("judge invocation name must be a filename")
-    api_key = os.environ.get("JUDGE_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
+    api_key = os.environ.get("JUDGE_API_KEY") or (None if direct else os.environ.get("DEEPSEEK_API_KEY"))
     if not api_key:
         raise JudgeUnmeasurable("auth", "JUDGE_API_KEY or DEEPSEEK_API_KEY is required for judgment")
-    protocol = api_protocol()
-    base_url = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
+    protocol = "openai" if direct else api_protocol()
+    base_url = direct.url if direct else (
+        os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL))
+    if direct and (model != terra_judge.MODEL or _OUTPUT_TOKEN_BUDGET.get() not in (None, direct.budget)):
+        raise ValueError("Direct judge model and output budget are frozen")
     token_capacity = supports_minimax_token_capacity(model, protocol=protocol, base_url=base_url)
-    use_curl = os.environ.get("JUDGE_USE_CURL") == "1"
+    use_curl = not direct and os.environ.get("JUDGE_USE_CURL") == "1"
     content = [{"type": "text", "text": prompt}]
     images = []
     for index, path in enumerate(image_paths):
@@ -513,7 +517,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
                        if protocol == "anthropic" else
                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})
-    parameters = generation_request_parameters(model)
+    parameters = direct.identity["request_parameters"] if direct else generation_request_parameters(model)
     if protocol == "anthropic":
         payload = {"model": model, "system": SYSTEM_PROMPT,
                    "messages": [{"role": "user", "content": content}], **parameters}
@@ -529,7 +533,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     invocation.mkdir(parents=True, exist_ok=False)
     started = datetime.now(timezone.utc).isoformat()
     started_monotonic = time.monotonic()
-    transport = os.environ.get("JUDGE_TRANSPORT") or (
+    transport = terra_judge.TRANSPORT if direct else os.environ.get("JUDGE_TRANSPORT") or (
         "anthropic-messages" if protocol == "anthropic" else
         "stepfun-openai-chat" if "stepfun" in base_url else TRANSPORT)
     if use_curl:
@@ -540,13 +544,14 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                "reasoning_effort": ("disabled" if payload.get("thinking") == {"type": "disabled"}
                                       else payload["output_config"]["effort"] if protocol == "anthropic"
                                       else payload.get("reasoning_effort", "not_applicable")),
-               "temperature": payload.get("temperature"), "max_output_tokens": payload["max_tokens"],
+               "temperature": payload.get("temperature"),
+               "max_output_tokens": payload["max_completion_tokens" if direct else "max_tokens"],
                "request_parameters": generation_parameters(payload, source="api_request"),
                "status": "running", "started_at": started,
                "request_bytes": len(body),
                "request_sha256": hashlib.sha256(body).hexdigest(),
                "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "images": images}
-    if protocol == "anthropic":
+    if protocol == "anthropic" or direct:
         process["api_protocol"] = protocol
 
     def save_json(suffix, value):
@@ -559,9 +564,12 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
 
     def retain_response(raw, status=None, headers=None):
         raw = _without_api_key(raw, api_key, process, anthropic=protocol == "anthropic")
+        safe_headers = _safe_headers(headers, api_key)
+        if direct and (process.get("response_redaction") or safe_headers != _safe_headers(headers)):
+            raise JudgeUnmeasurable("auth", "Provider echoed a credential; response not retained")
         save_raw("response-wire.bin", raw)
         process.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
-                       response_headers=_safe_headers(headers, api_key))
+                       response_headers=safe_headers)
         save_json("process", process)
         return raw
 
@@ -590,7 +598,9 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             if getattr(wire, "stderr", b""):
                 save_raw("transport-stderr.txt", wire.stderr)
         else:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open
+                      if direct else urllib.request.urlopen)
+            with opener(request, timeout=timeout) as response:
                 raw_response = retain_response(response.read(), getattr(response, "status", 200),
                                                getattr(response, "headers", {}))
         try:
@@ -648,7 +658,11 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         _retain_transport_diagnostics(process, error)
         if getattr(error, "stderr", b""):
             save_raw("transport-stderr.txt", error.stderr)
-        raw = retain_response(error.read(), error.code, error.headers)
+        try:
+            raw = retain_response(error.read(), error.code, error.headers)
+        except JudgeUnmeasurable as unsafe:
+            failed(unsafe)
+            raise unsafe from None
         try:
             document = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
@@ -683,6 +697,10 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     except BaseException as error:
         partial = getattr(error, "partial", None)
         if isinstance(partial, bytes):
-            retain_response(partial)
+            try:
+                retain_response(partial)
+            except JudgeUnmeasurable as unsafe:
+                failed(unsafe)
+                raise unsafe from None
         failed(error, "cancelled" if not isinstance(error, Exception) else "failed")
         raise
