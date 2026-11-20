@@ -202,6 +202,10 @@ def _retry_after_seconds(headers, *, now=None):
     return min(60.0, max(0.0, delay)) if math.isfinite(delay) else 2.0
 
 
+# Client statuses that HTTP defines as transient; any other unmatched 4xx rejects the request itself.
+_RETRYABLE_CLIENT_STATUSES = {408, 409, 425}
+
+
 def _http_failure(status, headers, raw, record, *, api_key="", url=""):
     """Keep generation and capacity errors on the same auth/quota/rate-limit path."""
     detail = raw.decode("utf-8", errors="replace")
@@ -218,7 +222,9 @@ def _http_failure(status, headers, raw, record, *, api_key="", url=""):
     elif status == 429:
         kind = "rate_limit"
     else:
-        kind = infra[0] if infra else "auth" if status == 403 else "service"
+        kind = infra[0] if infra else "auth" if status == 403 else (
+            "request_rejected" if 400 <= status < 500 and status not in _RETRYABLE_CLIENT_STATUSES
+            else "service")
     detail = _safe_transport_text(detail, api_key, url)
     failure = JudgeUnmeasurable(kind, f"Judge HTTP {status}: {detail[:4000]}")
     record.update(error_kind=kind, retryable=failure.retryable)
@@ -514,8 +520,13 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw_response = response.read()
                 retain_response(raw_response, getattr(response, "status", 200), getattr(response, "headers", {}))
-        document = json.loads(raw_response)
+        try:
+            document = json.loads(raw_response)
+        except (ValueError, UnicodeDecodeError) as error:
+            raise JudgeUnmeasurable("service", "Judge 2xx response is not JSON") from error
         save_json("api-response", document)
+        if not isinstance(document, dict):
+            raise JudgeUnmeasurable("service", "Judge 2xx response is not a JSON object")
         actual_model = document.get("model")
         process.update(actual_model=actual_model, usage=document.get("usage"))
         save_json("process", process)
@@ -525,11 +536,19 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                                 process, api_key=api_key, url=request.full_url)
         if actual_model != model:
             raise JudgeUnmeasurable("model_mismatch", f"Judge returned model {actual_model!r}, expected {model!r}")
+        # A malformed provider envelope is a transport failure, not the model's answer.
         if protocol == "anthropic":
-            answer = anthropic_response_text(document)
+            try:
+                answer = anthropic_response_text(document)
+            except ValueError as error:
+                raise JudgeUnmeasurable("service", f"Judge 2xx envelope is malformed: {error}") from error
             finish_reason = document.get("stop_reason")
         else:
-            choice = document["choices"][0]
+            choices = document.get("choices")
+            if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                    and isinstance(choices[0].get("message"), dict)):
+                raise JudgeUnmeasurable("service", "Judge 2xx envelope has no choice message")
+            choice = choices[0]
             answer = choice["message"].get("content")
             finish_reason = choice.get("finish_reason")
         if isinstance(answer, str):

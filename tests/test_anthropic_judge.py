@@ -236,11 +236,13 @@ def test_anthropic_failures_retain_wire_usage_without_creating_a_verdict(tmp_pat
         document.pop("type")
         document["choices"] = [{"message": {"content": json.dumps(ANSWER)}}]
     raw = mock_response(monkeypatch, document)
-    expected = JudgeUnmeasurable if failure in {"truncated", "model_mismatch"} else ValueError
+    # A malformed provider envelope is a transport failure, not an invalid answer.
+    kinds = {"truncated": "truncated", "model_mismatch": "model_mismatch", "openai_envelope": "service"}
+    expected = JudgeUnmeasurable if failure in kinds else ValueError
     with pytest.raises(expected) as error:
         invoke_deepseek_json(tmp_path, PROMPT, "judgment", MODEL, 180, [])
-    if failure in {"truncated", "model_mismatch"}:
-        assert error.value.kind == failure
+    if failure in kinds:
+        assert error.value.kind == kinds[failure]
     path = next((tmp_path / "invocations").iterdir())
     verified = verify_invocation(path, require_completed=False)
     assert verified["parsed"] is None and verified["process"]["status"] == "failed"

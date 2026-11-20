@@ -296,6 +296,28 @@ def test_model_mismatch_stops_the_queue_without_spending_retries(tmp_path, monke
     assert driver.read(work / "resume-status.json")["status"] == "PAUSED"
 
 
+def test_malformed_2xx_envelope_retries_its_slot_without_cancelling_siblings(tmp_path, monkeypatch):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["max_attempts"] = 2
+    calls, waits = wire(monkeypatch, spec, {})
+    reply = urllib.request.urlopen
+
+    def first_without_choices(request, **kwargs):
+        document = json.loads(reply(request, **kwargs).read())
+        if calls == ["judgment-0001-r1-a1"]:
+            document.pop("choices")
+        return BytesIO(json.dumps(document).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", first_without_choices)
+    slots = judge(work, frozen)
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert [slot["accepted_attempt"] for slot in slots] == [2, 1, 1, 1]
+    assert len(calls) == 5 and waits == [1]
+    failed = driver.read(work / "judgment-0001-r1-a1-process.json")
+    assert failed["status"] == "failed" and failed["error_kind"] == "service"
+    assert release(work, spec_path, slots)["status"] == "READY"
+
+
 def test_completed_pass_fail_and_unknown_are_never_selected_for_retry(tmp_path, monkeypatch):
     work, spec, frozen, _ = checkpoint(tmp_path)
     outcomes = {"judgment-0001-r1-a1": "FAIL", "judgment-0001-r2-a1": "UNKNOWN",

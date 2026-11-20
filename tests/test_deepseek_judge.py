@@ -139,6 +139,49 @@ def test_deepseek_http_auth_failure_is_not_a_game_verdict(tmp_path, monkeypatch)
     assert json.loads((tmp_path / "judgment-process.json").read_text())["status"] == "failed"
 
 
+@pytest.mark.parametrize("status,body,kind", [
+    (400, b'{"error":{"message":"Invalid parameter: response_format"}}', "request_rejected"),
+    (404, b"<html>Not Found</html>", "request_rejected"),
+    (413, b'{"error":"payload too large"}', "request_rejected"),
+    (422, b'{"detail":"unprocessable"}', "request_rejected"),
+    (408, b"request timeout", "service"),
+    (409, b'{"error":"conflict"}', "service"),
+])
+def test_unmatched_client_errors_are_classified_explicitly(tmp_path, monkeypatch, status, body, kind):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
+
+    def rejected(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.deepseek.com/chat/completions", status, "rejected", {},
+                                     io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", rejected)
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    # Resending an identical request the endpoint rejected cannot succeed.
+    assert error.value.kind == kind and error.value.retryable is (kind == "service")
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["error_kind"] == kind and process["retryable"] is (kind == "service")
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps({"model": "deepseek-flash", "usage": {"total_tokens": 1}}).encode(),
+    json.dumps({"model": "deepseek-flash", "choices": []}).encode(),
+    json.dumps({"model": "deepseek-flash", "choices": [{"message": "text"}]}).encode(),
+    b"[]", b"<html>gateway ok</html>",
+])
+def test_malformed_2xx_envelope_is_a_retryable_transport_failure(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
+    response = Response(None)
+    response.raw = raw
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: response)
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    assert error.value.kind == "service" and error.value.retryable
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["error_kind"] == "service"
+    assert (tmp_path / process["invocation"] / "response-wire.bin").read_bytes() == raw
+
+
 def test_scene_entry_supports_explicit_deepseek_without_codex(tmp_path, monkeypatch):
     (tmp_path / "request.json").write_text('{"entry":"index.html"}')
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")

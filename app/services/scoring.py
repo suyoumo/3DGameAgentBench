@@ -48,7 +48,8 @@ class JudgeUnmeasurable(Exception):
                another judge invocation and produces the same failure.
     """
 
-    NON_RETRYABLE = {"auth", "quota", "access_denied", "binary_missing", "cancelled", "model_mismatch"}
+    NON_RETRYABLE = {"auth", "quota", "access_denied", "binary_missing", "cancelled", "model_mismatch",
+                     "request_rejected"}
 
     def __init__(self, kind: str, detail: str = ""):
         self.kind = kind
