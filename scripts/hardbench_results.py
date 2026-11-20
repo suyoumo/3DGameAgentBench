@@ -17,7 +17,7 @@ from app.services.evaluation_copy import copy_evaluation_file
 from app.services.archive_package_v3 import verify_checkpoint
 from app.services.folder_eval import scan_folder, web_files
 from app.services.judge_provenance import atomic_write_json, object_sha256
-from app.services.scene_harness import HARDBENCH_V5_XHIGH_JUDGE_HARNESS
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JUDGE_HARNESS, scene_codex_model
 from scripts.prepare_hardbench_v5 import prepare_trajectory
 
 
@@ -387,7 +387,10 @@ def game_files(result, n, archive_hashes=None, *, authoring=None):
         yield cp, (prefix / layout / entry).as_posix(), mapping
 
 
-def bind(package, result, requested, work_base, *, authoring=None):
+def bind(package, result, requested, work_base, *, authoring=None,
+         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS):
+    if not judge_harness.endswith(CODEX_XHIGH_SUFFIX) or not scene_codex_model(judge_harness, allow_xhigh=True):
+        raise ValueError(f"HardBench v5 requires a Codex @xhigh judge harness: {judge_harness}")
     package, result = package.resolve(), result.resolve(strict=True)
     index = read(relative_file(package, "package.json"))
     if index["format"] != "hardbench-evaluator-pack/v1":
@@ -420,8 +423,7 @@ def bind(package, result, requested, work_base, *, authoring=None):
         _verify_authoring_prompts(receipt, authoring[3], [private / row["prompt_path"] for row in rows])
     outputs = list(game_files(result, len(rows), receipt.get("checkpoint_hashes"), authoring=authoring))
     source_hashes = {dest.as_posix(): sha(src) for _, _, mapping in outputs for dest, src in mapping.items()}
-    harnesses = dict.fromkeys(("judge_harness", "decomposition_harness", "progress_harness"),
-                              HARDBENCH_V5_XHIGH_JUDGE_HARNESS)
+    harnesses = dict.fromkeys(("judge_harness", "decomposition_harness", "progress_harness"), judge_harness)
     binding = {"task": key, "result": str(selected),
                "run": receipt, "package_hash": object_sha256(index),
                "source_hashes": source_hashes, "harnesses": harnesses}
@@ -483,6 +485,8 @@ def main():
     run.add_argument("--task")
     run.add_argument("--output-dir", "--work-root", dest="output_dir", type=Path, default=DEFAULT_OUTPUT_DIR,
                      help="Parent of per-task reports, reviewed specifications and resume state")
+    run.add_argument("--judge-harness", default=HARDBENCH_V5_XHIGH_JUDGE_HARNESS,
+                     help="Codex @xhigh selector for review, scene preparation, judgment and progress")
     run.add_argument("--preflight-only", action="store_true")
     run.add_argument("--api", default="http://127.0.0.1:8404")
     args = parser.parse_args()
@@ -504,7 +508,8 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError("Another process is evaluating this result") from None
-            work, run_id = bind(args.package, result, args.task, output, authoring=authoring)
+            work, run_id = bind(args.package, result, args.task, output, authoring=authoring,
+                                judge_harness=args.judge_harness)
             report = work / f"{run_id}.json"
             command = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
                        str(work / "inputs/trajectory.json"), "--id", run_id, "--api", args.api,

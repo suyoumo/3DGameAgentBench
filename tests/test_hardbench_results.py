@@ -57,6 +57,46 @@ def test_result_only_binding_and_native_request(example):
         hb.bind(pack, result, None, workspace)
 
 
+def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch):
+    pack, result, workspace = example
+    sol, terra = hb.HARDBENCH_V5_XHIGH_JUDGE_HARNESS, "codex+gpt-6.1-terra@xhigh"
+    keys = ("judge_harness", "decomposition_harness", "progress_harness")
+    default = hb.bind(pack, result, None, workspace)
+    assert hb.bind(pack, result, None, workspace, judge_harness=sol) == default
+    selected = hb.bind(pack, result, None, workspace, judge_harness=terra)
+    assert selected[0] != default[0] and selected[1] != default[1]
+    for (work, run_id), harness in ((default, sol), (selected, terra)):
+        identity = hb.read(work / "result-binding.json")["identity"]
+        # The default identity keeps its original shape, so existing run IDs are unchanged.
+        assert set(identity) == {"task", "result", "run", "package_hash", "source_hashes", "harnesses"}
+        assert identity["harnesses"] == dict.fromkeys(keys, harness)
+        assert run_id == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
+        bindings = hb.read(work / "bindings.json")
+        data = runner.prepare(work / "inputs/trajectory.json")
+        assert all(bindings[key] == data[key] == harness for key in keys)
+    for key in keys:
+        with pytest.raises(ValueError, match=key):
+            runner.check_resume({**data, key: sol}, data)
+    calls = []
+    monkeypatch.setattr(hb.subprocess, "run", lambda command, **_: calls.append(command) or SimpleNamespace(returncode=1))
+    (default[0] / f"{default[1]}.json").write_text("{}")
+    args = ["evaluate", "run", "--package", str(pack), str(result), "--output-dir", str(workspace)]
+    for extra in ([], ["--judge-harness", sol], ["--judge-harness", terra]):
+        monkeypatch.setattr(hb.sys, "argv", args + extra)
+        assert hb.main() == 1
+    assert [(c[c.index("--id") + 1], "--resume" in c) for c in calls] == [
+        (default[1], True), (default[1], True), (selected[1], False)]
+    for invalid in ("codex+gpt-6.1-terra", "deepseek-api+gpt-6.1-terra", "qwencli+qwen3.7-plus@xhigh"):
+        monkeypatch.setattr(hb.sys, "argv", args + ["--judge-harness", invalid])
+        with pytest.raises(SystemExit, match="2"):
+            hb.main()
+    assert len(calls) == 3
+    assert sorted(p.name for p in (workspace / "T001").iterdir()) == sorted([default[1], selected[1]])
+    (selected[0] / "bindings.json").write_text(json.dumps({**bindings, "judge_harness": sol}))
+    with pytest.raises(ValueError, match="Prepared input changed"):
+        hb.bind(pack, result, None, workspace, judge_harness=terra)
+
+
 def test_cp_completeness_and_identity(example):
     pack, result, workspace = example
     with pytest.raises(ValueError, match="conflicting task"):

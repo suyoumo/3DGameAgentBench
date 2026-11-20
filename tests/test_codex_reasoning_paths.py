@@ -18,10 +18,10 @@ from test_folder_trajectory_runner import artifact_for, checkpoint_manifest
 from test_hardbench_v5_adapter import package
 
 
+@pytest.mark.parametrize("base", ["codex+gpt-6.1-sol", "codex+gpt-6.1-terra"])
 @pytest.mark.parametrize("effort", ["medium", "xhigh"])
-def test_folder_judge_selector_reaches_codex_and_receipt(tmp_path, monkeypatch, effort):
-    base = "codex+gpt-6.1-sol"
-    harness = scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS if effort == "xhigh" else base
+def test_folder_judge_selector_reaches_codex_and_receipt(tmp_path, monkeypatch, effort, base):
+    harness = base + scene_harness.CODEX_XHIGH_SUFFIX if effort == "xhigh" else base
     manifest_path = checkpoint_manifest(tmp_path)
     manifest = json.loads(manifest_path.read_text())
     manifest_path.write_text(json.dumps({**manifest, "judge_harness": harness}))
@@ -49,7 +49,7 @@ def test_folder_judge_selector_reaches_codex_and_receipt(tmp_path, monkeypatch, 
     assert asyncio.run(scene_harness.invoke_json(
         tmp_path, "Return JSON", "judgment", request.judge_harness, 5)) == {"ok": True}
     argv = launch.await_args.args
-    assert argv[argv.index("-m") + 1] == "gpt-6.1-sol"
+    assert argv[argv.index("-m") + 1] == base.removeprefix("codex+")
     assert "--ignore-user-config" in argv
     assert argv[argv.index("-c") + 1] == f'model_reasoning_effort="{effort}"'
     process = json.loads((tmp_path / "judgment-process.json").read_text())
@@ -104,11 +104,11 @@ def test_progress_xhigh_changes_adaptive_receipt_and_start_mapping_identity(tmp_
     assert original != binding_file(tmp_path, plugin, items, harness_id=harness, prompt_sha256="prompt")
 
 
-def test_v5_semantic_review_uses_xhigh_data_only_transport(tmp_path, monkeypatch, package):
+@pytest.mark.parametrize("harness", [scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS, "codex+gpt-6.1-terra@xhigh"])
+def test_v5_semantic_review_uses_xhigh_data_only_transport(tmp_path, monkeypatch, package, harness):
     from scripts.prepare_hardbench_v5 import prepare_trajectory
 
     source, _, bindings = package
-    harness = scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS
     keys = ("judge_harness", "progress_harness", "decomposition_harness")
     bindings_path = tmp_path / "bindings.json"
     bindings_path.write_text(json.dumps({**bindings, **dict.fromkeys(keys, harness)}))
@@ -119,6 +119,7 @@ def test_v5_semantic_review_uses_xhigh_data_only_transport(tmp_path, monkeypatch
     monkeypatch.setattr(scene_harness.shutil, "which", lambda _: "codex")
 
     async def launch(*argv, cwd, **kwargs):
+        assert argv[argv.index("-m") + 1] == harness.removeprefix("codex+").removesuffix("@xhigh")
         assert argv[argv.index("-c") + 1] == 'model_reasoning_effort="xhigh"'
         assert not (Path(cwd) / "source").exists()
 
@@ -141,6 +142,20 @@ def test_v5_semantic_review_uses_xhigh_data_only_transport(tmp_path, monkeypatch
     process = json.loads((saved / "review-process.json").read_text())
     assert process["reasoning_effort"] == "xhigh"
     assert runner.check_resume(json.loads(report.read_text()), runner.prepare(manifest)) is None
+
+
+def test_terra_is_a_scene_only_selector_not_a_generation_preset(tmp_path):
+    from app.config import HARNESS_PRESETS
+
+    for harness in ("codex+gpt-6.1-terra", "codex+gpt-6.1-terra@xhigh"):
+        assert scene_harness.scene_codex_model(harness, allow_xhigh=True) == "gpt-6.1-terra"
+    assert scene_harness.scene_codex_model("codex+gpt-6.1-terra@xhigh") is None
+    assert scene_harness.scene_codex_model("deepseek-api+gpt-6.1-terra", allow_xhigh=True) is None
+    assert scene_harness.scene_codex_reasoning_effort("codex+gpt-6.1-terra@xhigh") == "xhigh"
+    assert _model_settings("codex+gpt-6.1-terra@xhigh")["configured_parameters"] == {"reasoning_effort": "xhigh"}
+    assert "codex+gpt-6.1-terra" not in HARNESS_PRESETS
+    with pytest.raises(ValueError, match="Unknown harness"):
+        build_harness_invocation("codex+gpt-6.1-terra", "Generate game", tmp_path / "game")
 
 
 def test_xhigh_does_not_fall_back_to_external_judge(tmp_path, monkeypatch):
