@@ -60,10 +60,12 @@ def _parse_evaluation(node, source):
     return None
 
 
-def check_plan_javascript(plan):
+def check_plan_javascript(plan, *, require_node=False):
     """Parse evaluated Plan fields without executing them or starting a browser."""
     node = shutil.which('node')
     if not node:
+        if require_node:
+            raise ValueError("Node.js is required for evaluated Plan JavaScript syntax validation")
         return
     for scenario in plan.scenarios:
         expressions = [(name, getattr(scenario, name)) for name in (

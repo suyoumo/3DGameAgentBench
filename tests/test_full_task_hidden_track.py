@@ -1,8 +1,11 @@
 """A whole-task release cannot rank a public-only final table as the complete task."""
 import asyncio
 
+import pytest
+
 from scripts import run_full_task_evaluation as driver
 from test_full_task_resume import prepared_task, wire
+from test_release_tracks import track_bundle
 
 
 def finished_run(tmp_path, monkeypatch, *, change=None):
@@ -38,16 +41,37 @@ def test_audited_empty_hidden_table_keeps_public_only_task_rankable(tmp_path, mo
     assert status["status"] == "COMPLETED"
 
 
-def test_final_table_that_carries_hidden_parents_keeps_one_combined_bundle(tmp_path, monkeypatch):
-    def combined(final, spec):
+def test_hidden_labels_cannot_replace_the_required_public_table(tmp_path, monkeypatch):
+    def relabel(final, spec):
         final.pop("hidden_empty_authoring")
         spec["parent_tracks"] = {row["id"]: "hidden" for row in spec["input"]["rubrics"]}
-        path = tmp_path / "combined-spec.json"
-        driver.write(path, spec)
-        final["specification"] = str(path)
+        driver.write(final["specification"], spec)
+        request = tmp_path / "output/cp1/request.json"
+        driver.write(request, {**driver.read(request), "rubric_specification": spec})
+        receipt = request.parent / "capture-completed.json"
+        value = driver.read(receipt)
+        value["files"][request.name] = driver.file_sha256(request)
+        driver.write(receipt, value)
 
-    # The single-table reader already scores hidden-tagged parents in the combined track.
-    _, document, report = finished_run(tmp_path, monkeypatch, change=combined)
-    assert "tracks" not in document["artifacts"]["checkpoints"][0]
-    assert not any("final hidden table" in reason or "final_hidden_table" in reason
-                   for reason in report["failed_reasons"])
+    status, document, report = finished_run(tmp_path, monkeypatch, change=relabel)
+    assert report["status"] == "REVIEW_REQUIRED" and not report["formal_ranking"]
+    assert any("public bundle contains another rubric track" in reason for reason in report["failed_reasons"])
+    assert "tracks" in document["artifacts"]["checkpoints"][0] and status["status"] == "NEEDS_REVIEW"
+
+
+@pytest.mark.parametrize("wrong_binding", [False, True])
+def test_real_final_hidden_bundle_requires_verified_public_binding(tmp_path, monkeypatch, wrong_binding):
+    def attach(final, spec):
+        final.pop("hidden_empty_authoring")
+        bundle, _ = track_bundle(tmp_path, "hidden", public_hashes={
+            "1": "0" * 64 if wrong_binding else driver.canonical_hash(spec)}, failing=True, weight=3)
+        final["hidden"] = bundle
+
+    _, _, report = finished_run(tmp_path, monkeypatch, change=attach)
+    if wrong_binding:
+        assert not report["formal_ranking"]
+        assert any("public specification bindings differ" in reason for reason in report["failed_reasons"])
+    else:
+        assert report["formal_ranking"], report["failed_reasons"]
+        assert report["final_scores"]["hidden"]["score"] == 0
+        assert report["final_scores"]["public"]["score"] == 1

@@ -8,8 +8,9 @@ silently reset its attempt budget. No model call is made by --capture-only.
 Use --acquire-only for adaptive browser acquisition without subsequent judging.
 New captures record scene video by default; policy.record_video=false opts out.
 Retained captures are reused as-is, including older captures without video.
-A final specification without hidden-track parents is released as the public track; it ranks
-only with the final checkpoint's hidden_empty_authoring (an audited empty hidden table).
+Each checkpoint supplies the public track. The final checkpoint may include `hidden` (a
+release bundle with a hash-bound specification and candidate archive, paths relative to
+the release output) or `hidden_empty_authoring` (an audited empty table), never both.
 """
 from __future__ import annotations
 
@@ -52,14 +53,13 @@ from app.services.judge_provenance import (
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.progress_plugin import install_plugin
-from app.services.score_statistics import criterion_tracks
 from app.services.scene_checkpoint import SceneCheckpointStore
 from app.services.scene_harness import (
     ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, TaskCaptureFailure, _atomic_plugin_material,
     _check_atomic_plugin_plan, execute_plan, invoke_json, validate_captured_runtime, validate_captured_scene,
     bind_plan_actor, plan_actor_binding_record, apply_insertions,
 )
-from app.services.scene_syntax import check_inserted_javascript
+from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.release_readiness import evaluate
@@ -475,6 +475,7 @@ def reviewed_acquisition(item, plugin_context=None):
     from scripts.run_artifact_validation import reviewed_bridge
 
     plan, review, projection = Plan.model_validate(read(item["plan"])), read(item["review"]), {}
+    check_plan_javascript(plan, require_node=True)
     if read(item["specification"]).get("assurance_mode") == "advisory_audit":
         # A frozen manifest has no candidate repair; keep the safe subset, as a final candidate does.
         safe, blocked = safe_subplan(plan, validate_scene_audit(review, plan))
@@ -1496,6 +1497,14 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
     inputs = {str(Path(row[field]).resolve()): file_sha256(row[field])
               for row in manifest["checkpoints"] for field in ("specification", "plan", "review")}
     final_item = manifest["checkpoints"][-1]
+    if any("hidden" in row or "hidden_empty_authoring" in row for row in manifest["checkpoints"][:-1]):
+        raise ValueError("Only the final checkpoint can declare hidden evidence")
+    if "hidden" in final_item and "hidden_empty_authoring" in final_item:
+        raise ValueError("Specify either hidden or hidden_empty_authoring, not both")
+    if "hidden" in final_item and (not isinstance(final_item["hidden"], dict)
+                                   or not {"specification", "candidate"} <= final_item["hidden"].keys()
+                                   or "empty_authoring" in final_item["hidden"]):
+        raise ValueError("Final hidden bundle requires a specification and candidate")
     if "hidden_empty_authoring" in final_item:
         inputs[str(Path(final_item["hidden_empty_authoring"]).resolve())] = file_sha256(
             final_item["hidden_empty_authoring"])
@@ -1562,6 +1571,17 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         transport = policy.get("transport", "stepfun-openai-chat")
         if protocol not in {"openai", "anthropic"} or not isinstance(transport, str) or not transport.strip():
             raise ValueError("Judge policy requires a supported api_protocol and nonempty transport")
+        # Resolve the credential before changing the process-wide endpoint or other settings.
+        key = os.environ.get("JUDGE_API_KEY")
+        prompted = not key
+        if prompted:
+            key = getpass.getpass(f"{model} credential (not echoed): ")
+            if not key.strip():
+                raise ValueError("A nonempty judge credential is required")
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        if _PROMPTED_CREDENTIAL.get("sha256") == digest and _PROMPTED_CREDENTIAL["base_url"] != policy["base_url"]:
+            raise ValueError("The judge credential prompted in this process belongs to another base_url; "
+                             "run each judge endpoint in its own process")
         os.environ.update(JUDGE_BASE_URL=policy["base_url"], JUDGE_TRANSPORT=transport,
                           JUDGE_API_PROTOCOL=protocol,
                           JUDGE_MAX_OUTPUT_TOKENS=str(policy["max_output_tokens"]), JUDGE_USE_CURL="1",
@@ -1571,16 +1591,9 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         else:
             os.environ["JUDGE_REASONING_EFFORT"] = policy["reasoning_effort"]
         generation_request_parameters(model)
-        if not os.environ.get("JUDGE_API_KEY"):
-            os.environ["JUDGE_API_KEY"] = getpass.getpass(f"{model} credential (not echoed): ")
-            _PROMPTED_CREDENTIAL.update(
-                sha256=hashlib.sha256(os.environ["JUDGE_API_KEY"].encode()).hexdigest(),
-                base_url=policy["base_url"])
-        elif (_PROMPTED_CREDENTIAL.get("sha256")
-              == hashlib.sha256(os.environ["JUDGE_API_KEY"].encode()).hexdigest()
-              and _PROMPTED_CREDENTIAL["base_url"] != policy["base_url"]):
-            raise ValueError("The judge credential prompted in this process belongs to another base_url; "
-                             "run each judge endpoint in its own process")
+        if prompted:
+            os.environ["JUDGE_API_KEY"] = key
+            _PROMPTED_CREDENTIAL.update(sha256=digest, base_url=policy["base_url"])
     limiter = asyncio.Semaphore(policy["concurrency"])
     started = time.monotonic()
     bundles = []
@@ -1623,13 +1636,27 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
             initialize_checkpoint(work, item["source"], sources[str(cp)], capture_bindings,
                                   plugin_context=plugin_context, plugin_start=plugin_starts.get(str(cp)),
                                   plan=plan, game_files=games.get(str(cp), sources[str(cp)]))
+        completed = work / "capture-completed.json"
         if plugin_context is not None:
             if (read(work / "atomic-start.json") != plugin_starts[str(cp)]
                     or read(work / "request.json").get("atomic_plugin") != _atomic_plugin_material(plugin_context)
                     or files(work / "source") != sources[str(cp)] or files(work / "game") != games[str(cp)]
                     or any(file_sha256(path) != digest for path, digest in inputs.items())):
                 raise ValueError("Frozen atomic plugin inputs or installed game changed")
-        if not (work / "capture-completed.json").exists():
+        syntax_path = work / "adapter-syntax.json"
+        if plugin_context is not None or (
+                not completed.exists() and plan.scenarios and not (work / "scene-capture-identity.json").exists()):
+            paths = {edit.path for edit in plan.insertions}
+            if plugin_context is not None and plugin_context.package:
+                paths.update(edit["path"] for edit in plugin_context.package["plan"]["insertions"])
+            syntax = await run_local_check(check_inserted_javascript, work / "source", work / "game", sorted(paths))
+            if paths and syntax["status"] != "checked":
+                raise ValueError("Reviewed insertions require a JavaScript syntax check before capture or reuse")
+            if syntax_path.exists() and read(syntax_path) != syntax:
+                raise ValueError("Retained adapter syntax preflight changed")
+            if not completed.exists() and not syntax_path.exists():
+                write(syntax_path, syntax)
+        if not completed.exists():
             scene_checkpoints = None
             can_resume_capture = plugin_context is None and bool(plan.scenarios)
             marker = work / "scene-capture-identity.json"
@@ -1649,11 +1676,6 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                         or files(work / "game") != games.get(str(cp), sources[str(cp)])):
                     raise ValueError("Frozen whole-task source or game changed")
                 await run_local_check(capture_identity)
-                if not marker.exists() and not (work / "adapter-syntax.json").exists():
-                    # Whole-task capture uses the original game plus only its reviewed insertions.
-                    write(work / "adapter-syntax.json", await run_local_check(
-                        check_inserted_javascript, work / "source", work / "game",
-                        sorted({edit.path for edit in plan.insertions})))
                 scene_checkpoints = SceneCheckpointStore(work, identity=capture_identity)
             capture_options = {}
             if scene_checkpoints is not None:
@@ -1677,10 +1699,10 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                         or any(file_sha256(path) != digest for path, digest in inputs.items())
                         or atomic_plugin_code_hashes() != frozen["atomic_plugin_code"]):
                     raise ValueError("Atomic plugin capture changed frozen inputs or code")
-            write(work / "capture-completed.json", {
+            write(completed, {
                 "files": files(work), "judge_calls": 0, "record_video": record_video})
         else:
-            for name, digest in read(work / "capture-completed.json")["files"].items():
+            for name, digest in read(completed)["files"].items():
                 if file_sha256(work / name) != digest:
                     raise ValueError("Retained capture changed")
             if (Plan.model_validate(read(work / "plan.json")) != plan
@@ -1709,15 +1731,13 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                                       "repeats": repeat_descriptors(slots)}})
         write(output / "progress.json", {"finished_checkpoint": cp, "wall_seconds": time.monotonic() - started})
     if not evidence_only and (capture_failure or len(bundles) == manifest["final_checkpoint"]):
-        final_spec = read(final_item["specification"])
-        if "hidden" not in criterion_tracks(final_spec["input"]["rubrics"], final_spec).values():
-            # A public-only final table is not the hidden track. The dual-track reader requires
-            # the final hidden table or an audited empty one (final hidden_empty_authoring).
-            hidden = ({"hidden": {"empty_authoring": reference(final_item["hidden_empty_authoring"])}}
-                      if "hidden_empty_authoring" in final_item else {})
-            bundles = [{"checkpoint": row["checkpoint"], "tracks": {
-                "public": row, **(hidden if row["checkpoint"] == final_item["checkpoint"] else {})}}
-                for row in bundles]
+        bundles = [{"checkpoint": row["checkpoint"], "tracks": {"public": row}} for row in bundles]
+        if not capture_failure:
+            if "hidden" in final_item:
+                bundles[-1]["tracks"]["hidden"] = final_item["hidden"]
+            elif "hidden_empty_authoring" in final_item:
+                path = str(Path(final_item["hidden_empty_authoring"]).resolve())
+                bundles[-1]["tracks"]["hidden"] = {"empty_authoring": {"path": path, "sha256": inputs[path]}}
         document = {"task": manifest["task"], "final_checkpoint": manifest["final_checkpoint"],
                     "scope": {"kind": "task"}, "artifacts": {"checkpoints": bundles}}
         if capture_failure:
