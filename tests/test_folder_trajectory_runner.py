@@ -192,11 +192,66 @@ def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompo
     asyncio.run(runner.execute(args, data, path))
     assert sorted(decomp_calls) == [1, 2] and len(posts) == 2
     assert data["summary"]["trajectory"] == data["summary"]["final"] == 1
+    assert "evaluation_scope" not in data and "evaluation_scope" not in data["summary"]
     restored = json.loads(path.read_text(encoding="utf-8"))
     runner.check_resume(restored, runner.prepare(manifest_path))
     asyncio.run(runner.execute(args, restored, path))
     assert sorted(decomp_calls) == [1, 2] and len(posts) == 2
     assert sorted(gets) == ["/api/eval/task1", "/api/eval/task1", "/api/eval/task2", "/api/eval/task2"]
+
+
+@pytest.mark.parametrize("judged", [True, False])
+def test_final_checkpoint_scope_scores_only_the_final_round_without_trajectory(tmp_path, monkeypatch, judged):
+    manifest_path = checkpoint_manifest(tmp_path)
+    manifest = json.loads(manifest_path.read_text())
+    full = runner.prepare(manifest_path)
+    manifest_path.write_text(json.dumps({**manifest, "evaluation_scope": "final_checkpoint"}))
+    data = runner.prepare(manifest_path)
+    assert [item["checkpoint"] for item in data["rounds"]] == [2]
+    # Earlier rounds remain history, so the final checkpoint's frozen inputs are those of a full run.
+    assert data["rounds"][0]["decomposition_request"] == full["rounds"][1]["decomposition_request"]
+    unscoped = {key: value for key, value in data.items() if key != "evaluation_scope"}
+    with pytest.raises(ValueError, match="evaluation_scope"):
+        runner.check_resume(unscoped, data)
+    with pytest.raises(ValueError, match="Resume fingerprint mismatch"):
+        runner.check_resume(full, data)
+    posts = []
+
+    async def decompose(request, destination, **kwargs):
+        destination.mkdir(parents=True)
+        artifact = artifact_for(request)
+        (destination / "detailed_rubrics.json").write_text(json.dumps(artifact), encoding="utf-8")
+        return artifact
+
+    async def handle(request):
+        if request.method == "POST":
+            posts.append(json.loads(request.content)["rubric_specification"]["input"]["checkpoint"])
+            return httpx.Response(200, json={"id": "task2"})
+        row = ({"criterion_id": "r2", "passed": True, "evidence_type": "scene_harness"} if judged else
+               {"criterion_id": "r2", "evidence_type": "not_evaluated"})
+        return httpx.Response(200, json={"status": "completed",
+            "rubric_specification_sha256": data["rounds"][0]["rubric_specification_sha256"], "runs": [
+            {"id": "run2", "status": "completed", "score": 1 if judged else None, "judge_results": [row]}]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(runner.httpx, "AsyncClient",
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner, "decompose_rubrics", decompose)
+    path = tmp_path / "report.json"
+    asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, path))
+    summary = json.loads(path.read_text(encoding="utf-8"))["summary"]
+    assert posts == [2]
+    assert (summary["evaluation_scope"], summary["evaluated_checkpoints"]) == ("final_checkpoint", [2])
+    assert [row["checkpoint"] for row in summary["rounds"]] == [2]
+    assert summary["trajectory"] is None and summary["trajectory_scores"] is None
+    assert summary["complete"] is judged
+    assert summary["final"] == summary["final_scores"]["combined"]["score"] == (1 if judged else None)
+    assert summary["missing_checkpoints"] == ([] if judged else [2])
+    runner.check_resume(json.loads(path.read_text(encoding="utf-8")), runner.prepare(manifest_path))
+    for invalid in ({"evaluation_scope": "all"}, {"evaluation_scope": "final_checkpoint", "final_checkpoint": 3}):
+        manifest_path.write_text(json.dumps({**manifest, **invalid}))
+        with pytest.raises(ValueError, match="evaluation_scope"):
+            runner.prepare(manifest_path)
 
 
 def test_resume_recovers_published_specification_before_report_save(tmp_path, monkeypatch):

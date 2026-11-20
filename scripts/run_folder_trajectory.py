@@ -25,7 +25,7 @@ from app.services.rubric_decomposition import DecompositionRequest, InvalidDecom
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model, source_prompt_chars
 from app.services.scoring import JudgeUnmeasurable
-from app.services.trajectory_eval import (RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
+from app.services.trajectory_eval import (FINAL_CHECKPOINT_SCOPE, RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
                                           invalidate_rubric_summary)
 
 DEFAULT_RUBRIC_HARNESS = "codex+gpt-6-astra"
@@ -181,10 +181,18 @@ def prepare(spec_path):
                 change["introduce"] += json.loads(source.read_text(encoding="utf-8"))
                 inputs[str(source)] = digest(source)
     rounds = compile_rounds(spec)
+    selected = list(zip(rounds, spec["rounds"]))
+    if "evaluation_scope" in spec:
+        if (not rubric_mode or spec["evaluation_scope"] != FINAL_CHECKPOINT_SCOPE
+                or spec.get("final_checkpoint") != len(rounds)):
+            raise ValueError("evaluation_scope=final_checkpoint requires rubric_cp_v1 bound through its final checkpoint")
+        # Earlier checkpoints remain history in the final decomposition request; they are not evaluated.
+        selected = selected[-1:]
+        rounds = [rounds[-1]]
     if spec.get("isolated_checkpoints") and (not rubric_mode or spec.get("checkpoint_bindings")):
         raise ValueError("Isolated checkpoint sources require rubric_cp_v1 without external plugin bindings")
     scan = None if spec.get("isolated_checkpoints") else scan_folder(spec["root"])
-    for item, original in zip(rounds, spec["rounds"]):
+    for item, original in selected:
         source, entry = checkpoint_source(spec, item)
         if entry not in (scan or scan_folder(str(source)))["entries"]:
             raise ValueError(f"Missing entry: {item['entry']}")
@@ -345,7 +353,8 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
     keys = ["input_hashes", "source_hashes", "judge_harness", "judge_timeout", "record_video",
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
-        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint"]
+        keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint",
+                 "evaluation_scope"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
     if prepared.get("scoring_mode") == "scene_harness" and prepared.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
@@ -506,7 +515,8 @@ async def execute(args, data, path):
         await asyncio.gather(*(run(item) for item in data["rounds"]))
         local_summary = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
         if local_summary:
-            data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"))
+            data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
+                                        scope=data.get("evaluation_scope"))
         else:
             report = await client.get(f"/api/trajectories/{args.id}")
             report.raise_for_status()
@@ -557,6 +567,7 @@ def main():
                                   "rem": len(r["absence_ids"])} for r in data["rounds"]],
                       "source_files": len(data["source_hashes"]), "record_video": data["record_video"],
                       "checkpoint_concurrency": data["checkpoint_concurrency"],
+                      **({"evaluation_scope": data["evaluation_scope"]} if "evaluation_scope" in data else {}),
                       "source_prompt_chars": source_chars, "prompt_char_limit": 950_000}), flush=True)
     over = sorted(round_ for round_, chars in source_chars.items() if chars > 950_000)
     if over and scene_codex_model(data["judge_harness"], allow_xhigh=True):
