@@ -3,8 +3,10 @@ from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
+from math import isfinite
 from os.path import commonprefix
 
+from app.services.frame_state_observer import SOURCE as FRAME_SAMPLE_SOURCE
 from scripts.evidence_routing import CODE_KINDS
 
 
@@ -842,3 +844,136 @@ def compact_judgment_material(material):
             'The original runtime.json on disk is unchanged.'}}
     candidate = _compact_runtime_subtrees(candidate)
     return candidate if len(serialized(candidate)) < len(serialized(best)) else best
+
+
+def accepts_sparse_samples(atom, check_dict) -> bool:
+    """Whether this frozen atom and its bound plan check permit omitted sample rows."""
+    if (not isinstance(atom, dict) or not isinstance(check_dict, dict)
+            or any(not isinstance(check_dict.get(k), str) or not check_dict[k] for k in ("atom_id", "case_id"))
+            or atom.get("id") != check_dict["atom_id"]
+            or any(check_dict.get(k) is not None for k in (
+                "action_response", "input_duration", "navigation_deadline_ms", "observe_before_action"))):
+        return False
+    template = atom.get("template")
+    if (not isinstance(template, dict) or template.get("throughout") is not False
+            or "temporal_mode" not in template or template["temporal_mode"] is not None):
+        return False
+    contract = atom.get("contract", {})
+    if not isinstance(contract, dict) or not isinstance(routes := contract.get("evidence_any_of", []), list):
+        return False
+    return all(isinstance(group, list) and all(isinstance(entry, dict) and entry.get("kind") != "video"
+                                                for entry in group)
+               for group in [contract.get("evidence", []), *routes])
+
+
+def _point_sample_scene(material, scene_id):
+    """Resolve every selected plan check to exactly one eligible frozen atom."""
+    scenes = [s for s in material.get("plan.json", {}).get("scenarios", []) if s.get("id") == scene_id]
+    if not scene_id or len(scenes) != 1 or not scenes[0].get("atomic_checks"):
+        return None
+    spec = material.get("request.json", {}).get("rubric_specification", {})
+    atoms = [a for r in spec.get("detailed_rubrics", {}).get("rubrics", []) for a in r.get("atoms", [])]
+    for check in scenes[0]["atomic_checks"]:
+        if not isinstance(check, dict):
+            return None
+        matched = [a for a in atoms if a.get("id") == check.get("atom_id")]
+        if len(matched) != 1 or not accepts_sparse_samples(matched[0], check):
+            return None
+    return scenes[0]
+
+
+def _max_sample_gap(samples, kept):
+    def clock_value(v):
+        return type(v) in (int, float) and 0 <= v and isfinite(v)
+
+    largest = None
+    for i, j in zip(kept, kept[1:]):
+        a, b = samples[i], samples[j]
+        if a["action_index"] != b["action_index"]:
+            continue
+        if a.get("source") == FRAME_SAMPLE_SOURCE or b.get("source") == FRAME_SAMPLE_SOURCE:
+            ca, cb = a.get("page_clock"), b.get("page_clock")
+            if (a.get("source") != b.get("source") or not isinstance(ca, dict) or not isinstance(cb, dict)
+                    or not all(clock_value(c.get("time_origin_ms")) for c in (ca, cb))
+                    or ca["time_origin_ms"] != cb["time_origin_ms"]):
+                return None
+            start, end = ca.get("now_ms"), cb.get("now_ms")
+        else:
+            start, end = a.get("t_ms"), b.get("t_ms")
+        if not clock_value(start) or not clock_value(end) or end < start:
+            return None
+        gap = end - start
+        largest = gap if largest is None else max(largest, gap)
+    return largest
+
+
+def fit_judgment_samples(material, budget, finish=lambda value: value):
+    """Fit one frozen point-check scene; thin only an existing readable samples table."""
+    runtime = material.get("runtime.json") or []
+    if len(runtime) != 1 or "judgment_sample_thinning" in material:
+        return None
+    scene = _point_sample_scene(material, runtime[0].get("id"))
+    samples = runtime[0].get("samples")
+    if scene is None or not isinstance(samples, list) or not samples:
+        return None
+
+    def fits(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) <= budget
+
+    compact = compact_source_inventory(compact_request_material(deepcopy(material)))
+    compact = finish(_compact_readable_runtime(compact))
+    if fits(compact):
+        return compact
+    blocks = compact.get("runtime_observation_blocks")
+    ref = compact["runtime.json"][0]["samples"]
+    if not blocks or not isinstance(ref, dict) or set(ref) != {blocks["reference_key"]}:
+        return None
+    table_id = ref[blocks["reference_key"]]
+    table = blocks["tables"][table_id]
+    if any(type(s.get("action_index")) is not int or s["action_index"] < 0 for s in samples):
+        return None
+    anchors = {0, len(samples) - 1}
+    for i, sample in enumerate(samples):
+        if sample.get("read_errors") or sample.get("error"):
+            anchors.add(i)
+        if i and samples[i - 1]["action_index"] != sample["action_index"]:
+            anchors.update((i - 1, i))
+    optional = [i for i in range(len(samples)) if i not in anchors]
+    if not optional:
+        return None
+
+    def candidate(count):
+        kept = anchors | {i for n, i in enumerate(optional)
+                          if (n + 1) * count // len(optional) != n * count // len(optional)}
+        ordered = sorted(kept)
+        tables = list(blocks["tables"])
+        tables[table_id] = {**table, "blocks": [
+            {**block, "rows": retained} for block in table["blocks"]
+            if (retained := [r for r in block["rows"] if r["row_index"] in kept])]}
+        return {**compact, "runtime_observation_blocks": {**blocks, "tables": tables},
+                "judgment_sample_thinning": {
+                    "schema": "deterministic-sample-thinning/v1", "scenario_id": scene["id"],
+                    "original_sample_count": len(samples), "supplied_sample_count": len(kept),
+                    "omitted_sample_ranges": [[a + 1, b - 1] for a, b in zip(ordered, ordered[1:]) if b > a + 1],
+                    "nominal_sample_interval_ms": scene.get("sample_interval_ms"),
+                    "max_supplied_gap_ms_within_action": _max_sample_gap(samples, ordered),
+                    "notice": "For this scenario's samples only, this disclosure overrides any default "
+                        "scope or transport notice claiming complete sample coverage. Only listed row_index "
+                        "values were supplied; original indices in omitted_sample_ranges (inclusive) "
+                        "were NOT supplied. Never cite or interpolate them; use each supplied "
+                        "original row_index. Events, images, actions, polls, action boundaries and read "
+                        "errors remain intact. The maximum gap uses same-action host t_ms or same-document "
+                        "frame page_clock.now_ms; null means unknown. Missing proof remains UNKNOWN."}}
+
+    best = candidate(0)
+    if not fits(best):
+        return None
+    low, high = 1, len(optional) - 1
+    while low <= high:
+        count = (low + high) // 2
+        trial = candidate(count)
+        if fits(trial):
+            best, low = trial, count + 1
+        else:
+            high = count - 1
+    return best
