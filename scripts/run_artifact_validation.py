@@ -460,7 +460,7 @@ CAPTURE_REUSE_JUDGE_KEYS = ("harness", "base_url", "api_protocol", "transport")
 def compatible_stage(original, identity):
     mutable = {"timeout_seconds", "max_output_tokens", "max_output_tokens_ceiling", "concurrency",
                "browser_concurrency", "reasoning_effort", "parent_concurrency", "requests_per_minute",
-               "judgment_grouping", "allow_capture_reuse_with_judge_change"}
+               "judgment_grouping", "judge_max_attempts", "allow_capture_reuse_with_judge_change"}
     judge_change = identity["policy"].get("allow_capture_reuse_with_judge_change") is True
     if judge_change:
         mutable.update(CAPTURE_REUSE_JUDGE_KEYS)
@@ -1532,6 +1532,9 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
     token_budgets(policy)
     if type(policy["max_attempts"]) is not int or not 1 <= policy["max_attempts"] <= 3:
         raise ValueError("Acquisition transmission budget must be 1..3")
+    if "judge_max_attempts" in policy and (
+            type(policy["judge_max_attempts"]) is not int or policy["judge_max_attempts"] < 1):
+        raise ValueError("Judge attempt budget must be a positive integer")
     if retry_failed and retry_infrastructure:
         raise ValueError("Choose either failed-judge recovery or infrastructure-only recovery")
     pool = Pool(policy["concurrency"], stop_file, browser_concurrency=policy.get("browser_concurrency", 2),

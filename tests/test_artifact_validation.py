@@ -1614,6 +1614,29 @@ def test_parent_concurrency_requires_positive_integer(setup, tmp_path, invalid):
     assert not setup[-2]
 
 
+@pytest.mark.parametrize("invalid", [0, -1, True, 1.5])
+def test_judge_attempt_budget_requires_positive_integer(setup, tmp_path, invalid):
+    setup[4]["judge_max_attempts"] = invalid
+    manifest, _ = manifest_fixture(setup, tmp_path)
+    with pytest.raises(ValueError, match="Judge attempt budget"):
+        asyncio.run(driver.run(manifest, tmp_path / "output", prepare_only=True))
+    assert not setup[-2]
+
+
+def test_judge_attempt_budget_change_reuses_capture_without_model_calls(setup, tmp_path, monkeypatch):
+    origin, work = tmp_path / "original", tmp_path / "rejudged"
+    acquire(setup, origin)
+    policy = {**setup[4], "judge_max_attempts": 4}
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("A judge-only budget must not rebuild, re-review or recapture")
+
+    monkeypatch.setattr(driver, "invoke_json", forbidden)
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    assert asyncio.run(driver.acquire(
+        work, setup[1], setup[0], "index.html", policy, driver.Pool(10), reuse_from=origin)) == work
+
+
 def test_batch_passes_infrastructure_session_to_pool(setup, tmp_path, monkeypatch):
     manifest, _ = manifest_fixture(setup, tmp_path)
     observed = []
