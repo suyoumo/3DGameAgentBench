@@ -8,6 +8,19 @@ UNSUPPORTED_RUNTIME_KINDS = {"geometry", "video", "audio"}
 CODE_KINDS = {"code", "source"}
 KNOWN_KINDS = RUNTIME_KINDS | UNSUPPORTED_RUNTIME_KINDS | CODE_KINDS
 
+# DataSet rubric-decomposition/v1 `event` evidence means quantifiable, reproducible runtime
+# events and their order. Converters encode it as these two sufficient evidence_any_of routes.
+# The exact texts are protocol: the host applies a structural floor to the state route.
+NATIVE_EVENT_LOG_REQUIREMENT = (
+    "An actual native game event record covering the declared events and their order: an "
+    "original game event/history log returned by observe_js under events or native_history. "
+    "Driver input receipts and host diagnostic records are not game events.")
+STATE_TRANSITION_EVENT_REQUIREMENT = (
+    "Timed actual state observations (action-boundary reads or intermediate samples), at "
+    "least two at distinct times, before and after each declared event; their transitions "
+    "must establish its occurrence, count and order. Gaps that leave the occurrence, count "
+    "or order unresolved are UNKNOWN.")
+
 
 def unresolved_reason(atom):
     """Only explicit legacy placeholders are isolated; arbitrary kinds still fail validation."""

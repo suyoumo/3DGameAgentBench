@@ -95,3 +95,63 @@ def test_new_provider_cannot_silently_inherit_step_configuration(tmp_path, monke
     with pytest.raises(ValueError, match="Non-Step judge requires explicit"):
         asyncio.run(driver.run(manifest_path, output))
     assert not (output / "cp1/invocations").exists()
+
+
+def test_prompted_credential_is_never_sent_to_another_endpoint(tmp_path, monkeypatch):
+    from test_full_task_resume import wire
+
+    first, first_output, spec = prepared_task(tmp_path / "first")
+    second, second_output, _ = prepared_task(tmp_path / "second")
+    manifest = driver.read(second)
+    manifest["policy"]["base_url"] = "https://other-provider.invalid/v1"
+    driver.write(second, manifest)
+    calls, _ = wire(monkeypatch, spec, {})
+    monkeypatch.delenv("JUDGE_API_KEY")
+    monkeypatch.setattr(driver, "_PROMPTED_CREDENTIAL", {}, raising=False)
+    prompts = []
+    monkeypatch.setattr(driver.getpass, "getpass", lambda *args: prompts.append(args) or "first-provider-key")
+    assert asyncio.run(driver.run(first, first_output))["status"] == "COMPLETED"
+    assert len(prompts) == 1 and len(calls) == 4
+    before = {k: v for k, v in os.environ.items() if k.startswith("JUDGE_")}
+    with pytest.raises(ValueError, match="credential prompted in this process belongs to another base_url"):
+        asyncio.run(driver.run(second, second_output))
+    assert {k: v for k, v in os.environ.items() if k.startswith("JUDGE_")} == before
+    assert len(calls) == 4 and not (second_output / "cp1/invocations").exists()
+    # The same endpoint may keep using the credential it was supplied for.
+    assert asyncio.run(driver.run(first, first_output))["status"] == "COMPLETED" and len(prompts) == 1
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_failed_prompt_preserves_judge_environment(tmp_path, monkeypatch, cancel):
+    manifest, output, _ = prepared_task(tmp_path)
+    monkeypatch.delenv("JUDGE_API_KEY", raising=False)
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://previous.invalid/v1")
+    monkeypatch.setattr(driver, "_PROMPTED_CREDENTIAL", {})
+
+    def prompt(*args):
+        if cancel:
+            raise EOFError
+        return ""
+
+    monkeypatch.setattr(driver.getpass, "getpass", prompt)
+    monkeypatch.setattr(driver, "judge_checkpoint", lambda *a, **kw: pytest.fail("no credential"))
+    before = {k: v for k, v in os.environ.items() if k.startswith("JUDGE_")}
+    with pytest.raises(EOFError if cancel else ValueError):
+        asyncio.run(driver.run(manifest, output))
+    assert {k: v for k, v in os.environ.items() if k.startswith("JUDGE_")} == before
+    assert driver._PROMPTED_CREDENTIAL == {}
+
+
+def test_batch_refuses_mixed_judge_endpoints_before_any_work(tmp_path, monkeypatch):
+    from test_full_task_resume import prepared_batch
+    from scripts.run_full_task_batch import run_batch
+
+    batch, state, tasks = prepared_batch(tmp_path, count=2)
+    manifest = driver.read(tasks[1][0])
+    manifest["policy"]["base_url"] = "https://other-provider.invalid/v1"
+    driver.write(tasks[1][0], manifest)
+    monkeypatch.delenv("JUDGE_API_KEY", raising=False)
+    monkeypatch.setattr(driver.getpass, "getpass", lambda *args: pytest.fail("No credential before intake"))
+    with pytest.raises(ValueError, match="different judge base_url values"):
+        asyncio.run(run_batch(batch, state))
+    assert not state.exists() and not (tasks[0][1] / "frozen-run.json").exists()

@@ -12,6 +12,7 @@ from app.services.progress_plugin import fingerprint
 from scripts import run_full_task_evaluation as driver
 from test_atomic_plugin_runtime import fixture as plugin_fixture
 from test_atomic_scene import verdict
+from test_full_task_resume import audited_empty_hidden
 
 
 def inputs(tmp_path, plugin_fixture):
@@ -37,7 +38,8 @@ def inputs(tmp_path, plugin_fixture):
         "checkpoints": [{"checkpoint": 1, "source": str(source), "entry": "index.html",
                          **{key: str(tmp_path / f"{key if key != 'specification' else 'spec'}.json")
                             for key in ("specification", "plan", "review")},
-                         "atomic_start": "atomic-start-input.json"}],
+                         "atomic_start": "atomic-start-input.json",
+                         "hidden_empty_authoring": audited_empty_hidden(tmp_path, "plugin-fixture", spec)}],
     }
     path = tmp_path / "manifest.json"
     driver.write(path, manifest)
@@ -71,6 +73,63 @@ async def forbidden(*args, **kwargs):
     raise AssertionError("retained plugin captures must not execute or prepare again")
 
 
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("no_node", [False, True])
+def test_reviewed_until_js_requires_a_working_parser_before_freeze(tmp_path, plugin_fixture, monkeypatch,
+                                                                  bound, no_node):
+    manifest, output, _ = inputs(tmp_path, plugin_fixture)
+    if not bound:
+        document = driver.read(manifest)
+        del document["checkpoints"][0]["atomic_start"]
+        driver.write(manifest, document)
+    path = tmp_path / "plan.json"
+    plan = driver.read(path)
+    plan["scenarios"][0]["actions"] = [{"kind": "wait", "ms": 100, "until_js": "return window.native.ready"}]
+    driver.write(path, plan)
+    if no_node:
+        monkeypatch.setenv("PATH", str(tmp_path / "no-node"))
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    with pytest.raises(ValueError, match="Node.*required" if no_node else r"actions\[0\]\.until_js"):
+        asyncio.run(driver.run(manifest, output, capture_only=True))
+    assert not (output / "frozen-run.json").exists()
+
+
+@pytest.mark.parametrize("origin", ["plugin", "plan"])
+def test_bound_capture_rejects_malformed_insertions_before_browser(tmp_path, plugin_fixture, monkeypatch, origin):
+    manifest, output, _ = inputs(tmp_path, plugin_fixture)
+    bad = {"path": "index.html", "before": "/*plugin*/", "code": "const broken = ;",
+           "rationale": "syntactically invalid probe"}
+    if origin == "plugin":
+        path = tmp_path / "atomic-start-input.json"
+        saved = driver.read(path)
+        package, binding = (saved["atomic_start_binding"][key] for key in ("package", "binding"))
+        package["plan"]["insertions"].append(bad)
+        package["plugin_id"] = fingerprint({k: v for k, v in package.items() if k != "plugin_id"})
+        binding["plugin_id"] = package["plugin_id"]
+        binding["binding_id"] = fingerprint({k: v for k, v in binding.items() if k != "binding_id"})
+        driver.write(path, saved)
+    else:
+        path = tmp_path / "plan.json"
+        driver.write(path, {**driver.read(path), "insertions": [bad]})
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    with pytest.raises(ValueError, match="adapter JavaScript syntax error in index.html"):
+        asyncio.run(driver.run(manifest, output, capture_only=True))
+    assert not (output / "cp1/capture-completed.json").exists()
+
+
+def test_bound_insertions_require_parser_even_on_completed_capture(tmp_path, plugin_fixture, monkeypatch):
+    manifest, output, _ = inputs(tmp_path, plugin_fixture)
+    asyncio.run(driver.run(manifest, output, capture_only=True))
+    work = output / "cp1"
+    receipt = (work / "capture-completed.json").read_bytes()
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    monkeypatch.setattr(driver, "check_inserted_javascript",
+                        lambda *args: {"status": "not_checked", "reason": "node unavailable", "files": []})
+    with pytest.raises(ValueError, match="require a JavaScript syntax check"):
+        asyncio.run(driver.run(manifest, output, capture_only=True))
+    assert (work / "capture-completed.json").read_bytes() == receipt
+
+
 def test_real_plugin_capture_then_judge_and_resume_without_browser_or_paid_calls(
         tmp_path, plugin_fixture, monkeypatch):
     manifest, output, spec = inputs(tmp_path, plugin_fixture)
@@ -78,6 +137,8 @@ def test_real_plugin_capture_then_judge_and_resume_without_browser_or_paid_calls
     result = asyncio.run(driver.run(manifest, output, capture_only=True))
     assert result["status"] == "CAPTURED"
     work = output / "cp1"
+    assert driver.read(work / "adapter-syntax.json")["files"] == [
+        {"path": "index.html", "status": "parsed", "script_count": 1}]
     runtime = driver.read(work / "runtime.json")[0]
     assert [event["state"]["count"] for event in runtime["events"]] == [0, 0, 1]
     assert runtime["plugin_preparation"]["status"] == "prepared"
@@ -254,6 +315,7 @@ def test_unbound_capture_keeps_original_identity_and_has_no_plugin_files(tmp_pat
     manifest, output, _ = inputs(tmp_path, plugin_fixture)
     document = driver.read(manifest)
     document["checkpoints"][0].pop("atomic_start")
+    document["checkpoints"][0].pop("hidden_empty_authoring")  # Original manifest shape.
     driver.write(manifest, document)
     plan = driver.read(tmp_path / "plan.json")
     plan["scenarios"][0]["ready_js"] = "true"

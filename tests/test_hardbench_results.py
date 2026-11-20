@@ -57,6 +57,73 @@ def test_result_only_binding_and_native_request(example):
         hb.bind(pack, result, None, workspace)
 
 
+def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch):
+    pack, result, workspace = example
+    terra, sol = "codex+gpt-6.1-terra@xhigh", "codex+gpt-6.1-sol@xhigh"
+    keys = ("judge_harness", "decomposition_harness", "progress_harness")
+    default = hb.bind(pack, result, None, workspace)
+    assert hb.bind(pack, result, None, workspace, judge_harness=terra) == default
+    selected = hb.bind(pack, result, None, workspace, judge_harness=sol)
+    assert selected[0] != default[0] and selected[1] != default[1]
+    for (work, run_id), harness in ((default, terra), (selected, sol)):
+        identity = hb.read(work / "result-binding.json")["identity"]
+        # Explicit Sol retains its historical binding shape, separate from Terra.
+        assert set(identity) == {"task", "result", "run", "package_hash", "source_hashes", "harnesses"}
+        assert identity["harnesses"] == dict.fromkeys(keys, harness)
+        assert run_id == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
+        bindings = hb.read(work / "bindings.json")
+        data = runner.prepare(work / "inputs/trajectory.json")
+        assert all(bindings[key] == data[key] == harness for key in keys)
+    for key in keys:
+        with pytest.raises(ValueError, match=key):
+            runner.check_resume({**data, key: terra}, data)
+    calls = []
+    monkeypatch.setattr(hb.subprocess, "run", lambda command, **_: calls.append(command) or SimpleNamespace(returncode=1))
+    (default[0] / f"{default[1]}.json").write_text("{}")
+    args = ["evaluate", "run", "--package", str(pack), str(result), "--output-dir", str(workspace)]
+    for extra in ([], ["--judge-harness", terra], ["--judge-harness", sol]):
+        monkeypatch.setattr(hb.sys, "argv", args + extra)
+        assert hb.main() == 1
+    assert [(c[c.index("--id") + 1], "--resume" in c) for c in calls] == [
+        (default[1], True), (default[1], True), (selected[1], False)]
+    for invalid in ("codex+gpt-6.1-terra", "deepseek-api+gpt-6.1-terra", "qwencli+qwen3.7-plus@xhigh"):
+        monkeypatch.setattr(hb.sys, "argv", args + ["--judge-harness", invalid])
+        with pytest.raises(SystemExit, match="2"):
+            hb.main()
+    assert len(calls) == 3
+    assert sorted(p.name for p in (workspace / "T001").iterdir()) == sorted([default[1], selected[1]])
+    (selected[0] / "bindings.json").write_text(json.dumps({**bindings, "judge_harness": terra}))
+    with pytest.raises(ValueError, match="Prepared input changed"):
+        hb.bind(pack, result, None, workspace, judge_harness=sol)
+
+
+def test_final_round_only_scope_is_bound_into_run_identity(example, monkeypatch):
+    pack, result, workspace = example
+    full = hb.bind(pack, result, None, workspace)
+    final = hb.bind(pack, result, None, workspace, final_round_only=True)
+    assert final[0] != full[0] and final[1] != full[1]
+    identity = hb.read(final[0] / "result-binding.json")["identity"]
+    assert identity["evaluation_scope"] == "final_checkpoint"
+    assert final[1] == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
+    for name in ("result-binding.json", "bindings.json", "inputs/trajectory.json"):
+        assert "evaluation_scope" not in json.dumps(hb.read(full[0] / name))
+    assert hb.read(final[0] / "bindings.json")["evaluation_scope"] == "final_checkpoint"
+    full_data = runner.prepare(full[0] / "inputs/trajectory.json")
+    data = runner.prepare(final[0] / "inputs/trajectory.json")
+    assert [r["checkpoint"] for r in full_data["rounds"]] == [1, 2]
+    assert data["evaluation_scope"] == "final_checkpoint" and [r["checkpoint"] for r in data["rounds"]] == [2]
+
+    calls = []
+    monkeypatch.setattr(hb.subprocess, "run", lambda command, **_: calls.append(command) or SimpleNamespace(returncode=1))
+    (full[0] / f"{full[1]}.json").write_text("{}")
+    args = ["evaluate", "run", "--package", str(pack), str(result), "--output-dir", str(workspace)]
+    for extra in ([], ["--final-round-only"]):
+        monkeypatch.setattr(hb.sys, "argv", args + extra)
+        assert hb.main() == 1
+    # The final-only run never resumes the full report under another scope.
+    assert [(c[c.index("--id") + 1], "--resume" in c) for c in calls] == [(full[1], True), (final[1], False)]
+
+
 def test_cp_completeness_and_identity(example):
     pack, result, workspace = example
     with pytest.raises(ValueError, match="conflicting task"):

@@ -124,6 +124,30 @@ def test_truncation_raises_only_its_slot_and_completed_resume_sends_nothing(
     assert len(calls) == 5 and driver.files(work / "invocations") == before
 
 
+def test_judge_attempt_budget_falls_back_to_the_original_policy_key():
+    assert driver.judge_attempt_budget({}) == 4
+    assert driver.judge_attempt_budget({"max_attempts": 1}) == 1
+    assert driver.judge_attempt_budget({"max_attempts": 1, "judge_max_attempts": 3}) == 3
+
+
+def test_one_shot_acquisition_budget_keeps_judge_repair_and_escalation(
+        tmp_path, monkeypatch, protocol):
+    work, spec, frozen = budget_checkpoint(tmp_path)
+    # Artifact validation freezes max_attempts as its 1..3 acquisition transmission budget.
+    frozen["manifest"]["policy"].update(max_attempts=1, judge_max_attempts=3)
+    outcomes = {"judgment-0001-r1-a1": "TRUNCATED", "judgment-0002-r1-a1": "NOT_A_STATUS"}
+    calls, waits, sent = budget_wire(monkeypatch, spec, outcomes, protocol)
+    slots = judge(work, frozen)
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert [slot["accepted_attempt"] for slot in slots] == [2, 1, 2, 1]
+    assert {slot["attempt_limit"] for slot in slots} == {3}
+    assert waits == []
+    assert_archived_budgets(work, calls, sent, {**expected_calls(), "judgment-0002-r1-a2": 32768})
+    repair = driver.read(work / "judgment-0002-r1-a2-request.json")["prompt"]
+    assert "Previous response failed host validation" in repair
+    assert judge(work, frozen) == slots and len(calls) == 6
+
+
 def test_ceiling_truncation_is_terminal_without_stopping_sibling_slots(
         tmp_path, monkeypatch, protocol):
     work, spec, frozen = budget_checkpoint(tmp_path)

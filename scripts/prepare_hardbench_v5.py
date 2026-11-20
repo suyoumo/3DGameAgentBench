@@ -15,6 +15,7 @@ from app.services.judge_provenance import atomic_write_json
 from app.services.rubric_decomposition.schema import DecompositionRequest, DetailedRubrics, SemanticReview, VERSION
 from app.services.rubric_specification import effective_weight, specification_hash, validate_rubric_specification
 from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds
+from scripts.evidence_routing import NATIVE_EVENT_LOG_REQUIREMENT, STATE_TRANSITION_EVENT_REQUIREMENT
 
 
 SOURCE_SCHEMA = "rubric-decomposition/v1"
@@ -129,11 +130,21 @@ def project_round(row, request, projections):
                 raise ValueError(f"{aid}: atom's parent link differs from its enclosing parent")
             evidence = {}
             for kind in kinds:
+                if kind == "event":
+                    continue  # Encoded as explicit alternative routes below.
                 native = EVIDENCE[kind]
                 requirement = EVIDENCE_REQUIREMENTS.get(kind)
                 if requirement or native not in evidence:
                     evidence[native] = requirement or f"Collect the declared {kind} evidence for this check."
-            modalities = set(evidence)
+            routes = []
+            if "event" in kinds:
+                # A native event log or timed state transitions; most games keep no such log.
+                routes = [[{"kind": "event", "requirement": NATIVE_EVENT_LOG_REQUIREMENT}],
+                          [{"kind": "state", "requirement": STATE_TRANSITION_EVENT_REQUIREMENT}]]
+                evidence = evidence or {
+                    "state": "Actual runtime observations carrying the selected route's event evidence."}
+                record["event_evidence"] = "evidence_any_of: native_event_log | state_transition"
+            modalities = {EVIDENCE[kind] for kind in kinds}
             dimension = ("AUDIO" if modalities == {"audio"} else
                          "VISUAL" if modalities <= {"image", "video"} else "LOGIC")
             refs = [{"kind": "rubric", "checkpoint": checkpoint, "criterion_id": pid,
@@ -162,6 +173,7 @@ def project_round(row, request, projections):
                              "conditions": [fields["when"]], "input_or_trigger": fields["do"],
                              "expected": fields["expect"],
                              "evidence": [{"kind": k, "requirement": v} for k, v in evidence.items()],
+                             **({"evidence_any_of": routes} if routes else {}),
                              "observation": {"start": fields["when"], "end": "After the declared check window.",
                                              "clock": None, "sampling": None},
                              "tolerance": {"value": None, "basis": fields["tolerance"] or "Not declared in the export."},
@@ -231,7 +243,7 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     if isolated:
         manifest["isolated_checkpoints"] = True
     for key in ("judge_harness", "progress_harness", "decomposition_harness", "judge_timeout",
-                "task_timeout", "record_video", "checkpoint_concurrency"):
+                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope"):
         if key in binding:
             manifest[key] = binding[key]
     source_ref = {"schema": SOURCE_SCHEMA, "task": text(source["task_key"], "task_key"),

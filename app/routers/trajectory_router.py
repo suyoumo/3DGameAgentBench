@@ -47,7 +47,8 @@ async def report(report_id: str, db: AsyncSession = Depends(get_db)):
             if response.runs:
                 run = await db.get(ModelRun, response.runs[0].id)
                 item["recovery"] = (run.metrics_json or {}).get("verdict_recovery")
-    summary = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"))
+    summary = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
+                        scope=data.get("evaluation_scope"))
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL and integrity_error:
         invalidate_rubric_summary(summary, integrity_error)
     return {"id": report_id, "title": data["title"], "notes": data.get("notes", []),
