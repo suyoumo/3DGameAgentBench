@@ -11,27 +11,32 @@ judgment_pair_metrics) match the canonical report, and every shared summary
 key matches the fresh v1 run.
 """
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-SANDBOX = HERE / 'goal-progress-v2-run.json'
+PLAN = json.loads((HERE / 'audit-layer-plan-hardbench37-v1.json').read_text())
+ROOT = Path(os.environ.get('HARDBENCH_AUDIT_ROOT', PLAN['root'])).resolve()
 
 
 def run(command):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=1800,
+                            env={**os.environ, 'HARDBENCH_AUDIT_ROOT': str(ROOT)})
     if result.returncode != 0:
         raise SystemExit(f'command failed: {command}\n{result.stderr[-2000:]}')
     return json.loads(result.stdout)
 
 
 def main():
-    summary = run([sys.executable, '-I', str(HERE / 'audit_goal_progress_v2.py'),
-                   '--output', str(SANDBOX)])
+    with tempfile.TemporaryDirectory(prefix='hardbench-audit-compat-') as tmp:
+        sandbox = Path(tmp) / 'goal-progress-v2-run.json'
+        summary = run([sys.executable, '-I', str(HERE / 'audit_goal_progress_v2.py'),
+                       '--output', str(sandbox)])
+        report = json.loads(sandbox.read_text())
     canonical = json.loads((ROOT / 'goal-progress.json').read_text())
-    report = json.loads(SANDBOX.read_text())
     fresh_v1 = run([sys.executable, '-I', str(ROOT / 'audit_goal_progress.py'),
                     '--prepare-only'])
 
@@ -62,7 +67,7 @@ def main():
         failures.append('parent_records differ from canonical (expected only when '
                         'new post-cutoff batches completed after the canonical report)')
 
-    print('v2 sandbox report:', SANDBOX)
+    print('v2 sandbox report:', sandbox)
     print('VERDICT:', 'PASS' if not failures else f'FAIL {failures}')
     raise SystemExit(0 if not failures else 1)
 

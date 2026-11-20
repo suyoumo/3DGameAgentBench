@@ -159,10 +159,9 @@ def main():
     }
 
     # New-batch cutoff: the newest finish timestamp over every plan-known batch
-    # that currently has a progress.json. Batches the plan does not know and
-    # that finish after this cutoff are live continuation work and are applied
-    # automatically; earlier unknowns are legacy superseded history (reported,
-    # never selected) so the curated v1 selection stays reproducible.
+    # that currently has a progress.json. Unknown batches remain report-only
+    # unless the orchestrator has written a matching publication approval and
+    # the audit's continuation validation accepts the whole batch.
     known = [ROOT / rel_path for layer in layers
              for rel_path in ([e for entry in layer.get('entries', []) for e in entry['outputs']]
                               if layer['kind'] == 't095_priority' else layer['outputs'])]
@@ -180,7 +179,10 @@ def main():
     plan['new_batch_policy'] = {
         'cutoff': cutoff,
         'cutoff_basis': 'max finished_at over plan-known batches with progress.json',
-        'post_cutoff_action': 'apply as continuation (full validation, whole-parent replacement only)',
+        'post_cutoff_action': (
+            'require FINISHED, verified orchestrator publication approval, '
+            'and continuation validation before whole-parent replacement'
+        ),
         'pre_cutoff_action': 'report as discovered_unregistered_batches; never selected',
     }
 

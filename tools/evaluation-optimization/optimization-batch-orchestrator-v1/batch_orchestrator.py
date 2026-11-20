@@ -12,13 +12,13 @@
   05 build_budget         optimization-build-guard-v1/build_budget.py
   06 launcher_instantiate P0-A optimization-launcher-baseline-v1/launch_template.py
   07 throttle_integration P1-B optimization-adaptive-throttle-v1/launcher_integration.py
-  08 main_acceptance      生成 MAIN acceptance 模板后暂停等待人工签收（唯一人工闸）
-  09 launch_monitor       launch_template.py --launch + 等待完成 + 读 guard 终态
-  10 audit_refresh        audit_goal_progress.py（S3：批次硬编码，新批次需泛化件）
+  08 main_acceptance      生成 MAIN acceptance 模板后暂停等待人工签收
+  09 launch_monitor       启动并核验终态；符合条件时只补一次缺评
+  10 audit_refresh        audit_goal_progress_v2.py（只写本批诊断）
   11 config_verify        P2-C optimization-config-verifier-v1/verify_configs.py
   12 attribution          P5-D optimization-attribution-ledger-v1/attribution_ledger.py
   13 terminal_adjudication 预注册边界自动判定 / 标记需人工裁决（内置引擎）
-  14 report               汇总全链输出为 final-report.md（内置）
+  14 report               终态批准后发布，并写 final-report.md（内置）
 
 设计要点（对应交付条款）：
 
@@ -42,19 +42,22 @@
   python3 batch_orchestrator.py --output-dir batch-out --resume [--auto-accept]
   python3 batch_orchestrator.py --output-dir batch-out --resume --force-rerun 03_prescreen
 
-退出码：0 = 受控停止（完成 / 等待 MAIN / 子集跑完）；2 = 步骤失败暂停；
+退出码：0 = 受控停止（完成 / 等待回执或 MAIN / 子集跑完）；2 = 步骤失败暂停；
 3 = 用法/状态错误。零网络零凭据（--dry-run 及所有 --check/--self-check 路径）。
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -69,6 +72,7 @@ STATE_NAME = "batch-state.json"
 STATE_LOCK_NAME = ".batch-state.lock"
 REPORT_NAME = "final-report.md"
 ADJUDICATION_NAME = "adjudication.json"
+PUBLICATION_APPROVAL_NAME = "publication-approval.json"
 
 # 步骤终态；AWAITING_HUMAN 是「可重入终态」——每次新 --resume 会话开头
 # 重置为 PENDING，让步骤运行器重新检查人工签收物是否已经就位。
@@ -107,8 +111,8 @@ STEPS = [
               human=True),
     step_meta("09_launch_monitor", "启动 + 监控（--launch 等待完成，读 guard 终态）",
               "launch_template.py --launch", "AUTO(main-only)", "mock"),
-    step_meta("10_audit_refresh", "审计刷新（goal-progress.json；S3 批次硬编码）",
-              "audit_goal_progress.py", "AUTO(generalization pending)", "skip"),
+    step_meta("10_audit_refresh", "批次诊断审计（不发布）",
+              "audit_goal_progress_v2.py", "AUTO", "skip"),
     step_meta("11_config_verify", "跨 workspace judge 配置核验（C1-C6 六项）",
               "optimization-config-verifier-v1/verify_configs.py", "AUTO", "real"),
     step_meta("12_attribution", "归因分解（真失败率 vs 表观失败率）",
@@ -127,7 +131,7 @@ DEFAULT_BOUNDARIES = {
     "auto_complete_if": ["no_failed_steps",
                          "launch_terminal_completed",
                          "all_parents_slots_completed",
-                         "config_verify_not_failed"],
+                         "config_verify_passed"],
     "auto_blocked_at_intake_if": ["intake_verdict_not_acquirable"],
     "needs_human_if": ["step_failure_present",
                        "launch_not_completed",
@@ -158,22 +162,64 @@ def utc_now():
 
 
 def sha256_file(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
-def atomic_write_json(path, payload):
+def atomic_write_json(path, payload, *, exclusive=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp-%s" % uuid.uuid4().hex[:8])
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1,
                               allow_nan=False, default=str) + "\n",
                    encoding="utf-8")
-    os.replace(tmp, path)
+    if exclusive:
+        try:
+            with tmp.open("rb") as stream:
+                os.fsync(stream.fileno())
+            os.link(tmp, path)
+        finally:
+            tmp.unlink()
+    else:
+        os.replace(tmp, path)
 
 
 def read_json(path):
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def publication_report_content(field, raw):
+    """Ignore only the producer's volatile metadata, not scoring or gate facts."""
+    report = json.loads(raw)
+    if field == "adjudication":
+        report.pop("generated_at", None)
+    else:
+        for key in ("generated_at", "duration_seconds"):
+            report["stats"].pop(key, None)
+        for workspace in report.get("workspaces", []):
+            workspace.pop("scan_seconds", None)
+    return json.dumps(report, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+
+def same_publication_report(field, path, raw):
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        return publication_report_content(field, path.read_bytes()) == publication_report_content(field, raw)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def all_parent_slots_complete(parents):
+    return bool(parents) and all(
+        p["status"] == "COMPLETED"
+        and type(p.get("planned_slots")) is int and p["planned_slots"] > 0
+        and type(p.get("completed_slots")) is int
+        and p["completed_slots"] == p["planned_slots"] for p in parents)
 
 
 def tail(text, limit=4000):
@@ -195,7 +241,8 @@ class Tools:
         self.build_budget = self.root / "optimization-build-guard-v1/build_budget.py"
         self.launch_template = self.root / "optimization-launcher-baseline-v1/launch_template.py"
         self.throttle_dir = self.root / "optimization-adaptive-throttle-v1"
-        self.audit = self.root / \
+        # Use the checkout's audit code with the frozen corpus data root.
+        self.audit = ROOT / \
             "optimization-audit-generalize-v1/audit_goal_progress_v2.py"
         self.actor_v2 = self.actor_merge_dir / "actor-merged-v2"
         self.actor_v2_fingerprint = self.actor_merge_dir / \
@@ -231,6 +278,7 @@ class Orchestrator:
         self.state_path = self.output_dir / STATE_NAME
         self.judge_config = self._load_judge_config()
         self.state = None
+        self._checked_profiles = {}
 
     # ------------------------------------------------------------- judge config
 
@@ -304,6 +352,7 @@ class Orchestrator:
                 "duration_seconds": None, "mode": None, "exit_code": None,
                 "cmd": None, "artifacts": [], "result": {}, "error": None,
             }
+        state["steps"]["09_launch_monitor"]["dispatch_intent_version"] = 1
         return state
 
     def load_state(self):
@@ -314,7 +363,9 @@ class Orchestrator:
         if state.get("schema") != STATE_SCHEMA:
             raise UsageError("%s has unknown schema %r"
                              % (self.state_path, state.get("schema")))
-        for key, current in (("spec_dir", self.spec_dir),
+        for key, current in (("root", self.root), ("profile", self.profile),
+                             ("judge_config", self.judge_config_path),
+                             ("spec_dir", self.spec_dir),
                              ("game_dir", self.game_dir),
                              ("output_dir", self.output_dir)):
             recorded = (state["paths"] or {}).get(key)
@@ -334,6 +385,11 @@ class Orchestrator:
                                if state["paths"].get("candidates_dir") else None)
         self.profile = (Path(state["paths"]["profile"])
                         if state["paths"].get("profile") else self.profile)
+        if self.profile:
+            state["paths"]["profile"] = str(self.profile)
+        if self.judge_config_path is None and state["paths"].get("judge_config"):
+            self.judge_config_path = Path(state["paths"]["judge_config"])
+            self.judge_config = self._load_judge_config()
         return state
 
     def save_state(self):
@@ -356,22 +412,18 @@ class Orchestrator:
         path.write_text("\n".join(body) + "\n", encoding="utf-8")
         return path
 
-    def run_tool(self, step_id, cmd, cwd, timeout=600, env_extra=None,
-                 pass_credentials=False):
+    def run_tool(self, step_id, cmd, cwd, timeout=600, env_extra=None, log_label=None):
         """子进程执行一个工具；stdout/stderr 落 logs/<step>.console.log。
 
         凭据纪律：编排器自身与一切 dry-run/预检/核验子进程永不携带
-        JUDGE_API_KEY（主动剔除）；唯一例外是真跑步骤 09 的 --launch 子进程
-        以 pass_credentials=True 透传 MAIN 注入的环境（P0-A 组件 6 语义：
-        launcher 只认环境注入，编排器自身仍不读不记任何凭据值）。
+        JUDGE_API_KEY（主动剔除）；真跑 launcher 由 _start_launcher 单独启动。
         """
         entry = self.state["steps"][step_id]
         entry["cmd"] = " ".join(str(c) for c in cmd)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
-        console = self.logs_dir / ("%s.console.log" % step_id)
+        console = self.logs_dir / ("%s.console.log" % (log_label or step_id))
         env = dict(os.environ)
-        if not (pass_credentials and not self.state["dry_run"]):
-            env.pop("JUDGE_API_KEY", None)
+        env.pop("JUDGE_API_KEY", None)
         if env_extra:
             env.update(env_extra)
         started = time.time()
@@ -701,7 +753,8 @@ class Orchestrator:
                      "manifest/registry/parents (frozen materials) before "
                      "launch_template --check",
         }
-        profiles_dir = self.output_dir / "profiles"
+        profiles_dir = (self._mock_profile_dir() if self.state["dry_run"]
+                        else self.output_dir / "profiles")
         profiles_dir.mkdir(parents=True, exist_ok=True)
         path = profiles_dir / "launch-profile.json"
         atomic_write_json(path, skeleton)
@@ -721,20 +774,7 @@ class Orchestrator:
                         "driver recompute"}
             return "MOCK"
         if self.profile and self.profile.is_file():
-            proc = self.run_tool(
-                "06_launcher_instantiate",
-                [DEFAULT_PY, str(self.tools.launch_template),
-                 "--profile", str(self.profile), "--check"],
-                cwd=str(self.root), timeout=1800)
-            entry["result"] = {"mode": "REAL", "profile": str(self.profile),
-                               "exit_code": proc["returncode"],
-                               "check_summary": tail(proc["stdout"], 4000)}
-            if proc["returncode"] != 0:
-                raise StepFailure("launcher_check_failed",
-                                  {"profile": str(self.profile),
-                                   "exit_code": proc["returncode"],
-                                   "stdout_tail": tail(proc["stdout"], 2000),
-                                   "stderr_tail": tail(proc["stderr"], 2000)})
+            entry["result"] = self._check_real_launcher(self.profile)
             return "PASS"
         path, skeleton = self._skeleton_profile()
         entry["artifacts"] = [str(path)]
@@ -744,6 +784,36 @@ class Orchestrator:
                            "note": "pass --profile with frozen manifest/registry "
                                    "for a REAL --check instantiation"}
         return "MOCK"
+
+    def _check_real_launcher(self, profile):
+        profile_sha = sha256_file(profile)
+        cached = self._checked_profiles.get(profile)
+        if cached and cached["profile_sha256"] == profile_sha:
+            return cached
+        step = "06_launcher_instantiate"
+        audit = self._audit_script()
+        audit_check = self.run_tool(
+            step, [DEFAULT_PY, str(audit), "--check-layer-plan"],
+            cwd=self.root, timeout=self.args.audit_timeout, log_label="06_audit_preflight",
+            env_extra={"HARDBENCH_AUDIT_ROOT": str(self.root)})
+        if audit_check["returncode"] != 0:
+            raise StepFailure("audit_layer_plan_preflight_failed",
+                              {"exit_code": audit_check["returncode"],
+                               "stderr_tail": tail(audit_check["stderr"], 2000)})
+        proc = self.run_tool(
+            step, [DEFAULT_PY, str(self.tools.launch_template), "--profile", str(profile), "--check"],
+            cwd=self.root, timeout=1800)
+        if proc["returncode"] != 0:
+            raise StepFailure("launcher_check_failed",
+                              {"profile": str(profile), "exit_code": proc["returncode"],
+                               "stdout_tail": tail(proc["stdout"], 2000),
+                               "stderr_tail": tail(proc["stderr"], 2000)})
+        if sha256_file(profile) != profile_sha:
+            raise StepFailure("launch_profile_changed_during_preflight")
+        result = {"mode": "REAL", "profile": str(profile), "profile_sha256": profile_sha,
+                  "exit_code": 0, "check_summary": tail(proc["stdout"], 4000)}
+        self._checked_profiles[profile] = result
+        return result
 
     def step_07_throttle_integration(self, entry):
         snippet = (
@@ -786,8 +856,17 @@ class Orchestrator:
 
     # step 8（人工闸）------------------------------------------------------
 
+    def _mock_profile_dir(self):
+        directory = self.output_dir / "profiles"
+        if directory.is_symlink() or (self.profile and directory == self.profile.parent):
+            raise StepFailure("dry_run_profiles_overlap_real_profile",
+                              {"hint": "Choose a separate --output-dir for the dry run."})
+        return directory
+
     def _acceptance_paths(self):
-        if self.profile:
+        if self.state["dry_run"]:
+            profile_dir = self._mock_profile_dir()
+        elif self.profile:
             profile_dir = self.profile.parent
         else:
             profile_dir = self.output_dir / "profiles"
@@ -913,9 +992,170 @@ class Orchestrator:
                                 "status": "COMPLETED"})
         return parents
 
+    def _launch_receipt(self, profile=None):
+        # -I omits the script's directory from sys.path.
+        spec = importlib.util.spec_from_file_location("hardbench_launch_receipts", HERE / "launch_receipts.py")
+        receipts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(receipts)
+        try:
+            return receipts.reconcile_launch(self.root, profile or self.profile, self.tools.launch_template)
+        except (ValueError, OSError) as error:
+            raise StepFailure("launch_receipt_not_reconcilable",
+                              {"error": str(error), "redispatched": False}) from error
+
+    def _launch_output(self, profile):
+        name = read_json(profile).get("output_name")
+        if not isinstance(name, str) or not name or "/" in name or name.startswith("."):
+            raise StepFailure("invalid_launch_output_name")
+        return self.root / name
+
+    def _dispatch_intent(self, output):
+        suffix = hashlib.sha256(os.fsencode(output.name)).hexdigest()
+        return self.root / f".orchestrator-dispatch-{suffix}.json"
+
+    def _launch_markers(self, profile, output):
+        return (profile.with_name("launch-state.json"), profile.with_name("launch-claim.json"),
+                output, self.root / f"{output.name}.dispatch.json", self._dispatch_intent(output))
+
+    def _check_observed_launcher_exit(self, profile, output, intent):
+        if not intent.is_file():
+            return
+        record = read_json(intent)
+        observed = record.get("observed_exit")
+        if observed is None:
+            return
+        if (record["profile"] != str(profile) or record["output"] != str(output)
+                or record["profile_sha256"] != sha256_file(profile)):
+            raise StepFailure("launcher_exit_dispatch_identity_mismatch",
+                              {"dispatch_intent": str(intent), "profile": str(profile),
+                               "hint": "Verify the original dispatch and profile; do not redispatch."})
+        raise StepFailure("launcher_exited_after_claim_without_receipt",
+                          {**observed, "output": str(output), "dispatch_intent": str(intent),
+                           "hint": "Inspect the launcher log and retained receipts; do not redispatch."})
+
+    def _start_launcher(self, acceptance, profile=None):
+        profile = profile or self.profile
+        preflight = self._check_real_launcher(profile)
+        if profile == self.profile:
+            self.state["steps"]["06_launcher_instantiate"].update(
+                status="PASS", mode="REAL", result=preflight)
+        output = self._launch_output(profile)
+        *markers, intent = self._launch_markers(profile, output)
+        # A monitoring deadline must not kill the one-shot launcher. Redirect
+        # output to disk so it can finish even after this monitor exits.
+        entry = self.state["steps"]["09_launch_monitor"]
+        cmd = [DEFAULT_PY, str(self.tools.launch_template), "--profile",
+               str(profile), "--launch", "--main-acceptance", str(acceptance)]
+        entry["cmd"] = " ".join(cmd)
+        entry["dispatch_intent_version"] = 1
+        self.save_state()
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        console = self.logs_dir / "09_launch_monitor.console.log"
+        with console.open("ab") as log:
+            log.write(f"$ {entry['cmd']}\n".encode())
+            log.flush()
+            if sha256_file(profile) != preflight["profile_sha256"]:
+                raise StepFailure("launch_profile_changed_after_preflight")
+            if any(os.path.lexists(path) for path in markers):
+                return None
+            # Before this exclusive write there was no spawn. After it, a crash
+            # can be indistinguishable from a live child that has not claimed yet.
+            record = {"profile": str(profile), "output": str(output),
+                      "profile_sha256": preflight["profile_sha256"]}
+            try:
+                atomic_write_json(intent, record, exclusive=True)
+            except FileExistsError:
+                return None
+            directory_fd = os.open(intent.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            try:
+                proc = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as error:
+                # Popen reported a spawn/exec failure, not a running launcher.
+                intent.unlink()
+                raise StepFailure("launcher_spawn_failed", {"error": str(error)}) from error
+            try:
+                exit_code = proc.wait(timeout=self.args.launch_timeout)
+            except subprocess.TimeoutExpired:
+                return None
+            if not any(os.path.lexists(path) for path in markers):
+                # The child exited before it could take any launcher claim.
+                intent.unlink()
+                if exit_code == 0:
+                    raise StepFailure("launcher_exited_without_claim")
+            else:
+                guard = markers[0]
+                terminal = read_json(guard).get("status") if guard.is_file() else None
+                if terminal in (None, "RESERVED_NO_REFUND"):
+                    record["observed_exit"] = {"exit_code": exit_code, "console": str(console)}
+                    atomic_write_json(intent, record)
+                    self._check_observed_launcher_exit(profile, output, intent)
+            return exit_code
+
+    def _continue_launch(self, entry, origin):
+        spec = importlib.util.spec_from_file_location("batch_continuation", HERE / "launch_continuation.py")
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        try:
+            planned = recovery.plan(self.root, self.profile, origin,
+                                    read=read_json, digest=sha256_file)
+        except recovery.Ineligible as error:
+            entry["result"]["continuation_ineligible"] = str(error)
+            return "WARN"
+        profile_path = recovery.persist(planned)
+        guard = profile_path.with_name("launch-state.json")
+        acceptance = profile_path.with_name("main-acceptance.json")
+        template = profile_path.with_name("main-acceptance.template.json")
+        output = self.root / planned[1]["output_name"]
+        dispatch = self.root / f"{output.name}.dispatch.json"
+        *markers, intent = self._launch_markers(profile_path, output)
+        claimed = any(os.path.lexists(path) for path in markers)
+        reconcile = claimed or os.path.lexists(intent)
+        if (not reconcile and entry.get("dispatch_intent_version") != 1
+                and f" --profile {profile_path} --launch " in (entry.get("cmd") or "")):
+            raise StepFailure("legacy_launch_dispatch_unverified",
+                              {"profile": str(profile_path)})
+        metadata = {"profile": str(profile_path), "profile_sha256": sha256_file(profile_path),
+                    "origin_receipt_sha256": origin["receipt_sha256"],
+                    "acceptance": str(acceptance), "template": str(template)}
+        entry["result"] = {**entry["result"], "continuation": metadata}
+        entry["artifacts"].append(str(profile_path))
+        self.save_state()
+        if not reconcile:
+            if not os.path.lexists(acceptance):
+                command = [DEFAULT_PY, str(self.tools.launch_template), "--profile", str(profile_path),
+                           "--write-acceptance-template"]
+                proc = self.run_tool("09_launch_monitor", command, cwd=self.root, timeout=1800,
+                                     log_label="09_continuation_preflight")
+                if proc["returncode"] != 0:
+                    raise StepFailure("continuation_preflight_failed",
+                                      {"stderr_tail": tail(proc["stderr"], 2000)})
+                if not planned[1]["continuation"]["origin_preauthorized"]:
+                    return "AWAITING_HUMAN"
+                recovery.write_once(acceptance, read_json(template))
+            exit_code = self._start_launcher(acceptance, profile_path)
+            if exit_code not in (0, None) and not guard.is_file():
+                raise StepFailure("continuation_did_not_start", {"exit_code": exit_code})
+        terminal = read_json(guard).get("status") if guard.is_file() else None
+        if terminal in (None, "RESERVED_NO_REFUND"):
+            self._check_observed_launcher_exit(profile_path, output, intent)
+            metadata["dispatch_state"] = ("CLAIMED" if any(os.path.lexists(p) for p in markers)
+                                          else "POSSIBLY_DISPATCHED")
+            return "WAITING_FOR_RECEIPT"
+        result = self._launch_receipt(profile_path)
+        entry["result"] = {**result, "reconciled": reconcile, "continuation": metadata}
+        entry["artifacts"].extend([str(guard), str(dispatch)])
+        return "PASS" if (result["guard_terminal"] == "COMPLETED_NO_RELAUNCH"
+                          and all_parent_slots_complete(result["parents"])) else "WARN"
+
     def step_09_launch_monitor(self, entry):
         run_root = self.output_dir / "run-output"
         if self.state["dry_run"]:
+            guard_path = self._mock_profile_dir() / "launch-state.json"
             parents = self._mock_run_tree(run_root)
             guard_state = {
                 "schema": "hardbench37-launcher-guard-state/v1",
@@ -924,11 +1164,8 @@ class Orchestrator:
                 "effective_send_gate": self.effective_send_gate,
                 "parents": {p["parent"]: p for p in parents},
             }
-            profile_dir = (self.profile.parent if self.profile
-                           else self.output_dir / "profiles")
-            atomic_write_json(profile_dir / "launch-state.json", guard_state)
-            entry["artifacts"] = [str(run_root),
-                                  str(profile_dir / "launch-state.json")]
+            atomic_write_json(guard_path, guard_state)
+            entry["artifacts"] = [str(run_root), str(guard_path)]
             entry["result"] = {"mode": "MOCK", "run_output": str(run_root),
                                "guard_terminal": "COMPLETED_NO_RELAUNCH",
                                "parents": parents}
@@ -938,83 +1175,83 @@ class Orchestrator:
             raise StepFailure("launch_requires_profile",
                               {"hint": "--profile with frozen manifest/registry "
                                        "required for a REAL launch"})
-        profile_doc = read_json(self.profile)
-        real_output = self.root / profile_doc.get("output_name", "run-output")
-        proc = self.run_tool(
-            "09_launch_monitor",
-            [DEFAULT_PY, str(self.tools.launch_template), "--profile",
-             str(self.profile), "--launch", "--main-acceptance", str(acceptance)],
-            cwd=str(self.root), timeout=self.args.launch_timeout,
-            pass_credentials=True)
-        guard_path = self.profile.parent / "launch-state.json"
-        guard = read_json(guard_path) if guard_path.is_file() else {}
-        terminal = guard.get("status")
-        # r15-codereview H1: assemble the per-parent slot facts from the real
-        # run output so step_13's all_parents_slots_completed check works on
-        # the REAL path too (previously only the MOCK branch filled parents,
-        # making every successful real run end in a spurious NEEDS_HUMAN).
-        parents = []
-        if real_output.is_dir():
-            profile_doc = read_json(self.profile)
-            for par in profile_doc.get("parents", []):
-                vs = real_output / par["task"] / par["parent"] / "validation-status.json"
-                row = {"parent": "%s/%s" % (par["task"], par["parent"])}
-                if vs.is_file():
-                    try:
-                        doc = read_json(vs)
-                        row.update({"status": doc.get("status"),
-                                    "planned_slots": doc.get("planned_slots"),
-                                    "completed_slots": doc.get("completed_slots")})
-                    except (OSError, ValueError):
-                        row["status"] = "UNREADABLE"
-                else:
-                    row["status"] = "MISSING_VALIDATION_STATUS"
-                parents.append(row)
-        entry["result"] = {"mode": "REAL", "run_output": str(real_output),
-                           "exit_code": proc["returncode"],
-                           "guard_state": str(guard_path),
-                           "guard_terminal": terminal,
-                           "first_failure": guard.get("first_failure"),
-                           "parents": parents,
-                           "stdout_tail": tail(proc["stdout"], 3000)}
-        if terminal == "COMPLETED_NO_RELAUNCH" and proc["returncode"] == 0:
-            entry["artifacts"] = [str(guard_path)]
-            return "PASS"
-        raise StepFailure("launch_did_not_complete",
-                          {"exit_code": proc["returncode"],
-                           "guard_terminal": terminal,
-                           "first_failure": guard.get("first_failure"),
-                           "meaning": "no resume/no refund; next action is a NEW "
-                                      "one-shot batch after root-cause fix",
-                           "stderr_tail": tail(proc["stderr"], 3000)})
+        real_output = self._launch_output(self.profile)
+        markers = self._launch_markers(self.profile, real_output)
+        guard_path, _, _, dispatch, intent = markers
+        reconcile = any(os.path.lexists(path) for path in markers)
+        if not reconcile and entry.get("dispatch_intent_version") != 1:
+            if entry["attempts"] > 1:
+                raise StepFailure("legacy_launch_dispatch_unverified",
+                                  {"hint": "No receipt or dispatch intent; verify the previous launch "
+                                           "externally before attempting another dispatch."})
+            entry["dispatch_intent_version"] = 1
+            self.save_state()
+        if not reconcile:
+            exit_code = self._start_launcher(acceptance)
+            if exit_code not in (None, 0):
+                raise StepFailure("launch_did_not_complete",
+                                  {"exit_code": exit_code,
+                                   "console": str(self.logs_dir / "09_launch_monitor.console.log")})
+        terminal = read_json(guard_path).get("status") if guard_path.is_file() else None
+        if terminal in (None, "RESERVED_NO_REFUND"):
+            self._check_observed_launcher_exit(self.profile, real_output, intent)
+            claimed = any(os.path.lexists(path) for path in markers[:-1])
+            entry["result"] = {"mode": "REAL", "run_output": str(real_output),
+                               "guard_terminal": terminal, "redispatched": False,
+                               "dispatch_state": ("CLAIMED" if claimed else "POSSIBLY_DISPATCHED"),
+                               "reason": "No verified terminal receipt; monitoring only."}
+            return "WAITING_FOR_RECEIPT"
+        result = self._launch_receipt()
+        entry["artifacts"] = [str(guard_path), str(dispatch)]
+        entry["result"] = {**result, "mode": "REAL", "reconciled": reconcile}
+        complete = (result["guard_terminal"] == "COMPLETED_NO_RELAUNCH"
+                    and all_parent_slots_complete(result["parents"]))
+        if result["guard_terminal"] == "PARTIAL_COMPLETED_WITH_FAILURES":
+            acceptance_sha = self.state["steps"]["08_main_acceptance"]["result"].get("acceptance_sha256")
+            if result["receipt_sha256"]["main-acceptance.json"] != acceptance_sha:
+                raise StepFailure("main_launch_acceptance_changed")
+            return self._continue_launch(entry, result)
+        return "PASS" if complete else "WARN"
+
+    def _audit_script(self):
+        script = self.tools.audit
+        if not script.is_file():
+            raise StepFailure("audit_script_missing", {"script": str(script)})
+        if self.args.audit_script and Path(self.args.audit_script).resolve() != script.resolve():
+            raise StepFailure("audit_script_override_not_supported",
+                              {"reason": "Only the built-in audit enforces the publication boundary."})
+        return script
 
     def step_10_audit_refresh(self, entry):
-        script = Path(self.args.audit_script) if self.args.audit_script \
-            else self.tools.audit
         if self.state["dry_run"]:
             entry["result"] = {
                 "mode": "SKIP",
-                "reason": "audit v2 (generalized engine) must not be pointed at "
-                          "synthetic dry-run outputs -- no accounting data; it "
-                          "runs REAL against the workspace goal-progress.json "
-                          "and auto-discovers unregistered batches",
-                "would_run": ["%s %s" % (DEFAULT_PY, script.name)],
-                "script": str(script)}
+                "reason": "Synthetic outputs have no auditable receipts.",
+                "script": str(self.tools.audit)}
             return "SKIP"
-        if not script.is_file():
-            raise StepFailure("audit_script_missing", {"script": str(script)})
-        gp = self.root / "goal-progress.json"
-        before = sha256_file(gp) if gp.is_file() else None
-        proc = self.run_tool("10_audit_refresh", [DEFAULT_PY, str(script)],
-                             cwd=str(self.root), timeout=self.args.audit_timeout)
-        after = sha256_file(gp) if gp.is_file() else None
-        entry["result"] = {"mode": "REAL", "script": str(script),
+        script = self._audit_script()
+        launch_step = self.state["steps"]["09_launch_monitor"]
+        launch = launch_step["result"]
+        if (launch_step["status"] in {"PASS", "WARN"}
+                and (not launch.get("receipt_sha256")
+                     or launch_step["status"] == "PASS" and "evidence_sha256" not in launch)):
+            # A batch may have recorded step 09 before receipt reconciliation existed.
+            launch = {**self._launch_receipt(), "reconciled": True}
+            launch_step["result"] = launch
+        if launch.get("mode") != "REAL" or not launch.get("run_output"):
+            raise StepFailure("audit_requires_reconciled_launch")
+        gp = self.artifacts_dir / "diagnostic-goal-progress.json"
+        gp.unlink(missing_ok=True)
+        proc = self.run_tool("10_audit_refresh",
+                             [DEFAULT_PY, str(script), "--diagnostic-batch", launch["run_output"],
+                              "--diagnostic-manifest", launch["manifest"], "--output", str(gp)],
+                             cwd=str(self.root), timeout=self.args.audit_timeout,
+                             env_extra={"HARDBENCH_AUDIT_ROOT": str(self.root)})
+        entry["result"] = {"mode": "DIAGNOSTIC", "script": str(script),
                            "exit_code": proc["returncode"],
                            "goal_progress": str(gp),
-                           "goal_progress_sha256_before": before,
-                           "goal_progress_sha256_after": after,
                            "stdout_tail": tail(proc["stdout"], 3000)}
-        if proc["returncode"] != 0:
+        if proc["returncode"] != 0 or not gp.is_file():
             raise StepFailure("audit_refresh_failed",
                               {"exit_code": proc["returncode"],
                                "stderr_tail": tail(proc["stderr"], 2000)})
@@ -1031,31 +1268,41 @@ class Orchestrator:
                                "expected_root": str(run_root)}
             return "SKIP"
         out_dir = self.artifacts_dir / "config-verifier"
-        cmd = [DEFAULT_PY, "-I", str(self.tools.verify_configs),
-               "--workspace", str(run_root), "--out", str(out_dir)]
-        if self.spec_dir and self.spec_dir.is_dir():
-            cmd += ["--spec-dir", str(self.spec_dir)]
-        expect = self.judge_config.get("expect_matrix")
-        if expect and Path(expect).is_file():
-            cmd += ["--expect", str(expect)]
-        known = self.judge_config.get("known_differences")
-        if known and Path(known).is_file():
-            cmd += ["--known", str(known)]
-        proc = self.run_tool("11_config_verify", cmd, cwd=str(self.root),
-                             timeout=3600)
         report_path = out_dir / "report.json"
-        entry["artifacts"] = [str(report_path)] if report_path.is_file() else []
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # Do not overwrite a report that is already hash-bound to an approval
+        # merely because the verifier refreshed its timestamps and timings.
+        with tempfile.TemporaryDirectory(prefix=".verify-", dir=out_dir) as staging:
+            cmd = [DEFAULT_PY, "-I", str(self.tools.verify_configs),
+                   "--workspace", str(run_root), "--out", staging]
+            if self.spec_dir and self.spec_dir.is_dir():
+                cmd += ["--spec-dir", str(self.spec_dir)]
+            expect = self.judge_config.get("expect_matrix")
+            if expect and Path(expect).is_file():
+                cmd += ["--expect", str(expect)]
+            known = self.judge_config.get("known_differences")
+            if known and Path(known).is_file():
+                cmd += ["--known", str(known)]
+            proc = self.run_tool("11_config_verify", cmd, cwd=str(self.root), timeout=3600)
+            staged_report = Path(staging) / report_path.name
+            generated = staged_report.is_file()
+            unchanged = generated and same_publication_report(
+                "config_report", report_path, staged_report.read_bytes())
+            for path in Path(staging).iterdir():
+                if not unchanged or path.name not in {report_path.name, "report.md"}:
+                    os.replace(path, out_dir / path.name)
+        entry["artifacts"] = [str(report_path)] if generated else []
         stats = None
-        if report_path.is_file():
+        if generated:
             stats = read_json(report_path).get("stats")
         entry["result"] = {"mode": "REAL", "exit_code": proc["returncode"],
                            "report": str(report_path), "stats": stats,
+                           "report_sha256": sha256_file(report_path) if generated else None,
                            "stdout_tail": tail(proc["stdout"], 1500)}
-        if proc["returncode"] == 0:
+        if proc["returncode"] == 0 and generated:
             return "PASS"
         if proc["returncode"] == 1:
-            entry["result"]["note"] = ("warn_new>0: config deviations recorded "
-                                       "for MAIN review (not auto-blocking)")
+            entry["result"]["note"] = "New configuration deviations require review before publication."
             return "WARN"
         raise StepFailure("config_verify_error",
                           {"exit_code": proc["returncode"],
@@ -1072,8 +1319,8 @@ class Orchestrator:
                 "would_run": ["attribution_ledger.py --gp <goal-progress.json> "
                               "--out <artifacts>/attribution"]}
             return "SKIP"
-        gp = Path(self.args.goal_progress) if self.args.goal_progress \
-            else self.root / "goal-progress.json"
+        gp = Path(self.args.goal_progress) if self.args.goal_progress else (
+            self.artifacts_dir / "diagnostic-goal-progress.json")
         if not gp.is_file():
             entry["result"] = {"mode": "SKIP",
                                "reason": "goal-progress.json not found",
@@ -1082,7 +1329,7 @@ class Orchestrator:
         out_dir = self.artifacts_dir / "attribution"
         proc = self.run_tool("12_attribution",
                              [DEFAULT_PY, str(self.tools.attribution),
-                              "--gp", str(gp), "--out", str(out_dir)],
+                              "--root", str(self.root), "--gp", str(gp), "--out", str(out_dir)],
                              cwd=str(self.root), timeout=3600)
         summary_path = out_dir / "attribution-summary.json"
         entry["artifacts"] = [str(summary_path)] if summary_path.is_file() else []
@@ -1105,9 +1352,7 @@ class Orchestrator:
         intake_worst = intake.get("worst_verdict")
         launch = steps["09_launch_monitor"]["result"] or {}
         parents = launch.get("parents") or []
-        parents_complete = bool(parents) and all(
-            p.get("completed_slots") == p.get("planned_slots")
-            and p.get("status") == "COMPLETED" for p in parents)
+        parents_complete = all_parent_slots_complete(parents)
         config_verify_status = steps["11_config_verify"]["status"]
         attribution_status = steps["12_attribution"]["status"]
         # P6-2 wiring (ninth review ACC follow-up): the prescreen gate's
@@ -1142,6 +1387,7 @@ class Orchestrator:
             "intake_worst_verdict": intake_worst,
             "launch_terminal": launch.get("guard_terminal"),
             "launch_mode": launch.get("mode"),
+            "run_output": launch.get("run_output"),
             "parents": parents,
             "all_parents_slots_completed": parents_complete,
             "config_verify": config_verify_status,
@@ -1165,12 +1411,15 @@ class Orchestrator:
         elif not parents_complete:
             decision = {"mode": "NEEDS_HUMAN", "verdict": None,
                         "reasons": ["incomplete_parent_slots"]}
-        elif config_verify_status == "FAILED":
+        elif config_verify_status != "PASS":
             decision = {"mode": "NEEDS_HUMAN", "verdict": None,
-                        "reasons": ["config_verify_failed"]}
-        elif intake_worst == "NEEDS_REMEDIATION":
+                        "reasons": ["config_verify_not_passed"]}
+        elif intake_worst != "ACQUIRABLE":
             decision = {"mode": "NEEDS_HUMAN", "verdict": None,
                         "reasons": ["intake_needs_remediation_unresolved"]}
+        elif not self.state["dry_run"] and steps["08_main_acceptance"]["status"] != "PASS":
+            decision = {"mode": "NEEDS_HUMAN", "verdict": None,
+                        "reasons": ["main_launch_acceptance_missing"]}
         elif gate_flags:
             decision = {"mode": "NEEDS_HUMAN", "verdict": None,
                         "reasons": ["prescreen_gate_needs_human_adjudication: "
@@ -1192,7 +1441,8 @@ class Orchestrator:
             "dry_run": self.state["dry_run"],
         }
         out = self.artifacts_dir / ADJUDICATION_NAME
-        atomic_write_json(out, document)
+        if not same_publication_report("adjudication", out, json.dumps(document)):
+            atomic_write_json(out, document)
         entry["artifacts"] = [str(out)]
         entry["result"] = {"mode": "REAL", "decision": decision,
                            "facts": facts, "report": str(out)}
@@ -1208,7 +1458,88 @@ class Orchestrator:
 
     # step 14（报告）-------------------------------------------------------
 
+    def _publish_approved(self):
+        steps = self.state["steps"]
+        launch = steps["09_launch_monitor"]["result"]
+        adjudication = steps["13_terminal_adjudication"]
+        if self.state["dry_run"] or self.state["final_verdict"] != "COMPLETE":
+            return {"status": "NOT_APPROVED"}
+        if (any(steps[sid]["status"] not in {"PASS", "WARN", "SKIP"}
+                for sid in STEP_IDS[:13])
+                or any(steps[sid]["status"] != "PASS" for sid in (
+                    "01_intake_gate", "08_main_acceptance", "09_launch_monitor",
+                    "10_audit_refresh", "11_config_verify", "13_terminal_adjudication"))):
+            raise StepFailure("publication_prerequisites_missing")
+        script = self._audit_script()
+        adjudication_path = Path(adjudication["result"]["report"]).resolve()
+        decision_raw = adjudication_path.read_bytes()
+        decision = json.loads(decision_raw)
+        if (decision["batch_id"] != self.state["batch_id"] or decision["dry_run"] is not False
+                or decision["decision"]["mode"] != "AUTO" or decision["decision"]["verdict"] != "COMPLETE"):
+            raise StepFailure("publication_not_approved")
+        continuation = launch.get("continuation")
+        if continuation:
+            verified = self._launch_receipt(Path(continuation["profile"]))
+            original_refs = self._launch_receipt()["receipt_sha256"]
+            if (original_refs != continuation["origin_receipt_sha256"]
+                    or verified["receipt_sha256"]["profile"] != continuation["profile_sha256"]):
+                raise StepFailure("continuation_origin_changed_after_reconciliation")
+        else:
+            verified = self._launch_receipt()
+            original_refs = verified["receipt_sha256"]
+        if (verified["guard_terminal"] != "COMPLETED_NO_RELAUNCH"
+                or verified["receipt_sha256"] != launch.get("receipt_sha256")
+                or verified["evidence_sha256"] != launch.get("evidence_sha256")
+                or decision["facts"]["run_output"] != verified["run_output"]):
+            raise StepFailure("launch_receipts_changed_after_reconciliation")
+        refs = verified["receipt_sha256"]
+        acceptance = steps["08_main_acceptance"]["result"]
+        if original_refs["main-acceptance.json"] != acceptance.get("acceptance_sha256"):
+            raise StepFailure("main_launch_acceptance_changed")
+        config = steps["11_config_verify"]["result"]
+        config_path = Path(config["report"]).resolve()
+        if sha256_file(config_path) != config.get("report_sha256"):
+            raise StepFailure("config_report_changed_after_verification")
+        output = Path(verified["run_output"])
+        approval = {
+            "schema": "hardbench37-publication-approval/v1",
+            "batch_id": self.state["batch_id"],
+            "output": str(output),
+            "manifest": str(Path(verified["manifest"]).resolve()),
+            "manifest_sha256": refs["manifest"],
+            "frozen_batch_sha256": refs["frozen-batch.json"],
+            "progress_sha256": refs["progress.json"],
+            "adjudication": str(adjudication_path),
+            "adjudication_sha256": hashlib.sha256(decision_raw).hexdigest(),
+            "config_report": str(config_path),
+            "config_report_sha256": config["report_sha256"],
+            "guard_state": verified["guard_state"],
+            "guard_state_sha256": refs["launch-state.json"],
+            "launch_profile": str(Path(continuation["profile"]) if continuation else self.profile),
+            "launch_profile_sha256": refs["profile"],
+            "launch_acceptance_sha256": refs["main-acceptance.json"],
+            "evidence_sha256": verified["evidence_sha256"],
+        }
+        path = output / PUBLICATION_APPROVAL_NAME
+        try:
+            atomic_write_json(path, approval, exclusive=True)
+        except FileExistsError:
+            if path.is_symlink() or read_json(path) != approval:
+                raise StepFailure("conflicting_publication_approval") from None
+        gp = self.root / "goal-progress.json"
+        proc = self.run_tool("14_report",
+                             [DEFAULT_PY, str(script), "--require-approved-batch", str(output)],
+                             cwd=self.root, timeout=self.args.audit_timeout,
+                             log_label="14_publication",
+                             env_extra={"HARDBENCH_AUDIT_ROOT": str(self.root)})
+        if proc["returncode"] != 0 or not gp.is_file():
+            raise StepFailure("approved_publication_failed",
+                              {"exit_code": proc["returncode"],
+                               "stderr_tail": tail(proc["stderr"], 2000)})
+        return {"status": "PUBLISHED", "goal_progress": str(gp), "approval": str(path)}
+
     def step_14_report(self, entry):
+        publication = self._publish_approved()
         report_path = self.output_dir / REPORT_NAME
         lines = ["# HardBench37 批量编排最终报告",
                  "",
@@ -1222,6 +1553,7 @@ class Orchestrator:
                  "- candidates_dir: %s" % (self.state["paths"]["candidates_dir"]
                                            or "(none)"),
                  "- final_verdict: %s" % (self.state["final_verdict"] or "(none)"),
+                 "- publication: %s" % publication["status"],
                  ""]
         if self.state["short_circuit"]:
             sc = self.state["short_circuit"]
@@ -1254,9 +1586,9 @@ class Orchestrator:
             lines.append("- launch 终态: %s (mode=%s)" % (
                 launch.get("guard_terminal"), launch.get("mode")))
             for parent in launch.get("parents") or []:
-                lines.append("  - %s: %s/%s slots" % (
+                lines.append("  - %s: %s/%s slots (%s)" % (
                     parent.get("parent"), parent.get("completed_slots"),
-                    parent.get("planned_slots")))
+                    parent.get("planned_slots"), parent.get("terminal") or parent["status"]))
         verify = self.state["steps"]["11_config_verify"]["result"] or {}
         if verify.get("stats"):
             lines.append("- config verify: invocations=%s warn_new=%s info=%s" % (
@@ -1276,7 +1608,7 @@ class Orchestrator:
                   "- 状态文件: `%s`" % self.state_path, ""]
         report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         entry["artifacts"] = [str(report_path)]
-        entry["result"] = {"mode": "REAL", "report": str(report_path)}
+        entry["result"] = {"mode": "REAL", "report": str(report_path), "publication": publication}
         return "PASS"
 
     # -------------------------------------------------------------- run engine
@@ -1355,13 +1687,19 @@ class Orchestrator:
         entry["finished_at"] = utc_now()
         entry["duration_seconds"] = round(time.time() - started, 2)
         self.save_state()
+        if status == "WAITING_FOR_RECEIPT":
+            self.state["batch_status"] = status
+            self.save_state()
+            print("[WAITING_FOR_RECEIPT] No model work was redispatched.")
+            return False
         if status == "AWAITING_HUMAN":
             self.state["batch_status"] = "AWAITING_MAIN"
             self.save_state()
-            template = (entry.get("result") or {}).get("template") or \
-                (entry.get("result") or {}).get("acceptance")
+            facts = entry.get("result") or {}
+            gate = facts.get("continuation") or facts
+            template = gate.get("template") or gate.get("acceptance")
             note = self.notify("awaiting-main-acceptance", [
-                "", "步骤 08 需要人工（MAIN）签收后才能继续：", "",
+                "", "步骤 %s 需要人工（MAIN）签收后才能继续：" % step_id[:2], "",
                 "- 模板/签收物: %s" % template,
                 "- 限额: effective_send_gate=%d" % self.effective_send_gate,
                 "",
@@ -1372,8 +1710,8 @@ class Orchestrator:
                 "```",
                 "",
                 "（dry-run 演练可加 --auto-accept 模拟签收）"])
-            print("[AWAITING_MAIN] step 08 paused for MAIN acceptance "
-                  "(notification: %s)" % note)
+            print("[AWAITING_MAIN] step %s paused for MAIN acceptance "
+                  "(notification: %s)" % (step_id[:2], note))
             return False
         print("[step %s] %s" % (step_id, status))
         return True
@@ -1386,6 +1724,7 @@ class Orchestrator:
         entry["artifacts"] = []
 
     def run(self):
+        self._checked_profiles.clear()
         selected = None
         if self.args.steps:
             requested = [s.strip() for s in self.args.steps.split(",") if s.strip()]
@@ -1401,6 +1740,12 @@ class Orchestrator:
             for row in self.state["steps"].values():
                 if row["status"] == "AWAITING_HUMAN":
                     row["status"] = "PENDING"
+            launch = self.state["steps"]["09_launch_monitor"]
+            error = launch.get("error") or {}
+            if (launch["status"] == "FAILED" and error.get("reason") == "launch_did_not_complete"
+                    and error.get("details", {}).get("guard_terminal") == "PARTIAL_COMPLETED_WITH_FAILURES"):
+                # The previous runner rejected this terminal status even with exit 0.
+                self._reset_step("09_launch_monitor")
             # 失败步骤永不自动重试：存在 FAILED → 立即再次暂停并通知。
             failed = [sid for sid, row in self.state["steps"].items()
                       if row["status"] == "FAILED"]
@@ -1480,7 +1825,15 @@ class Orchestrator:
         if selected is not None and selected != set(STEP_IDS):
             self.state["batch_status"] = "PARTIAL"
         elif self.state["steps"]["14_report"]["status"] == "PASS":
-            self.state["batch_status"] = "COMPLETED"
+            launch = self.state["steps"]["09_launch_monitor"]["result"]
+            if launch.get("mode") == "REAL" and (
+                    launch["guard_terminal"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+                    or not all_parent_slots_complete(launch["parents"])):
+                self.state["batch_status"] = "PARTIAL_COMPLETED_WITH_FAILURES"
+            elif not self.state["dry_run"] and self.state["final_verdict"] == "NEEDS_HUMAN":
+                self.state["batch_status"] = "NEEDS_HUMAN"
+            else:
+                self.state["batch_status"] = "COMPLETED"
         elif self.state["steps"]["08_main_acceptance"]["status"] == "AWAITING_HUMAN":
             self.state["batch_status"] = "AWAITING_MAIN"
         else:
@@ -1493,6 +1846,8 @@ class Orchestrator:
                 "- final report: %s" % (self.output_dir / REPORT_NAME),
                 "- state: %s" % self.state_path])
             print("[COMPLETED] final report: %s" % (self.output_dir / REPORT_NAME))
+        elif self.state["batch_status"] in {"PARTIAL_COMPLETED_WITH_FAILURES", "NEEDS_HUMAN"}:
+            print("[END] batch_status=%s (not published)" % self.state["batch_status"])
         else:
             print("[END] batch_status=%s (rerun with --resume)" %
                   self.state["batch_status"])
@@ -1540,7 +1895,7 @@ def build_parser():
     parser.add_argument("--list-steps", action="store_true",
                         help="列出 14 步自动化矩阵并退出")
     parser.add_argument("--launch-timeout", type=int, default=604800,
-                        help="step 09 --launch 子进程超时秒数（默认 7 天）")
+                        help="step 09 首次监控等待秒数（默认 7 天；不终止 launcher）")
     parser.add_argument("--audit-timeout", type=int, default=7200)
     parser.add_argument("--audit-script", help="覆盖 step 10 审计脚本路径")
     parser.add_argument("--goal-progress", help="覆盖 step 12 goal-progress 路径")
@@ -1569,15 +1924,21 @@ def main(argv=None):
         print("usage error: --output-dir is required", file=sys.stderr)
         return 3
     orchestrator = Orchestrator(args)
-    if args.force_restart and orchestrator.state_path.exists():
-        archive = orchestrator.output_dir / (
-            "states/batch-state-%s.json" % time.strftime("%Y%m%dT%H%M%SZ",
-                                                         time.gmtime()))
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(orchestrator.state_path, archive)
-        orchestrator.state_path.unlink()
     try:
-        return orchestrator.run()
+        orchestrator.output_dir.mkdir(parents=True, exist_ok=True)
+        with (orchestrator.output_dir / STATE_LOCK_NAME).open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise UsageError("Another orchestrator already owns this batch") from error
+            if args.force_restart and orchestrator.state_path.exists():
+                archive = orchestrator.output_dir / (
+                    "states/batch-state-%s.json" % time.strftime("%Y%m%dT%H%M%SZ",
+                                                                 time.gmtime()))
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(orchestrator.state_path, archive)
+                orchestrator.state_path.unlink()
+            return orchestrator.run()
     except UsageError as error:
         print("usage error: %s" % error, file=sys.stderr)
         return 3

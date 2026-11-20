@@ -10,9 +10,8 @@ removing every hardcoded output->manifest mapping:
     frozen-batch.json manifest_sha256 (content-addressed; sibling manifests and
     name conventions remain as fallbacks), so mappings never need code edits.
   * Output directories the plan does not know are discovered automatically.
-    Unknown batches finished after the plan's new-batch cutoff are applied as
-    continuation work (full validation, whole-parent replacement only);
-    earlier unknowns are reported as superseded history and never selected.
+    Only post-cutoff FINISHED batches with matching orchestrator publication
+    approval can enter official continuation or resource accounting.
   * The closure appendix (main-ruling.json) is auto-loaded when present.
   * Quality-hold / rubric-overlay registries stay external-file driven; the
     plan pins their historical filenames as data.
@@ -24,22 +23,134 @@ Downstream guard/validator code is kept verbatim from v1 and consumes the
 same module-level constant NAMES, now plan/discovery-built instead of literal.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
+import re
+import stat
 import tempfile
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get('HARDBENCH_AUDIT_ROOT') or Path(__file__).resolve().parent.parent).resolve()
 DEFAULT_PLAN_PATH = Path(__file__).resolve().parent / 'audit-layer-plan-hardbench37-v1.json'
 LAYER_PLAN_SCHEMA = 'hardbench37-audit-layer-plan/v2'
 MAIN_RULING_SCHEMA = 'hardbench37-batch-terminal-main-ruling/v1'
+APPROVAL_NAME = 'publication-approval.json'
+APPROVAL_SCHEMA = 'hardbench37-publication-approval/v1'
+ADJUDICATION_SCHEMA = 'batch-orchestrator-adjudication/v1'
+GOAL_PROGRESS_NAME = 'goal-progress.json'
+GOAL_PROGRESS_HISTORY = 'goal-progress-history'
+GOAL_PROGRESS_LOCK = '.goal-progress.lock'
+FROZEN_RESOURCE_REPORT = DEFAULT_PLAN_PATH.with_name('goal-progress-v2-run.json')
+FROZEN_RESOURCE_REPORT_SHA256 = '3728c7cbc10095eb567937bca273d2f1fc3a01607e8e10d6374ba6acb996b55d'
+INVALID_BATCH = (ValueError, KeyError, OSError, TypeError, AttributeError, RuntimeError)
+_AUDIT_EVIDENCE = ContextVar('audit_evidence', default=None)
 
 
 def read(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(_read_bytes(path))
+
+
+class PublicationEvidence(NamedTuple):
+    manifest: Path
+    manifest_sha256: str
+    files: dict
+
+
+class PublicationEvidenceChanged(ValueError):
+    """A batch already admitted to this audit no longer matches its approval."""
+
+
+def _evidence_scope(path):
+    evidence = _AUDIT_EVIDENCE.get()
+    if not evidence:
+        return None, None
+    path = Path(os.path.abspath(path))
+    for output in (path, *path.parents):
+        if output in evidence:
+            return evidence[output], path.relative_to(output)
+    return None, None
+
+
+@contextmanager
+def _regular_file(path):
+    # Do not follow a substituted symlink or block on a substituted FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f'Non-regular publication artifact: {path}')
+        yield stream
+
+
+def _regular_bytes(path):
+    with _regular_file(path) as stream:
+        return stream.read()
+
+
+@contextmanager
+def _publication_reads(discovery):
+    token = _AUDIT_EVIDENCE.set(discovery['evidence'])
+    try:
+        yield
+    finally:
+        _AUDIT_EVIDENCE.reset(token)
+
+
+def _read_bytes(path):
+    path = Path(path)
+    binding, relative = _evidence_scope(path)
+    expected = None
+    if binding is not None:
+        expected = binding.files.get(relative.as_posix())
+        if expected is None:
+            raise PublicationEvidenceChanged(f'Unapproved publication evidence: {path}')
+    else:
+        for item in (_AUDIT_EVIDENCE.get() or {}).values():
+            if Path(os.path.abspath(path)) == item.manifest:
+                expected = item.manifest_sha256
+                break
+    if expected is None:
+        return path.read_bytes()
+    try:
+        if Path(os.path.abspath(path)) != path.resolve():
+            raise ValueError(f'Linked publication evidence: {path}')
+        raw = _regular_bytes(path)
+    except (OSError, ValueError) as error:
+        raise PublicationEvidenceChanged(f'Cannot read approved publication evidence: {path}') from error
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise PublicationEvidenceChanged(f'Publication evidence changed while reading: {path}')
+    return raw
+
+
+def _evidence_glob(directory, pattern):
+    binding, relative = _evidence_scope(directory)
+    if binding is None:
+        return directory.glob(pattern)
+    prefix = '' if relative == Path('.') else relative.as_posix() + '/'
+    # Match against approved membership, not the mutable directory listing.
+    recursive = pattern.startswith('**/')
+    suffix = pattern.removeprefix('**/')
+    return (directory / tail for name in binding.files if name.startswith(prefix)
+            for tail in (name[len(prefix):],) if Path(tail).match(suffix)
+            and (recursive or '/' not in tail))
+
+
+def _evidence_exists(path):
+    binding, relative = _evidence_scope(path)
+    return relative.as_posix() in binding.files if binding is not None else path.exists()
+
+
+def _resolve_evidence(path):
+    resolved = path.resolve()
+    if _evidence_scope(path)[0] is not None and Path(os.path.abspath(path)) != resolved:
+        raise PublicationEvidenceChanged(f'Linked publication evidence: {path}')
+    return resolved
 
 
 # ---------------------------------------------------------------- layer plan
@@ -63,6 +174,14 @@ T095_REPAIR_ROOT = Path(next(
     entry['root'] for entry in PLAN['extra_roots'] if entry['name'] == 't095_repair'))
 BASE_OUTPUTS = list(PLAN['base_outputs'])
 NEW_BATCH_CUTOFF = PLAN['new_batch_policy']['cutoff']
+
+
+def _read_pinned_continuation_parser():
+    source = CONTINUATION_JSON_PARSER.read_bytes()
+    if hashlib.sha256(source).hexdigest() != CONTINUATION_JSON_PARSER_SHA256:
+        raise ValueError(f'Continuation provider/parser mismatch: frozen envelope parser changed: '
+                         f'{CONTINUATION_JSON_PARSER}')
+    return source
 
 
 def _manifest_sha_index():
@@ -234,8 +353,9 @@ PLAN_KNOWN_OUTPUTS = {
 def _walk_batch_dirs(base, max_depth=3):
     """Yield directories that carry a progress.json, pruning irrelevant trees.
 
-    Only batch-shaped top-level prefixes are entered (output-, prebuilt-,
-    pending-, diagnostic-, formal-); subdirectories are scanned up to
+    Direct children can have arbitrary names. Only batch-shaped top-level
+    prefixes are traversed (output-, prebuilt-, pending-, diagnostic-, formal-);
+    subdirectories are scanned up to
     max_depth so nested layouts such as pending-*/t018-c6-10/output and
     formal-step*/output-concurrent are discovered. A real batch always has
     both progress.json and frozen-batch.json, which also excludes runner unit
@@ -255,37 +375,243 @@ def _walk_batch_dirs(base, max_depth=3):
             if not entry.is_dir(follow_symlinks=False):
                 continue
             child = Path(entry.path)
-            if depth == 0 and not entry.name.startswith(prefixes):
-                continue
             if (child / 'progress.json').is_file() and (child / 'frozen-batch.json').is_file():
                 found.append(child)
-            if depth < max_depth:
+            if depth < max_depth and (depth > 0 or entry.name.startswith(prefixes)):
                 stack.append((child, depth + 1))
     return sorted(found, key=lambda path: str(path))
 
 
-def _batch_timestamp(progress):
-    for field in ('finished_at', 'started_at'):
-        value = progress.get(field)
-        if isinstance(value, str) and value:
-            return value
-    return None
+def _timestamp(value):
+    if not isinstance(value, str):
+        return None
+    if value.endswith('Z'):
+        value = value[:-1] + '+00:00'
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.utcoffset() is not None else None
+
+
+def _document(raw):
+    def unique(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError('Duplicate JSON key in publication records')
+        return value
+
+    document = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(document, dict):
+        raise ValueError('Expected a JSON object')
+    return document
+
+
+def _approved_path(approval, field):
+    value = approval.get(field)
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError(f'Approval {field} must be a resolved absolute path')
+    path = Path(value)
+    if str(path.resolve()) != value:
+        raise ValueError(f'Approval {field} must be a resolved absolute path')
+    return path
+
+
+def _excluded_evidence(relative):
+    return relative == Path(APPROVAL_NAME) or relative.name == '.evaluation.lock'
+
+
+def _evidence_files(output):
+    if output != output.resolve() or not output.is_dir():
+        raise ValueError(f'Invalid publication evidence root: {output}')
+    present = set()
+    pending = [output]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    pending.append(path)
+                elif not stat.S_ISREG(mode):
+                    raise ValueError(f'Non-regular publication artifact: {path}')
+                else:
+                    relative = path.relative_to(output)
+                    if not _excluded_evidence(relative):
+                        present.add(relative.as_posix())
+    return present
+
+
+def _verify_evidence(output, files, known):
+    if not isinstance(files, dict) or not {'progress.json', 'frozen-batch.json'} <= files.keys():
+        raise ValueError('Approval evidence_sha256 must include progress.json and frozen-batch.json')
+    for name, digest in files.items():
+        path = Path(name)
+        if (path.is_absolute() or path.as_posix() != name or path == Path('.') or '..' in path.parts
+                or '\0' in name or _excluded_evidence(path)
+                or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+            raise ValueError(f'Invalid approval evidence_sha256 entry: {name!r}')
+    if _evidence_files(output) != files.keys():
+        raise ValueError(f'Approval evidence file set changed: {output}')
+    for name in sorted(files):
+        path = output / name
+        if path in known and hashlib.sha256(known[path]).hexdigest() != files[name]:
+            raise ValueError(f'Approval evidence differs from receipt bytes: {path}')
+        if path != path.resolve():
+            raise ValueError(f'Linked publication evidence: {path}')
+        with _regular_file(path) as stream:
+            digest = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(block)
+        if digest.hexdigest() != files[name]:
+            raise ValueError(f'Approval evidence content changed: {path}')
+    if _evidence_files(output) != files.keys():
+        raise ValueError(f'Approval evidence file set changed: {output}')
+
+
+def _require_completed_progress(manifest, progress):
+    expected = {(task['id'], parent) for task in manifest['tasks'] for parent in task['parent_ids']}
+    actual = set()
+    for task, entry in progress['tasks'].items():
+        for row in entry['parents']:
+            key = task, row['parent_id']
+            planned = row.get('planned_slots')
+            completed = row.get('completed_slots')
+            if (key in actual or row['status'] != 'COMPLETED' or type(planned) is not int
+                    or type(completed) is not int or planned <= 0 or completed != planned):
+                raise ValueError(f'Approved progress has an incomplete or duplicate parent: {key}')
+            actual.add(key)
+    if not expected or actual != expected:
+        raise ValueError('Approved progress does not cover every manifest parent')
+
+
+def _verify_launch_acceptance(approval, artifacts, profile, guard, output):
+    identity = profile['identity']
+    extension = guard.get('extension_id')
+    mode = guard.get('identity_policy')
+    if (not isinstance(extension, str) or not extension or profile.get('extension_id') != extension
+            or mode not in ('fresh', 'frozen-continuation') or identity.get('policy_mode') != mode
+            or not isinstance(identity.get('manifest'), str)
+            or (output.parent / identity['manifest']).resolve() != artifacts['manifest'][0]
+            or artifacts['guard_state'][0] != artifacts['launch_profile'][0].with_name('launch-state.json')):
+        raise ValueError('Approval launch_profile does not identify the approved manifest and guard')
+    acceptance = _document(artifacts['launch_acceptance'][1])
+    accepted_by = ('ORIGIN_PREAUTHORIZATION'
+                   if mode == 'frozen-continuation'
+                   and (profile.get('continuation') or {}).get('origin_preauthorized') is True else 'MAIN')
+    for field, expected in {
+        'schema': 'hardbench37-launcher-main-acceptance/v1',
+        'extension_id': extension, 'identity_policy': mode, 'formal_output': str(output),
+        'profile_sha256': approval['launch_profile_sha256'],
+        'manifest_sha256': approval['manifest_sha256'], 'accepted_by': accepted_by,
+    }.items():
+        if acceptance.get(field) != expected:
+            raise ValueError(f'Approval launch acceptance {field} does not match the approved launch')
+    if (not isinstance(acceptance.get('manifest'), str)
+            or not Path(acceptance['manifest']).is_absolute()
+            or Path(acceptance['manifest']).resolve() != artifacts['manifest'][0]):
+        raise ValueError('Approval launch acceptance manifest does not match the approved launch')
+    if acceptance.get('accepted') is not True or {'dry_run', 'simulated'} & acceptance.keys():
+        raise ValueError('Approval launch acceptance must be accepted and non-simulated')
+
+
+def _approved_batch(output, progress_raw):
+    """Validate new intake; pinned historical layers/resources do not use receipts."""
+    approval_path = output / APPROVAL_NAME
+    frozen_path = output / 'frozen-batch.json'
+    if any(path.is_symlink() for path in (approval_path, frozen_path, output / 'progress.json')):
+        raise ValueError('Approval, frozen batch, and progress must not be symlinks')
+    approval_raw = _regular_bytes(approval_path)
+    approval = _document(approval_raw)
+    batch_id = approval.get('batch_id')
+    if approval.get('schema') != APPROVAL_SCHEMA or not isinstance(batch_id, str) or not batch_id.strip():
+        raise ValueError('Invalid orchestrator publication approval schema or batch_id')
+    if _approved_path(approval, 'output') != output.resolve():
+        raise ValueError('Approval output does not match the discovered batch')
+    if 'evidence_sha256' not in approval:
+        raise ValueError('New batch publication requires approval evidence_sha256')
+    for field in ('launch_profile', 'launch_profile_sha256', 'launch_acceptance_sha256'):
+        if field not in approval:
+            raise ValueError(f'Approval evidence_sha256 requires {field}')
+    manifest = _approved_path(approval, 'manifest')
+    adjudication_path = _approved_path(approval, 'adjudication')
+    config_path = _approved_path(approval, 'config_report')
+    guard_path = _approved_path(approval, 'guard_state')
+    profile = _approved_path(approval, 'launch_profile')
+    acceptance = profile.with_name('main-acceptance.json')
+    artifacts = {
+        'manifest': (manifest, _regular_bytes(manifest)),
+        'frozen_batch': (frozen_path, _regular_bytes(frozen_path)),
+        'progress': (output / 'progress.json', progress_raw),
+        'adjudication': (adjudication_path, _regular_bytes(adjudication_path)),
+        'config_report': (config_path, _regular_bytes(config_path)),
+        'guard_state': (guard_path, _regular_bytes(guard_path)),
+        'launch_profile': (profile, _regular_bytes(profile)),
+        'launch_acceptance': (acceptance, _regular_bytes(acceptance)),
+    }
+    for name, (_, raw) in artifacts.items():
+        field = name + '_sha256'
+        if approval.get(field) != hashlib.sha256(raw).hexdigest():
+            raise ValueError(f'Approval {field} does not match the current artifact')
+    if _document(artifacts['frozen_batch'][1]).get('manifest_sha256') != approval['manifest_sha256']:
+        raise ValueError('Approved manifest does not match frozen-batch.json')
+    adjudication = _document(artifacts['adjudication'][1])
+    decision = adjudication.get('decision') or {}
+    facts = adjudication.get('facts') or {}
+    if (adjudication.get('schema') != ADJUDICATION_SCHEMA or adjudication.get('batch_id') != batch_id
+            or adjudication.get('dry_run') is not False
+            or decision.get('mode') != 'AUTO' or decision.get('verdict') != 'COMPLETE'
+            or facts.get('run_output') != str(output.resolve())
+            or facts.get('launch_mode') != 'REAL'
+            or facts.get('launch_terminal') != 'COMPLETED_NO_RELAUNCH'
+            or facts.get('all_parents_slots_completed') is not True
+            or facts.get('config_verify') != 'PASS'):
+        raise ValueError('Adjudication does not approve this completed real batch')
+    config = _document(artifacts['config_report'][1])
+    stats = config.get('stats') or {}
+    if (stats.get('schema') != 'config-verifier-report/v1'
+            or type(stats.get('warn_new')) is not int or stats['warn_new'] != 0
+            or [row.get('workspace_root') for row in config.get('workspaces', [])] != [str(output)]):
+        raise ValueError('Config report does not verify this batch with zero new warnings')
+    guard = _document(artifacts['guard_state'][1])
+    if (guard.get('schema') != 'hardbench37-launcher-guard-state/v1'
+            or guard.get('status') != 'COMPLETED_NO_RELAUNCH'
+            or {'dry_run', 'simulated'} & guard.keys()
+            or guard.get('first_failure') is not None):
+        raise ValueError('Launcher guard did not verify terminal completion')
+    profile_doc = _document(artifacts['launch_profile'][1])
+    if (profile_doc.get('schema') != 'hardbench37-launcher-profile/v1'
+            or profile_doc.get('output_name') != output.name):
+        raise ValueError('Approval launch profile does not match the launcher output')
+    _require_completed_progress(_document(artifacts['manifest'][1]), _document(progress_raw))
+    _verify_launch_acceptance(approval, artifacts, profile_doc, guard, output)
+    files = approval['evidence_sha256']
+    _verify_evidence(output, files, dict(artifacts.values()))
+    # Re-read the small receipts after the potentially long evidence scan.
+    for name, (path, raw) in artifacts.items():
+        if path != path.resolve() or _regular_bytes(path) != raw:
+            raise ValueError(f'Approval {name} changed during evidence verification: {path}')
+    if _regular_bytes(approval_path) != approval_raw:
+        raise ValueError(f'Publication approval changed during evidence verification: {output}')
+    evidence = PublicationEvidence(manifest, approval['manifest_sha256'], dict(sorted(files.items())))
+    return manifest, hashlib.sha256(approval_raw).hexdigest(), evidence
 
 
 def discover_unknown_batches(cutoff=None):
     """Find and classify every output directory the layer plan does not know.
 
     Returns a dict with:
-      eligible   ordered [(output, manifest)] of unknown batches finished after
-                 the cutoff -- live continuation work, applied with full
-                 validation by main();
-      legacy     report-only descriptors of pre-cutoff/unschedulable unknowns
-                 (superseded history; never selected);
+      eligible   ordered [(output, manifest)] of post-cutoff, FINISHED,
+                 approved unknown batches, subject to continuation validation;
+      legacy     report-only descriptors of rejected or historical unknowns;
       scanned    number of batch-shaped directories seen;
       known_count  plan-known directories among them.
     """
-    cutoff = cutoff if cutoff is not None else NEW_BATCH_CUTOFF
+    cutoff = _timestamp(cutoff if cutoff is not None else NEW_BATCH_CUTOFF)
+    if cutoff is None:
+        raise ValueError('New batch cutoff must be a timezone-aware timestamp')
     eligible = []
+    approvals, evidence = {}, {}
     legacy = []
     scanned = 0
     known = 0
@@ -303,49 +629,49 @@ def discover_unknown_batches(cutoff=None):
             if resolved in known_resolved:
                 known += 1
                 continue
-            progress = read(directory / 'progress.json')
-            tasks_field = progress.get('tasks')
-            tasks_field = tasks_field if isinstance(tasks_field, dict) else {}
-            parents = [row for task in tasks_field.values()
-                       for row in task.get('parents', [])]
-            label = output_label(directory)
             descriptor = {
                 'origin': origin,
-                'output': label,
-                'finished_at': progress.get('finished_at'),
-                'started_at': progress.get('started_at'),
-                'parent_count': len(parents),
-                'parent_status_counts': dict(Counter(row.get('status') for row in parents)),
+                'output': output_label(directory),
                 'manifest': None,
-                'classification': None,
             }
-            frozen_path = directory / 'frozen-batch.json'
-            if not frozen_path.is_file():
-                descriptor['classification'] = 'pre_cutoff_no_frozen_batch'
-                legacy.append(descriptor)
-                continue
             try:
-                manifest = resolve_manifest(directory, label)
-            except ValueError as error:
-                descriptor['classification'] = 'pre_cutoff_unresolvable_manifest'
-                descriptor['binding_error'] = str(error)
-                legacy.append(descriptor)
-                continue
-            descriptor['manifest'] = str(manifest)
-            timestamp = _batch_timestamp(progress)
-            if timestamp is None:
-                descriptor['classification'] = 'unattributed_no_timestamp'
-                legacy.append(descriptor)
-            elif timestamp > cutoff:
-                descriptor['classification'] = 'post_cutoff_new_batch'
-                eligible.append((directory, manifest, timestamp))
+                progress_raw = _regular_bytes(directory / 'progress.json')
+                progress = _document(progress_raw)
+                parents = [row for task in progress.get('tasks', {}).values()
+                           for row in task.get('parents', [])]
+                descriptor.update(
+                    status=progress.get('status'),
+                    finished_at=progress.get('finished_at'),
+                    started_at=progress.get('started_at'),
+                    parent_count=len(parents),
+                    parent_status_counts=dict(Counter(row.get('status') for row in parents)))
+            except INVALID_BATCH as error:
+                descriptor.update(classification='invalid_progress', binding_error=str(error))
             else:
-                descriptor['classification'] = 'pre_cutoff_superseded'
-                legacy.append(descriptor)
-    eligible.sort(key=lambda item: (item[2], str(item[0])))
+                timestamp = _timestamp(progress.get('finished_at'))
+                if progress.get('status') != 'FINISHED':
+                    descriptor['classification'] = 'not_finished'
+                elif timestamp is None:
+                    descriptor['classification'] = 'invalid_finished_at'
+                elif timestamp <= cutoff:
+                    descriptor['classification'] = 'pre_cutoff_superseded'
+                else:
+                    try:
+                        manifest, approval_sha, binding = _approved_batch(directory, progress_raw)
+                    except INVALID_BATCH as error:
+                        descriptor.update(classification='publication_not_approved', binding_error=str(error))
+                    else:
+                        approvals[directory] = approval_sha
+                        evidence[directory] = binding
+                        eligible.append((directory, manifest, progress['finished_at'], timestamp))
+                        continue
+            legacy.append(descriptor)
+    eligible.sort(key=lambda item: (item[3], str(item[0])))
     return {
-        'eligible': [(output, manifest) for output, manifest, _ in eligible],
-        'eligible_timestamps': {str(output): timestamp for output, _, timestamp in eligible},
+        'eligible': [(output, manifest) for output, manifest, _, _ in eligible],
+        'eligible_timestamps': {str(output): timestamp for output, _, timestamp, _ in eligible},
+        'approvals': approvals,
+        'evidence': evidence,
         'legacy': legacy,
         'scanned': scanned,
         'known_count': known,
@@ -403,51 +729,65 @@ def discover_main_ruling():
 
 
 def store_goal_progress_snapshot(raw):
-    history = ROOT / 'goal-progress-history'
+    history = ROOT / GOAL_PROGRESS_HISTORY
     history.mkdir(exist_ok=True)
     digest = hashlib.sha256(raw).hexdigest()
     path = history / f'{digest}.json'
-    try:
-        stream = path.open('xb')
-    except FileExistsError:
+    if path.exists():
         if path.read_bytes() != raw:
             raise ValueError(f'Goal progress snapshot content mismatch: {path}')
     else:
-        try:
-            with stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+        _atomic_write(path, raw)
     return path, digest
 
 
-def write_goal_progress(report, prepare_only=False, target=None):
-    if prepare_only:
-        return {}
-    raw = (json.dumps(report, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    canonical = Path(target) if target is not None else ROOT / 'goal-progress.json'
-    try:
-        previous = canonical.read_bytes()
-    except FileNotFoundError:
-        previous = None
-    if previous is not None:
-        store_goal_progress_snapshot(previous)
-    snapshot, digest = store_goal_progress_snapshot(raw)
+def _atomic_write(target, raw, *, before_replace=None):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-                dir=canonical.parent, prefix='.goal-progress-', suffix='.tmp', delete=False) as stream:
+                dir=target.parent, prefix='.goal-progress-', suffix='.tmp', delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, canonical)
+        result = before_replace() if before_replace is not None else None
+        os.replace(temporary, target)
+        return result
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def write_goal_progress(report, target, *, official=False, before_replace=None):
+    raw = (json.dumps(report, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    if not official:
+        _atomic_write(target, raw, before_replace=before_replace)
+        return {}
+
+    def applied_batches(document):
+        # Frozen v1 reports predate discovery; the pinned v2 baseline has an empty list.
+        if 'audit_engine' not in document:
+            return set()
+        return {(item['output'], item['manifest']) for item in document['audit_engine']['applied_new_batches']}
+
+    def finalize():
+        try:
+            previous = _regular_bytes(target)
+        except FileNotFoundError:
+            previous = None
+        if previous is not None:
+            dropped = applied_batches(_document(previous)) - applied_batches(report)
+            if dropped:
+                output, manifest = min(dropped)
+                raise ValueError(f'Previously published batch no longer admitted: {output} ({manifest})')
+        if before_replace is not None:
+            before_replace()
+        # The candidate is staged, but neither snapshot is written until all checks pass.
+        if previous is not None:
+            store_goal_progress_snapshot(previous)
+        return store_goal_progress_snapshot(raw)
+
+    snapshot, digest = _atomic_write(target, raw, before_replace=finalize)
     return {'new_immutable_snapshot_path': str(snapshot), 'new_immutable_snapshot_sha256': digest}
 
 
@@ -539,7 +879,7 @@ def valid_vote_count(key, row):
     task, parent = key
     selected = row.get('selected_attempt', '.')
     work = Path(row['output']) / task / parent / selected
-    return sum(1 for path in (work / 'slots').glob('*.json')
+    return sum(1 for path in _evidence_glob(work / 'slots', '*.json')
                if read(path).get('judgment_completed') is True)
 
 
@@ -578,9 +918,10 @@ def require_complete_double_judgment(rows, description):
             raise ValueError(f'{description} COMPLETED parent lacks its full valid vote set: {key}')
         work = Path(row['output']) / key[0] / key[1] / row.get('selected_attempt', '.')
         frozen_path = Path(row['output']) / 'frozen-batch.json'
-        native_required = frozen_path.is_file() and read(frozen_path).get('evaluator_code_sha256') is not None
+        native_required = (_evidence_exists(frozen_path)
+                           and read(frozen_path).get('evaluator_code_sha256') is not None)
         conditions, checked = set(), set()
-        for path in (work / 'slots').glob('*.json'):
+        for path in _evidence_glob(work / 'slots', '*.json'):
             slot = read(path)
             if slot.get('judgment_completed') is not True:
                 continue
@@ -588,12 +929,12 @@ def require_complete_double_judgment(rows, description):
                 raise ValueError(f'{description} COMPLETED parent has an invalid verdict: {key}')
             if not slot.get('process') and not native_required:
                 continue
-            process_path = (work / slot.get('process', '')).resolve()
+            process_path = _resolve_evidence(work / slot.get('process', ''))
             if process_path.parent != work.resolve():
                 raise ValueError(f'{description} selected judge process escapes its parent: {key}')
             process = read(process_path)
             if native_required or process.get('schema') == 'judge-invocation/v1':
-                invocation = (work / process['invocation']).resolve()
+                invocation = _resolve_evidence(work / process['invocation'])
                 if invocation.parent != work.resolve() / 'invocations':
                     raise ValueError(f'{description} selected judge invocation escapes its parent: {key}')
                 if invocation not in checked:
@@ -1638,7 +1979,7 @@ def validate_final_review_images(group, item, entries, key):
                    and image_path in {canonical, alias}]
         if not matches or not matches[0].is_file():
             raise ValueError(f'Final review image is not in the selected capture row for {key}: {value}')
-        if image_path != matches[0] and image_path.read_bytes() != matches[0].read_bytes():
+        if image_path != matches[0] and _read_bytes(image_path) != _read_bytes(matches[0]):
             raise ValueError(f'Final review image alias differs from its selected capture for {key}: {value}')
     return {
         'image_count': len(images), 'selected_capture': str(capture),
@@ -1801,7 +2142,7 @@ def hash_bound_review_evidence(record, description):
     path = review_evidence_path(record.get('path'), description)
     if not path.is_file():
         raise ValueError(f'{description} is not a file: {path}')
-    raw = path.read_bytes()
+    raw = _read_bytes(path)
     if hashlib.sha256(raw).hexdigest() != record.get('sha256'):
         raise ValueError(f'{description} SHA256 mismatch: {path}')
     return path, raw
@@ -2080,7 +2421,7 @@ def reviewed_coverage_quality_holds(current, target):
             resolved = original_evidence_path(value) if isinstance(value, str) and value else None
             if resolved != report_paths[evidence_id].resolve() or not resolved.is_file():
                 raise ValueError(f'Coverage review evidence path mismatch: {evidence_id}')
-            raw = resolved.read_bytes()
+            raw = _read_bytes(resolved)
             if not raw or hashlib.sha256(raw).hexdigest() != record.get('sha256'):
                 raise ValueError(f'Coverage review evidence SHA256 mismatch: {evidence_id}')
             materials[evidence_id] = raw
@@ -2147,7 +2488,7 @@ def reviewed_coverage_quality_holds(current, target):
             alias = selected / str(vote.get('process', ''))
             if slot != vote or slot.get('accepted_attempt') != 1 \
                     or not alias.resolve().is_relative_to(selected) or not alias.is_file() \
-                    or alias.read_bytes() != materials[f'r{repeat}_process'] \
+                    or _read_bytes(alias) != materials[f'r{repeat}_process'] \
                     or process.get('invocation_id') != ticket['invocation_id'] \
                     or process.get('invocation') != f'invocations/{ticket["invocation_id"]}' \
                     or process.get('status') != 'completed' \
@@ -2939,7 +3280,7 @@ def pair_metrics(current):
         selected = row.get('selected_attempt', '.')
         work = Path(row['output']) / task / parent / selected
         votes = {}
-        for path in (work / 'slots').glob('*.json'):
+        for path in _evidence_glob(work / 'slots', '*.json'):
             slot = read(path)
             if slot.get('judgment_completed') is not True:
                 continue
@@ -3164,7 +3505,7 @@ def validate_continuation_condition(invocation, process, policy):
             and process.get('status') == 'completed'
             and process == read(invocation / 'process.json')
             and process.get('invocation_id') == invocation.name, 'native process identity')
-    raw = (invocation / 'request.json').read_bytes()
+    raw = _read_bytes(invocation / 'request.json')
     require(hashlib.sha256(raw).hexdigest() == process.get('request_sha256'), 'request hash')
     payload = json.loads(raw)
     require(isinstance(payload, dict) and payload.get('model') == process.get('model'),
@@ -3199,7 +3540,7 @@ def validate_continuation_wire(invocation, process):
         if not condition:
             raise ValueError(f'Continuation provider/parser mismatch: {message}')
 
-    raw = (invocation / 'response-wire.bin').read_bytes()
+    raw = _read_bytes(invocation / 'response-wire.bin')
     require(hashlib.sha256(raw).hexdigest() == process.get('response_sha256'), 'wire hash')
     provider = json.loads(raw)
     require(isinstance(provider, dict) and provider == read(invocation / 'api-response.json'),
@@ -3226,16 +3567,17 @@ def validate_continuation_wire(invocation, process):
     require(isinstance(answer, str) and bool(answer.strip()), 'empty answer')
     answer_bytes = answer.encode()
     require(hashlib.sha256(answer_bytes).hexdigest() == process.get('answer_sha256')
-            and answer_bytes == (invocation / 'raw-response.txt').read_bytes(), 'answer file/hash')
-    parser_source = CONTINUATION_JSON_PARSER.read_bytes()
-    require(hashlib.sha256(parser_source).hexdigest() == CONTINUATION_JSON_PARSER_SHA256,
-            'frozen envelope parser changed')
+            and answer_bytes == _read_bytes(invocation / 'raw-response.txt'), 'answer file/hash')
+    parser_source = _read_pinned_continuation_parser()
     parser = {}
     # Execute only this pinned, stdlib-only parser; do not import an actor or write its pycache.
     exec(compile(parser_source, str(CONTINUATION_JSON_PARSER), 'exec'), parser)
     parsed, _ = parser['parse_model_object'](answer)
     require(parsed == read(invocation / 'parsed.json'), 'parsed differs from provider answer')
-    return parsed
+    response_id = provider.get('id')
+    require(response_id is None or (isinstance(response_id, str) and bool(response_id)),
+            'invalid provider response identity')
+    return parsed, response_id
 
 
 def validate_continuation_group(selected, plan, records, policy, key):
@@ -3250,7 +3592,7 @@ def validate_continuation_group(selected, plan, records, policy, key):
 
     def local_file(relative, directory=None):
         require(isinstance(relative, str) and bool(relative), 'has no evidence path')
-        path = (selected / relative).resolve()
+        path = _resolve_evidence(selected / relative)
         require(not Path(relative).is_absolute() and path.is_relative_to(selected)
                 and (directory is None or path.parent == selected / directory),
                 'evidence path escapes its scope')
@@ -3272,7 +3614,7 @@ def validate_continuation_group(selected, plan, records, policy, key):
             and groups.get('inputs') == batch.get('inputs'), 'group/input identity changed')
     for filename in ('request.json', 'plan.json', 'runtime.json', 'review.json', 'interventions.json'):
         require(batch.get('inputs', {}).get(filename) == hashlib.sha256(
-            local_file(filename).read_bytes()).hexdigest(), f'input changed: {filename}')
+            _read_bytes(local_file(filename))).hexdigest(), f'input changed: {filename}')
     expected = {
         f'{index:04d}-r{repeat}.json': (scene.get('id'), check['atom_id'], check['case_id'], repeat)
         for index, (scene, check) in enumerate(
@@ -3324,10 +3666,10 @@ def validate_continuation_group(selected, plan, records, policy, key):
             'native process/reservation changed')
     for field, filename in (('request_sha256', 'request.json'), ('prompt_sha256', 'prompt.txt'),
                             ('response_sha256', 'response-wire.bin')):
-        require(process.get(field) == hashlib.sha256(local_file(
-            f'invocations/{call_id}/{filename}').read_bytes()).hexdigest(),
+        require(process.get(field) == hashlib.sha256(_read_bytes(local_file(
+            f'invocations/{call_id}/{filename}'))).hexdigest(),
                 f'native invocation material changed: {filename}')
-    parsed = validate_continuation_wire(invocation, process)
+    parsed, response_id = validate_continuation_wire(invocation, process)
     normalized = host.get('normalized', {})
     require(parsed == read(local_file(f'{name}-parsed.json')) and parsed.get('valid') is True
             and process.get('parsed_sha256') == object_sha(parsed)
@@ -3373,13 +3715,11 @@ def validate_continuation_group(selected, plan, records, policy, key):
                 and accepted_check[0] == {**checks[0], 'scenario_id': case[0]}
                 and checks[0].get('status') == slot.get('verdict'),
                 'case lacks its own accepted original check')
-
-
-DEFERRED_BATCH_ERRORS = []
+    return response_id
 
 
 def apply_continuation_outputs(current, target, statuses, mappings=None,
-                               defensive=False, statuses_sink=None):
+                               defensive=False, statuses_sink=None, deferred_errors=None):
     """Publish only complete whole-parent recoveries; retain failures as diagnostics.
 
     v2: mappings defaults to the plan continuation layer. defensive=True is
@@ -3390,100 +3730,100 @@ def apply_continuation_outputs(current, target, statuses, mappings=None,
     attempts = []
     selected_mappings = mappings if mappings is not None else CONTINUATION_OUTPUTS
     for output, manifest_path in selected_mappings.items():
-        if not (output / 'progress.json').is_file():
-            continue
         if defensive:
             try:
-                attempts.extend(_apply_continuation_batch(current, target, sink, output, manifest_path))
-            except (ValueError, KeyError, OSError) as error:
-                DEFERRED_BATCH_ERRORS.append(
-                    {'output': output_label(output), 'error': str(error)})
+                attempts.extend(_apply_continuation_batch(
+                    current, target, sink, output, manifest_path, validate_all=True))
+            except PublicationEvidenceChanged:
+                raise
+            except INVALID_BATCH as error:
+                if deferred_errors is not None:
+                    deferred_errors.append({'output': output_label(output), 'error': str(error)})
                 sink[output_label(output)] = {
                     'status': 'AUDIT_DEFERRED', 'finished_at': None,
                     'stop_reason': f'validation deferred: {error}',
                 }
             continue
-        attempts.extend(_apply_continuation_batch(current, target, sink, output, manifest_path))
+        if (output / 'progress.json').is_file():
+            attempts.extend(_apply_continuation_batch(current, target, sink, output, manifest_path))
     return attempts
 
 
-def _apply_continuation_batch(current, target, statuses, output, manifest_path):
+def _apply_continuation_batch(current, target, statuses, output, manifest_path, *, validate_all=False):
     manifest = read(manifest_path)
     rows, progress = collect(output, manifest_path)
-    statuses[output_label(output)] = progress
     scope = {(task['id'], parent) for task in manifest['tasks'] for parent in task['parent_ids']}
     if not scope <= target or not set(rows) <= scope:
         raise ValueError(f'Continuation contains out-of-scope parents: {output}')
     frozen = read(output / 'frozen-batch.json')
-    if frozen['manifest_sha256'] != hashlib.sha256(manifest_path.read_bytes()).hexdigest():
+    if frozen['manifest_sha256'] != hashlib.sha256(_read_bytes(manifest_path)).hexdigest():
         raise ValueError(f'Continuation manifest changed: {output}')
     require_complete_double_judgment(rows, f'Continuation {output_label(output)}')
     attempts = []
+    replacements = {}
+    seen_provider_responses = set()
     for key, row in sorted(rows.items()):
         previous = current.get(key)
-        if previous is None:
-            # New batches may target parents not yet selected anywhere; record
-            # the attempt without selecting (v1 plan batches always had one).
-            attempts.append({'task': key[0], 'parent': key[1], 'output': str(output),
-                             'status': row['status'], 'judge': row['judge'],
-                             'valid_votes': valid_vote_count(key, row),
-                             'error': row.get('error'), 'selected': False,
-                             'no_previous_parent': True})
-            continue
         item = {'task': key[0], 'parent': key[1], 'output': str(output),
                 'status': row['status'], 'judge': row['judge'],
                 'valid_votes': valid_vote_count(key, row),
                 'error': row.get('error'), 'selected': False}
         attempts.append(item)
-        for field in ('source', 'specification'):
-            if previous.get(field) != row.get(field):
-                raise ValueError(f'Continuation {field} changed: {key}')
+        if previous is None:
+            item['no_previous_parent'] = True
+        else:
+            for field in ('source', 'specification'):
+                if previous.get(field) != row.get(field):
+                    raise ValueError(f'Continuation {field} changed: {key}')
         if row['status'] != 'COMPLETED':
             continue
-        if previous['status'] == 'COMPLETED':
+        if previous is not None and previous['status'] == 'COMPLETED':
             item['preserved_completed_output'] = previous['output']
+        replace = previous is not None and previous['status'] != 'COMPLETED'
+        if not (replace or validate_all):
             continue
-        if previous['judge'] != row['judge'] and valid_vote_count(key, previous):
-            raise ValueError(f'Continuation would replace another judge with valid votes: {key}')
-        old_frozen = read(Path(previous['output']) / 'frozen-batch.json')
-        for field in ('sources', 'specifications'):
-            if frozen[field][key[0]] != old_frozen[field][key[0]]:
-                raise ValueError(f'Continuation frozen {field} changed: {key}')
+        if replace:
+            if previous['judge'] != row['judge'] and valid_vote_count(key, previous):
+                raise ValueError(f'Continuation would replace another judge with valid votes: {key}')
+            old_frozen = read(Path(previous['output']) / 'frozen-batch.json')
+            for field in ('sources', 'specifications'):
+                if frozen[field][key[0]] != old_frozen[field][key[0]]:
+                    raise ValueError(f'Continuation frozen {field} changed: {key}')
         parent_work = Path(row['output']) / key[0] / key[1]
         binding = read(parent_work / 'frozen-parent.json')
         manifest_task = next(task for task in manifest['tasks'] if task['id'] == key[0])
         if binding.get('batch') != frozen or binding.get('task') != manifest_task \
                 or binding.get('parent_id') != key[1]:
             raise ValueError(f'Continuation parent is not bound to this batch: {key}')
-        selected = (parent_work / row.get('selected_attempt', '.')).resolve()
+        selected = _resolve_evidence(parent_work / row.get('selected_attempt', '.'))
         if not selected.is_relative_to(parent_work.resolve()):
             raise ValueError(f'Continuation selected attempt escapes its parent: {key}')
         plan = read(selected / 'plan.json')
         expected = {(check['atom_id'], check['case_id'], repeat)
                     for scene in plan['scenarios'] for check in scene['atomic_checks']
                     for repeat in (1, 2)}
-        slot_paths = list((selected / 'slots').glob('*.json'))
+        slot_paths = list(_evidence_glob(selected / 'slots', '*.json'))
         slots = [read(path) for path in slot_paths]
         actual = {(slot['atom_id'], slot['case_id'], slot['repeat']) for slot in slots
                   if slot.get('judgment_completed') is True}
         if len(slots) != len(expected) or actual != expected:
             raise ValueError(f'Continuation has incomplete or duplicate slot coverage: {key}')
         resume_path = selected / 'resume-identity.json'
-        if resume_path.exists() or any(slot.get('batch_attempt') for slot in slots):
+        if _evidence_exists(resume_path) or any(slot.get('batch_attempt') for slot in slots):
             evaluator = frozen.get('evaluator_code_sha256')
             if not isinstance(evaluator, str) or not evaluator \
                     or read(resume_path).get('evaluator') != evaluator:
                 raise ValueError(f'Continuation resume evaluator fingerprint changed: {key}')
         calls, pairs = {}, {}
         for path, slot in zip(slot_paths, slots):
-            process_path = (selected / slot['process']).resolve()
+            process_path = _resolve_evidence(selected / slot['process'])
             if process_path.parent != selected:
                 raise ValueError(f'Continuation process alias escapes its selected attempt: {key}')
             process = read(process_path)
             if process['model'] != row['judge'] or process['status'] != 'completed':
                 raise ValueError(f'Continuation has an invalid judge invocation: {key}')
-            invocation = (selected / process['invocation']).resolve()
-            host_path = (invocation / 'host-validation.json').resolve()
+            invocation = _resolve_evidence(selected / process['invocation'])
+            host_path = _resolve_evidence(invocation / 'host-validation.json')
             if invocation.parent != selected / 'invocations' or not host_path.is_relative_to(selected):
                 raise ValueError(f'Continuation invocation escapes its selected attempt: {key}')
             host = read(host_path)
@@ -3500,20 +3840,21 @@ def _apply_continuation_batch(current, target, statuses, output, manifest_path):
             native = frozen.get('evaluator_code_sha256') is not None \
                 or process.get('schema') == 'judge-invocation/v1'
             if native:
-                invocation = (selected / process['invocation']).resolve()
+                invocation = _resolve_evidence(selected / process['invocation'])
                 conditions.add(validate_continuation_condition(invocation, process, manifest['policy']))
             elif any(field in process for field in (
                     'request_parameters', 'temperature', 'api_protocol', 'endpoint_sha256')):
                 raise ValueError(f'Continuation call condition lacks original native evidence: {key}')
             grouped = len(records) > 1 or any(slot.get('batch_attempt') for _, slot, _, _ in records)
+            response_id = None
             if grouped:
-                validate_continuation_group(selected, plan, records, manifest['policy'], key)
+                response_id = validate_continuation_group(selected, plan, records, manifest['policy'], key)
             elif native:
-                parsed = validate_continuation_wire(invocation, process)
+                parsed, response_id = validate_continuation_wire(invocation, process)
                 checks = [(scene.get('id'), check) for scene in parsed.get('scenarios', [])
                           for check in scene.get('checks', [])]
                 case = (slot.get('scenario_id'), slot['atom_id'], slot['case_id'])
-                judgment_path = (selected / slot['judgment']).resolve()
+                judgment_path = _resolve_evidence(selected / slot['judgment'])
                 if judgment_path.parent != selected:
                     raise ValueError(f'Continuation judgment alias escapes its selected attempt: {key}')
                 if parsed.get('valid') is not True or len(checks) != 1 \
@@ -3522,70 +3863,45 @@ def _apply_continuation_batch(current, target, statuses, output, manifest_path):
                         or host.get('normalized') != checks[0][1] \
                         or read(judgment_path) != parsed:
                     raise ValueError(f'Continuation single vote differs from its original native check: {key}')
+            if response_id is not None:
+                response_key = (process['endpoint_sha256'], process['model'], response_id)
+                if response_key in seen_provider_responses:
+                    raise ValueError(f'Continuation reused provider response cannot count as an independent judgment: {key}')
+                seen_provider_responses.add(response_key)
         if len(conditions) > 1:
             raise ValueError(f'Continuation mixes actual judge call conditions/generation: {key}')
-        current[key] = row
-        item['selected'] = True
-        item['replaced_output'] = previous['output']
+        if replace:
+            replacements[key] = row
+            item['selected'] = True
+            item['replaced_output'] = previous['output']
+    current.update(replacements)
+    statuses[output_label(output)] = progress
     return attempts
 
 
-def evaluation_specification(path):
-    if not isinstance(path, str) or not path:
-        return False
-    specification = Path(path)
-    if not specification.is_absolute():
-        specification = ROOT / specification
-    return any(specification.resolve().is_relative_to((ROOT / name).resolve())
-               for name in ('specifications', 'step-specifications'))
-
-
 def resource_outputs(extra=()):
-    """Discover evaluation-owned history independently of selected parent layers.
-
-    v2: `extra` adds auto-discovered post-cutoff batch roots so new batches are
-    cost-accounted even when nested outside the root output-* convention.
-    """
-    manifest_hashes = set()
-    for path in ROOT.glob('manifest-*.json'):
-        document = path.read_bytes()
-        tasks = json.loads(document).get('tasks', [])
-        if tasks and all(evaluation_specification(task.get('specification')) for task in tasks):
-            manifest_hashes.add(hashlib.sha256(document).hexdigest())
-    outputs = set(REGISTERED_RESOURCE_OUTPUTS) | set(CONTINUATION_OUTPUTS) | set(extra)
-    for output in ROOT.glob('output-*'):
-        if not output.is_dir() or output.is_symlink() or output.resolve().parent != ROOT.resolve():
-            continue
-        frozen_path = output / 'frozen-batch.json'
-        if not frozen_path.is_file():
-            continue
-        frozen = read(frozen_path)
-        owned = frozen.get('manifest_sha256') in manifest_hashes
-        if not owned:
-            # Old manifests may have been superseded; their parent bindings retain ownership.
-            for binding_path in output.glob('*/*/frozen-parent.json'):
-                if not binding_path.resolve().is_relative_to(output.resolve()):
-                    continue
-                binding = read(binding_path)
-                task = binding.get('task', {})
-                if binding.get('batch') == frozen and task.get('id') == binding_path.parent.parent.name \
-                        and binding.get('parent_id') == binding_path.parent.name \
-                        and evaluation_specification(task.get('specification')):
-                    owned = True
-                    break
-        if owned:
-            outputs.add(output)
-    return sorted(output for output in outputs if output.is_dir())
+    """Count frozen resource history and successfully validated new batches."""
+    # The checked-in compatibility report records legacy resource-only roots
+    # omitted by the layer plan. Never extend that set by scanning live data.
+    raw = FROZEN_RESOURCE_REPORT.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != FROZEN_RESOURCE_REPORT_SHA256:
+        raise ValueError('Frozen resource history report changed')
+    roots = [ROOT, *(Path(entry['root']).resolve() for entry in PLAN['extra_roots'])]
+    historical = {Path(path) for path in json.loads(raw)['resource_outputs']
+                  if any(Path(path).is_relative_to(root) for root in roots)}
+    outputs = historical | set(REGISTERED_RESOURCE_OUTPUTS) | set(CONTINUATION_OUTPUTS) | set(extra)
+    return sorted(output for output in outputs if _evidence_scope(output)[0] is not None
+                  or output.is_dir() and output.resolve() == output)
 
 
 def resource_metrics(outputs=None):
     seen = {}
     result = {}
     for path in resource_outputs() if outputs is None else outputs:
-        if not path.exists():
+        if _evidence_scope(path)[0] is None and not path.exists():
             continue
-        for process_path in path.glob('**/invocations/*/process.json'):
-            if not process_path.resolve().is_relative_to(path.resolve()):
+        for process_path in _evidence_glob(path, '**/invocations/*/process.json'):
+            if not _resolve_evidence(process_path).is_relative_to(path.resolve()):
                 raise ValueError(f'Resource invocation escapes its registered root: {process_path}')
             process = read(process_path)
             invocation = process.get('invocation_id')
@@ -3626,7 +3942,84 @@ def resource_metrics(outputs=None):
     return result
 
 
-def main(prepare_only=False, output_path=None):
+def _diagnostic_report(output, manifest_path):
+    frozen_path = output / 'frozen-batch.json'
+    frozen = read(frozen_path)
+    manifest_path = Path(manifest_path).resolve() if manifest_path else resolve_manifest(output)
+    digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    if frozen.get('manifest_sha256') != digest:
+        raise ValueError('Diagnostic manifest does not match frozen-batch.json')
+    rows, progress = collect(output, manifest_path)
+    return {
+        'schema': 'hardbench37-goal-progress/v1',
+        'generated_at': datetime.now(timezone.utc).isoformat(),
+        'audit_engine': {'mode': 'diagnostic', 'output': str(output), 'manifest': str(manifest_path),
+                         'manifest_sha256': digest},
+        'parent_records': [row for _, row in sorted(rows.items())],
+        'batch_status': {output_label(output): {
+            field: progress.get(field) for field in ('status', 'finished_at', 'stop_reason')}},
+        'resource_outputs': [str(output)],
+    }
+
+
+def _apply_discovered_batches(current, target, discovery, required):
+    eligible = dict(discovery['eligible'])
+    if required is not None and required not in eligible:
+        rejected = next((d for d in discovery['legacy'] if d['output'] == output_label(required)), {})
+        reason = rejected.get('binding_error') or rejected.get('classification') or 'not discovered'
+        raise ValueError(f'Required batch not admitted: {required}: {reason}')
+    statuses, errors = {}, []
+    attempts = apply_continuation_outputs(
+        current, target, statuses, mappings=eligible, defensive=True, deferred_errors=errors)
+    published = [(output, manifest) for output, manifest in eligible.items()
+                 if statuses[output_label(output)]['status'] != 'AUDIT_DEFERRED']
+    if required is not None and required not in dict(published):
+        reason = statuses[output_label(required)]['stop_reason']
+        raise ValueError(f'Required batch failed continuation validation: {required}: {reason}')
+    return published, statuses, attempts, errors
+
+
+def _discovery_report(discovery, published, statuses, errors, attempts, *, official):
+    if official:
+        # Rejected batches may explain a failed publication or appear in a sandbox report.
+        # They are not inputs to the canonical report.
+        published_paths = {str(output) for output, _ in published}
+        statuses = {output_label(output): statuses[output_label(output)] for output, _ in published}
+        attempts = [item for item in attempts if item['output'] in published_paths]
+        errors = []
+    return {
+        'discovery': {
+            'batch_dirs_scanned': discovery['scanned'],
+            'plan_known_batch_count': discovery['known_count'],
+            'unknown_batch_count': len(discovery['legacy']) + len(discovery['eligible']),
+            'eligible_new_batch_count': len(published) if official else len(discovery['eligible']),
+            'unregistered_batch_count': len(discovery['legacy']),
+            'deferred_validation_error_count': len(errors),
+            'deferred_validation_errors': errors,
+        },
+        'discovered_unregistered_batches': [] if official else discovery['legacy'],
+        'discovered_batch_status': {
+            name: {field: progress.get(field) for field in ('status', 'finished_at', 'stop_reason')}
+            for name, progress in statuses.items()},
+        'discovered_continuation_attempts': attempts,
+    }
+
+
+def _recheck_publication(discovery, published):
+    for output, manifest in published:
+        progress_raw = _regular_bytes(output / 'progress.json')
+        verified_manifest, approval_sha, _ = _approved_batch(output, progress_raw)
+        if (verified_manifest, approval_sha) != (manifest, discovery['approvals'][output]):
+            raise ValueError(f'Publication approval changed during audit: {output}')
+
+
+def _official_audit(prepare_only, write, official, required):
+    discovery = discover_unknown_batches()
+    with _publication_reads(discovery):
+        return _build_official_report(prepare_only, write, official, required, discovery)
+
+
+def _build_official_report(prepare_only, write, official, required, discovery):
     base = {}
     statuses = {}
     target = set()
@@ -3958,16 +4351,8 @@ def main(prepare_only=False, output_path=None):
         step_v24, step_v24_scope, step_v24_tasks, current, v21_scope, minimax_v21,
         older_groups, t095, allowed_step_vote_history={t100_key: 22})
     continuation_attempts = apply_continuation_outputs(current, target, statuses)
-    # v2: batches the plan does not know. Post-cutoff unknowns are live new
-    # work: apply the same continuation validation and whole-parent selection.
-    # Pre-cutoff unknowns are superseded history: reported, never selected.
-    discovery = discover_unknown_batches()
-    discovered_statuses = {}
-    discovered_attempts = []
-    if discovery['eligible']:
-        discovered_attempts = apply_continuation_outputs(
-            current, target, discovered_statuses,
-            mappings=dict(discovery['eligible']), defensive=True)
+    published, discovered_statuses, discovered_attempts, deferred_errors = \
+        _apply_discovered_batches(current, target, discovery, required)
     main_ruling = discover_main_ruling()
 
     pending = target - set(current)
@@ -3978,7 +4363,7 @@ def main(prepare_only=False, output_path=None):
     for task, parent in current:
         tasks.setdefault(task, Counter())[current[task, parent]['status']] += 1
     metrics = pair_metrics(current)
-    resources = resource_outputs(extra=[output for output, _ in discovery['eligible']])
+    resources = resource_outputs(extra=[output for output, _ in published])
     costs = resource_metrics(resources)
     report = {
         'schema': 'hardbench37-goal-progress/v1',
@@ -4134,32 +4519,26 @@ def main(prepare_only=False, output_path=None):
                 'layers': len(PLAN['layers']),
             },
             'manifest_binding': 'frozen-batch.json manifest_sha256 (sibling/name-convention fallbacks)',
-            'new_batch_policy': PLAN['new_batch_policy'],
+            'new_batch_policy': {
+                **PLAN['new_batch_policy'],
+                'pre_cutoff_action': 'sandbox diagnostics only; never selected',
+                'post_cutoff_action': 'require FINISHED, evidence-bound launch acceptance and orchestrator approval, '
+                                      'and continuation validation',
+            },
             'applied_new_batches': [
                 {'output': output_label(output), 'manifest': str(manifest),
                  'finished_at': discovery['eligible_timestamps'][str(output)]}
-                for output, manifest in discovery['eligible']],
-            'applied_new_batch_count': len(discovery['eligible']),
+                for output, manifest in published],
+            'applied_new_batch_count': len(published),
         },
-        'discovery': {
-            'batch_dirs_scanned': discovery['scanned'],
-            'plan_known_batch_count': discovery['known_count'],
-            'unknown_batch_count': len(discovery['legacy']) + len(discovery['eligible']),
-            'eligible_new_batch_count': len(discovery['eligible']),
-            'unregistered_batch_count': len(discovery['legacy']),
-            'deferred_validation_error_count': len(DEFERRED_BATCH_ERRORS),
-            'deferred_validation_errors': DEFERRED_BATCH_ERRORS,
-        },
-        'discovered_unregistered_batches': discovery['legacy'],
-        'discovered_batch_status': {
-            name: {'status': p.get('status'), 'finished_at': p.get('finished_at'),
-                   'stop_reason': p.get('stop_reason')}
-            for name, p in discovered_statuses.items()},
-        'discovered_continuation_attempts': discovered_attempts,
+        **_discovery_report(discovery, published, discovered_statuses, deferred_errors,
+                            discovered_attempts, official=official),
         'closure_main_ruling': main_ruling,
     }
-    write = Path(output_path) if output_path is not None else ROOT / 'goal-progress.json'
-    snapshot = write_goal_progress(report, prepare_only=prepare_only, target=write)
+    snapshot = {}
+    if not prepare_only:
+        snapshot = write_goal_progress(report, write, official=official,
+                                       before_replace=lambda: _recheck_publication(discovery, published))
     print(json.dumps({
         'current_parent_records': len(current), 'pending_parent_count': len(pending),
         'status_counts': dict(parent_counts), 'completed_by_judge': dict(by_judge),
@@ -4232,7 +4611,7 @@ def main(prepare_only=False, output_path=None):
         'preserved_completed_during_recovery_count': len(preserved_completed),
         'eligible_new_batch_count': len(discovery['eligible']),
         'unregistered_batch_count': len(discovery['legacy']),
-        'deferred_validation_error_count': len(DEFERRED_BATCH_ERRORS),
+        'deferred_validation_error_count': len(deferred_errors),
         'closure_main_ruling_terminal_state': main_ruling['terminal_state'] if main_ruling else None,
         'prepare_only': prepare_only,
         'output': None if prepare_only else str(write),
@@ -4240,11 +4619,80 @@ def main(prepare_only=False, output_path=None):
     }, ensure_ascii=False))
 
 
-if __name__ == '__main__':
+def main(prepare_only=False, output_path=None, *, diagnostic_batch=None,
+         diagnostic_manifest=None, require_approved_batch=None):
+    canonical = ROOT / GOAL_PROGRESS_NAME
+    write = Path(output_path) if output_path is not None else canonical
+    write = write.parent.resolve() / write.name
+    official = write == canonical
+    if write.is_symlink() or (not official and write.resolve() == canonical.resolve()):
+        raise ValueError('Refusing to write goal progress through a symlink')
+    if write in (ROOT / GOAL_PROGRESS_LOCK, FROZEN_RESOURCE_REPORT) or write.resolve().is_relative_to(
+            (ROOT / GOAL_PROGRESS_HISTORY).resolve()):
+        raise ValueError('Output cannot overwrite official audit bookkeeping')
+    if diagnostic_manifest is not None and diagnostic_batch is None:
+        raise ValueError('--diagnostic-manifest requires --diagnostic-batch')
+    if diagnostic_batch is not None:
+        if output_path is None or official or require_approved_batch is not None:
+            raise ValueError('--diagnostic-batch requires an explicit non-official --output '
+                             'and cannot be combined with --require-approved-batch')
+        output = Path(diagnostic_batch).resolve()
+        report = _diagnostic_report(output, diagnostic_manifest)
+        manifest = Path(report['audit_engine']['manifest'])
+        if write in (manifest, *(output / name for name in
+                                 ('progress.json', 'frozen-batch.json', APPROVAL_NAME))):
+            raise ValueError('Diagnostic report cannot overwrite a batch input')
+        if not prepare_only:
+            write_goal_progress(report, write)
+        print(json.dumps({
+            'mode': 'diagnostic', 'batch': str(output), 'parent_records': len(report['parent_records']),
+            'prepare_only': prepare_only, 'output': None if prepare_only else str(write),
+        }))
+        return
+    required = Path(require_approved_batch).resolve() if require_approved_batch is not None else None
+    if required is not None and not official:
+        raise ValueError('--require-approved-batch requires the official output path')
+    if official and not prepare_only:
+        if required is None:
+            raise ValueError('Writing official goal progress requires --require-approved-batch; '
+                             'use --prepare-only or a sandbox --output instead')
+        with os.fdopen(os.open(ROOT / GOAL_PROGRESS_LOCK, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600),
+                       'r+') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _official_audit(prepare_only, write, official, required)
+    else:
+        _official_audit(prepare_only, write, official, required)
+
+
+def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare-only', action='store_true',
                         help='validate and print the audit summary without writing goal-progress.json')
     parser.add_argument('--output', default=None,
-                        help='goal-progress.json target path (default: ROOT/goal-progress.json)')
+                        help='sandbox report path (default: ROOT/goal-progress.json, which requires approval)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check-layer-plan', action='store_true',
+                      help='validate the audit layer plan for the configured root without running the audit')
+    mode.add_argument('--diagnostic-batch', metavar='RUN_OUTPUT',
+                      help='report only this batch without publication approval; requires local --output')
+    mode.add_argument('--require-approved-batch', metavar='RUN_OUTPUT',
+                      help='required for official writes; this approved batch must pass the audit')
+    parser.add_argument('--diagnostic-manifest', metavar='MANIFEST',
+                        help='explicit manifest for --diagnostic-batch; must match frozen-batch.json')
     arguments = parser.parse_args()
-    main(prepare_only=arguments.prepare_only, output_path=arguments.output)
+    try:
+        if arguments.check_layer_plan:
+            if arguments.prepare_only or arguments.output or arguments.diagnostic_manifest:
+                parser.error('--check-layer-plan does not run or write an audit')
+            _read_pinned_continuation_parser()
+            print(json.dumps({'status': 'LAYER_PLAN_READY', 'root': str(ROOT), 'plan': str(PLAN_PATH)}))
+            return
+        main(prepare_only=arguments.prepare_only, output_path=arguments.output,
+             diagnostic_batch=arguments.diagnostic_batch, diagnostic_manifest=arguments.diagnostic_manifest,
+             require_approved_batch=arguments.require_approved_batch)
+    except (ValueError, OSError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+
+
+if __name__ == '__main__':
+    cli()

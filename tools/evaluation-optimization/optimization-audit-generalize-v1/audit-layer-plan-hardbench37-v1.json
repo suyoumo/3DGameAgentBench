@@ -558,7 +558,7 @@
   "new_batch_policy": {
     "cutoff": "2026-11-16T07:50:50.851061+00:00",
     "cutoff_basis": "max finished_at over plan-known batches with progress.json",
-    "post_cutoff_action": "apply as continuation (full validation, whole-parent replacement only)",
+    "post_cutoff_action": "require FINISHED, verified orchestrator publication approval, and continuation validation before whole-parent replacement",
     "pre_cutoff_action": "report as discovered_unregistered_batches; never selected"
   }
 }
