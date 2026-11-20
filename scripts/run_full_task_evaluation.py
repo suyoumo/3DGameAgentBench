@@ -754,7 +754,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     active_jobs = (jobs if capture_scope is None else
                    [job for job in jobs if job[1].id in capture_scope["available_scenario_ids"]])
     interruption = {}
-    hard_stops = {"auth", "quota", "access_denied", "binary_missing"}
+    hard_stops = {"auth", "quota", "access_denied", "binary_missing", "model_mismatch"}
     transient_failures = {"service", "rate_limit"}
     infrastructure_failures = hard_stops | transient_failures
     exhausted_scopes = set()

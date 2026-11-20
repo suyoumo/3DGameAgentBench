@@ -519,6 +519,10 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         actual_model = document.get("model")
         process.update(actual_model=actual_model, usage=document.get("usage"))
         save_json("process", process)
+        if document.get("error"):
+            # Some gateways return provider errors with HTTP 200; that is not a model mismatch.
+            raise _http_failure(process["http_status"], process["response_headers"], bytes(raw_response),
+                                process, api_key=api_key, url=request.full_url)
         if actual_model != model:
             raise JudgeUnmeasurable("model_mismatch", f"Judge returned model {actual_model!r}, expected {model!r}")
         if protocol == "anthropic":

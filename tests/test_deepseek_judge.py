@@ -76,6 +76,26 @@ def test_deepseek_actual_model_mismatch_is_not_silent(tmp_path, monkeypatch):
     with pytest.raises(JudgeUnmeasurable) as error:
         invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
     assert error.value.kind == "model_mismatch"
+    # Every later call returns the same model, so retrying only spends the budget.
+    assert not error.value.retryable
+    assert json.loads((tmp_path / "judgment-process.json").read_text())["retryable"] is False
+
+
+@pytest.mark.parametrize("body,kind", [
+    ({"error": {"message": "insufficient balance"}}, "quota"),
+    ({"error": {"message": "upstream error"}}, "service"),
+    ({"error": {"code": 500}, "usage": {"total_tokens": 3}}, "service"),
+])
+def test_http_200_error_body_is_classified_before_the_model_check(tmp_path, monkeypatch, body, kind):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-secret")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: Response(body))
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(tmp_path, "Return JSON", "judgment", "deepseek-flash", 30, [])
+    assert error.value.kind == kind
+    process = json.loads((tmp_path / "judgment-process.json").read_text())
+    assert process["status"] == "failed" and process["http_status"] == 200
+    assert process["error_kind"] == kind and process["actual_model"] is None
+    assert process["usage"] == body.get("usage")
 
 
 def test_empty_deepseek_content_preserves_raw_response_and_finish_reason(tmp_path, monkeypatch):
