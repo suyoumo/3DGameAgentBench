@@ -27,7 +27,9 @@ from app.services.atomic_scene import atomic_cases, BUILD_RULES, REVIEW_RULES, E
 from app.services.atomic_plugin import project_atomic_start, validate_atomic_binding
 from app.services.atomic_plugin_capture import validate_atomic_plugin_capture
 from app.services.atomic_plugin_runtime import PluginEpochLedger, install_atomic_overlay
-from app.services.deepseek_judge import generation_request_parameters, judge_api_executor, output_token_budget
+from app.services.deepseek_judge import (
+    generation_request_parameters, judge_api_executor, output_token_budget, supports_minimax_token_capacity,
+)
 from app.services.evaluation_copy import copy_evaluation_file
 from app.services.evaluation_record import summarize_evaluation
 from app.services.evidence_contract import evaluator_fingerprint, canonical_hash
@@ -48,7 +50,7 @@ from app.services.scene_harness import (
     BUILD_PROMPT, REVIEW_PROMPT, MODEL_DATA_NOTE, InvalidAttempt, Plan, apply_insertions,
     check_inserted_javascript, digest_files, execute_plan, invoke_json,
     plan_schema_for_request, validate_plan_actor_binding, bind_plan_actor, plan_actor_binding_record,
-    validate_captured_runtime, validate_plan_image_budget,
+    validate_captured_runtime, validate_plan_image_budget, source_prompt_chars,
     _atomic_plugin_material, _check_atomic_plugin_plan, ATOMIC_PLUGIN_PLAN_RULES,
 )
 from app.services.scoring import JudgeUnmeasurable
@@ -1638,9 +1640,24 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
         locks.push(finish_progress)
         write(output / "progress.json", progress)
         if prepare_only:
-            write(output / "preflight.json", {"status": "PREPARED", "tasks": len(tasks),
+            source_chars = {}
+            for task in tasks:
+                if all((task["id"], parent) in saturated_scope["parents"] for parent in task["parent_ids"]):
+                    continue
+                try:
+                    source_chars[task["id"]] = source_prompt_chars(Path(task["source"]), task["entry"])
+                except InvalidAttempt as error:
+                    raise ValueError(f"{task['id']}: {error}") from error
+            native_capacity = policy["harness"].startswith("deepseek-api+") and supports_minimax_token_capacity(
+                policy["harness"].split("+", 1)[1], protocol=policy.get("api_protocol"), base_url=policy.get("base_url"))
+            over = [] if native_capacity else sorted(
+                task_id for task_id, chars in source_chars.items() if chars > 950_000)
+            write(output / "preflight.json", {"status": "SOURCE_OVER_BUDGET" if over else "PREPARED", "tasks": len(tasks),
                   "parents": total_parents, "skipped_saturated_parents": skipped_parents,
-                  "evaluated_parents": total_parents - skipped_parents, "model_calls": 0})
+                  "evaluated_parents": total_parents - skipped_parents, "model_calls": 0,
+                  "source_prompt_chars": source_chars, "prompt_char_limit": 950_000})
+            if over:
+                raise ValueError(f"Model-view source alone exceeds the 950000-character prompt budget: {over}")
             progress["status"] = "PREPARED"
             for row in progress["tasks"].values():
                 row["status"] = "PREPARED"

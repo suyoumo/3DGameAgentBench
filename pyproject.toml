@@ -13,6 +13,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0",
     "aiosqlite>=0.20",
     "playwright>=1.45",
+    "pillow",
     "pydantic-settings>=2.0",
     "sse-starlette>=2.0",
 ]

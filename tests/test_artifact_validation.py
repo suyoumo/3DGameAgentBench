@@ -365,6 +365,22 @@ def test_prepare_only_requires_no_credentials_or_remote_calls(setup, tmp_path, m
     assert not calls
 
 
+def test_prepare_only_reports_source_over_the_prompt_budget(setup, tmp_path, monkeypatch):
+    source, spec, _, _, policy, calls, _ = setup
+    path = tmp_path / "spec.json"
+    driver.write(path, spec)
+    manifest = tmp_path / "manifest.json"
+    driver.write(manifest, {"scope": "offline", "policy": policy,
+        "tasks": [{"id": "T1", "source": str(source), "entry": "index.html",
+                   "specification": str(path), "parent_ids": ["C1"]}]})
+    monkeypatch.setattr(driver, "source_prompt_chars", lambda *_: 950_001)
+    with pytest.raises(ValueError, match=r"950000-character prompt budget: \['T1'\]"):
+        asyncio.run(driver.run(manifest, tmp_path / "output", prepare_only=True))
+    preflight = driver.read(tmp_path / "output" / "preflight.json")
+    assert preflight["status"] == "SOURCE_OVER_BUDGET" and preflight["source_prompt_chars"] == {"T1": 950_001}
+    assert preflight["model_calls"] == 0 and not calls
+
+
 def test_parent_scopes_report_and_isolates_local_rejection(setup, tmp_path, monkeypatch):
     source, spec, _, review, policy, _, _ = setup
     path = tmp_path / "spec.json"

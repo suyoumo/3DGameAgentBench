@@ -6,6 +6,7 @@ from probe_longhorizon.change_scoring import checkpoint_score, trajectory_score
 from app.services.score_statistics import criterion_tracks, score_tracks, summarize_round_scores
 
 RUBRIC_CP_PROTOCOL = "rubric_cp_v1"
+FINAL_CHECKPOINT_SCOPE = "final_checkpoint"
 
 
 def _criterion(criterion):
@@ -104,12 +105,14 @@ def _count(rows, ids):
             "rate": passed / len(measured) if measured else None}
 
 
-def summarize(rounds, *, final_checkpoint=None):
+def summarize(rounds, *, final_checkpoint=None, scope=None):
     """Explicit LLM FAIL remains FAIL. Missing/infra judgments remain unmeasured."""
     if any(r.get("scoring_protocol") == RUBRIC_CP_PROTOCOL for r in rounds):
         if not all(r.get("scoring_protocol") == RUBRIC_CP_PROTOCOL for r in rounds):
             raise ValueError("Cannot mix checkpoint scoring protocols")
-        return summarize_rubric_rounds(rounds, final_checkpoint=final_checkpoint)
+        return summarize_rubric_rounds(rounds, final_checkpoint=final_checkpoint, scope=scope)
+    if scope is not None:
+        raise ValueError("evaluation scope requires rubric_cp_v1")
     report, history, events = [], [], []
     for item in rounds:
         run = item.get("run") or {}
@@ -182,7 +185,9 @@ def _judgments_completed(row, verdict):
     return verdict in {"PASS", "FAIL"}
 
 
-def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
+def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
+    if scope not in (None, FINAL_CHECKPOINT_SCOPE):
+        raise ValueError("Unknown evaluation scope")
     declared_finals = {item["final_checkpoint"] for item in rounds if item.get("final_checkpoint") is not None}
     if final_checkpoint is not None:
         declared_finals.add(final_checkpoint)
@@ -251,6 +256,11 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
                                   "unknown": combined["unknown"], "spec_unavailable": len(spec_missing),
                                   "evaluated": len(measured), "total": len(outcomes)}, "rubrics": outcomes})
     summary = summarize_round_scores(report, final_checkpoint)
+    if scope == FINAL_CHECKPOINT_SCOPE:
+        if final_checkpoint is None or [r["checkpoint"] for r in report] != [final_checkpoint]:
+            raise ValueError("final_checkpoint scope evaluates exactly the declared final checkpoint")
+        # Earlier checkpoints are outside the scope, not missing; one round defines no trajectory score.
+        summary.update(rounds=summary["rounds"][-1:], missing_checkpoints=[], trajectory_scores=None)
     # Keep placeholders displayable by the same frontend as completed checkpoints.
     for row in summary["rounds"]:
         if row["score_tracks"] is None:
@@ -262,10 +272,12 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None):
         vals = [r[field] for r in report if r.get(field) is not None]
         return sum(vals) / len(vals) if vals else None
     final = summary["final_scores"]
+    selected = final["combined"] if scope else summary["trajectory_scores"]["combined"]
     return {**summary, "scoring_protocol": RUBRIC_CP_PROTOCOL,
-            "complete": summary["trajectory_scores"]["combined"]["score_available"],
-            "grading_policy": summary["trajectory_scores"]["combined"]["grading_policy"],
-            "finished": finished, "trajectory": summary["trajectory_scores"]["combined"]["score"],
+            **({"evaluation_scope": scope, "evaluated_checkpoints": [final_checkpoint]} if scope else {}),
+            "complete": selected["score_available"],
+            "grading_policy": selected["grading_policy"],
+            "finished": finished, "trajectory": None if scope else selected["score"],
             "final": final["combined"]["score"] if final else None,
             "per_checkpoint": [r["score"] for r in summary["rounds"]],
             "coverage": _avg("coverage") or 0,

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
@@ -131,12 +132,13 @@ def test_decomposition_option_requires_prompt_and_freezes_before_judging(client,
     assert len(observed) == 1
 
 
+@pytest.mark.parametrize("harness", ["codex+gpt-6.1-sol@xhigh", "codex+gpt-6.1-terra@xhigh"])
 @pytest.mark.parametrize("explicit_progress", [False, True])
-def test_scene_xhigh_selector_preserves_explicit_progress(client, built, explicit_progress):
+def test_scene_xhigh_selector_preserves_explicit_progress(client, built, explicit_progress, harness, monkeypatch):
     from test_rubric_specification import specification, parent_criteria
 
     api, _, _ = client
-    harness = "codex+gpt-6.1-sol@xhigh"
+    monkeypatch.setattr(folder_eval_router, "_rejudge_in_background", AsyncMock())
     artifact = specification()
     body = {**payload(built), "scoring_mode": "scene_harness", "judge_harness": harness,
             "rubric_specification": artifact, "prompt": artifact["input"]["task_prompt"],
@@ -147,7 +149,7 @@ def test_scene_xhigh_selector_preserves_explicit_progress(client, built, explici
     assert response.status_code == 200, response.text
     saved = api.get(f"/api/eval/{response.json()['id']}").json()
     assert saved["judge_harness"] == harness
-    assert saved["progress_harness"] == (harness if explicit_progress else "codex+gpt-6.1-sol")
+    assert saved["progress_harness"] == (harness if explicit_progress else harness.removesuffix("@xhigh"))
 
 
 def test_scan_prefers_index_and_reports_invalid_root(client, built):
