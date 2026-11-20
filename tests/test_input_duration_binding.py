@@ -115,7 +115,7 @@ def test_ambiguous_or_absent_duration_is_not_inferred(quote):
     assert not frozen_duration_matches(150, quote)
 
 
-@pytest.mark.parametrize("release", [None, "key_up", "hold", "press"])
+@pytest.mark.parametrize("release", [None, "key_up", "hold", "press", "blur"])
 def test_an_earlier_held_key_must_be_released_before_measuring_a_new_hold(release):
     parts = fixture()
     _, plan, _, runtime = parts
@@ -130,12 +130,40 @@ def test_an_earlier_held_key_must_be_released_before_measuring_a_new_hold(releas
     runtime[0]["actions"] = [
         {"action_index": i, "action": action} for i, action in enumerate(actions)
     ] + runtime[0]["actions"]
+    if release == "blur":
+        runtime[0]["actions"][1]["input_edges"] = [{
+            "kind": "blur", "key": "j",
+            "host_start": {"monotonic_ms": 40}, "host_end": {"monotonic_ms": 80},
+        }]
     runtime[0]["events"][0]["action_index"] = offset
     if release:
         assert run(parts)[0]["diagnostics"][0]["status"] == "PASS"
     else:
         with pytest.raises(InvalidAttempt, match="fresh native hold"):
             run(parts)
+
+
+@pytest.mark.parametrize("blur_key,edge_key", [("j", None), ("j", "k"), ("k", "k")])
+def test_blur_does_not_clear_a_held_key_without_a_matching_release(blur_key, edge_key):
+    parts = fixture()
+    _, plan, _, runtime = parts
+    actions = [{"kind": "key_down", "key": "j"}, {"kind": "blur", "key": blur_key}]
+    scene = plan["scenarios"][0]
+    scene["actions"] = actions + scene["actions"]
+    scene["atomic_checks"][0]["input_duration"]["action_index"] = 2
+    capture = runtime[0]
+    hold = capture["actions"][0]
+    hold["action_index"] = capture["events"][0]["action_index"] = 2
+    capture["actions"] = [
+        {"action_index": 0, "action": actions[0]},
+        {"action_index": 1, "action": actions[1], "input_edges": [] if edge_key is None else [{
+            "kind": "blur", "key": edge_key,
+            "host_start": {"monotonic_ms": 40}, "host_end": {"monotonic_ms": 80},
+        }]},
+        hold,
+    ]
+    with pytest.raises(InvalidAttempt, match="fresh native hold"):
+        run(parts)
 
 
 @pytest.mark.parametrize("maximum", [True, 0, -1, float("nan"), float("inf"), "150"])

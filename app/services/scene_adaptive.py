@@ -136,18 +136,13 @@ def _model_settings(harness_id):
         return {"model": model, "endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest(),
                 "request_parameters": generation_parameters(
                     generation_request_parameters(model), source="api_request")["sent"]}
-    from app.config import get_harness_spec
-    spec = get_harness_spec(harness_id)
-    if harness_id == "codex+gpt-6.1-sol":
-        model = "gpt-6.1-sol"
-    elif spec and spec.binary == "codex":
-        args = list(spec.args_template)
-        model = args[args.index("-m") + 1]
-    else:
+    from app.services.scene_harness import scene_codex_model, scene_codex_reasoning_effort
+    model = scene_codex_model(harness_id, allow_xhigh=True)
+    if not model:
         _fail("adaptive acquisition requires an explicit supported model harness")
     endpoint = os.environ.get("ARENA_CODEX_BASE_URL")
     return {"model": model, "endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest() if endpoint else None,
-            "configured_parameters": {"reasoning_effort": "medium"}}
+            "configured_parameters": {"reasoning_effort": scene_codex_reasoning_effort(harness_id)}}
 
 
 def validate_actor_binding(policy, progress_harness):

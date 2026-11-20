@@ -25,7 +25,7 @@ import httpx
 from app.config import HARNESS_PRESETS
 from app.services.checkpoint_start import StartFailed, jump_hook, resume_check_hook
 from app.services.folder_eval import snapshot, web_files
-from app.services.judge import JUDGE_PROMPT, judge_prompt_hash, judge_run
+from app.services.deprecated.judge import JUDGE_PROMPT, judge_prompt_hash, judge_run
 from app.services.progress_plugin import install_plugin
 from app.services.scene_checkpoint import ContinuationRefused, file_sha256, write_json_atomic
 from app.services.scene_harness import InvalidAttempt, QuietHandler, digest_files
@@ -63,7 +63,7 @@ def unknown_cause_counts(results) -> dict[str, int]:
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 CODE_FILES = (
-    "app/services/judge.py", "app/services/browser_tool.py", "app/services/replay_recording.py",
+    "app/services/deprecated/judge.py", "app/services/browser_tool.py", "app/services/replay_recording.py",
     "app/services/checkpoint_start.py", "app/services/deprecated/checkpoint_judge.py",
     "app/services/deprecated/checkpoint_evaluation.py", "app/services/scene_evaluation.py", "app/services/scene_start.py",
     "app/services/progress_build.py", "app/services/progress_discovery.py",

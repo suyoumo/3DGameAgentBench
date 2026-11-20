@@ -230,7 +230,19 @@ gh pr create ... && gh pr merge <n> --repo suyoumo/3DGameAgentBench --merge
 - `optimization-eff1-observe-v1/`：双闸排队观测（Tier A 零改动），`python3 -I eff1_observe.py <wave-out> <prep> [--json x]`
 - launcher 触发预检 gate：判票前本地触发痕迹检查，无痕迹 case → not_triggered 槽（UNKNOWN-with-reason）不送判，永不停批
 - launcher grouped/复判：profile `judgment_grouping: single(默认)|grouped`；启用前置=三门槛实验（G1/G2/G3）全过；budget 需钉 rejudge_calls
-- 新波次 profile 默认 `reasoning_effort: medium`（r10-absorb 实验采纳；v106 前波次保持 high 作对照）
+- 优化实验波次 profile 保留 `reasoning_effort: medium`（r10-absorb 的 GLM 条件；v106 前的 `high` 原样保留作对照）。该结果不能外推到 HardBench v5 Codex judge，不回填旧记录，也不改通用默认。
+
+### 新题：三条独立的 `xhigh` 路径
+
+| 阶段 | 如何设置 | 验证位置 |
+|---|---|---|
+| 正式生成（`authoring_module`，Codex ACP） | 选正式 Codex ACP adapter；内建 `acp_thought_level=xhigh`，不靠用户默认 | 生成快照中的 `acp_thought_level`；ACP 在 prompt 前检查 thinking 选项，若当前值不同则发送 `session/set_config_option`，不支持时失败 |
+| Prompt-only archive（根目录 runner） | 仅用于新 Codex 批次：通过独立的绝对 `CODEX_HOME` 提供 `config.toml`，顶层设 `model_reasoning_effort = "xhigh"`。沿用环境所需的认证/网关配置，不改共享配置或 preset | 根 runner 的 Codex CLI 继承 `CODEX_HOME`，不发 ACP 或 `-c` effort；先用同一 `CODEX_HOME`、任务列表和新输出根跑 `--preflight-only`，显式 `--session-mode fresh`；其后仅确认提示可信才带 `--allow-unsafe-local-agent` 正式执行。preflight 不会请求模型，开跑后另核对 CLI 日志或网关实发请求；恢复时沿用同一配置，runner 不锁定该外部文件 |
+| HardBench v5 目录判分（`rubric_cp_v1`） | 在 bindings JSON 顶层设 `"judge_harness": "codex+gpt-6.1-sol@xhigh"`，也可选 `"codex+gpt-6-astra@xhigh"`。生成 trajectory manifest 后用该文件跑 `scripts/run_folder_trajectory.py`；服务端也须运行识别此选择器的代码 | `judge_harness` 随 manifest、目录评测 API 和保存任务传递。CLI 发 `-c 'model_reasoning_effort="xhigh"'` 并忽略用户配置；判词 `judgment*-process.json` 的 `reasoning_effort` 和 `configured_parameters.reasoning_effort` 都应为 `xhigh` |
+
+新 v5 CLI 可复用 `app.services.scene_harness.HARDBENCH_V5_XHIGH_JUDGE_HARNESS`。新包可显式把 `judge_harness`、`decomposition_harness` 均设为 `codex+gpt-6.1-sol@xhigh`：后者用于候选规格的真实语义审核（`data_only`），核对 `review-process.json` 和冻结规格的 `harness`。`progress_harness` 可独立设 `@xhigh`，只影响真正运行的场景规划、审核、自适应采证和起点映射；没有启用对应步骤时不代表发过请求。另行创建的进度插件构建作业需在该作业自己的 `progress_harness` 显式传入，不会随目录评测配置变更或重建旧插件。
+
+无后缀保持原 `medium` 条件。`@xhigh` 不用于 archive、acceptance 或外部 zcode judge。恢复时 manifest 哈希和三个完整 harness 值均必须一致；切档请开新报告。
 
 ### 波次重建纪律（v103-v107 教训）
 1. 波次死因三类：review 语义拒（换父项）/ capture 计划-环境失配（换父项+修 plan）/ 传输瞬态（同材料重建+错峰）

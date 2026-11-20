@@ -15,8 +15,8 @@ Why this has to exist (all three observed for real on 2026-07-27, see the probe 
      (cp1:863 -> cp4:966, four rounds, 461 lines added over a corpse). More time cannot fix
      what the agent cannot see, so the correct handling is to LABEL, not to retry.
 
-Instrumentation is imported from judge.py rather than reimplemented, so `frames` / `draw_calls`
-here are the same counters the judge reports and the two are directly comparable.
+The smoke check reuses the archived judge's browser probe constants for comparable counters.
+It does not run the judge.
 """
 from __future__ import annotations
 
@@ -25,12 +25,6 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from app.services.judge import (      # noqa: E402
-    DOM_DIAG_JS,
-    PROBE_INIT_SCRIPT,
-    PROBE_READ_JS,
-)
 
 # A scene that renders issues draw calls (WebGL draw* for 3D, Canvas 2D rasterization calls for
 # 2D suites). `frames > 0` alone is not enough: a rAF loop that ticks while the renderer never
@@ -48,6 +42,8 @@ async def smoke_check(url: str, *, settle_ms: int = SETTLE_MS,
              blocking_overlay, console_errors}. `reason` is empty iff alive.
     """
     from playwright.async_api import async_playwright
+
+    from app.services.deprecated.judge import DOM_DIAG_JS, PROBE_INIT_SCRIPT, PROBE_READ_JS
 
     out: dict = {"alive": False, "reason": "unknown", "http_status": None, "http_ok": None,
                  "frames": None, "draw_calls": None, "errors": [], "console_errors": [],

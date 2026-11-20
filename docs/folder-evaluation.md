@@ -18,6 +18,8 @@
 - 单次最多选 32 个入口，快照合计上限 2 GiB。扫描整个 Built_Games 会复制其中其他游戏的网页资源；建议缩小到单个游戏根目录以减少磁盘占用，同时不要丢掉共享 assets。
 - 执行链路：扫描 → 创建快照和 EvalTask/ModelRun → `run_rejudge` → Playwright 采证与 Judge CLI → 原有结果页。不会调用生成 harness。
 
-接口：`POST /api/folder-eval/scan`（`root`）；`POST /api/folder-eval`（`root`、`entries`、`criteria`、`judge_harness`、`judge_timeout`、`record_video`，默认 `true`）。这些接口读取服务端本机目录，Arena 控制服务应仅供可信本机用户使用。
+接口：`POST /api/folder-eval/scan`（`root`）；`POST /api/folder-eval`（`root`、`entries`、`criteria`、`scoring_mode`、`judge_harness`、`judge_timeout`、`record_video`，录像默认 `true`）。这些接口读取服务端本机目录，Arena 控制服务应仅供可信本机用户使用。
+
+界面默认选择 `scene_harness`。API 请传 `scoring_mode: "scene_harness"`；`scene_harness: true` 仍兼容。已废弃的整局 Judge 仅供历史对照，必须显式传 `scoring_mode: "legacy"`，省略模式或传 `scene_harness: false` 不会启用它。旧结果、截图和录像仍可查看；已记录为 legacy 的任务如需重评，须调用 `POST /api/eval/{task_id}/rejudge?scoring_mode=legacy`。参见[迁移说明](../app/services/deprecated/README.md)。
 
 测试：`.venv/Scripts/python.exe -m pytest tests/test_folder_eval.py -q`。浏览器测试需要 `python -m playwright install chromium`；模型判分在测试中替换为固定结果，不消耗 Judge 额度。

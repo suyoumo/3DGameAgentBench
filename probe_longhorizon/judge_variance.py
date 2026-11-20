@@ -1,10 +1,10 @@
-"""Phase 0 Task 0.1: Judge variance baseline.
+"""Phase 0 Task 0.1: Historical whole-run judge variance baseline.
 
 Re-runs the full judge pipeline N times on frozen checkpoint artifacts
 to measure per-criterion verdict stability.
 
 Usage:
-    .venv/bin/python probe_longhorizon/judge_variance.py [--runs 5] [--checkpoints cp1,cp4]
+    .venv/bin/python probe_longhorizon/judge_variance.py --allow-legacy-judge [--runs 5] [--checkpoints cp1,cp4]
 """
 import argparse
 import asyncio
@@ -18,7 +18,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.config import settings
-from app.services.judge import judge_run, JudgeUnmeasurable
+from app.services.scoring import JudgeUnmeasurable
 from app.services.suite_runner import get_suite, build_prompt_with_assets
 
 OUT = Path(__file__).parent / "artifacts" / "variance_baseline"
@@ -60,6 +60,8 @@ async def run_single_judgement(cp: str, run_idx: int, criteria: list[dict], prom
 
     t0 = time.time()
     try:
+        from app.services.deprecated.judge import judge_run
+
         rows = await judge_run(
             html_url=url,
             criteria=criteria,
@@ -142,7 +144,9 @@ async def main(n_runs: int, checkpoints: list[str]):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="Historical whole-run judge variance baseline.")
+    ap.add_argument("--allow-legacy-judge", action="store_true", required=True,
+                    help="Enable the deprecated judge for historical reproduction")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--checkpoints", default="cp1,cp4",
                     help="Comma-separated checkpoint names (default: cp1,cp4 for time budget)")

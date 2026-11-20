@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from app.services import evidence_contract
 from app.services.evidence_contract import (
     CONTRACT_VERSION,
     attach_evidence_contracts,
@@ -32,8 +33,15 @@ def attach(tmp_path, row=None):
     (work / "plan.json").write_text("{}")
     (work / "runtime.json").write_text("[]")
     (work / "judgment-request.json").write_text(json.dumps({"model": "gpt-test", "prompt": "fixture"}))
-    (work / "judgment-process.json").write_text(json.dumps({"reasoning_effort": "xhigh"}))
+    (work / "judgment-process.json").write_text(json.dumps({
+        "schema": "local-judge-invocation/v1", "status": "completed",
+        "model": "gpt-test", "reasoning_effort": "xhigh",
+    }))
     rows = [row or result()]
+    for part in rows[0]["diagnostics"]:
+        if part["status"] != "BLOCKED_ADAPTER":
+            part["repeat_judgments"] = [{"judgment_completed": True, "accepted_attempt": 1,
+                                         "process": "judgment-process.json"}]
     metadata = attach_evidence_contracts(
         rows, work=work, harness_id="codex+gpt-test", spec_sha256="b" * 64,
         source_hashes={"index.html": "a" * 64}, plan_path=work / "plan.json",
@@ -53,6 +61,26 @@ def test_native_scene_contract_records_real_identity_and_hashes(tmp_path):
     assert contract["admission_status"] == "accepted"
     assert contract["coverage"] == 1.0
     assert metadata["evaluation_mode_counts"] == {"scene": 1}
+
+
+def test_report_scans_judge_identity_once_for_all_diagnostics(tmp_path, monkeypatch):
+    scan = evidence_contract.judge_identity
+    scanned = []
+
+    def identity(work, harness_id, *, accepted_processes):
+        assert accepted_processes == {work / "judgment-process.json"}
+        value = scan(work, harness_id, accepted_processes=accepted_processes)
+        scanned.append(value)
+        return value
+
+    monkeypatch.setattr(evidence_contract, "judge_identity", identity)
+    row = result()
+    row["diagnostics"].extend(result()["diagnostics"][0] for _ in range(3))
+    _, metadata = attach(tmp_path, row)
+
+    assert len(scanned) == 1
+    for record in [metadata, *(part["evidence_contract"] for part in row["diagnostics"])]:
+        assert {key: record[key] for key in scanned[0]} == scanned[0]
 
 
 @pytest.mark.parametrize("refs,method,mode", [

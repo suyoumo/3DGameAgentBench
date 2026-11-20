@@ -1,10 +1,10 @@
-"""Generalized long-horizon experiment runner.
+"""Deprecated whole-run judge experiment runner.
 
 Reads milestones from suite.json's embedded annotations. Runs:
   generate → smoke → judge → commit per checkpoint.
 
 Usage:
-  python run_experiment.py --suite grappling_platformer --harness qoderclicn+default
+  python run_experiment.py --allow-legacy-judge --suite grappling_platformer --harness qoderclicn+default
 """
 import argparse
 import asyncio
@@ -22,9 +22,8 @@ sys.path.insert(0, str(ROOT))
 
 from app.config import settings
 from app.services.executor import execute_harness, continue_harness
-from app.services.judge import judge_run, JudgeUnmeasurable
 from app.services.suite_runner import get_suite, build_prompt_with_assets
-from app.services.scoring import detect_infra_failure
+from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
 from probe_longhorizon.smoke import smoke_check, label_chain
 
 os.environ.setdefault("QODER_MODEL_STREAM_IDLE_TIMEOUT_MS", "600000")
@@ -298,6 +297,8 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
         log(f"=== checkpoint {cp}: judging all {len(all_criteria)} criteria ===")
         t0 = time.time()
         try:
+            from app.services.deprecated.judge import judge_run
+
             rows = await judge_run(html_url=url, criteria=all_criteria, prompt=full_prompt,
                                    model_id=f"cp{cp}", screenshot_dir=shots,
                                    sandbox_html_path=index, judge_harness_id=judge_harness,
@@ -325,7 +326,9 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="Historical whole-run judge experiment.")
+    ap.add_argument("--allow-legacy-judge", action="store_true", required=True,
+                    help="Enable the deprecated judge for historical reproduction")
     ap.add_argument("--suite", required=True)
     ap.add_argument("--harness", default="qoderclicn+default")
     ap.add_argument("--judge-harness", default="qwencli+qwen3.7-plus")

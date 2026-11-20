@@ -12,7 +12,9 @@ from app.services.progress_contract import BUILD_PROMPT, REVIEW_PROMPT, Progress
 from app.services.progress_discovery import CheckpointMap, DISCOVER_PROMPT, DISCOVERY_REVIEW_PROMPT
 from app.services.progress_plugin import fingerprint, package_controls
 from app.services.progress_validation import validate_controls
-from app.services.scene_harness import StrictModel, digest_files, invoke_json, write_json
+from app.services.scene_harness import (
+    CODEX_XHIGH_SUFFIX, StrictModel, digest_files, invoke_json, scene_codex_model, write_json,
+)
 
 
 class BuildRequest(StrictModel):
@@ -56,7 +58,9 @@ def create_job(body: BuildRequest):
         raise ValueError("Duplicate target IDs")
     spec = get_harness_spec(body.progress_harness)
     api_model = body.progress_harness.startswith("deepseek-api+") and body.progress_harness.split("+", 1)[1].strip()
-    if not api_model and (not spec or spec.binary != "codex"):
+    xhigh_model = (body.progress_harness.endswith(CODEX_XHIGH_SUFFIX)
+                   and scene_codex_model(body.progress_harness, allow_xhigh=True))
+    if not api_model and not xhigh_model and (not spec or spec.binary != "codex"):
         raise ValueError("进度插件支持已有 Codex harness 预设或显式 deepseek-api+模型")
     files = web_files(root)
     work = job_path(str(uuid.uuid4()))

@@ -46,10 +46,17 @@ def input_duration_bounds(binding, runtime):
     held = set()
     for previous in actions[:binding.action_index]:
         action = previous.get("action", {})
-        if action.get("kind") == "key_down":
-            held.add(action.get("key"))
-        elif action.get("kind") in {"key_up", "hold", "press"}:
-            held.discard(action.get("key"))
+        kind, key = action.get("kind"), action.get("key")
+        if kind == "key_down":
+            held.add(key)
+        elif kind in {"key_up", "hold", "press"}:
+            held.discard(key)
+        elif kind == "blur" and key in held:
+            # The driver records this dispatch only after releasing the key off-page.
+            edges = previous.get("input_edges")
+            if (isinstance(edges, list) and len(edges) == 1 and isinstance(edges[0], dict)
+                    and edges[0].get("kind") == "blur" and edges[0].get("key") == key):
+                held.discard(key)
     if held:
         return None
     record = actions[binding.action_index]

@@ -1,6 +1,7 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -23,9 +24,11 @@ from app.schemas import (
     RunMetrics,
 )
 from app.services.orchestrator import (
+    LEGACY_OPT_IN,
     emit_event,
     get_approval_event,
     get_event_queue,
+    rejudge_scoring_mode,
     run_evaluation,
     run_rejudge,
 )
@@ -56,6 +59,8 @@ def _generation_config(pair, scheduler_key: str) -> dict:
 
 @router.post("", response_model=EvalTaskResponse)
 async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    if req.scoring_mode != "legacy":
+        raise HTTPException(400, LEGACY_OPT_IN)
     # Validate harness IDs
     invalid = [p.harness_id for p in req.harness_pairs if p.harness_id not in HARNESS_PRESETS]
     if invalid:
@@ -111,7 +116,8 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
             task_id=task.id,
             model=pair.harness_id,
             display_name=pair.display_name,
-            metrics_json={"generation_config": _generation_config(pair, f"row-{index}")},
+            metrics_json={"generation_config": _generation_config(pair, f"row-{index}"),
+                          "scoring_mode": req.scoring_mode},
         )
         db.add(run)
 
@@ -119,17 +125,17 @@ async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSess
     await db.refresh(task)
 
     task_id = task.id
-    bg.add_task(_run_in_background, task_id)
+    bg.add_task(_run_in_background, task_id, allow_legacy=req.scoring_mode == "legacy")
 
     return await _task_to_response(task, db)
 
 
-async def _run_in_background(task_id: str):
-    await run_evaluation(task_id, async_session)
+async def _run_in_background(task_id: str, *, allow_legacy: bool = False):
+    await run_evaluation(task_id, async_session, allow_legacy=allow_legacy)
 
 
-async def _rejudge_in_background(task_id: str):
-    await run_rejudge(task_id, async_session)
+async def _rejudge_in_background(task_id: str, *, allow_legacy: bool = False):
+    await run_rejudge(task_id, async_session, allow_legacy=allow_legacy)
 
 
 @router.get("", response_model=list[EvalTaskListItem])
@@ -204,14 +210,21 @@ async def stream_eval(task_id: str):
 
 
 @router.post("/{task_id}/rejudge")
-async def rejudge(task_id: str, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+async def rejudge(task_id: str, bg: BackgroundTasks, db: AsyncSession = Depends(get_db),
+                  scoring_mode: Literal["legacy"] | None = None):
     task = await db.get(EvalTask, task_id)
     if not task:
         raise HTTPException(404, "Task not found")
     if not task.criteria_json:
         raise HTTPException(400, "No criteria to judge against")
 
-    bg.add_task(_rejudge_in_background, task_id)
+    allow_legacy = scoring_mode == "legacy"
+    runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars().all()
+    try:
+        rejudge_scoring_mode(runs, allow_legacy=allow_legacy)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    bg.add_task(_rejudge_in_background, task_id, allow_legacy=allow_legacy)
     return {"status": "rejudging"}
 
 

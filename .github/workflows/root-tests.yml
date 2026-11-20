@@ -44,6 +44,32 @@ jobs:
           -q
       - name: Run offline functional judge tests
         run: python -m unittest discover -s scripts/functional_judge -p 'test_run.py' -v
+      - name: Verify offline full-task recovery and release scores
+        run: >-
+          python -m pytest
+          tests/test_full_task_evaluation.py
+          tests/test_full_task_grouped_judgments.py
+          tests/test_full_task_output_budget.py
+          tests/test_full_task_resume.py
+          tests/test_full_task_batch_validation.py
+          tests/test_artifact_validation.py
+          tests/test_judge_provenance.py
+          tests/test_release_readiness.py
+          tests/test_scoring_entry_regressions.py
+          -k 'not whole_task_capture_records_video and not whole_task_capture_resumes_only_uncommitted_scenes and not adaptive_acquire_only'
+          -q
+      - name: Verify offline orchestration and publication approval
+        run: >-
+          python -m pytest
+          tools/evaluation-optimization/optimization-batch-orchestrator-v1
+          tools/evaluation-optimization/optimization-audit-generalize-v1/test_discovery.py
+          tools/evaluation-optimization/optimization-audit-generalize-v1/test_layer_plan_preflight.py
+          -q
+      - name: Verify legacy judge opt-in
+        run: >-
+          python -m pytest tests/test_folder_eval.py tests/test_folder_trajectory_runner.py tests/test_rejudge_all.py
+          -k 'not folder_frontend_scan_select_submit_and_invalidation'
+          -q
       - name: Run evidence contract and admission gates
         run: >-
           python -m pytest

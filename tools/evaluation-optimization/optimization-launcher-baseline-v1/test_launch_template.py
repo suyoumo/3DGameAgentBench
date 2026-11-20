@@ -771,7 +771,7 @@ def make_trigger_profile(tmp_path, grouping="single"):
         scenarios.append(scenario)
     plan = {"version": 1, "summary": {}, "unplannable": [], "insertions": [],
             "scenarios": scenarios}
-    policy = json.loads(json.dumps(load_example_profile()["policy"]))
+    policy = T.read(EXAMPLE_PROFILE)["policy"]
     policy["judgment_grouping"] = grouping
     (tmp_path / "plan.json").write_text(json.dumps(plan) + "\n")
     (tmp_path / "m.json").write_text(json.dumps(
@@ -984,7 +984,7 @@ class _FakeFull:
         self.work_root = work_root
         self.calls = []
 
-    def retained_judgment(self, work, name):
+    def retained_judgment(self, work, name, *, allow_partial=False):
         path = Path(work) / "invocations" / f"{name}.txt"
         if name in self.calls:
             return None, None  # a repeated identity must fail the uniqueness set
@@ -1867,6 +1867,97 @@ def _casualty_slot(bindings, stem, kind="service"):
                 last_error_type="JudgeUnmeasurable", last_error_kind=kind,
                 attempt_limit=1)
     return slot
+
+
+def test_duplicate_parent_rejected_at_profile_load(tmp_path):
+    profile = make_review_skip_profile(tmp_path, parents=("H91", "H92"))
+    path = Path(profile["_path"])
+    document = T.read(path)
+    document["parents"].append(dict(document["parents"][0]))
+    T.write(path, document)
+    with pytest.raises(T.Stopped, match="Duplicate parent.*T900/H91"):
+        T.load_profile(path)
+
+
+@pytest.mark.parametrize("case", ["verified", "no_receipt", "tampered_wire", "wrong_scope", "auth"])
+def test_current_driver_returns_three_votes_and_verified_503(tmp_path, monkeypatch, case):
+    monkeypatch.syspath_prepend(str(HERE.parents[2] / "tests"))
+    from scripts import run_artifact_validation as driver, run_full_task_evaluation as full
+    from app.services import scene_harness as scene
+    from test_full_task_evaluation import checkpoint
+    from test_full_task_resume import http_failure, wire
+
+    work, spec, frozen, _ = checkpoint(tmp_path)
+    profile = make_review_skip_profile(tmp_path / "prep", parents=("H91",))
+    policy = {
+        **profile["policy"], **frozen["manifest"]["policy"],
+        "base_url": "https://offline.invalid/v1", "reasoning_effort": "high",
+        "api_protocol": "openai",
+    }
+    frozen["manifest"]["policy"] = policy
+    doc = T.read(Path(profile["_path"]))
+    doc["policy"] = policy
+    doc["parents"][0]["scenarios_channels"] = {"shot": ["state"]}
+    registry = T.read(T.root_path(doc["identity"]["registry"]))
+    registry["candidates"][0]["plan_path"] = str(work / "plan.json")
+    T.write(T.root_path(doc["identity"]["registry"]), registry)
+    profile = T.load_profile(write_profile(tmp_path / "prep", doc))
+    T.pin_parameter_env(profile)
+    calls, _ = wire(monkeypatch, spec, {
+        "judgment-0001-r1-a1": http_failure(401 if case == "auth" else 503),
+        "judgment-0001-r2-a1": "UNKNOWN",
+    })
+    monkeypatch.setattr(driver, "invoke_json", full.invoke_json)
+    judge = driver.judge_checkpoint
+
+    async def with_receipt_fault(work, *args, **kwargs):
+        slots = await judge(work, *args, **kwargs)
+        alias = work / "judgment-0001-r1-a1-process.json"
+        if case == "no_receipt":
+            alias.unlink()
+        elif case == "tampered_wire":
+            (work / T.read(alias)["invocation"] / "response-wire.bin").write_bytes(b"changed")
+        elif case == "wrong_scope":
+            path = work / "slots/0001-r1.json"
+            T.write(path, {**T.read(path), "case_id": "other"})
+        return slots
+
+    monkeypatch.setattr(driver, "judge_checkpoint", with_receipt_fault)
+    logical_work = tmp_path / "out" / "T900" / "H91"
+    logical_work.parent.mkdir(parents=True)
+    work.rename(logical_work)
+    guard = make_guard(profile, tmp_path)
+    key = "T900/H91"
+    guard.reserve_call(logical_work, "review-1", policy["harness"], policy["timeout_seconds"], {})
+    guard.mark_review(logical_work, True)
+    set_stage(guard, key, stage="judgment", capture_done=True, channel_gate=True)
+    with T.guarded_runner(profile, (driver, full, scene), guard):
+        if case != "verified":
+            error = full.JudgeInfrastructureInterrupted if case == "auth" else T.Stopped
+            with pytest.raises(error):
+                asyncio.run(driver.judge_checkpoint(logical_work, frozen, asyncio.Semaphore(1)))
+            assert guard.state["status"] == "STOPPED_NO_REFUND"
+            assert not guard.state["judgment_failures"]
+            assert len(calls) == (1 if case == "auth" else 4)
+            return
+        slots = asyncio.run(driver.judge_checkpoint(logical_work, frozen, asyncio.Semaphore(1)))
+        assert not driver.needs_automatic_retry(logical_work, slots)
+    assert calls == ["judgment-0001-r1-a1", "judgment-0001-r2-a1",
+                     "judgment-0002-r1-a1", "judgment-0002-r2-a1"]
+    assert [(slot["judgment_completed"], slot["verdict"]) for slot in slots] == [
+        (False, "UNKNOWN"), (True, "UNKNOWN"), (True, "PASS"), (True, "PASS")]
+    resume = T.read(logical_work / "resume-status.json")
+    assert resume == {"status": "NEEDS_ATTENTION", "planned_slots": 4, "completed_slots": 3,
+                      "unsent_slots": [], "interruption": None}
+    T.write(logical_work / "validation-status.json",
+            {"status": "NEEDS_RETRY", "planned_slots": 4, "completed_slots": 3})
+    guard.verify_run_completion(key, logical_work)
+    guard.verify_run_ledger(key)
+    guard.finalize_terminal_status()
+    assert guard.state["status"] == "PARTIAL_COMPLETED_WITH_FAILURES"
+    assert guard.state["parents"][key]["terminal"] == "JUDGMENT_FAILED"
+    assert guard.state["parents"][key]["judgment_casualty_slots"] == ["0001-r1"]
+    assert T.read(logical_work / "judgment-0001-r1-a1-process.json")["http_status"] == 503
 
 
 def test_judgment_infra_failure_partial_slots_continue_batch(tmp_path):

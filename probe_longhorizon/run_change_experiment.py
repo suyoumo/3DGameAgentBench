@@ -1,4 +1,4 @@
-"""Change-suite long-horizon experiment runner (CHANGE_PROTOCOL.md §4).
+"""Deprecated change-suite whole-run judge experiment (CHANGE_PROTOCOL.md §4).
 
 Adapted from run_experiment.py. Instead of slicing a frozen prompt into milestones,
 this runs a change suite's author-written multi-turn user-message sequence
@@ -10,7 +10,7 @@ this runs a change suite's author-written multi-turn user-message sequence
   → stalled detection.
 
 Usage:
-  python run_change_experiment.py --suite ez_breakout_change --harness qoderclicn+default
+  python run_change_experiment.py --allow-legacy-judge --suite ez_breakout_change --harness qoderclicn+default
 """
 import argparse
 import asyncio
@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.config import settings, browser_launch_args
 from app.services.executor import execute_harness, continue_harness
-from app.services.judge import judge_run, JudgeUnmeasurable
+from app.services.scoring import JudgeUnmeasurable
 from app.services.suite_runner import get_suite, build_prompt_with_assets
 from probe_longhorizon.smoke import smoke_check
 from probe_longhorizon.run_experiment import classify_infra, crash_report
@@ -470,6 +470,8 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
             f"+ {len(abs_agent)} agent absence checks; {len(abs_det)} det absence checks ===")
         t0 = time.time()
         try:
+            from app.services.deprecated.judge import judge_run
+
             rows = await judge_run(html_url=url, criteria=judge_criteria, prompt=prompt_full,
                                    model_id=f"cp{cp}", screenshot_dir=shots,
                                    sandbox_html_path=index, judge_harness_id=judge_harness,
@@ -534,7 +536,9 @@ async def main(suite_id, harness, gen_timeout, judge_timeout, judge_harness, ret
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="Historical change-suite whole-run judge experiment.")
+    ap.add_argument("--allow-legacy-judge", action="store_true", required=True,
+                    help="Enable the deprecated judge for historical reproduction")
     ap.add_argument("--suite", required=True)
     ap.add_argument("--harness", default="qoderclicn+default")
     ap.add_argument("--judge-harness", default="qwencli+qwen3.7-plus")

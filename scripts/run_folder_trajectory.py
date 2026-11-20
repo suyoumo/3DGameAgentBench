@@ -16,13 +16,15 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
 
-from app.config import get_harness_spec, settings
+from app.config import settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.atomic_plugin import validate_case_policies
 from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
 from app.services.rubric_decomposition import DecompositionRequest, InvalidDecomposition, decompose_rubrics
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, InvalidAttempt, scene_codex_model
+from app.services.scoring import JudgeUnmeasurable
 from app.services.trajectory_eval import (RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
                                           invalidate_rubric_summary)
 
@@ -55,6 +57,26 @@ def validate_checkpoint_specification(item, artifact, harness=DEFAULT_RUBRIC_HAR
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def checkpoint_source(data, item):
+    root = folder_root(data["root"])
+    if not data.get("isolated_checkpoints"):
+        return root, item["entry"]
+    prefix = f"cp{item['checkpoint']:02d}"
+    subroot = root / prefix
+    parts = Path(item["entry"]).parts
+    if (not parts or parts[0] != prefix or len(parts) < 2 or ".." in parts
+            or subroot.is_symlink() or not subroot.is_dir()):
+        raise ValueError(f"Invalid isolated checkpoint source: {item['entry']}")
+    return subroot, Path(*parts[1:]).as_posix()
+
+
+def trajectory_source_hashes(data, rounds):
+    root = folder_root(data["root"])
+    roots = ([checkpoint_source(data, item)[0] for item in rounds]
+             if data.get("isolated_checkpoints") else [root])
+    return {p.relative_to(root).as_posix(): digest(p) for directory in roots for p in web_files(directory)}
 
 
 def checkpoint_binding_fingerprints(bindings, rounds, source_hashes):
@@ -111,6 +133,8 @@ def prepare(spec_path):
     if type(spec["checkpoint_concurrency"]) is not int or not 1 <= spec["checkpoint_concurrency"] <= 4:
         raise ValueError("checkpoint_concurrency must be an integer from 1 to 4")
     rubric_mode = spec.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
+    if spec.get("schema_version") == "rubric-decomposition/v1":
+        raise ValueError("Rubric-only export; bind game entries and prompts with scripts/prepare_hardbench_v5.py")
     scoring_mode = spec.get("scoring_mode")
     if scoring_mode == "checkpoint_judge":
         raise ValueError("checkpoint_judge is deprecated; use rubric_cp_v1 with scene_harness")
@@ -118,6 +142,8 @@ def prepare(spec_path):
         raise ValueError("scoring_mode must be legacy or scene_harness")
     if rubric_mode and scoring_mode not in {None, "scene_harness"}:
         raise ValueError("rubric_cp_v1 requires scene_harness")
+    if not rubric_mode and scoring_mode is None:
+        raise ValueError("Set scoring_mode=scene_harness, or explicitly select deprecated scoring_mode=legacy")
     if spec.get("checkpoint_bindings") and not rubric_mode:
         raise ValueError("checkpoint_bindings require rubric_cp_v1 with scene_harness")
     if rubric_mode:
@@ -125,8 +151,7 @@ def prepare(spec_path):
         spec.setdefault("title", spec.get("game_title", spec_path.stem))
         for key in ("judge_harness", "progress_harness", "decomposition_harness"):
             harness = spec.setdefault(key, DEFAULT_RUBRIC_HARNESS)
-            preset = get_harness_spec(harness)
-            if harness != "codex+gpt-6.1-sol" and (not preset or preset.binary != "codex"):
+            if not scene_codex_model(harness, allow_xhigh=True):
                 raise ValueError(f"rubric_cp_v1 requires a Codex {key}")
         spec.setdefault("judge_timeout", 3600)
         spec.setdefault("record_video", True)
@@ -137,6 +162,9 @@ def prepare(spec_path):
             load_input_file(spec_path, item, "prompt", inputs)
             load_input_file(spec_path, item, "criteria", inputs, json_file=True)
             load_input_file(spec_path, item, "rubric_specification", inputs, json_file=True)
+            load_input_file(spec_path, item, "rubric_candidate", inputs, json_file=True)
+            if "rubric_candidate" in item and "rubric_specification" in item:
+                raise ValueError("Supply either a rubric candidate or a frozen specification")
             for history in item.get("history", []):
                 load_input_file(spec_path, history, "prompt", inputs)
                 load_input_file(spec_path, history, "criteria", inputs, json_file=True)
@@ -153,25 +181,33 @@ def prepare(spec_path):
                 change["introduce"] += json.loads(source.read_text(encoding="utf-8"))
                 inputs[str(source)] = digest(source)
     rounds = compile_rounds(spec)
-    scan = scan_folder(spec["root"])
-    for item in rounds:
-        if item["entry"] not in scan["entries"]:
+    if spec.get("isolated_checkpoints") and (not rubric_mode or spec.get("checkpoint_bindings")):
+        raise ValueError("Isolated checkpoint sources require rubric_cp_v1 without external plugin bindings")
+    scan = None if spec.get("isolated_checkpoints") else scan_folder(spec["root"])
+    for item, original in zip(rounds, spec["rounds"]):
+        source, entry = checkpoint_source(spec, item)
+        if entry not in (scan or scan_folder(str(source)))["entries"]:
             raise ValueError(f"Missing entry: {item['entry']}")
-        FolderEvalRequest(root=spec["root"], entries=[item["entry"]], criteria=item["criteria"],
+        FolderEvalRequest(root=str(source), entries=[entry], criteria=item["criteria"],
                           judge_harness=spec["judge_harness"], judge_timeout=spec["judge_timeout"])
         if rubric_mode:
             item["decomposition_request"] = DecompositionRequest.model_validate(
                 item["decomposition_request"]).model_dump(mode="json")
+            if "rubric_candidate" in original:
+                from scripts.prepare_hardbench_v5 import validate_candidate
+
+                candidate = original["rubric_candidate"]
+                validate_candidate(candidate, item["decomposition_request"], item["criteria"])
+                item["rubric_candidate"] = candidate
             if "rubric_specification" in item:
                 item["rubric_specification"] = validate_checkpoint_specification(item, item["rubric_specification"], spec["decomposition_harness"])
                 item["rubric_specification_sha256"] = specification_hash(item["rubric_specification"])
-    root = folder_root(spec["root"])
-    source_hashes = {p.relative_to(root).as_posix(): digest(p) for p in web_files(root)}
+    source_hashes = trajectory_source_hashes(spec, rounds)
     prepared = {**spec, "rounds": rounds, "input_hashes": inputs, "source_hashes": source_hashes,
             "runner_sha256": digest(Path(__file__)),
-            "judge_sha256": digest(REPOSITORY / "app/services/judge.py"),
-            "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py")}
-    if rubric_mode:
+            "judge_sha256": digest(REPOSITORY / "app/services/deprecated/judge.py") if scoring_mode == "legacy" else None,
+            "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py") if scoring_mode == "legacy" else None}
+    if scoring_mode == "scene_harness":
         names = ["app/services/trajectory_eval.py", "app/services/scene_harness.py", "app/services/scene_repeat.py", "app/services/atomic_scene.py",
                  "app/services/scene_evaluation.py", "app/services/scene_recovery.py", "app/services/rubric_specification.py",
                  "app/services/scoring.py", "app/services/score_statistics.py", "app/services/folder_eval.py",
@@ -179,6 +215,10 @@ def prepare(spec_path):
                  "app/config.py", "app/models.py", "app/schemas.py"]
         names += [p.relative_to(REPOSITORY).as_posix() for p in
                   sorted((REPOSITORY / "app/services/rubric_decomposition").glob("*.py"))]
+        if any("rubric_candidate" in item for item in rounds):
+            names.append("scripts/prepare_hardbench_v5.py")
+        if (spec.get("progress_harness") or "").endswith(CODEX_XHIGH_SUFFIX):
+            names.append("app/services/scene_adaptive.py")
         prepared["evaluation_code_hashes"] = {name: digest(REPOSITORY / name) for name in names}
     if spec.get("checkpoint_bindings"):
         normalized, identities, hashes = checkpoint_binding_fingerprints(
@@ -218,6 +258,10 @@ async def freeze_specification(item, data, path):
             disk_artifact = json.loads(Path(artifact_path).read_text(encoding="utf-8"))
             if specification_hash(disk_artifact) != item["rubric_specification_sha256"]:
                 raise ValueError("Saved specification fingerprint changed")
+        if "rubric_candidate" in item:
+            from scripts.prepare_hardbench_v5 import validate_publication
+
+            validate_publication(item["rubric_candidate"], artifact, artifact_path)
         return artifact
     cp_directory = path.parent / f"{path.stem}.specifications" / f"cp{item['checkpoint']}"
     publications = sorted(cp_directory.glob("attempt-*/detailed_rubrics.json"))
@@ -236,11 +280,25 @@ async def freeze_specification(item, data, path):
         destination = cp_directory / f"attempt-{attempt:03d}"
         # [EXPERIMENTAL probe-2026-10-09] 3 attempts = fresh generation + up to two
         # targeted revision passes against the reviewer's findings.
-        artifact = await decompose_rubrics(item["decomposition_request"], destination,
-                                          harness_id=data["decomposition_harness"], timeout=data["judge_timeout"],
-                                          max_attempts=3, review_mode=data.get("review_mode", "strict"))
+        if "rubric_candidate" in item:
+            from scripts.prepare_hardbench_v5 import review_candidate
+
+            try:
+                artifact = await review_candidate(
+                    item["rubric_candidate"], item["decomposition_request"], item["criteria"], destination,
+                    harness=data["decomposition_harness"], timeout=data["judge_timeout"])
+            except (ValueError, JudgeUnmeasurable, InvalidAttempt) as error:
+                raise InvalidDecomposition(f"HardBench v5 review not published: {error}") from error
+        else:
+            artifact = await decompose_rubrics(item["decomposition_request"], destination,
+                                              harness_id=data["decomposition_harness"], timeout=data["judge_timeout"],
+                                              max_attempts=3, review_mode=data.get("review_mode", "strict"))
         artifact_path = destination / "detailed_rubrics.json"
     artifact = validate_checkpoint_specification(item, artifact, data["decomposition_harness"])
+    if "rubric_candidate" in item:
+        from scripts.prepare_hardbench_v5 import validate_publication
+
+        validate_publication(item["rubric_candidate"], artifact, artifact_path)
     item.update(rubric_specification=artifact, rubric_specification_sha256=specification_hash(artifact),
                 rubric_specification_path=str(artifact_path.resolve()))
     save(path, data)
@@ -248,13 +306,16 @@ async def freeze_specification(item, data, path):
 
 
 def submission_payload(args, data, item):
-    payload = {"root": data["root"], "entries": [item["entry"]], "criteria": item["criteria"],
+    source, entry = checkpoint_source(data, item) if data.get("isolated_checkpoints") else (data["root"], item["entry"])
+    payload = {"root": str(source), "entries": [entry], "criteria": item["criteria"],
                "display_title": f"{args.id} / cp{item['round']} · 纯评测+录像",
                "prompt": item.get("prompt", f"Evaluate checkpoint {item['round']} against only the supplied criteria. "
                                   "Do not generate or modify game files. Use runtime evidence and do not fabricate state."),
                "judge_harness": data["judge_harness"], "judge_timeout": data["judge_timeout"],
                "record_video": data["record_video"]}
     scoring_mode = data.get("scoring_mode")
+    if data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL and scoring_mode not in {"scene_harness", "legacy"}:
+        raise ValueError("A new trajectory submission requires explicit scoring_mode=scene_harness or legacy")
     if scoring_mode is not None:
         payload.update(scoring_mode=scoring_mode, scene_harness=scoring_mode == "scene_harness")
         if data.get("progress_harness") is not None:
@@ -287,6 +348,8 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
         keys += ["scoring_protocol", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
+    if prepared.get("scoring_mode") == "scene_harness" and prepared.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
+        keys += ["evaluation_code_hashes", "progress_harness"]
     if prepared.get("checkpoint_bindings") or previous.get("checkpoint_bindings"):
         keys += ["checkpoint_bindings", "checkpoint_binding_identities", "checkpoint_binding_hashes",
                  "evaluation_code_hashes", "progress_harness"]
@@ -400,9 +463,10 @@ async def execute(args, data, path):
                         item.pop("task_status", None)
                         save(path, data)
                 if not item.get("task_id"):
+                    payload = submission_payload(args, data, item)
                     item["submitting"] = True
                     save(path, data)
-                    response = await client.post("/api/folder-eval", json=submission_payload(args, data, item))
+                    response = await client.post("/api/folder-eval", json=payload)
                     response.raise_for_status()
                     task = response.json()
                     item.update(task_id=task["id"], submitting=False)
@@ -450,7 +514,7 @@ async def execute(args, data, path):
         root = Path(data["root"])
         if local_summary:
             try:
-                current_sources = {p.relative_to(root).as_posix(): digest(p) for p in web_files(root)}
+                current_sources = trajectory_source_hashes(data, data["rounds"])
                 data["source_unchanged"] = current_sources == data["source_hashes"]
             except (OSError, ValueError):
                 data["source_unchanged"] = False
@@ -470,6 +534,8 @@ def main():
     parser.add_argument("spec", type=Path)
     parser.add_argument("--preflight-only", action="store_true")
     parser.add_argument("--id")
+    parser.add_argument("--report-dir", type=Path,
+                        help="Store a rubric_cp_v1 report and its reviewed specifications here")
     parser.add_argument("--api", default="http://127.0.0.1:8404")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--accept-evaluation-code-change", action="store_true",
@@ -484,11 +550,19 @@ def main():
                                   "rem": len(r["absence_ids"])} for r in data["rounds"]],
                       "source_files": len(data["source_hashes"]), "record_video": data["record_video"],
                       "checkpoint_concurrency": data["checkpoint_concurrency"]}), flush=True)
+    if args.report_dir is not None:
+        directory = args.report_dir.resolve()
+        if data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
+            parser.error("--report-dir requires rubric_cp_v1; legacy summaries use the server report directory")
+        if directory.is_relative_to(Path(data["root"]).resolve()):
+            parser.error("--report-dir must be outside the evaluated game")
+    else:
+        directory = settings.data_dir / "trajectories"
     if args.preflight_only:
         return
     if not args.id or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in args.id):
         parser.error("--id must be a nonempty alphanumeric report ID (hyphens/underscores allowed)")
-    path = settings.data_dir / "trajectories" / f"{args.id}.json"
+    path = directory / f"{args.id}.json"
     if args.resume:
         old = json.loads(path.read_text(encoding="utf-8"))
         try:

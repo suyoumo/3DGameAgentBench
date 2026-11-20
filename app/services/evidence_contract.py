@@ -122,14 +122,14 @@ def evaluator_fingerprint() -> tuple[dict[str, str], str]:
     return rows, canonical_hash(rows)
 
 
-def judge_identity(work: Path, harness_id: str) -> dict:
-    model = harness_id
-    request = Path(work) / "judgment-request.json"
-    if request.is_file():
-        model = json.loads(request.read_text(encoding="utf-8")).get("model") or model
+def judge_identity(work: Path, harness_id: str, *, accepted_processes: set[Path] | None = None) -> dict:
+    # The scene runner calls this directly inside a validated attempt.
+    paths = Path(work).glob("judgment*-process.json") if accepted_processes is None else accepted_processes
     efforts, transports, identity_models = set(), set(), set()
-    for path in Path(work).glob("judgment*-process.json"):
+    for path in paths:
         record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("status", "completed") != "completed":
+            continue
         if record.get("reasoning_effort"):
             efforts.add(record["reasoning_effort"])
         if record.get("transport"):
@@ -142,11 +142,24 @@ def judge_identity(work: Path, harness_id: str) -> dict:
             identity_model = record.get("actual_model") or EXTERNAL_JUDGE_MODELS.get(record.get("transport"))
         if identity_model:
             identity_models.add(identity_model)
-    if identity_models:
-        model = "|".join(sorted(identity_models))
-    return {"judge_model": model, "judge_harness": harness_id,
+    return {"judge_model": "|".join(sorted(identity_models)) or "unspecified", "judge_harness": harness_id,
             "judge_transport": "|".join(sorted(transports)) or None,
             "reasoning_effort": efforts.pop() if len(efforts) == 1 else "unspecified"}
+
+
+def _accepted_judge_processes(work: Path, results: list[dict]) -> set[Path]:
+    scene_slots = work / "repeat-slots.json"
+    if scene_slots.is_file():
+        # Ordinary scene repeats archive each attempt separately; root aliases
+        # only represent the last accepted attempt.
+        slots = json.loads(scene_slots.read_text(encoding="utf-8"))["slots"]
+        return {path for slot in slots if slot.get("accepted_attempt") is not None
+                for path in (work / slot["archive"]).glob("judgment*-process.json")}
+    # Full-task slots reference the exact accepted process. A batch process can
+    # supply accepted votes for several cases, so read each alias only once.
+    return {work / slot["process"] for row in results for part in row.get("diagnostics", [])
+            for slot in part.get("repeat_judgments", [])
+            if slot.get("judgment_completed") is True and slot.get("process")}
 
 
 def _valid_hash(value) -> bool:
@@ -251,6 +264,7 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
     source_sha256 = canonical_hash(source_hashes)
     plan_sha256 = file_sha256(plan_path)
     runtime_sha256 = file_sha256(runtime_path)
+    identity = judge_identity(work, harness_id, accepted_processes=_accepted_judge_processes(work, results))
     reviewed_at = datetime.now(timezone.utc).isoformat()
     mode_counts = {}
     for row in results:
@@ -291,7 +305,7 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
                 "evaluation_mode": mode,
                 "evidence_method": method,
                 "evidence_protocol": f"scene_harness/{method}-v1",
-                **judge_identity(work, harness_id),
+                **identity,
                 "spec_sha256": spec_sha256,
                 "source_sha256": source_sha256,
                 "plan_sha256": plan_sha256,
@@ -314,7 +328,7 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
     return {
         "evidence_contract_version": CONTRACT_VERSION,
         "protocol_version": PROTOCOL_VERSION,
-        **judge_identity(work, harness_id),
+        **identity,
         "spec_sha256": spec_sha256,
         "source_fingerprint_sha256": source_sha256,
         "runtime_sha256": runtime_sha256,

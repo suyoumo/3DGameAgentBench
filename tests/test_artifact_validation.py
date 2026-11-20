@@ -1,8 +1,10 @@
 """Offline acquisition/resume checks; provider and browser never leave fixtures."""
 import asyncio
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timedelta
+from functools import wraps
 from io import BytesIO
 import json
 from pathlib import Path
@@ -16,7 +18,8 @@ import pytest
 from app.services.scene_harness import InvalidAttempt
 from app.services.scoring import JudgeUnmeasurable
 from scripts import run_artifact_validation as driver
-from test_atomic_scene import candidate, specification
+from scripts import run_full_task_evaluation as full_task
+from test_atomic_scene import candidate, specification, verdict
 
 
 @pytest.fixture
@@ -61,6 +64,9 @@ def setup(tmp_path, monkeypatch):
         return []
 
     monkeypatch.setattr("urllib.request.urlopen", provider)
+    monkeypatch.setattr("app.services.deepseek_judge._curl_response",
+                        lambda url, body, key, timeout: urllib.request.urlopen(
+                            urllib.request.Request(url, data=body)).read())
     monkeypatch.setattr(driver, "execute_plan", execute)
     monkeypatch.setattr(driver, "validate_captured_runtime", lambda *args, **kwargs: None)
     monkeypatch.setattr(driver, "check_inserted_javascript", lambda *args: {"valid": True})
@@ -1761,6 +1767,307 @@ def test_judgment_retry_and_migration_use_selected_repair(setup, tmp_path, monke
     assert migrated == [selected]
     assert judged == [(selected, {"retry_failed": "repair-20261110", "extra_attempts": 2,
                                  **({"retry_infrastructure_only": True} if infrastructure else {})})]
+
+
+@pytest.mark.parametrize("grouping", ["single", "scene"])
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_judge_auth_stops_queued_parent_before_recap(setup, tmp_path, monkeypatch, grouping, concurrency):
+    setup[4].update(concurrency=concurrency, parent_concurrency=2, judgment_grouping=grouping)
+    manifest, _ = manifest_fixture(setup, tmp_path)
+    output = tmp_path / "output"
+    parent, sibling = output / "T1/C1", output / "T2/C1"
+    original_judge, original_invoke = driver.judge_checkpoint, full_task.invoke_json
+    original_reply, original_local_check = urllib.request.urlopen, full_task.run_local_check
+    current_work = ContextVar("current_work")
+    current_invocation = ContextVar("current_invocation")
+    sends = []
+
+    async def execute(*args, **kwargs):
+        return [{"id": "shot", "criterion_id": "C1", "errors": [], "events": [
+            {"stage": "prepared", "t_ms": 0, "state": {"count": 0}},
+            {"stage": "action", "t_ms": 100, "state": {"count": 1}},
+        ]}]
+
+    def reply(url, body, key, timeout):
+        request = SimpleNamespace(data=body, full_url=url)
+        prompt = json.loads(body)["messages"][1]["content"][0]["text"]
+        if prompt.startswith((driver.BUILD_PROMPT, driver.REVIEW_PROMPT)):
+            return original_reply(request).read()
+        repeat, started, hard_stop = current_invocation.get()
+        sends.append((current_work.get(), repeat))
+        if current_work.get() == sibling or repeat == 1:
+            raise urllib.error.HTTPError(url, 401, "unauthorized", {}, BytesIO(b"unauthorized"))
+        started()
+        assert hard_stop.wait(5), "The in-flight response must follow the hard stop"
+        return json.dumps({"model": "gpt-test", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(verdict(setup[1]))}}
+        ]}).encode()
+
+    async def exercise():
+        sibling_ready, parent_sending = asyncio.Event(), asyncio.Event()
+        sibling_queued, parent_recapping, finish_recap = (asyncio.Event() for _ in range(3))
+        second_in_flight, hard_stop = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+        sibling_finished = asyncio.Event()
+        pool = driver.Pool(concurrency)
+        original_acquire = pool.limiter.acquire
+        original_stop = getattr(pool.limiter, "on_hard_failure", None)
+        original_write = driver.write
+
+        async def acquire():
+            if current_work.get(None) == sibling and not sibling_queued.is_set():
+                assert pool.limiter.locked()
+                sibling_queued.set()
+            return await original_acquire()
+
+        async def judge(work, frozen, limiter, **kwargs):
+            assert limiter is pool.limiter
+            if work == sibling:
+                sibling_ready.set()
+                await parent_sending.wait()
+            else:
+                await sibling_ready.wait()
+            token = current_work.set(work)
+            try:
+                return await original_judge(work, frozen, limiter, **kwargs)
+            finally:
+                current_work.reset(token)
+
+        async def invoke(work, prompt, name, *args, **kwargs):
+            repeat = 2 if "-r2-" in name else 1
+            if work == parent and repeat == 1 and not kwargs.get("prepare_only"):
+                if concurrency == 2:
+                    await second_in_flight.wait()
+                parent_sending.set()
+                await sibling_queued.wait()
+            token = current_invocation.set((
+                repeat, lambda: loop.call_soon_threadsafe(second_in_flight.set), hard_stop))
+            try:
+                return await original_invoke(work, prompt, name, *args, **kwargs)
+            finally:
+                current_invocation.reset(token)
+
+        def stop(kind):
+            original_stop(kind)
+            hard_stop.set()
+
+        async def local_check(function, *args, **kwargs):
+            if function is full_task.summarize_evaluation and args == (parent,):
+                parent_recapping.set()
+                await finish_recap.wait()
+            return await original_local_check(function, *args, **kwargs)
+
+        def write(path, value):
+            original_write(path, value)
+            if path == sibling / "validation-status.json":
+                sibling_finished.set()
+
+        monkeypatch.setattr(driver, "write", write)
+        monkeypatch.setattr(pool.limiter, "acquire", acquire)
+        if concurrency == 2:
+            assert original_stop is not None
+            monkeypatch.setattr(pool.limiter, "on_hard_failure", stop)
+        monkeypatch.setattr(driver, "Pool", lambda *args, **kwargs: pool)
+        monkeypatch.setattr(driver, "judge_checkpoint", judge)
+        monkeypatch.setattr(full_task, "invoke_json", invoke)
+        monkeypatch.setattr(full_task, "run_local_check", local_check)
+        batch = asyncio.create_task(driver.run(manifest, output))
+        try:
+            await asyncio.wait_for(parent_recapping.wait(), 10)
+            await asyncio.wait_for(sibling_finished.wait(), 10)
+            assert sorted(sends) == [(parent, repeat) for repeat in range(1, concurrency + 1)]
+            assert not list(sibling.glob("judgment-*-request.json"))
+            assert not list((sibling / "judgment-batches").glob("*.json"))
+        finally:
+            finish_recap.set()
+            hard_stop.set()
+            await asyncio.wait_for(batch, 10)
+
+    monkeypatch.setattr(driver, "execute_plan", execute)
+    monkeypatch.setattr("app.services.deepseek_judge._curl_response", reply)
+    asyncio.run(exercise())
+    assert len(list(parent.glob("judgment-*-request.json"))) == concurrency
+    if concurrency == 2:
+        assert driver.read(parent / "slots/0001-r2.json")["judgment_completed"]
+    assert driver.read(parent / "resume-status.json")["interruption"]["kind"] == "auth"
+    assert driver.read(parent / "validation-status.json")["status"] == "PAUSED"
+    assert driver.read(sibling / "validation-status.json")["status"] == "PAUSED"
+    assert driver.read(output / "progress.json")["status"] == "PAUSED"
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_batch_automatic_judge_retry_drains_then_uses_selected_capture(
+        setup, tmp_path, monkeypatch, recovered):
+    setup[4]["parent_concurrency"] = 2
+    manifest, _ = manifest_fixture(setup, tmp_path)
+    output = tmp_path / "output"
+    parent = output / "T1/C1"
+    selected = parent / "acquisition-attempts/002"
+    sibling = output / "T2/C1"
+    captures, sends, passes = [], [], []
+    original_judge = driver.judge_checkpoint
+    original_reply = urllib.request.urlopen
+    accepted_before_retry = {}
+    current_send = ContextVar("current_send")
+    original_invoke = full_task.invoke_json
+
+    async def execute(game, entry, parsed, work, **kwargs):
+        captures.append(work)
+        if work == parent:
+            raise RuntimeError("Actual observer failure")
+        return [{"id": "shot", "criterion_id": "C1", "errors": [], "events": [
+            {"stage": "prepared", "t_ms": 0, "state": {"count": 0}},
+            {"stage": "action", "t_ms": 100, "state": {"count": 1}},
+        ]}]
+
+    def reply(url, body, key, timeout):
+        request = SimpleNamespace(data=body, full_url=url)
+        prompt = json.loads(body)["messages"][1]["content"][0]["text"]
+        if prompt.startswith((driver.BUILD_PROMPT, driver.REVIEW_PROMPT)):
+            return original_reply(request).read()
+        name, work = current_send.get()
+        sends.append((work, name))
+        if recovered and work == selected and name == "judgment-0001-r1-a1":
+            raise urllib.error.HTTPError(url, 503, "unavailable", {}, BytesIO(b"unavailable"))
+        answer = verdict(setup[1])
+        if not recovered and work == selected and name.startswith("judgment-0001-r1-"):
+            answer["scenarios"] = [None]
+        return json.dumps({"model": "gpt-test", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}).encode()
+
+    async def invoke(work, prompt, name, *args, **kwargs):
+        token = current_send.set((name, work))
+        try:
+            return await original_invoke(work, prompt, name, *args, **kwargs)
+        finally:
+            current_send.reset(token)
+
+    async def exercise():
+        sibling_judged = asyncio.Event()
+        first_parent_published = asyncio.Event()
+        original_write = driver.write
+
+        def publish(path, value):
+            original_write(path, value)
+            if path == parent / "validation-status.json" and value.get("auto_retry_pending"):
+                first_parent_published.set()
+
+        @wraps(original_judge)
+        async def judge(work, frozen, limiter, **kwargs):
+            session = kwargs.get("retry_failed")
+            passes.append((work, limiter, session))
+            if session == driver.AUTO_JUDGE_RETRY:
+                assert sibling_judged.is_set() and first_parent_published.is_set()
+                assert work == selected and kwargs["extra_attempts"] == 1
+                accepted_before_retry.update(driver.read(selected / "slots/0001-r2.json"))
+            slots = await original_judge(work, frozen, limiter, **kwargs)
+            if work == sibling:
+                await first_parent_published.wait()
+                sibling_judged.set()
+            return slots
+
+        monkeypatch.setattr(driver, "write", publish)
+        monkeypatch.setattr(driver, "judge_checkpoint", judge)
+        await asyncio.wait_for(driver.run(manifest, output), timeout=10)
+
+    monkeypatch.setattr(driver, "execute_plan", execute)
+    monkeypatch.setattr(full_task, "invoke_json", invoke)
+    monkeypatch.setattr("app.services.deepseek_judge._curl_response", reply)
+    asyncio.run(exercise())
+    assert {work for work, _, session in passes if session is None} == {selected, sibling}
+    assert [(work, session) for work, _, session in passes if session] == [(selected, driver.AUTO_JUDGE_RETRY)]
+    assert len({id(limiter) for _, limiter, _ in passes}) == 1
+    assert sorted(captures) == sorted((parent, selected, sibling))
+    assert len(setup[-2]) == 6
+    assert set(sends) == {(work, f"judgment-0001-r{repeat}-a1")
+                          for work in (selected, sibling) for repeat in (1, 2)} | {
+                              (selected, "judgment-0001-r1-a2")}
+    assert len(sends) == 5
+    assert driver.read(selected / "slots/0001-r2.json") == accepted_before_retry
+    receipt = selected / "retry-budgets" / f"{driver.AUTO_JUDGE_RETRY}.json"
+    assert driver.read(receipt)["limits"] == {"0001-r1.json": 2}
+    progress = driver.read(output / "progress.json")
+    status = driver.read(parent / "validation-status.json")
+    assert progress["status"] == "FINISHED"
+    assert progress["tasks"]["T1"]["parents"] == [status]
+    assert status == driver.read(selected / "validation-status.json")
+    assert status["status"] == ("COMPLETED" if recovered else "NEEDS_RETRY")
+    assert status["selected_attempt"] == "acquisition-attempts/002"
+    assert "auto_retry_pending" not in status
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Resuming cannot transmit more judgments or recapture")
+
+    monkeypatch.setattr(full_task, "invoke_json", forbidden)
+    monkeypatch.setattr(driver, "invoke_json", forbidden)
+    monkeypatch.setattr(driver, "execute_plan", forbidden)
+    monkeypatch.setattr(driver, "judge_checkpoint", original_judge)
+    digest = driver.file_sha256(receipt)
+    asyncio.run(driver.run(manifest, output))
+    assert driver.file_sha256(receipt) == digest
+    assert driver.read(parent / "validation-status.json")["status"] == status["status"]
+
+
+@pytest.mark.parametrize("reason", [
+    "stop_file", "worker_error", "integrity", "auth", "service", "retry_failed", "retry_infrastructure",
+    "selection_changed", "receipt_missing", "receipt_replaced", "capture_changed", "local_preflight",
+])
+def test_batch_automatic_judge_retry_exclusions(setup, tmp_path, monkeypatch, reason):
+    manifest, _ = manifest_fixture(setup, tmp_path)
+    output, stop = tmp_path / "output", tmp_path / "stop"
+    parent, sibling = output / "T1/C1", output / "T2/C1"
+    judged = []
+    original_parent = driver.run_parent
+    async def judge(work, frozen, limiter, **kwargs):
+        judged.append((work, kwargs.get("retry_failed")))
+        if work == parent and reason in {"auth", "service"}:
+            raise driver.JudgeInfrastructureInterrupted({"kind": reason, "slot": "0001-r1.json"})
+        driver.write(work / "result.json", {"results": [{"criterion_id": "C1"}]})
+        if work == sibling:
+            return [{"judgment_completed": True}]
+        return [{"judgment_completed": False, "last_error_kind": "service",
+                 **({"preflight_error": "Unsupported evidence input"} if reason == "local_preflight" else {})}]
+
+    async def run_parent(task, parent_id, *args, **kwargs):
+        if task["id"] == "T2":
+            while not (parent / "validation-status.json").exists():
+                await asyncio.sleep(0)
+            if reason == "worker_error":
+                raise RuntimeError("Unexpected worker failure")
+            if reason == "integrity":
+                raise driver.IntegrityError("Unexpected frozen identity")
+        result = await original_parent(task, parent_id, *args, **kwargs)
+        if task["id"] == "T2":
+            if reason == "stop_file":
+                stop.touch()
+            if reason == "selection_changed":
+                ledger = parent / "acquisition-attempts.json"
+                driver.write(ledger, {**driver.read(ledger), "selected_attempt": "acquisition-attempts/002"})
+            if reason == "receipt_missing":
+                (parent / "capture-completed.json").unlink()
+            if reason == "receipt_replaced":
+                receipt, ledger = parent / "capture-completed.json", parent / "acquisition-attempts.json"
+                receipt.write_bytes(receipt.read_bytes() + b"\n")
+                history = driver.read(ledger)
+                history["attempts"][-1]["capture_sha256"] = driver.file_sha256(receipt)
+                driver.write(ledger, history)
+            if reason == "capture_changed":
+                driver.write(parent / "runtime.json", [{"changed": True}])
+        return result
+
+    monkeypatch.setattr(driver, "judge_checkpoint", judge)
+    monkeypatch.setattr(driver, "run_parent", run_parent)
+    manual = {reason: "manual"} if reason.startswith("retry_") else {}
+    asyncio.run(driver.run(manifest, output, stop_file=stop, **manual))
+    progress = driver.read(output / "progress.json")
+    assert progress["status"] == ("PAUSED" if reason in {
+        "auth", "integrity", "stop_file", "selection_changed", "receipt_missing", "receipt_replaced",
+        "capture_changed",
+    } else "FINISHED")
+    assert judged.count((parent, "manual" if manual else None)) == 1
+    assert not any(session == driver.AUTO_JUDGE_RETRY for _, session in judged)
+    assert len(setup[-2]) in {2, 4}
+    assert len(setup[-1]) == len(setup[-2]) // 2
 
 
 def test_old_unrecorded_capture_crash_reproduces_real_error_before_repair(setup, tmp_path, monkeypatch):

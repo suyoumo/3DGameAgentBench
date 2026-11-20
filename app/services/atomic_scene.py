@@ -6,6 +6,7 @@ import hashlib
 import json
 from math import isfinite
 from pathlib import Path
+import re
 
 from app.services.failure_evidence import counterexample_gap
 from app.services.atomic_plugin_capture import plugin_may_have_prepared
@@ -516,7 +517,8 @@ check or scenario status into this check. Parent rubric weights remain unchanged
 exactly once, with all their checks exactly once.
 If a runtime scenario has errors, also return runtime_errors:[{"index":0,
 "origin":"game|adapter","reasoning":"source-grounded attribution",
-"source_evidence":["original source path and location"]}] for EVERY errors entry.
+"source_evidence":["index.html:12"]}] for EVERY errors entry. Cite an original file as
+path:line (optionally path:first-last), or use the structured source reference above.
 Generated adapter errors invalidate the attempt. Original game errors require explicit
 source attribution before any check can pass; do not silently ignore exceptions.
 For EVERY console_errors entry also return console_error_attributions using the same
@@ -1116,7 +1118,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     return None
 
 
-def _validate_error_attributions(scenario_id, errors, attributions, channel):
+def _validate_error_attributions(scenario_id, errors, attributions, channel, *, work=None):
     if not isinstance(attributions, list) or len(attributions) != len(errors):
         raise InvalidAttempt(f"{scenario_id}: {channel} errors require complete source attribution")
     seen = set()
@@ -1127,12 +1129,29 @@ def _validate_error_attributions(scenario_id, errors, attributions, channel):
                 or attribution.get("origin") not in {"game", "adapter"}
                 or not isinstance(attribution.get("reasoning"), str) or not attribution["reasoning"].strip()
                 or not isinstance(attribution.get("source_evidence"), list)
-                or not attribution["source_evidence"]
-                or not all(isinstance(ref, str) and ref.strip() for ref in attribution["source_evidence"])):
+                or not attribution["source_evidence"]):
             raise InvalidAttempt(f"{scenario_id}: invalid {channel} error attribution")
         seen.add(attribution["index"])
         if attribution["origin"] == "adapter":
             raise InvalidAttempt(f"{scenario_id}: generated adapter {channel} error: {errors[attribution['index']]}")
+        for ref in attribution["source_evidence"]:
+            if work is None and isinstance(ref, str) and ref.strip():
+                continue  # Legacy diagnostic callers may have no frozen source.
+            if work is not None and isinstance(ref, dict) and ref.get("kind") == "source":
+                _runtime_refs([ref], {}, work)
+                continue
+            location = (re.fullmatch(r"([^:\r\n]+):([0-9]{1,9})(?:-([0-9]{1,9}))?(?:[ \t].*)?", ref.strip())
+                        if isinstance(ref, str) else None)
+            if work is not None and location:
+                root = (work / "source").resolve()
+                name, start, end = location.groups()
+                path = (root / name).resolve()
+                if (not Path(name).is_absolute() and ".." not in Path(name).parts
+                        and path.is_relative_to(root) and path.is_file()):
+                    lines = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+                    if 1 <= int(start) <= int(end or start) <= lines:
+                        continue
+            raise InvalidAttempt(f"{scenario_id}: invalid {channel} error source reference: {ref!r}")
 
 
 def _validate_source_proven_missing(check, resolved, work):
@@ -1246,8 +1265,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             if attributions != [] or console_attributions != []:
                 raise InvalidAttempt("unjudged scenario cannot claim error attribution")
         else:
-            _validate_error_attributions(scenario.id, errors, attributions, "runtime")
-            _validate_error_attributions(scenario.id, console_errors, console_attributions, "console")
+            _validate_error_attributions(scenario.id, errors, attributions, "runtime", work=work)
+            _validate_error_attributions(scenario.id, console_errors, console_attributions, "console", work=work)
         checks = judgments[scenario.id].get("checks")
         bindings = {(c.atom_id, c.case_id): c for c in scenario.atomic_checks}
         expected = set(bindings)

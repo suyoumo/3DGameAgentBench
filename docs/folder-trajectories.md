@@ -2,13 +2,20 @@
 
 Run all rounds of an existing game without invoking a generation agent:
 
+Use `"scoring_mode": "scene_harness"` for a new trajectory. The `rubric_cp_v1`
+protocol selects scene scoring even when the mode is omitted. Other manifests
+must name a mode explicitly. For historical Neon Outpost comparisons, copy the
+example spec and add `"scoring_mode": "legacy"` to the copy before running:
+
 ```powershell
-.\.venv\Scripts\python.exe scripts/run_folder_trajectory.py data/neon-outpost-trajectory-spec.json --preflight-only
-.\.venv\Scripts\python.exe scripts/run_folder_trajectory.py data/neon-outpost-trajectory-spec.json --id neon-opus5-all-rounds-video-20260912 --api http://127.0.0.1:8410
+.\.venv\Scripts\python.exe scripts/run_folder_trajectory.py data/neon-outpost-legacy-copy.json --preflight-only
+.\.venv\Scripts\python.exe scripts/run_folder_trajectory.py data/neon-outpost-legacy-copy.json --id neon-outpost-legacy-comparison --api http://127.0.0.1:8410
 ```
 
 Use `--resume` with the same arguments after interruption. The script stores each
 task ID before waiting, limits concurrency to two, and rejects changed fingerprints.
+The judge move and mode changes can invalidate older fingerprints; keep the old
+reports for inspection and use a new run ID for a new comparison.
 An uncertain POST is deliberately not retried: inspect Tasks and reconcile its ID
 before resuming. A failed or completed task is not silently rejudged.
 

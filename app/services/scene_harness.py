@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+from stat import S_ISREG
 import sys
 import tempfile
 import threading
@@ -71,6 +72,10 @@ class InvalidAttempt(JudgeUnmeasurable):
 
     def __str__(self):
         return f"{self.kind}: {self.detail}"
+
+
+class TaskCaptureFailure(InvalidAttempt):
+    """A task-local acquisition failed without evidence of an integrity or infrastructure stop."""
 
 
 class StrictModel(BaseModel):
@@ -766,15 +771,36 @@ def source_inventory(source_dir: Path, sources, omitted):
             'files': rows}
 
 
+CODEX_XHIGH_SUFFIX = "@xhigh"
+HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-sol{CODEX_XHIGH_SUFFIX}"
+
+
+def scene_codex_model(harness_id: str, *, allow_xhigh: bool = False) -> str | None:
+    """Resolve scene-only Codex selectors without adding generation presets."""
+    if allow_xhigh:
+        harness_id = harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
+    if harness_id == "codex+gpt-6.1-sol":
+        return "gpt-6.1-sol"
+    spec = get_harness_spec(harness_id)
+    if spec and spec.binary == "codex":
+        args = spec.args_template
+        return args[args.index("-m") + 1]
+    return None
+
+
+def scene_codex_reasoning_effort(harness_id: str) -> str:
+    return "xhigh" if harness_id.endswith(CODEX_XHIGH_SUFFIX) else "medium"
+
+
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
                       scenario_ids=None, *, data_only=False, data_images=None, atomic_scope=None,
                       check_scope=None, prepare_only=False):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
     if prepare_only and (data_only or not scenario_ids):
         raise ValueError("prepare_only requires explicit judgment scenarios")
-    spec = get_harness_spec(harness_id)
     image_limit = judgment_image_limit(harness_id)
     deepseek_api = harness_id.startswith("deepseek-api+")
+    reasoning_effort = scene_codex_reasoning_effort(harness_id)
     # Rubric-only selection: do not change global archive execution presets.
     if deepseek_api:
         from app.services.deepseek_judge import supports_minimax_token_capacity
@@ -785,16 +811,14 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         token_capacity = supports_minimax_token_capacity(model)
     else:
         token_capacity = False
-        if harness_id == 'codex+gpt-6.1-sol':
-            model = 'gpt-6.1-sol'
-        elif spec and spec.binary == 'codex':
-            args = list(spec.args_template)
-            model = args[args.index('-m') + 1]
-        else:
+        model = scene_codex_model(harness_id, allow_xhigh=True)
+        if not model:
             raise JudgeUnmeasurable("binary_missing", "Scene harness requires a Codex judge preset or an explicit deepseek-api model")
         binary = shutil.which("codex")
         external_judgment = os.environ.get("ARENA_JUDGE_TRANSPORT") == "zcode-agent" and (
             name == "judgment" or name.startswith("judgment-"))
+        if external_judgment and reasoning_effort == "xhigh":
+            raise JudgeUnmeasurable("unsupported_judge_configuration", "@xhigh requires the Codex CLI judge transport")
         if not binary and not external_judgment:
             raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
     output = work / f"{name}.json"
@@ -1113,20 +1137,20 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     from app.services.local_judge_record import LocalJudgeRecord
     images = [Path(image_args[index + 1]) for index in range(0, len(image_args), 2)]
     record = LocalJudgeRecord(work, name, model, prompt, transport="codex-cli",
-                              parameters={"reasoning_effort": "medium"}, images=images,
+                              parameters={"reasoning_effort": reasoning_effort}, images=images,
                               endpoint_sha256=hashlib.sha256(codex_base_url.encode()).hexdigest()
                               if codex_base_url else None)
     stderr_path = work / f"{name}-stderr.log"
     with log_path.open("wb") as log, stderr_path.open("wb") as stderr:
         process_record = record.process
-        process_record.update(timeout_seconds=timeout, reasoning_effort="medium",
+        process_record.update(timeout_seconds=timeout, reasoning_effort=reasoning_effort,
                               duration_scope="cli_process_including_tools",
                               process_scope="windows_job" if os.name == "nt" else "posix_process_group")
         record.save()
         try:
             tree = await start_model_process(
                 binary, "exec", "--json", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
-                "--sandbox", "read-only", "-m", model, "-c", 'model_reasoning_effort="medium"',
+                "--sandbox", "read-only", "-m", model, "-c", f'model_reasoning_effort="{reasoning_effort}"',
                 *provider_args,
                 "--output-last-message", str(output.resolve()), *image_args, "-",
                 cwd=str(work.resolve()), stdin=asyncio.subprocess.PIPE,
@@ -1340,7 +1364,7 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
             if remaining > 0:
                 await pause(min(50, remaining))
         acquisition["status"] = "timeout"
-        raise InvalidAttempt("acquisition condition timed out; no game result may be inferred")
+        raise TaskCaptureFailure("acquisition condition timed out; no game result may be inferred")
 
     if action.kind == "press":
         await dispatch("press", lambda: page.keyboard.press(action.key))
@@ -1788,7 +1812,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
         _check_atomic_plugin_plan(atomic_plugin_context, plan)
         if plugin_epoch_ledger is None:
             raise InvalidAttempt("plugin navigation requires a persistent epoch ledger")
-    from playwright.async_api import async_playwright
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 
     if any(scenario.frame_state_paths for scenario in plan.scenarios):
         (work / "frame-state-observer.js").write_text(FRAME_STATE_JS, encoding="utf-8")
@@ -1928,8 +1952,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         scenario_url = url
                         if scenario.transport == 'file':
                             entry_path = (root / entry).resolve()
-                            if not entry_path.is_relative_to(root.resolve()) or not entry_path.is_file():
+                            if not entry_path.is_relative_to(root.resolve()):
                                 raise InvalidAttempt('file transport entry must be inside game root')
+                            try:
+                                entry_mode = entry_path.stat().st_mode
+                            except FileNotFoundError as error:
+                                raise TaskCaptureFailure("file transport game entry is missing") from error
+                            if not S_ISREG(entry_mode):
+                                raise InvalidAttempt("file transport game entry is not a file")
                             scenario_url = entry_path.as_uri()
                         response, navigation = await timing.run(
                             "navigation", lambda: page.goto(scenario_url, wait_until="load", timeout=60000), limit_ms=60000)
@@ -1937,10 +1967,17 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                              "host_after": navigation["host_end"], 'url': page.url}
                         if ((response is None and scenario.transport != 'file')
                                 or (response is not None and not response.ok)):
+                            if response is not None and response.status == 404:
+                                raise TaskCaptureFailure(f"game entry did not load: {scenario_url}")
                             raise InvalidAttempt(f"game entry did not load: {scenario_url}")
                         page_clock, _ = await timing.run("navigation clock", lambda: page.evaluate(PAGE_CLOCK_JS))
                         row["navigation"]["page_clock"] = page_clock
-                        await timing.run("boot readiness", lambda: page.wait_for_function(scenario.boot_js, timeout=30000))
+                        try:
+                            # Let the browser's predicate timeout arrive before the independent host deadline.
+                            await timing.run("boot readiness", lambda: page.wait_for_function(
+                                scenario.boot_js, timeout=30_000), limit_ms=31_000)
+                        except PlaywrightTimeoutError as error:
+                            raise TaskCaptureFailure(f"{scenario.id}: game boot readiness timed out") from error
                         if on_frame:
                             async def stream():
                                 while True:
@@ -2011,7 +2048,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                 failure["observation_error"] = str(observation_error)
                             row["preparation_failure"] = failure
                             diagnostic = json.dumps(failure, ensure_ascii=False, separators=(",", ":"))
-                            raise InvalidAttempt(f"{scenario.id}: prepared state failed validation; "
+                            raise TaskCaptureFailure(f"{scenario.id}: prepared state failed validation; "
                                 f"{diagnostic[:2500]}; preparation diagnostics are not a game verdict. "
                                 "Full diagnostic is archived in runtime.json.")
                         row["preparation"] = {"expression": scenario.prepare_js, "validated": True,
@@ -2077,7 +2114,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                         boot_js=scenario.boot_js),
                                     expected_ms=action.ms if action.kind in {"hold", "wait"} else 0,
                                     limit_ms=90000 if action.kind == "reload" else None)
-                            except InvalidAttempt as error:
+                            except TaskCaptureFailure as error:
                                 if action_record.get("condition_wait", {}).get("status") != "timeout":
                                     raise
                                 failure = {"action_index": action_index, "predicate": action.until_js}
@@ -2089,7 +2126,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     failure["observation_error"] = str(observation_error)
                                 row["acquisition_failure"] = failure
                                 diagnostic = json.dumps(failure, ensure_ascii=False, separators=(",", ":"))
-                                raise InvalidAttempt(
+                                raise TaskCaptureFailure(
                                     f"{scenario.id}: action {action_index} ({action.kind}) acquisition timed out; "
                                     f"{diagnostic[:2500]}; no game result may be inferred. "
                                     "Full diagnostic is archived in runtime.json.") from error
@@ -2517,7 +2554,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         review_prompt += ATOMIC_PLUGIN_PLAN_RULES
     elif atomic_start_policies is not None:
         raise InvalidAttempt("atomic plugin policies require an explicit saved or supplied binding")
-    progress_harness = progress_harness or harness_id
+    progress_harness = progress_harness or harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     original_hashes = await asyncio.to_thread(digest_files, source)

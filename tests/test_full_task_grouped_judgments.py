@@ -11,8 +11,8 @@ import pytest
 
 from scripts import run_full_task_evaluation as driver
 from test_atomic_scene import candidate, failure_evidence, specification, verdict
-from test_full_task_evaluation import checkpoint
-from test_full_task_resume import wire as single_wire
+from test_full_task_evaluation import checkpoint, release
+from test_full_task_resume import http_failure, wire as single_wire
 
 
 def grouped_checkpoint(tmp_path, *, count=2, attempts=2):
@@ -121,6 +121,50 @@ def test_partial_reply_retries_only_missing_case_and_retains_parent_fail(tmp_pat
     assert driver.files(work / "invocations") == originals
 
 
+@pytest.mark.parametrize("tamper", ["published_refs", "reservation"])
+def test_release_uses_case_repeat_identity_after_partial_group_repair(tmp_path, monkeypatch, tamper):
+    work, spec, frozen = grouped_checkpoint(tmp_path)
+    spec_path = work / "spec.json"
+    driver.write(spec_path, spec)
+
+    def outcome(name, scope):
+        def update(raw):
+            checks = raw["scenarios"][0]["checks"]
+            if name == "judgment-g0001-r1-a1":
+                checks.pop()
+            if name == "judgment-g0002-r2-a1":
+                checks[1]["evidence_refs"].insert(0, {"kind": "event", "event_index": 1})
+        return update
+
+    calls, _ = wire(monkeypatch, work, spec, outcome)
+    slots = judge(work, frozen)
+    descriptors = driver.repeat_descriptors(slots)
+    assert len(calls) == 3 and all(slot["judgment_completed"] for slot in slots)
+    # Repeat 2 is emitted first for the repaired case, because it was already emitted for its sibling.
+    assert descriptors[1]["process"] == slots[3]["process"]
+    assert descriptors[2]["process"] == slots[2]["process"]
+    report = release(work, spec_path, slots)
+    assert report["formal_ranking"], report["failed_reasons"]
+
+    if tamper == "published_refs":
+        path = work / "result.json"
+        document = driver.read(path)
+        diagnostic = document["results"][0]["diagnostics"][1]
+        refs = deepcopy(diagnostic["evidence_refs"])
+        refs.insert(0, {**refs[0], "kind": "event"})
+        diagnostic["evidence_refs"] = diagnostic["evidence_contract"]["evidence_refs"] = refs
+        expected = "published references differ from original judgment"
+    else:
+        path = work / slots[2]["batch_attempt"]
+        document = driver.read(path)
+        document["members"][0].update(repeat=2, slot="0002-r2.json")
+        expected = "batch member repeat differs from its planned slot"
+    driver.write(path, document)
+    report = release(work, spec_path, slots)
+    assert not report["formal_ranking"]
+    assert any(expected in reason for reason in report["failed_reasons"])
+
+
 @pytest.mark.parametrize("validation_saved", [False, True])
 def test_recovery_commits_original_batch_receipt_without_spending_again(tmp_path, monkeypatch, validation_saved):
     work, spec, frozen = grouped_checkpoint(tmp_path)
@@ -220,19 +264,67 @@ def test_network_attempts_are_bounded_and_named_infrastructure_recovery_is_local
     work, spec, frozen = grouped_checkpoint(tmp_path, attempts=2)
     calls, waits = wire(monkeypatch, work, spec, lambda name, scope:
                         urllib.error.URLError("offline transport failure") if name.startswith("judgment-g0001") else None)
-    with pytest.raises(driver.JudgeInfrastructureInterrupted):
-        judge(work, frozen)
-    assert len(calls) == 2 and waits == [1]
+    slots = judge(work, frozen)
+    assert len(calls) == 3 and waits == [1]
+    assert [slot["judgment_completed"] for slot in slots] == [False, True, False, True]
     first = driver.read(work / "slots/0001-r1.json")
     assert first["attempts_used"] == 2 and not first["judgment_completed"]
+    assert judge(work, frozen) == slots and len(calls) == 3
     recovered_calls, _ = wire(monkeypatch, work, spec)
     slots = judge(work, frozen, retry_failed="network", extra_attempts=1, retry_infrastructure_only=True)
-    assert len(recovered_calls) == 2
+    assert len(recovered_calls) == 1
     assert [slot["accepted_attempt"] for slot in slots] == [3, 1, 3, 1]
     before = len(recovered_calls)
     assert judge(work, frozen, retry_failed="network", extra_attempts=1,
                  retry_infrastructure_only=True) == slots
     assert len(recovered_calls) == before
+
+
+def test_grouped_auth_failure_stops_queue_without_another_send(tmp_path, monkeypatch):
+    work, spec, frozen = grouped_checkpoint(tmp_path)
+    calls, waits = wire(monkeypatch, work, spec, lambda _name, _scope: http_failure(401))
+    with pytest.raises(driver.JudgeInfrastructureInterrupted) as error:
+        judge(work, frozen)
+    assert error.value.kind == "auth"
+    assert len(calls) == 1 and not waits
+    assert driver.read(work / "slots/0001-r1.json")["resume_state"] == "paused"
+    assert driver.read(work / "resume-status.json")["unsent_slots"] == ["0001-r2.json", "0002-r2.json"]
+
+
+def test_grouped_auth_pause_resumes_with_remaining_raised_budget(tmp_path, monkeypatch):
+    work, spec, frozen = grouped_checkpoint(tmp_path, attempts=3)
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    frozen["manifest"]["policy"]["max_output_tokens_ceiling"] = 65536
+    calls, _ = wire(monkeypatch, work, spec, lambda name, _: {
+        "judgment-g0001-r1-a1": "TRUNCATED",
+        "judgment-g0001-r1-a2": http_failure(401),
+    }.get(name))
+    with pytest.raises(driver.JudgeInfrastructureInterrupted, match="auth"):
+        judge(work, frozen)
+    assert [(call["name"], call["tokens"]) for call in calls] == [
+        ("judgment-g0001-r1-a1", 32768), ("judgment-g0001-r1-a2", 65536)]
+    original = driver.files(work / "invocations")
+
+    slots = judge(work, frozen)
+    assert [slot["accepted_attempt"] for slot in slots] == [3, 1, 3, 1]
+    assert [(call["name"], call["tokens"]) for call in calls[2:]] == [
+        ("judgment-g0001-r1-a3", 65536), ("judgment-g0002-r2-a1", 32768)]
+    assert all(driver.files(work / "invocations")[name] == digest for name, digest in original.items())
+    assert judge(work, frozen) == slots and len(calls) == 4
+
+
+def test_grouped_missing_binary_pauses_before_reserving_budget(tmp_path, monkeypatch):
+    work, _, frozen = grouped_checkpoint(tmp_path)
+    frozen["manifest"]["policy"]["harness"] = "codex+gpt-6-astra"
+    monkeypatch.setattr("app.services.scene_harness.shutil.which", lambda _: None)
+    monkeypatch.delenv("ARENA_JUDGE_TRANSPORT", raising=False)
+    with pytest.raises(driver.JudgeInfrastructureInterrupted) as error:
+        judge(work, frozen)
+    assert error.value.kind == "binary_missing"
+    state = driver.read(work / "resume-status.json")
+    assert state["status"] == "PAUSED"
+    assert len(state["unsent_slots"]) == state["planned_slots"] == 4
+    assert not (work / "judgment-batches").exists()
 
 
 def test_only_native_truncation_authorizes_the_configured_output_increase(tmp_path, monkeypatch):
@@ -245,6 +337,35 @@ def test_only_native_truncation_authorizes_the_configured_output_increase(tmp_pa
     assert [call["tokens"] for call in calls] == [32768, 65536, 32768]
     assert all(slot["judgment_completed"] for slot in slots)
     assert judge(work, frozen) == slots and len(calls) == 3
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_grouped_service_failure_after_truncation_keeps_raised_output_budget(tmp_path, monkeypatch, resume):
+    work, spec, frozen = grouped_checkpoint(tmp_path, attempts=2 if resume else 3)
+    monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
+    frozen["manifest"]["policy"]["max_output_tokens_ceiling"] = 65536
+
+    def outcome(name, scope):
+        if name == "judgment-g0001-r1-a1":
+            return "TRUNCATED"
+        if name == "judgment-g0001-r1-a2":
+            return http_failure(503)
+
+    calls, _ = wire(monkeypatch, work, spec, outcome)
+    slots = judge(work, frozen)
+    other_votes = slots[1::2]
+    original = driver.files(work / "invocations")
+    if resume:
+        assert [slot["judgment_completed"] for slot in slots] == [False, True, False, True]
+        slots = judge(work, frozen, retry_failed=driver.AUTO_JUDGE_RETRY, extra_attempts=1)
+        assert slots[1::2] == other_votes
+        assert all(driver.files(work / "invocations")[name] == digest for name, digest in original.items())
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert [call["tokens"] for call in calls if call["name"].startswith("judgment-g0001-")] == [
+        32768, 65536, 65536]
+    assert [call["name"] for call in calls if call["name"].startswith("judgment-g0002-")] == [
+        "judgment-g0002-r2-a1"]
+    assert judge(work, frozen) == slots and len(calls) == 4
 
 
 @pytest.mark.parametrize("outcome", ["transport", "ceiling_truncated"])

@@ -1,4 +1,4 @@
-"""Throwaway probe: one suite x one harness x 4 milestones, no DB, no orchestrator, no schema.
+"""Deprecated whole-run judge probe: one suite x one harness x 4 milestones.
 
 What it answers (the two signals from step 4 of the plan):
   A. does the agent EDIT index.html incrementally, or REWRITE it wholesale each milestone?
@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from app.config import settings                                    # noqa: E402
 from app.services import executor                                  # noqa: E402
 from app.services.executor import execute_harness, continue_harness  # noqa: E402
-from app.services.judge import judge_run, JudgeUnmeasurable        # noqa: E402
+from app.services.scoring import JudgeUnmeasurable                  # noqa: E402
 from app.services.suite_runner import get_suite, build_prompt_with_assets  # noqa: E402
 from probe_longhorizon.milestones import (split_milestones, suite_for_milestone,  # noqa: E402
                                           RACING_MILESTONES)
@@ -289,6 +289,8 @@ async def main(harness: str, gen_timeout: int, judge_timeout: int, judge_harness
         log(f"=== checkpoint {cp}: judging all {len(all_criteria)} criteria ===")
         t0 = time.time()
         try:
+            from app.services.deprecated.judge import judge_run
+
             rows = await judge_run(html_url=url, criteria=all_criteria, prompt=full_prompt,
                                    model_id=f"cp{cp}", screenshot_dir=shots,
                                    sandbox_html_path=index, judge_harness_id=judge_harness,
@@ -318,7 +320,9 @@ async def main(harness: str, gen_timeout: int, judge_timeout: int, judge_harness
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="Historical whole-run judge probe.")
+    ap.add_argument("--allow-legacy-judge", action="store_true", required=True,
+                    help="Enable the deprecated judge for historical reproduction")
     ap.add_argument("--harness", default="qoderclicn+default")
     ap.add_argument("--judge-harness", default="qwencli+qwen3.7-plus")
     ap.add_argument("--gen-timeout", type=int, default=1800)

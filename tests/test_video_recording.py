@@ -25,7 +25,8 @@ from app.routers.eval_router import create_eval
 from app.routers.replay_router import video_evidence
 from app.routers.suite_router import SuiteRunConfig
 from app.schemas import CreateEvalRequest
-from app.services import browser_tool, judge
+from app.services import browser_tool
+from app.services.deprecated import judge
 from app.services.scoring import JudgeUnmeasurable
 from test_replay import game_server  # noqa: F401 — shared real local game fixture
 
@@ -169,7 +170,8 @@ def test_regular_eval_persists_video_option(enabled):
             await conn.run_sync(Base.metadata.create_all)
         try:
             async with sessions() as session:
-                request = CreateEvalRequest(prompt="test", harness_pairs=[], record_video=enabled)
+                request = CreateEvalRequest(prompt="test", harness_pairs=[], record_video=enabled,
+                                            scoring_mode="legacy")
                 response = await create_eval(request, BackgroundTasks(), session)
                 task = await session.get(EvalTask, response.id)
                 assert response.record_video is enabled and task.record_video is enabled

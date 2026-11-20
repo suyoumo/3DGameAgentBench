@@ -40,11 +40,9 @@ audit-layer-plan-hardbench37-v1.json   ← export_layer_plan.py 从 v1 一次性
         ▼
 audit_goal_progress_v2.py
   ├─ resolve_manifest()      sha→同目录→命名约定 三级解析（无硬编码映射）
-  ├─ discover_unknown_batches() 扫描 output-/prebuilt-/pending-/diagnostic-/formal-
-  │     （含 t095-repair 外部根，深度≤3，要求 progress.json+frozen-batch.json，
-  │      排除 runner 单测夹具；不跟随 symlink）
-  │     ├─ post-cutoff 未知批次 → 视为在途新工作，走 continuation 全量校验后应用
-  │     └─ pre-cutoff / 无时间戳 / 绑定失败 → 仅报告，永不入选
+  ├─ discover_unknown_batches() 检查直接子目录，并递归扫描批次前缀目录（含 t095-repair 外部根）
+  │     ├─ FINISHED + cutoff 之后的 finished_at + 有效审批 → continuation 校验
+  │     └─ 在途 / 部分完成 / 未批准 / 绑定失败 → 不进入正式选择与资源记账
   ├─ discover_main_ruling()  自动加载收口附录（schema+candidates.json sha 校验）
   ├─ 质量hold/overlay        外部 JSON 注册表驱动（逻辑逐字保留 v1）
   └─ main()                  与 v1 相同的选择管线（含全部守卫与 lineage 校验器）
@@ -52,15 +50,19 @@ audit_goal_progress_v2.py
 
 ### 3.1 新批次语义（泛化目标）
 
-- **零改动接入**：新批次放到 `ROOT/output-*`（或嵌套/preparation 布局），只要
-  `finished_at > cutoff`，v2 自动按 continuation 语义应用：完整校验（双判完整、wire/条件/
-  分组重放、frozen 绑定、judge 一致、completed 保全），仅整父级 COMPLETED 可替换。
-- **不再断链**：对自动发现的新批次采用防御模式（`defensive=True`）——单个坏批次记入
-  `discovery.deferred_validation_errors` 与 `discovered_batch_status`，不再让整个终报崩溃。
-- **次序确定**：多批次按 (finished_at, started_at, 路径) 排序应用；同父级最早的 COMPLETED
-  先入选，后续 COMPLETED 记为 preserved（与 v1 字典序语义一致）。
-- **历史不可变**：cutoff 之前的未登记目录（92 个失败/重试/被取代批次）只进
-  `discovered_unregistered_batches` 报告节，保证 v1  curated 选择可精确复现。
+- **先诊断，后审批**：步骤 10 仅生成本批诊断。步骤 14 在真实批次通过终态裁决和配置核验
+  后，先原子写入 run output 内的 `publication-approval.json`，再调用正式审计。
+  发现要求 `status=FINISHED` 与 cutoff 之后带时区的 `finished_at`；`started_at` 不作兜底。
+- **部分完成不发布**：步骤 09 返回 `PARTIAL_COMPLETED_WITH_FAILURES` 时，即使 driver
+  已写 `FINISHED`、步骤 14 已生成批次报告，也只能做本批诊断。已留存的健康父项和缺评
+  仍可见，但不改变全局选择、正式资源记账或报告历史。
+- **整批校验后应用**：新批次需通过双判、wire、调用条件、分组重放及冻结绑定校验。
+  所有父项通过后才应用替换；后续父项失败不会留下前面父项的更新。
+  若指定批次未发现、未获批准或校验延期，正式审计以非零退出，不替换正典报告。
+- **次序确定**：按 `finished_at` 对应的实际时间及路径排序；同父级最早的 `COMPLETED`
+  先入选，后续批次不覆盖已完成结果。
+- **历史不可变**：已冻结的 plan 映射不要求新回执。旧资源目录来自 plan 和 SHA 固定的
+  `goal-progress-v2-run.json`；不再扫描未获批准的新目录来扩展资源账本。
 - cutoff 随 plan 数据推进（重新导出 plan 时自动取计划内批次的最大 finished_at），也可用
   `HARDBENCH_AUDIT_LAYER_PLAN` 环境变量指向修改过 cutoff 的 plan 副本。
 
@@ -70,10 +72,23 @@ audit_goal_progress_v2.py
 仅新增（向后兼容）：
 
 - `audit_engine`（引擎标识、plan 路径+sha256、manifest 绑定策略、cutoff、已应用新批次）
-- `discovery`（扫描/已知/未知/合格计数、deferred 校验错误）
-- `discovered_unregistered_batches`（pre-cutoff 未登记批次明细：分类、状态计数、manifest）
+- `discovery`（扫描/已知/未知/合格计数；沙箱报告另含 deferred 校验错误）
+- `discovered_unregistered_batches`（未入选未知批次明细，仅沙箱报告保留）
 - `discovered_batch_status` / `discovered_continuation_attempts`（新批次的运行状态与尝试记录）
 - `closure_main_ruling`（收口附录全文 + sha + candidates 校验 + 补充附录证据检查）
+
+### 3.3 审批回执
+
+`publication-approval.json` 的 `schema` 为 `hardbench37-publication-approval/v1`。
+必填字段：`batch_id`、`output`、`manifest`、`manifest_sha256`、`frozen_batch_sha256`、
+`progress_sha256`、`adjudication`、`adjudication_sha256`、`config_report`、
+`config_report_sha256`、`guard_state`、`guard_state_sha256`。
+路径为解析后的绝对路径，哈希按文件原始字节计算。`output` 必须与实际输出匹配，manifest
+还必须匹配 `frozen-batch.json`。裁决须绑定相同批次与 `facts.run_output`，为非 dry-run 的
+`AUTO/COMPLETE`，确认 `REAL`、`COMPLETED_NO_RELAUNCH`、`config_verify=PASS` 及所有父项
+槽位完成。配置核验须绑定相同 workspace 且 `warn_new=0`；guard 须为真实的
+`COMPLETED_NO_RELAUNCH`。回执校验绑定本地文件，不替代 orchestrator 对实际 launcher 和
+MAIN 接受记录的核验。
 
 ## 4. 使用
 
@@ -83,18 +98,29 @@ cd ROOT/optimization-audit-generalize-v1
 # 校验而不写任何文件（与 v1 --prepare-only 相同口径）
 python3 -I audit_goal_progress_v2.py --prepare-only
 
-# 写报告到沙箱路径（不动 ROOT/goal-progress.json）
-python3 -I audit_goal_progress_v2.py --output ./goal-progress-v2-run.json
+# 写全量沙箱报告（不动正典、历史快照或冻结兼容报告）
+python3 -I audit_goal_progress_v2.py --output ./goal-progress-sandbox.json
 
-# 采用 v2 后写正典报告（行为同 v1：先快照旧文件到 goal-progress-history/）
-python3 -I audit_goal_progress_v2.py
+# 只诊断指定批次；解析器找不到 manifest 时显式提供，仍校验冻结哈希
+python3 -I audit_goal_progress_v2.py \
+  --diagnostic-batch /path/to/run-output --diagnostic-manifest /path/to/manifest.json \
+  --output ./diagnostic-goal-progress.json
+
+# 正式发布（orchestrator 先写审批回执）
+python3 -I audit_goal_progress_v2.py --require-approved-batch /path/to/run-output
 
 # 兼容性验收（v2 vs 正典报告 + v2 vs 现盘 v1）
 python3 -I run_compat_check.py
 
-# 测试（14 项，含 2 项约 60s 的端到端）
+# 离线测试（私有历史数据不在本机时跳过兼容回放）
 python3 -m pytest -q
 ```
+
+正式写入要求 `--require-approved-batch`；`--output` 可省略或指定 `ROOT/goal-progress.json`。
+正式审计从重算到替换均持有 `.goal-progress.lock`，替换前复核审批哈希并写内容寻址历史
+快照。正式与本地报告均原子替换。诊断要求显式本地 `--output`，不写正式锁或历史；
+`--prepare-only` 不写文件。脚本不在 `ROOT` 下时，用 `HARDBENCH_AUDIT_ROOT` 指定评估根，
+该根须与 `HARDBENCH_AUDIT_LAYER_PLAN` 或默认 plan 一致。
 
 ## 5. 兼容性验证结果（2026-11-17，37 题全量数据）
 
@@ -113,9 +139,8 @@ python3 -m pytest -q
 
 1. `output_mappings` 中 3 个 resource-only 列表改为**排序后输出**（v1 渲染 Python set 的
    hash 迭代序，跨运行不确定；集合成员完全一致）。
-2. `resource_outputs` / `resource_metrics_by_model` 会包含正典报告生成之后落盘的在途批次
-   目录（验证时为 `output-minimax2-t012/t017-*-v102-laplace`，2026-11-16 21:4x 创建）——
-   **现盘重跑 v1 同样包含它们**（v1 的资源自动发现逻辑相同），属数据演进而非引擎差异。
+2. 2026-11-17 兼容回放的 `resource_outputs` 固定为历史资源集合的一部分，保留当时已
+   记账的批次。此后的未知目录不会因在途或输出命名被记账；须获批准并通过审计。
 3. 新增字段与 `generated_at`（见 §3.2）。
 
 ## 6. v1 → v2 的编辑面（审计要点）
@@ -123,8 +148,7 @@ python3 -m pytest -q
 - 头部 333 行字面量常量 → plan 加载器 + 解析器 + 自动发现引擎（约 400 行新代码）。
 - `manifest_for` 委托 `resolve_manifest`；`apply_continuation_outputs` 参数化
   （mappings/statuses_sink/defensive）并拆出单批次核心 `_apply_continuation_batch`；
-  `resource_outputs(extra=())`；`write_goal_progress(target=None)`；`main` 加入发现/收口/新字段
-  与 `--output` CLI。
+  新批次先校验整个 continuation 再更新父项；正式发布与本批诊断使用不同的 CLI 路径。
 - 其余约 3,700 行（含全部 lineage 校验器、质量 overlay、continuation wire/条件/分组校验）
   逐字保留，通过同名常量消费 plan 数据。两模块 API 面差异见 `test_compat_v1_v2.py`
   （v1 无缺失常量/函数）。
@@ -134,12 +158,12 @@ python3 -m pytest -q
 | 文件 | 说明 |
 | --- | --- |
 | `audit_goal_progress_v2.py` | 泛化版审计引擎（自包含，不 import v1） |
-| `audit-layer-plan-hardbench37-v1.json` | 外部层次计划（sha256 `8976df8…dd3a`，25 层） |
+| `audit-layer-plan-hardbench37-v1.json` | 外部层次计划（25 层，历史映射不变） |
 | `export_layer_plan.py` | 一次性导出器（v1 常量 → plan JSON，含 cutoff 计算） |
 | `run_compat_check.py` | 兼容性验收脚本（PASS/FAIL 判定） |
-| `test_discovery.py` | 解析器/自动发现/收口加载单测（合成树，9 项） |
-| `test_compat_v1_v2.py` | 端到端兼容测试（2 项 slow + 常量等价 1 项） |
-| `goal-progress-v2-run.json` | 沙箱验证产物（本次兼容性运行的 v2 报告） |
+| `test_discovery.py` | 合成夹具：发现、审批、部分完成诊断、事务性校验、原子替换及跨进程锁 |
+| `test_compat_v1_v2.py` | 历史选择、映射及报告兼容性 |
+| `goal-progress-v2-run.json` | 2026-11-17 冻结兼容报告，提供 SHA 固定的旧资源目录集合；不可覆盖 |
 | `conftest.py` / `pytest.ini` | 测试配置 |
 
 ## 8. 限制与后续
@@ -151,5 +175,4 @@ python3 -m pytest -q
   并继续对 plan 层生效；它们锚定的个别历史证据文件路径（如
   `manifest-step-t100-c10-7-prebuilt-v42.json` 的 v42_recovery）仍在 main() 内联引用——
   属一次性历史取证，冻结不动。
-- `goal-progress-v2-run.json` 与 `discovery` 报告节会让未登记历史批次首次可见（92 个
-  pre-cutoff 目录），供终报对账；它们不参与选择。
+- 沙箱 `discovery` 明细用于排查拒绝和延期，不参与正式选择。

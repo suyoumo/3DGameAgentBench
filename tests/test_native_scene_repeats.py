@@ -60,7 +60,9 @@ def test_missing_second_repeat_keeps_first_but_is_not_completed(captured, tmp_pa
     async def model(work, prompt, name, *args):
         calls.append(prompt)
         if len(calls) > 1:
+            write_json(work / "judgment-process.json", {"status": "failed", "actual_model": "other"})
             raise TimeoutError("judge output timed out")
+        write_json(work / "judgment-process.json", {"status": "completed", "actual_model": "expected"})
         return reply(options)
 
     rows, evidence = asyncio.run(evaluate_scenes(
@@ -73,9 +75,34 @@ def test_missing_second_repeat_keeps_first_but_is_not_completed(captured, tmp_pa
     assert evidence["repeat_summary"]["missing_judgments"] == 1
     contract = rows[0]["diagnostics"][0]["evidence_contract"]
     assert contract["execution_status"] == "partial" and contract["admission_status"] == "diagnostic"
+    assert evidence["judge_model"] == contract["judge_model"] == "expected"
     work = tmp_path / "new" / evidence["directory"]
     assert len(list((work / "judgment-attempts").glob("*/call-error.json"))) == 3
     assert (work / "judgment-attempts/001/parsed-verdict.json").is_file()
+
+
+def test_wrong_model_still_stops_scene_before_publishing(captured, tmp_path):
+    from app.services.scoring import JudgeUnmeasurable
+
+    old, options = captured
+    calls = []
+
+    async def model(work, prompt, name, *args):
+        calls.append(name)
+        if len(calls) == 1:
+            write_json(work / "judgment-process.json", {"status": "completed", "actual_model": "expected"})
+            return reply(options)
+        write_json(work / "judgment-process.json", {"status": "failed", "actual_model": "other"})
+        raise JudgeUnmeasurable("model_mismatch", "wrong model")
+
+    destination = tmp_path / "new"
+    with pytest.raises(JudgeUnmeasurable, match="model_mismatch"):
+        asyncio.run(evaluate_scenes(
+            **options, recovery_from=old, destination=destination, model_call=model))
+    assert len(calls) == 2
+    failed, = destination.glob("*/judgment-attempts/002/judgment-process.json")
+    assert json.loads(failed.read_text()) == {"status": "failed", "actual_model": "other"}
+    assert not list(destination.glob("*/result.json"))
 
 
 def test_copied_evidence_mutation_never_becomes_missing_repeat(captured, tmp_path):

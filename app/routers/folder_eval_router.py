@@ -12,9 +12,11 @@ from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _rejudge_in_background, _task_to_response
 from app.schemas import CriterionSchema, EvalTaskResponse
 from app.services.folder_eval import MAX_BYTES, folder_root, scan_folder, snapshot, web_files
+from app.services.orchestrator import LEGACY_OPT_IN
 from app.services.atomic_plugin import AtomicCaseStartPolicy, validate_case_policies
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, scene_codex_model
 from sqlalchemy import select
 
 router = APIRouter(prefix="/api/folder-eval", tags=["folder-eval"])
@@ -96,8 +98,9 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if not req.prompt.strip() or req.prompt == FolderEvalRequest.model_fields["prompt"].default:
             raise HTTPException(400, "拆分评分点需要填写当前 CP 的原始 prompt。")
         req.scene_harness = True
-    scoring_mode = req.scoring_mode or ("scene_harness" if req.scene_harness else "legacy")
-    req.scoring_mode = scoring_mode
+    if req.scoring_mode is None and not req.scene_harness:
+        raise HTTPException(400, LEGACY_OPT_IN)
+    scoring_mode = req.scoring_mode or "scene_harness"
     if req.checkpoint_bindings and scoring_mode != "scene_harness":
         raise HTTPException(400, "checkpoint_bindings 仅用于带冻结原子规格的 scene_harness")
     if unknown := set(req.checkpoint_bindings) - set(req.entries):
@@ -107,7 +110,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if "judge_harness" not in req.model_fields_set:
             req.judge_harness = DEFAULT_HARNESS
         if "progress_harness" not in req.model_fields_set:
-            req.progress_harness = req.judge_harness
+            req.progress_harness = req.judge_harness.removesuffix(CODEX_XHIGH_SUFFIX)
         if "judge_model" not in req.model_fields_set:
             req.judge_model = req.judge_harness
     if req.rubric_specification is not None:
@@ -128,16 +131,20 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                 validate_case_policies(specification, binding.case_policies)
             except (ValueError, TypeError) as error:
                 raise HTTPException(400, str(error)) from error
-    if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == "codex+gpt-6.1-sol"):
+    if req.judge_harness not in HARNESS_PRESETS and not (
+            req.scene_harness and scene_codex_model(req.judge_harness, allow_xhigh=True)):
         raise HTTPException(400, "Unknown judge harness")
-    if req.scene_harness and req.judge_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
+    if req.scene_harness and not scene_codex_model(req.judge_harness, allow_xhigh=True):
         raise HTTPException(400, "自动场景准备目前需要选择 Codex judge。")
+    if req.decompose_rubrics and req.judge_harness.endswith(CODEX_XHIGH_SUFFIX):
+        raise HTTPException(400, "@xhigh requires a separately frozen rubric specification")
     if req.progress_harness is not None:
         if scoring_mode != "scene_harness":
             raise HTTPException(400, "进度控制模型仅用于 scene_harness 自动场景准备。")
-        if req.progress_harness != "codex+gpt-6.1-sol" and req.progress_harness not in HARNESS_PRESETS:
+        progress_model = scene_codex_model(req.progress_harness, allow_xhigh=True)
+        if not progress_model and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
-        if req.progress_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
+        if not progress_model:
             raise HTTPException(400, "进度控制目前需要选择 Codex harness。")
     if len({c.id for c in req.criteria}) != len(req.criteria):
         raise HTTPException(400, "评分标准 ID 不能重复。")
@@ -196,7 +203,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             rubrics=[{"id": c.id, "text": c.description, "weight": c.weight} for c in req.criteria])
         bg.add_task(_decompose_and_rejudge, task.id, request.model_dump(mode="json"), req.judge_timeout, req.judge_harness)
     else:
-        bg.add_task(_rejudge_in_background, task.id)
+        bg.add_task(_rejudge_in_background, task.id, allow_legacy=scoring_mode == "legacy")
     return await _task_to_response(task, db)
 
 

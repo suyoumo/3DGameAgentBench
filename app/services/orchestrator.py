@@ -19,7 +19,6 @@ from app.services.executor import (
     qoder_session_exists,
 )
 from app.services.criteria import generate_criteria
-from app.services.judge import judge_run
 from app.services.scoring import (
     STATUS_COMPLETED,
     STATUS_UNMEASURABLE,
@@ -28,6 +27,11 @@ from app.services.scoring import (
 )
 
 log = logging.getLogger(__name__)
+
+LEGACY_OPT_IN = (
+    "The whole-run judge is deprecated. Use scene_harness for new evaluations, "
+    "or explicitly request scoring_mode=legacy for a historical comparison."
+)
 
 _task_events: dict[str, asyncio.Queue] = {}
 _approval_events: dict[str, asyncio.Event] = {}
@@ -155,14 +159,22 @@ async def run_evaluation(
     task_id: str,
     db_factory,
     *,
+    allow_legacy: bool = False,
     auto_approve: bool = False,
     run_semaphores: dict[str, asyncio.Semaphore] | None = None,
 ):
+    # This combined generation and evaluation path has no scene implementation.
+    if allow_legacy is not True:
+        raise ValueError(LEGACY_OPT_IN)
     try:
         async with db_factory() as db:
             task = await db.get(EvalTask, task_id)
             if not task:
                 return
+            runs = (await db.execute(
+                select(ModelRun).where(ModelRun.task_id == task_id)
+            )).scalars().all()
+            rejudge_scoring_mode(runs, allow_legacy=allow_legacy)
 
             # Phase 1: Get criteria (pre-stored from suite.json, or generate via LLM)
             task.status = "generating_criteria"
@@ -357,7 +369,7 @@ async def run_evaluation(
             await asyncio.gather(*[_run_one(rid, m, key) for rid, m, key in run_ids])
 
             # Phase 4: Judge (each with own DB session + concurrency limit)
-            await _run_judging(task_id, db_factory, criteria)
+            await _run_legacy_judging(task_id, db_factory, criteria)
 
     except asyncio.CancelledError:
         _cleanup_task(task_id)
@@ -379,18 +391,38 @@ async def run_evaluation(
 def run_scoring_mode(run: ModelRun) -> str:
     metrics = run.metrics_json or {}
     mode = metrics.get("scoring_mode")
-    if mode is None:
-        return "scene_harness" if metrics.get("scene_harness") else "legacy"
-    if mode == "checkpoint_judge":
+    if mode == "checkpoint_judge" or metrics.get("checkpoint_evidence") is not None:
         raise ValueError("checkpoint_judge is archived under app/services/deprecated and cannot be rejudged")
+    if mode is None:
+        if metrics.get("scene_harness") is True:
+            return "scene_harness"
+        if metrics.get("scene_harness") is False and metrics.get("scene_evidence") is None:
+            return "legacy"
+        raise ValueError("Missing persisted scoring mode; this run can only be inspected")
     if mode not in {"legacy", "scene_harness"}:
         raise ValueError(f"Unknown scoring mode {mode!r}")
-    if "scene_harness" in metrics and bool(metrics["scene_harness"]) != (mode == "scene_harness"):
+    if "scene_harness" in metrics and metrics["scene_harness"] is not (mode == "scene_harness"):
         raise ValueError("Persisted scoring_mode conflicts with scene_harness")
+    if mode == "legacy" and metrics.get("scene_evidence") is not None:
+        raise ValueError("Persisted legacy scoring mode conflicts with scene evidence")
     return mode
 
 
-async def run_rejudge(task_id: str, db_factory):
+def rejudge_scoring_mode(runs: list[ModelRun], *, allow_legacy: bool = False) -> str:
+    modes = {run_scoring_mode(run) for run in runs}
+    if not modes:
+        raise ValueError("No runs to rejudge")
+    if len(modes) > 1:
+        raise ValueError(f"Mixed scoring modes are not supported: {sorted(modes)}")
+    mode = modes.pop()
+    if mode == "legacy" and allow_legacy is not True:
+        raise ValueError(LEGACY_OPT_IN)
+    if mode == "scene_harness" and allow_legacy is True:
+        raise ValueError("Cannot rejudge a scene_harness run in legacy mode")
+    return mode
+
+
+async def run_rejudge(task_id: str, db_factory, *, allow_legacy: bool = False):
     """Re-run only the judging phase without re-executing models."""
     try:
         async with db_factory() as db:
@@ -398,23 +430,22 @@ async def run_rejudge(task_id: str, db_factory):
             if not task or not task.criteria_json:
                 return
             runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task_id))).scalars().all()
-            modes = {run_scoring_mode(run) for run in runs}
-            if len(modes) > 1:
-                raise ValueError(f"Mixed scoring modes are not supported: {sorted(modes)}")
-            mode = modes.pop() if modes else "legacy"
+            mode = rejudge_scoring_mode(runs, allow_legacy=allow_legacy)
             if mode == "scene_harness":
                 from app.services.scene_evaluation import run_scene_judging
                 await run_scene_judging(task_id, db_factory, emit_event)
                 _cleanup_task(task_id)
                 return
-            await _run_judging(task_id, db_factory, task.criteria_json)
+            await _run_legacy_judging(task_id, db_factory, task.criteria_json)
     except Exception as e:
         log.exception(f"Rejudge {task_id} failed")
         await emit_event(task_id, {"phase": "failed", "error": str(e)})
         _cleanup_task(task_id)
 
 
-async def _run_judging(task_id: str, db_factory, criteria: list[dict]):
+async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
+    from app.services.deprecated.judge import judge_run
+
     async with db_factory() as db:
         task = await db.get(EvalTask, task_id)
         task.status = "judging"

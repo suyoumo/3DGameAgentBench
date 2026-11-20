@@ -147,9 +147,9 @@ class SceneCheckpointStore:
         """Verify prior commits and return pending scenes in the full plan's order."""
         if any(scene.acquisition_mode not in {"fixed", "source", "adaptive"} for scene in plan.scenarios):
             raise ContinuationRefused("Unsupported scene checkpoint acquisition mode")
-        ids = [scene.id for scene in plan.scenarios]
+        ids = [scene.id.casefold() for scene in plan.scenarios]
         if len(set(ids)) != len(ids):
-            raise ContinuationRefused("Scene checkpoint IDs must be unique")
+            raise ContinuationRefused("Scene checkpoint IDs must be unique ignoring case")
         self.root, self.entry, self.plan = Path(root), entry, plan
         self.record_video = record_video
         if self.root.resolve() != (self.work / "game").resolve():
@@ -203,6 +203,8 @@ class SceneCheckpointStore:
         evidence = validate_captured_scene(scenario, row, work, self.record_video)
         if scenario.acquisition_mode != "source":
             evidence.add((work / "asset-serving.json").resolve())
+            if scenario.frame_state_paths:
+                evidence.add((work / "frame-state-observer.js").resolve())
         if scenario.acquisition_mode == "adaptive":
             evidence.add(_verified_path(work, "request.json",
                                        _file_record(self.work / "request.json")).resolve())

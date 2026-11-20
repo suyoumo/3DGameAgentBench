@@ -1,0 +1,532 @@
+"""Package selected HardBench rubrics once; bind and evaluate a new game's checkpoints."""
+import argparse
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from app.services.evaluation_copy import copy_evaluation_file
+from app.services.archive_package_v3 import verify_checkpoint
+from app.services.folder_eval import scan_folder, web_files
+from app.services.judge_provenance import atomic_write_json, object_sha256
+from app.services.scene_harness import HARDBENCH_V5_XHIGH_JUDGE_HARNESS
+from scripts.prepare_hardbench_v5 import prepare_trajectory
+
+
+DEFAULT_OUTPUT_DIR = Path.home() / "Desktop" / "3DGameAgentBench_DataSet" / "正式提交"
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def relative_file(root, name):
+    p = Path(name)
+    target = root / p
+    if (p.is_absolute() or ".." in p.parts or not target.is_file()
+            or not target.resolve().is_relative_to(root.resolve())):
+        raise ValueError(f"Missing or unsafe input: {name}")
+    return target
+
+
+def build(group, assignments, dest, projections=None):
+    dest = dest.resolve()
+    if dest.exists():
+        raise ValueError(f"Package already exists: {dest}")
+    tasks = {}
+    with TemporaryDirectory(dir=dest.parent) as temp:
+        stage = Path(temp) / "package"
+        stage.mkdir(mode=0o700)
+        for src in sorted(group.glob("T*.json")):
+            doc = read(src)
+            key = doc["task_key"]
+            if not re.fullmatch(r"T\d{3}", key) or key != src.stem or key in tasks:
+                raise ValueError(f"Invalid or duplicate task: {src}")
+            private = stage / key
+            private.mkdir()
+            shutil.copyfile(src, private / src.name)
+            hashes = {src.name: sha(private / src.name)}
+            names = set()
+            rows = doc["rounds"]
+            if (doc["schema_version"] != "rubric-decomposition/v1" or not rows
+                    or [row["round"] for row in rows] != list(range(1, len(rows) + 1))):
+                raise ValueError(f"{key}: invalid v5 rounds")
+            for row in rows:
+                for field in ("prompt_path", "rubric_path"):
+                    name = row[field]
+                    parts = Path(name).parts
+                    rel = (Path(*parts[1:]) if parts[:1] == ("分工包",) else Path(doc["group"]) / name)
+                    source = relative_file(assignments, rel)
+                    if source.parent.parent.parent.name != "题目源文件" or not source.parent.parent.name.startswith(key + "_"):
+                        raise ValueError(f"Cross-task source: {source}")
+                    names.add(source.parent.parent.name)
+                    if Path(name).is_absolute() or ".." in parts or name in hashes:
+                        raise ValueError(f"Unsafe or duplicate path: {name}")
+                    target = private / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, target)
+                    hashes[name] = sha(target)
+            if len(names) != 1:
+                raise ValueError(f"{key}: mixed task source directories")
+            source_name = names.pop()
+            slug = source_name.split("_", 1)[1]
+            tasks[key] = {"title": doc["title"], "aliases": [key, doc["title"], source_name, slug,
+                           f"T{int(key[1:])}_{slug}"], "rounds": len(rows), "hashes": hashes}
+        if not tasks:
+            raise ValueError("No Txxx.json rubric exports in group")
+        index = {"format": "hardbench-evaluator-pack/v1", "tasks": tasks}
+        if projections:
+            shutil.copyfile(projections, stage / "blind-projections.json")
+            index["projection_sha256"] = sha(stage / "blind-projections.json")
+        atomic_write_json(stage / "package.json", index)
+        launcher = stage / "evaluate"
+        launcher.write_text(
+            '#!/bin/sh\nset -eu\nhere=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+            f'default_repo={shlex.quote(str(REPO))}\nrepo=${{BENCH_REPO:-"$default_repo"}}\n'
+            'exec "${BENCH_PYTHON:-$repo/.venv/bin/python}" "$repo/scripts/hardbench_results.py" '
+            'run --package "$here" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        shutil.copyfile(REPO / "docs/hardbench-result-runbook.md", stage / "README.md")
+        stage.rename(dest)
+    return dest
+
+
+def _authoring_package_binding(result):
+    try:
+        return _read_authoring_package_binding(result)
+    except (AttributeError, IndexError, KeyError, TypeError) as error:
+        raise ValueError(f"Malformed build or package metadata: {result}") from error
+
+
+def _read_authoring_package_binding(result):
+    from arena_authoring.services import authoring_checkpoints as checkpoints
+    from arena_authoring.services import authoring_exports, authoring_packages as packages
+
+    explicit = result.parent.name == "builds" and not (result / "package.json").is_file()
+    root = result.parent.parent if explicit else result
+    header = root / "package.json"
+    try:
+        package = packages._read_json(root, "package.json") if header.is_file() else {}
+    except packages.AuthoringPackageError:
+        if (root / packages.MARKER_NAME).exists():
+            raise
+        package = {}  # An unrelated game package.json is not a runner receipt.
+    if package.get("format") != packages.FORMAT_NAME and not (root / packages.MARKER_NAME).exists():
+        if (result / "build.json").is_file():
+            doc = read(relative_file(result, "build.json"))
+            if "source_lane_id" in doc or isinstance(doc.get("harness"), dict):
+                raise ValueError("Authoring build requires its original package root and manifest")
+        return None
+    if result.is_symlink():
+        raise ValueError(f"Linked authoring input: {result}")
+    verified = packages._verify_package_folder(root)
+    if (package.get("format"), package.get("version"), package.get("package_id"), package.get("task")) != (
+            packages.FORMAT_NAME, packages.FORMAT_VERSION, verified["package_id"], "task.json"):
+        raise ValueError("Conflicting authoring package header")
+    if any((p / name).exists() for p in (root, result)
+           for name in ("run.json", "批次结果.json")) or (root / "build.json").exists():
+        raise ValueError("Ambiguous authoring package metadata")
+    task = packages._read_json(root, "task.json")
+    builds = {}
+    numbers = set()
+    for ref in package["builds"]:
+        path = ref["path"]
+        number = ref["number"]
+        if (type(number) is not int or number < 1 or number in numbers
+                or not packages._safe_relative(path) or "\\" in path or path in builds
+                or len(Path(path).parts) != 2 or Path(path).parts[0] != "builds"):
+            raise ValueError("Invalid or duplicate authoring build path")
+        builds[path] = ref
+        numbers.add(number)
+    if set(builds) != {p.parent.relative_to(root).as_posix() for p in (root / "builds").glob("*/build.json")}:
+        raise ValueError("Authoring package build inventory conflicts with its header")
+    if not explicit and len(builds) != 1:
+        raise ValueError("Authoring package must contain exactly one build, or pass an explicit builds/<build> directory")
+    path = result.relative_to(root).as_posix() if explicit else next(iter(builds))
+    if path not in builds:
+        raise ValueError("Selected build is not listed in the authoring package")
+    build_file = f"{path}/build.json"
+    if any((root / path / name).exists() for name in ("run.json", "批次结果.json", "task.json")):
+        raise ValueError("Ambiguous authoring build metadata")
+    doc = packages._read_json(root, build_file)
+    ref, snapshot, execution, harness = builds[path], doc["task_snapshot"], doc["execution"], doc["harness"]
+    rounds = snapshot["rounds"]
+    count = len(rounds)
+    positions = list(range(1, count + 1))
+    if (not positions or execution["status"] != "succeeded" or execution["next_round_position"] != count + 1
+            or ref["rounds"] != count or ref["checkpoints"] != count
+            or snapshot["id"] != task["source_draft_id"] or not snapshot["id"]
+            or not snapshot["title"] or snapshot["revision"] != doc["draft_revision"]
+            or snapshot["round_count"] != count or not doc["source_lane_id"] or not doc["source_lane_set_id"]):
+        raise ValueError("Incomplete or conflicting authoring build identity")
+    adapter = harness["adapter_snapshot"]
+    if (not harness["adapter_id"] or not harness["adapter_version"]
+            or (harness["adapter_id"], harness["adapter_version"]) != (ref["adapter_id"], ref["adapter_version"])
+            or adapter["id"] != harness["adapter_id"]
+            or (adapter.get("probe") or {}).get("version", harness["adapter_version"]) != harness["adapter_version"]):
+        raise ValueError("Conflicting authoring harness identity")
+    models = {adapter[key] for key in ("selected_model_id", "acp_model_id") if adapter.get(key)}
+    if len(models) > 1:
+        raise ValueError("Conflicting authoring model identity")
+    prompts = [row["prompt"] for row in rounds]
+    if any(not isinstance(prompt, str) or not prompt.strip() for prompt in prompts):
+        raise ValueError("Missing authoring frozen prompt")
+    manifest = packages._read_json(root, packages.MANIFEST_NAME)
+    manifest_files = {row["path"]: row for row in manifest["files"]}
+    if len(manifest_files) != len(manifest["files"]):
+        raise ValueError("Duplicate authoring manifest path")
+    if sha(root / packages.MANIFEST_NAME) != verified["manifest_sha256"]:
+        raise ValueError("Authoring package manifest changed during verification")
+    build_dir = root / path
+    expected_games = {}
+    build_parts = Path(path).parts
+    for name, row in manifest_files.items():
+        parts = Path(name).parts
+        if len(parts) > 5 and parts[:2] == build_parts and parts[2] == "checkpoints" and parts[4] == "game":
+            expected_games.setdefault(parts[3], []).append({**row, "path": Path(*parts[5:]).as_posix()})
+    attempts = {row["id"]: row for row in doc["attempts"]}
+    if len(attempts) != len(doc["attempts"]):
+        raise ValueError("Duplicate authoring attempt identity")
+    if [item["round_position"] for item in doc["checkpoints"]] != positions:
+        raise ValueError("Authoring build must cover each round exactly once")
+    entries, execution_hashes, checkpoint_ids = {}, [], set()
+    predecessor = None
+    for cp, item in zip(positions, doc["checkpoints"], strict=True):
+        prefix = f"{path}/checkpoints/cp{cp}"
+        if item["path"] != f"{prefix}/checkpoint.json":
+            raise ValueError("Conflicting authoring checkpoint path")
+        checkpoint = packages._read_json(root, item["path"])
+        checkpoint_id = checkpoint["source_checkpoint_id"]
+        attempt = attempts[checkpoint["source_attempt_id"]]
+        prompt_hash = checkpoint["prompt_sha256"]
+        if (not checkpoint_id or checkpoint_id in checkpoint_ids or checkpoint["publish_state"] != "ready"
+                or attempt["status"] != "succeeded" or checkpoint["round_position"] != cp
+                or attempt["round_position"] != cp or not re.fullmatch(r"[0-9a-f]{64}", prompt_hash)
+                or attempt["prompt_sha256"] != prompt_hash
+                or checkpoint["source_predecessor_checkpoint_id"] != predecessor
+                or attempt["predecessor_checkpoint_id"] != predecessor
+                or any(attempt[key] != harness[key] for key in (
+                    "adapter_id", "adapter_version", "generation_parameters", "environment_policy_id"))):
+            raise ValueError(f"Conflicting authoring checkpoint or attempt: cp{cp}")
+        files = list(expected_games.get(f"cp{cp}", []))
+        game_hashes = {row["path"]: row["sha256"] for row in files}
+        for excluded in checkpoint["excluded"]:
+            name = excluded["path"]
+            if not packages._safe_relative(name) or name in game_hashes or (
+                    excluded["reason"] != authoring_exports._excluded_reason(name) or not excluded["reason"]):
+                raise ValueError(f"Invalid authoring checkpoint exclusion: cp{cp}")
+            files.append({key: excluded[key] for key in ("path", "size", "sha256")})
+        files.sort(key=lambda row: row["path"])
+        paths = {row["path"] for row in files}
+        entry = checkpoint["entry_path"]
+        # The export splits the original file inventory into game/ and exclusions.
+        source_manifest = {"version": checkpoints.MANIFEST_VERSION, "checkpoint_id": checkpoint_id,
+                           "attempt_id": attempt["id"], "lane_id": doc["source_lane_id"], "round_position": cp,
+                           "predecessor_checkpoint_id": predecessor, "prompt_sha256": prompt_hash,
+                           "entry_path": entry, "files": files}
+        if (entry not in game_hashes or entry != checkpoints._resolve_entry_path(paths, cp)
+                or len(paths) != len(files) or len(files) != checkpoint["file_count"]
+                or checkpoints._artifact_sha256(files) != checkpoint["source_artifact_sha256"]
+                or object_sha256(source_manifest) != checkpoint["source_manifest_sha256"]):
+            raise ValueError(f"Authoring game differs from its source checkpoint: cp{cp}")
+        entries[cp] = (entry, game_hashes)
+        execution_hashes.append(prompt_hash)
+        checkpoint_ids.add(checkpoint_id)
+        predecessor = checkpoint_id
+    receipt = {"kind": "authoring_package_build", "game_name": snapshot["title"], "run_id": doc["source_lane_id"],
+               "lane_set_id": doc["source_lane_set_id"], "adapter_id": harness["adapter_id"],
+               "adapter_version": harness["adapter_version"], "model": next(iter(models), None),
+               "model_provider": adapter.get("selected_model_provider"),
+               "thought_level": adapter.get("acp_thought_level"), "build_path": path,
+               "package_id": verified["package_id"], "package_manifest_sha256": verified["manifest_sha256"],
+               "metadata_sha256": manifest_files[build_file]["sha256"],
+               "task_sha256": manifest_files["task.json"]["sha256"],
+               "execution_prompt_hashes": execution_hashes,
+               "execution_prompt_hash_kind": "arena_authoring_base_prompt_utf8_sha256",
+               "frozen_prompt_text_hash_kind": "arena_authoring_frozen_task_text_utf8_sha256",
+               "frozen_prompt_text_hashes": [hashlib.sha256(prompt.encode("utf-8")).hexdigest() for prompt in prompts]}
+    return receipt, build_dir, entries, prompts
+
+
+def _verify_authoring_prompts(receipt, frozen_prompts, prompt_files):
+    modes = []
+    for cp, (frozen, file) in enumerate(zip(frozen_prompts, prompt_files, strict=True), 1):
+        raw_text = file.read_bytes().decode("utf-8")
+        # The authoring batch source reader uses universal newlines.
+        original = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+        if frozen in (raw_text, original):
+            modes.append("frozen_task_text")
+        elif (frozen.startswith(f"# Batch authoring infrastructure for {receipt['game_name']}, round {cp}\n\n")
+              and frozen.partition("\n\n# Original round request\n\n")[2] == original):
+            modes.append("batch_original_round_request")
+        else:
+            raise ValueError(f"Authoring build ran different frozen prompt text: cp{cp}")
+    receipt["prompt_verification"] = modes
+
+
+def model_binding(result):
+    authoring = _authoring_package_binding(result)
+    if authoring:
+        return authoring[0]
+    # Only structured runner receipts supply model identity. A directory name never does.
+    files = [p for p in (result / "run.json", result / "批次结果.json", result / "build.json") if p.is_file()]
+    if len(files) > 1:
+        raise ValueError("Ambiguous run metadata")
+    if not files:
+        return {"kind": "unattributed_snapshot"}
+    file = relative_file(result, files[0].name)
+    doc = read(file)
+    if file.name == "build.json":
+        task = read(relative_file(result, "task.json"))
+        if doc.get("status") != "complete" or not doc.get("harness") or not doc.get("build_id"):
+            raise ValueError("Incomplete archive build receipt")
+        if not doc["rounds"] or any(r.get("status") != "complete" for r in doc["rounds"]):
+            raise ValueError("Incomplete archive round receipt")
+        return {"kind": "archive_build", "game_name": task["task"], "run_id": doc["build_id"],
+                "adapter_id": doc["harness"], "metadata_sha256": sha(file),
+                "task_sha256": sha(result / "task.json"),
+                "checkpoint_hashes": [r["checkpoint"]["manifest_sha256"] for r in doc["rounds"]],
+                "prompt_hashes": [p["sha256"] for p in task["prompts"]]}
+    if doc.get("status") != "completed" or not doc.get("run_id") or not doc.get("adapter_id"):
+        raise ValueError("Incomplete authoring run receipt; supply one completed target directory")
+    harness = doc.get("harness_run") or {}
+    return {"kind": "authoring_target", "game_name": doc["game_name"], "run_id": doc["run_id"],
+            "target_id": doc.get("target_id"), "adapter_id": doc["adapter_id"],
+            "model": harness.get("model") or harness.get("acp_model_id"),
+            "thought_level": harness.get("acp_thought_level"), "metadata_sha256": sha(file),
+            "total_rounds": doc["total_rounds"], "completed_rounds": doc["completed_rounds"],
+            "prompt_verification": "authoring_receipt_has_no_per_round_prompt_hashes"}
+
+
+def choose_task(tasks, result, receipt, requested):
+    matches = set()
+    for name in (receipt.get("game_name"), *[p.name for p in (result, *list(result.parents)[:2])]):
+        if not name:
+            continue
+        matches.update(k for k, task in tasks.items() if name in task["aliases"])
+        token = re.match(r"^(T\d{3})(?:$|[_ -])", name)
+        if token:
+            matches.add(token[1])
+    if requested:
+        matches.add(requested)
+    if len(matches) != 1 or next(iter(matches)) not in tasks:
+        raise ValueError(f"Missing or conflicting task identity ({sorted(matches)}); use the matching --task Txxx")
+    return matches.pop()
+
+
+def game_files(result, n, archive_hashes=None, *, authoring=None):
+    authoring = authoring or _authoring_package_binding(result)
+    if authoring:
+        _, result, authoring_entries, _ = authoring
+        if archive_hashes is not None or len(authoring_entries) != n:
+            raise ValueError("Authoring build does not cover the requested rounds")
+    else:
+        authoring_entries = {}
+    containers = [p for p in (result / "checkpoints", result / "rounds", result / "每轮快照") if p.is_dir()]
+    if len(containers) != 1:
+        raise ValueError("Expected exactly one checkpoints/, rounds/ or 每轮快照/ directory in the result")
+    container, = containers
+    if container.is_symlink():
+        raise ValueError(f"Linked checkpoint container: {container}")
+    rounds = {}
+    for p in container.iterdir():
+        match = re.fullmatch(r"(?:cp|round-?)(\d+)", p.name, re.I)
+        if match:
+            cp = int(match[1])
+            if cp in rounds or p.is_symlink() or not p.is_dir():
+                raise ValueError(f"Ambiguous or invalid checkpoint: {p}")
+            rounds[cp] = p
+    if set(rounds) != set(range(1, n + 1)):
+        raise ValueError(f"Expected checkpoints 1..{n}; found {sorted(rounds)}. Never substitute final/.")
+    for cp, p in sorted(rounds.items()):
+        game = p / "game" if (p / "game").is_dir() else p
+        if game.is_symlink():
+            raise ValueError(f"Linked game root: {game}")
+        prefix = Path(f"cp{cp:02d}")
+        # Legacy archive HTML uses ../../assets/ as well as /assets/. Retain both URLs.
+        layout = p.relative_to(result) if container.name == "rounds" and game == p else Path()
+        files = web_files(game)
+        if archive_hashes is not None:
+            verified = verify_checkpoint(game)
+            if len(archive_hashes) != n or verified["manifest_sha256"] != archive_hashes[cp - 1]:
+                raise ValueError(f"{game}: checkpoint differs from the accepted archive receipt")
+            entry = verified["entry_path"]
+            if game / entry not in files:
+                raise ValueError(f"{game}: recorded entry cannot be served")
+        elif authoring_entries:
+            entry, hashes = authoring_entries[cp]
+            if game != p / "game" or game / entry not in files:
+                raise ValueError(f"{game}: recorded authoring entry cannot be served")
+            if any(sha(f) != hashes.get(f.relative_to(game).as_posix()) for f in files):
+                raise ValueError(f"{game}: authoring game changed after manifest verification")
+        elif (game / "index.html") in files:
+            entry = "index.html"
+        else:
+            entries = scan_folder(str(game))["entries"]
+            if len(entries) != 1:
+                raise ValueError(f"{game}: cannot select a unique game entry: {entries}")
+            entry = entries[0]
+        mapping = {prefix / layout / f.relative_to(game): f for f in files
+                   if not (archive_hashes is not None and f == game / "checkpoint.json")}
+        assets = result / "assets"
+        if layout != Path() and assets.is_dir() and not assets.is_symlink():
+            mapping.update({prefix / f.relative_to(result): f for f in web_files(assets)})
+        yield cp, (prefix / layout / entry).as_posix(), mapping
+
+
+def bind(package, result, requested, work_base, *, authoring=None):
+    package, result = package.resolve(), result.resolve(strict=True)
+    index = read(relative_file(package, "package.json"))
+    if index["format"] != "hardbench-evaluator-pack/v1":
+        raise ValueError("Unsupported evaluator package")
+    if authoring is None:
+        authoring = _authoring_package_binding(result)
+    selected = authoring[1] if authoring else result
+    receipt = dict(authoring[0]) if authoring else model_binding(result)
+    key = choose_task(index["tasks"], selected, receipt, requested)
+    task = index["tasks"][key]
+    private = package / key
+    for name, expected in task["hashes"].items():
+        if sha(relative_file(private, name)) != expected:
+            raise ValueError(f"{key}: package input hash mismatch: {name}")
+    sidecar = None
+    if "projection_sha256" in index:
+        sidecar = relative_file(package, "blind-projections.json")
+        if sha(sidecar) != index["projection_sha256"]:
+            raise ValueError("Blind projection hash mismatch")
+    source = private / f"{key}.json"
+    rows = read(source)["rounds"]
+    if len(rows) != task["rounds"]:
+        raise ValueError("Package round count mismatch")
+    if receipt["kind"] == "authoring_target" and (receipt["total_rounds"] != len(rows)
+            or sorted(receipt["completed_rounds"]) != list(range(1, len(rows) + 1))):
+        raise ValueError("Run receipt does not cover all requested rounds")
+    if "prompt_hashes" in receipt and receipt["prompt_hashes"] != [task["hashes"][r["prompt_path"]] for r in rows]:
+        raise ValueError("Archive ran different prompt bytes; verify the task/version")
+    if authoring:
+        _verify_authoring_prompts(receipt, authoring[3], [private / row["prompt_path"] for row in rows])
+    outputs = list(game_files(result, len(rows), receipt.get("checkpoint_hashes"), authoring=authoring))
+    source_hashes = {dest.as_posix(): sha(src) for _, _, mapping in outputs for dest, src in mapping.items()}
+    harnesses = dict.fromkeys(("judge_harness", "decomposition_harness", "progress_harness"),
+                              HARDBENCH_V5_XHIGH_JUDGE_HARNESS)
+    binding = {"task": key, "result": str(selected),
+               "run": receipt, "package_hash": object_sha256(index),
+               "source_hashes": source_hashes, "harnesses": harnesses}
+    run_id = f"hb5-{key}-{object_sha256(binding)[:20]}"
+    work = work_base.resolve() / key / run_id
+    result_root = selected.parents[1] if authoring else selected
+    if work.resolve() != work or work.is_relative_to(result_root) or work.is_relative_to(package):
+        raise ValueError("Evaluation work directory must be outside the result and the private package")
+    spec = work / "inputs/trajectory.json"
+    if work.exists():
+        saved = read(work / "result-binding.json")
+        if saved.get("identity") != binding:
+            raise ValueError("Run binding differs from existing work or preparation was interrupted")
+        for name, expected in saved["inputs"].items():
+            if sha(relative_file(work, name)) != expected:
+                raise ValueError(f"Prepared input changed: {name}")
+        for cp, _, _ in outputs:
+            directory = work / "game" / f"cp{cp:02d}"
+            expected = {k: v for k, v in source_hashes.items() if k.startswith(directory.name + "/")}
+            if {f.relative_to(work / "game").as_posix(): sha(f) for f in web_files(directory)} != expected:
+                raise ValueError(f"Prepared game snapshot changed: {directory}")
+        return work, run_id
+    work.mkdir(parents=True, mode=0o700)
+    try:
+        game_root = work / "game"
+        for _, _, mapping in outputs:
+            for dest, original in mapping.items():
+                path = game_root / dest
+                path.parent.mkdir(parents=True, exist_ok=True)
+                copy_evaluation_file(original, path)
+                if sha(path) != source_hashes[dest.as_posix()]:
+                    raise ValueError(f"Game changed while copying: {original}")
+        bindings = {**harnesses, "root": str(game_root), "isolated_checkpoints": True, "rounds": [
+            {"checkpoint": cp, "entry": entry, "prompt_file": str(private / row["prompt_path"]),
+             "rubric_file": str(private / row["rubric_path"])}
+            for row, (cp, entry, _) in zip(rows, outputs)]}
+        if sidecar is not None:
+            bindings["projection_file"] = str(sidecar)
+        atomic_write_json(work / "bindings.json", bindings)
+        prepare_trajectory(source, work / "bindings.json", spec.parent)
+        inputs = {p.relative_to(work).as_posix(): sha(p) for p in [work / "bindings.json", *spec.parent.glob("*.json")]}
+        atomic_write_json(work / "result-binding.json", {"identity": binding, "inputs": inputs}, exclusive=True)
+    except BaseException:
+        shutil.rmtree(work)
+        raise
+    return work, run_id
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    pack = sub.add_parser("build")
+    for opt in ("group", "assignments", "output"):
+        pack.add_argument("--" + opt, required=True, type=Path)
+    pack.add_argument("--projections", type=Path)
+    run = sub.add_parser("run")
+    run.add_argument("result", type=Path)
+    run.add_argument("--package", required=True, type=Path)
+    run.add_argument("--task")
+    run.add_argument("--output-dir", "--work-root", dest="output_dir", type=Path, default=DEFAULT_OUTPUT_DIR,
+                     help="Parent of per-task reports, reviewed specifications and resume state")
+    run.add_argument("--preflight-only", action="store_true")
+    run.add_argument("--api", default="http://127.0.0.1:8404")
+    args = parser.parse_args()
+    try:
+        if args.action == "build":
+            print(build(args.group, args.assignments, args.output, args.projections))
+            return
+        output = args.output_dir.resolve()
+        result = args.result.resolve(strict=True)
+        authoring = _authoring_package_binding(result)
+        selected = authoring[1] if authoring else result
+        result_root = selected.parents[1] if authoring else selected
+        if any(output.is_relative_to(p) for p in (result_root, args.package.resolve())):
+            raise ValueError("Keep work outside the run result and private package")
+        output.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_key = object_sha256(str(selected))
+        with (output / f".{lock_key}.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another process is evaluating this result") from None
+            work, run_id = bind(args.package, result, args.task, output, authoring=authoring)
+            report = work / f"{run_id}.json"
+            command = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
+                       str(work / "inputs/trajectory.json"), "--id", run_id, "--api", args.api,
+                       "--report-dir", str(work)]
+            if args.preflight_only:
+                command.append("--preflight-only")
+            elif report.exists():
+                command.append("--resume")
+            print(f"{run_id}: {work}", flush=True)
+            status = subprocess.run(command, cwd=REPO, check=False).returncode
+            if not status and not args.preflight_only:
+                saved = read(report)
+        if status or args.preflight_only:
+            return status
+        print(f"Report: {report}", flush=True)
+        if saved.get("source_unchanged") is not True or not saved.get("summary", {}).get("complete"):
+            print("Incomplete evaluation; inspect the checkpoint statuses before using this score.", file=sys.stderr)
+            return 3
+        return 0
+    except (OSError, ValueError, KeyError) as exc:
+        parser.exit(2, f"HardBench: {exc}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

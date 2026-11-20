@@ -8,6 +8,7 @@ and all 503 parent records via an in-process report comparison is available in
 run_compat_check.py (which writes a sandboxed v2 report file).
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,10 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+PLAN = json.loads((HERE / 'audit-layer-plan-hardbench37-v1.json').read_text())
+ROOT = Path(os.environ.get('HARDBENCH_AUDIT_ROOT', PLAN['root'])).resolve()
+pytestmark = pytest.mark.skipif(not (ROOT / 'audit_goal_progress.py').is_file(),
+                                reason='private historical audit corpus is not installed')
 
 
 def _run(script, extra=()):
@@ -28,7 +32,7 @@ def _run(script, extra=()):
 
 @pytest.mark.slow
 def test_v2_summary_matches_v1_on_live_data():
-    v1 = _run('../audit_goal_progress.py')
+    v1 = _run(ROOT / 'audit_goal_progress.py')
     v2 = _run('audit_goal_progress_v2.py')
     for field in ('completed_by_judge', 'status_counts',
                   'judgment_pair_count', 'judgment_pair_issues'):

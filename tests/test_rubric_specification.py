@@ -2,7 +2,7 @@ import copy
 
 import pytest
 
-from app.services.rubric_specification import specification_hash, validate_rubric_specification
+from app.services.rubric_specification import effective_weight, specification_hash, validate_rubric_specification
 from test_rubric_decomposition import request_data, response_data, review_data
 
 
@@ -69,6 +69,24 @@ def test_null_weight_uses_existing_default_without_rewriting_original():
     spec["detailed_rubrics"]["rubrics"][0]["weight"] = None
     saved = validate_rubric_specification(spec, parent_criteria(spec))
     assert saved["input"]["rubrics"][0]["weight"] is None
+
+
+@pytest.mark.parametrize("weight", [True, False])
+def test_effective_weight_rejects_booleans(weight):
+    with pytest.raises(ValueError, match="boolean"):
+        effective_weight(weight)
+
+
+@pytest.mark.parametrize("location", ["criteria", "input", "detailed_rubrics"])
+def test_scored_weights_cannot_coerce_true_to_the_numeric_default(location):
+    spec = specification()
+    spec["input"]["rubrics"][0]["weight"] = 1
+    spec["detailed_rubrics"]["rubrics"][0]["weight"] = 1
+    criteria = parent_criteria(spec)
+    row = criteria[0] if location == "criteria" else spec[location]["rubrics"][0]
+    row["weight"] = True
+    with pytest.raises(ValueError, match="boolean"):
+        validate_rubric_specification(spec, criteria)
 
 
 def test_unresolved_original_is_retained_but_review_rejection_is_not_admitted():

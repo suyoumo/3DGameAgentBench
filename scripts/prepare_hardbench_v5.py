@@ -1,0 +1,362 @@
+"""Bind HardBench v5 active rubrics to a runnable folder trajectory, without scoring."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.services.folder_eval import folder_root, scan_folder
+from app.services.judge_provenance import atomic_write_json
+from app.services.rubric_decomposition.schema import DecompositionRequest, DetailedRubrics, SemanticReview, VERSION
+from app.services.rubric_specification import effective_weight, specification_hash, validate_rubric_specification
+from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, compile_rounds
+
+
+SOURCE_SCHEMA = "rubric-decomposition/v1"
+CANDIDATE_SCHEMA = "hardbench-v5-rubric-candidate/v1"
+PROJECTION_SCHEMA = "hardbench-v5-blind-projection/v1"
+EVIDENCE = {"state": "state", "event": "event", "geometry": "geometry", "image": "image",
+            "video": "video", "audio": "audio", "code": "source", "hud": "image", "console": "event"}
+EVIDENCE_REQUIREMENTS = {
+    "hud": "Actual rendered HUD, not a source string or internal state value.",
+    "console": "The host console_error_collection covering the actual tested actions.",
+}
+
+HISTORICAL_MODEL = re.compile(r"opus\s*\d|kimi\s*k?\d|本批\s*kimi|gpt[\s-]*\d(?:\.\d)?|would_fail|五模型", re.I)
+REVIEW_RULES = """
+This is an imported, selected HardBench v5 candidate. Review only the supplied active
+parents and atoms, including any declared unresolved limitations. Do not require
+reinstating retired atoms, invent historical verdicts, or change the candidate.
+Prompt excerpts may contextualize a title-only parent or an explicit scope distinction.
+Keep genuine findings as advisory; they are neither game verdicts nor approval.
+"""
+
+
+def read_object(raw):
+    value = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return value
+
+
+def text(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be nonempty text")
+    return value
+
+
+def blind(value, field):
+    value = text(value, field)
+    if HISTORICAL_MODEL.search(value):
+        raise ValueError(f"{field}: model-specific history needs an explicit blind projection")
+    return value
+
+
+def candidate_input_hash(request, tracks):
+    return specification_hash({"request": request, "parent_tracks": tracks})
+
+
+def load_projections(path, source_ref):
+    raw = path.read_bytes()
+    document = read_object(raw)
+    if (set(document) != {"schema", "tasks"} or document["schema"] != PROJECTION_SCHEMA
+            or not isinstance(document["tasks"], dict)):
+        raise ValueError(f"Expected a {PROJECTION_SCHEMA} sidecar")
+    if source_ref["task"] not in document["tasks"]:
+        return {}, None
+    entry = document["tasks"][source_ref["task"]]
+    if (not isinstance(entry, dict) or set(entry) != {"source_sha256", "replacements"}
+            or entry["source_sha256"] != source_ref["sha256"]):
+        raise ValueError("Projection sidecar does not match the source JSON SHA-256")
+    replacements = entry["replacements"]
+    if not isinstance(replacements, dict) or not replacements:
+        raise ValueError("Projection sidecar requires atom field replacements")
+    projections = {}
+    for aid, fields in replacements.items():
+        if not isinstance(fields, dict) or not fields or set(fields) - {"do", "tolerance"}:
+            raise ValueError("Projection sidecar may only replace do or tolerance")
+        for key, replacement in fields.items():
+            projections[aid, key] = blind(replacement, f"{aid}.{key} projection")
+    return projections, hashlib.sha256(raw).hexdigest()
+
+
+def project_round(row, request, projections):
+    checkpoint = request["checkpoint"]
+    audit, rubrics = [], []
+    contexts = [*request["history"], request]
+    for parent in [*row["parents"], *row["hidden_parents"]]:
+        pid, original = parent["parent_id"], parent["parent_text"]
+        rubric = {"criterion_id": pid, "original_text": original, "weight": parent["weight"],
+                  "requirements": [], "atoms": [], "unresolved": []}
+        for source in parent["atoms"]:
+            aid = source["atom_id"]
+            rewritten, fields = [], {}
+            for key in ("text", "check", "when", "do", "expect", "tolerance"):
+                value = source.get(key)
+                if (aid, key) in projections:
+                    if not isinstance(value, str) or not HISTORICAL_MODEL.search(value):
+                        raise ValueError(f"{aid}.{key}: projection must target known model history")
+                    value = projections.pop((aid, key))
+                    rewritten.append(key)
+                fields[key] = None if key == "tolerance" and value is None else blind(value, f"{aid}.{key}")
+            kinds = source["evidence"]
+            if not isinstance(kinds, list) or not kinds or any(k not in EVIDENCE for k in kinds):
+                raise ValueError(f"{aid}: missing or unsupported v5 evidence kind")
+            raw_quote = source.get("source_quote")
+            quote = raw_quote if raw_quote and raw_quote in original else original
+            record = {
+                "atom_id": aid, "parent_id": pid, "declared_evidence": kinds,
+                "rewritten_fields": rewritten,
+                "quote_binding": "exact_parent" if quote == raw_quote else "declared_parent",
+            }
+            audit.append(record)
+            notes = source.get("notes", "")
+            limitation = None
+            if "判负须附" in notes or notes.startswith("[code-method-parent-projection/"):
+                limitation = "Conditional source proof for FAIL is not representable as a common evidence list."
+            elif "proposed method:" in notes or "拟HOW修订" in notes:
+                limitation = "Source-only method is explicitly proposed, not authorized."
+            if limitation:
+                record["status"] = "UNRESOLVED_EVIDENCE_POLICY"
+                rubric["unresolved"].append({"source_quote": quote, "reason": f"{aid}: {limitation}"})
+                continue
+            if source["parent_id"] != pid:
+                raise ValueError(f"{aid}: atom's parent link differs from its enclosing parent")
+            evidence = {}
+            for kind in kinds:
+                native = EVIDENCE[kind]
+                requirement = EVIDENCE_REQUIREMENTS.get(kind)
+                if requirement or native not in evidence:
+                    evidence[native] = requirement or f"Collect the declared {kind} evidence for this check."
+            modalities = set(evidence)
+            dimension = ("AUDIO" if modalities == {"audio"} else
+                         "VISUAL" if modalities <= {"image", "video"} else "LOGIC")
+            refs = [{"kind": "rubric", "checkpoint": checkpoint, "criterion_id": pid,
+                     "quote": quote, "purpose": "requirement", "supports": fields["check"]}]
+            if raw_quote and raw_quote != quote and not HISTORICAL_MODEL.search(raw_quote):
+                for excerpt in raw_quote.split("\n[…]\n"):
+                    match = next((c for c in reversed(contexts)
+                                  if excerpt.strip() and excerpt in c["task_prompt"]), None)
+                    if match is not None:
+                        refs.append({"kind": "task_prompt", "checkpoint": match["checkpoint"],
+                                     "criterion_id": None, "quote": excerpt, "purpose": "definition",
+                                     "supports": fields["check"]})
+                if len(refs) > 1:
+                    record["quote_binding"] = "declared_parent_and_verified_prompt"
+            # Preserve source wording, including check/expect distinctions and matching windows.
+            # Flat v5 has no structured role, timing classification, or separately scored cases.
+            rubric["requirements"].append({"id": aid, "source_quote": quote, "observable": fields["check"]})
+            rubric["atoms"].append({
+                "id": aid, "requirement_id": aid, "dimension": dimension, "category": "MECHANICS",
+                "template": {"property": fields["text"], "observable": fields["check"], "numeric_mode": None,
+                             "temporal_mode": None, "throughout": False},
+                "role": None, "role_reason": "No authored role in the v5 export.",
+                "open_questions": ["Role not declared in the source export."],
+                "source_refs": refs, "shared_execution_id": None,
+                "contract": {"target": {"description": fields["text"], "identity_rule": fields["check"]},
+                             "conditions": [fields["when"]], "input_or_trigger": fields["do"],
+                             "expected": fields["expect"],
+                             "evidence": [{"kind": k, "requirement": v} for k, v in evidence.items()],
+                             "observation": {"start": fields["when"], "end": "After the declared check window.",
+                                             "clock": None, "sampling": None},
+                             "tolerance": {"value": None, "basis": fields["tolerance"] or "Not declared in the export."},
+                             "cases": []},
+            })
+            record["status"] = "CANDIDATE"
+        rubrics.append(rubric)
+    return {"checkpoint": checkpoint, "rubrics": rubrics}, audit
+
+
+def validate_candidate(document, request, criteria):
+    tracks = {row["id"]: row["rubric_track"] for row in criteria}
+    if (document.get("schema") != CANDIDATE_SCHEMA
+            or document.get("input_sha256") != candidate_input_hash(request, tracks)):
+        raise ValueError("HardBench v5 candidate differs from its bound prompt, history, or criteria")
+    detailed = DetailedRubrics.model_validate(document["detailed_rubrics"])
+    detailed.validate_against(DecompositionRequest.model_validate(request))
+    return detailed
+
+
+def validate_publication(candidate, artifact, path):
+    detailed = DetailedRubrics.model_validate(candidate["detailed_rubrics"]).model_dump(mode="json")
+    origin = artifact.get("review_origin", {})
+    if (path is None or artifact.get("assurance_mode") != "advisory_audit"
+            or artifact["detailed_rubrics"] != detailed
+            or origin.get("kind") != "HARDBENCH_V5_ADVISORY_REVIEW"
+            or origin.get("source") != candidate["source"]
+            or origin.get("candidate_sha256") != specification_hash(candidate)):
+        raise ValueError("Published HardBench specification differs from the imported candidate")
+    path = Path(path).with_name("response.json")
+    raw = read_object(path.read_bytes())
+    if (origin.get("response_sha256") != specification_hash(raw)
+            or artifact["semantic_audit"] != SemanticReview.model_validate(raw).model_dump(mode="json")):
+        raise ValueError("Published HardBench specification differs from the retained review")
+
+
+def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
+    """Return a trajectory manifest backed by exact inputs and unreviewed candidates."""
+    decomposition_path, bindings_path, output_dir = map(lambda p: Path(p).resolve(),
+                                                        (decomposition_path, bindings_path, output_dir))
+    raw = decomposition_path.read_bytes()
+    bindings_raw = bindings_path.read_bytes()
+    source, binding = read_object(raw), read_object(bindings_raw)
+    if source.get("schema_version") != SOURCE_SCHEMA:
+        raise ValueError(f"Expected {SOURCE_SCHEMA}")
+    source_rounds, bound = source["rounds"], binding["rounds"]
+    cps = list(range(1, len(source_rounds) + 1))
+    if (not cps or [r["round"] for r in source_rounds] != cps
+            or any(type(r["round"]) is not int for r in source_rounds)
+            or any(type(r["checkpoint"]) is not int for r in bound)
+            or sorted(r["checkpoint"] for r in bound) != cps):
+        raise ValueError("Bind every source checkpoint exactly once; source rounds must be consecutive")
+    bound = {r["checkpoint"]: r for r in bound}
+    root = (bindings_path.parent / text(binding.get("root"), "root")).resolve()
+    if output_dir.is_relative_to(root):
+        raise ValueError("Write evaluation inputs outside the game root")
+    isolated = binding.get("isolated_checkpoints", False)
+    if type(isolated) is not bool:
+        raise ValueError("isolated_checkpoints must be a JSON boolean")
+    if isolated:
+        root = folder_root(str(root))
+    else:
+        entries = set(scan_folder(str(root))["entries"])
+    manifest = {"scoring_protocol": RUBRIC_CP_PROTOCOL, "scoring_mode": "scene_harness",
+                "root": str(root), "title": text(source["title"], "title"), "final_checkpoint": len(cps),
+                "rounds": []}
+    if isolated:
+        manifest["isolated_checkpoints"] = True
+    for key in ("judge_harness", "progress_harness", "decomposition_harness", "judge_timeout",
+                "task_timeout", "record_video", "checkpoint_concurrency"):
+        if key in binding:
+            manifest[key] = binding[key]
+    source_ref = {"schema": SOURCE_SCHEMA, "task": text(source["task_key"], "task_key"),
+                  "sha256": hashlib.sha256(raw).hexdigest()}
+    projections, projection_sha256 = {}, None
+    if "projection_file" in binding:
+        projection_path = bindings_path.parent / text(binding["projection_file"], "projection_file")
+        projections, projection_sha256 = load_projections(projection_path, source_ref)
+    reports = []
+    atom_ids = set()
+    for cp, row in zip(cps, source_rounds):
+        item = bound[cp]
+        entry = text(item["entry"], f"cp{cp} entry")
+        scan_entry = entry
+        if isolated:
+            directory = f"cp{cp:02d}"
+            prefix, _, scan_entry = entry.partition("/")
+            cp_root = root / directory
+            if prefix != directory or not scan_entry or cp_root.resolve() != cp_root:
+                raise ValueError(f"cp{cp}: entry must be inside its own {directory}/ directory")
+            entries = set(scan_folder(str(cp_root))["entries"])
+        if scan_entry not in entries:
+            raise ValueError(f"cp{cp}: missing actual game entry: {entry}")
+        prompt_file = (bindings_path.parent / text(item["prompt_file"], f"cp{cp} prompt_file")).resolve()
+        prompt_raw = prompt_file.read_bytes()
+        prompt = blind(prompt_raw.decode("utf-8-sig"), f"cp{cp} original prompt")
+        criteria = []
+        for key, track in (("parents", "public"), ("hidden_parents", "hidden")):
+            for parent in row[key]:
+                pid = blind(parent["parent_id"], "parent_id")
+                original = blind(parent["parent_text"], f"{pid}.parent_text")
+                weight = parent["weight"]
+                if type(weight) not in {int, float}:
+                    raise ValueError(f"{pid}: weight must be a JSON number")
+                effective_weight(weight)
+                criteria.append({"id": pid, "description": original, "weight": weight, "rubric_track": track})
+                if not parent["atoms"] or parent.get("unresolved"):
+                    raise ValueError(f"{pid}: empty atoms or source unresolved fields need explicit handling")
+                for atom in parent["atoms"]:
+                    aid = blind(atom["atom_id"], "atom_id")
+                    if aid in atom_ids or atom["parent_id"] != pid:
+                        raise ValueError(f"{aid}: duplicate atom or mismatched parent link")
+                    atom_ids.add(aid)
+        manifest["rounds"].append({"checkpoint": cp, "entry": entry, "prompt": prompt, "criteria": criteria})
+        report = {"checkpoint": cp, "prompt": {"path": str(prompt_file),
+                                                "sha256": hashlib.sha256(prompt_raw).hexdigest()}}
+        if "rubric_file" in item:
+            path = (bindings_path.parent / text(item["rubric_file"], "rubric_file")).resolve()
+            report["rubric"] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        reports.append(report)
+    candidates = {}
+    for item, compiled, row, report in zip(manifest["rounds"], compile_rounds(manifest), source_rounds, reports):
+        request = DecompositionRequest.model_validate(compiled["decomposition_request"]).model_dump(mode="json")
+        detailed, audit = project_round(row, request, projections)
+        tracks = {c["id"]: c["rubric_track"] for c in compiled["criteria"]}
+        candidate = {"schema": CANDIDATE_SCHEMA, "source": source_ref,
+                     "input_sha256": candidate_input_hash(request, tracks), "detailed_rubrics": detailed}
+        validate_candidate(candidate, request, compiled["criteria"])
+        name = f"cp{item['checkpoint']:02d}.candidate.json"
+        candidates[name] = candidate
+        item["rubric_candidate_file"] = name
+        report.update(candidate=name, counts=dict(Counter(r["status"] for r in audit)), atoms=audit)
+    if projections:
+        raise ValueError("Projection sidecar targets unknown or inactive atoms")
+    output_dir.mkdir(parents=True, exist_ok=False)
+    for name, candidate in candidates.items():
+        atomic_write_json(output_dir / name, candidate, exclusive=True)
+    audit_document = {
+        "source": {**source_ref, "path": str(decomposition_path)},
+        "bindings_sha256": hashlib.sha256(bindings_raw).hexdigest(), "rounds": reports,
+        "semantic_review": "NOT_RUN", "evidence_capture": "NOT_RUN", "formal_ranking": False,
+    }
+    if projection_sha256 is not None:
+        audit_document["projection_sha256"] = projection_sha256
+    atomic_write_json(output_dir / "import-audit.json", audit_document, exclusive=True)
+    path = output_dir / "trajectory.json"
+    atomic_write_json(path, manifest, exclusive=True)
+    return path
+
+
+async def review_candidate(candidate, request, criteria, work, *, harness, timeout, model_call=None):
+    """Freeze exactly the imported atoms only after an actual advisory review response."""
+    from app.services.rubric_decomposition.prompt import REVIEW_PROMPT
+    from app.services.scene_harness import invoke_json
+
+    detailed = validate_candidate(candidate, request, criteria)
+    work.mkdir(parents=True, exist_ok=False)
+    payload = {"original_request": request, "candidate": detailed.model_dump(mode="json")}
+    prompt = REVIEW_PROMPT + REVIEW_RULES
+    atomic_write_json(work / "request.json", payload)
+    atomic_write_json(work / "schema.json", SemanticReview.model_json_schema())
+    (work / "prompt.txt").write_text(prompt, encoding="utf-8")
+    raw_review = await (model_call or invoke_json)(work, prompt, "review", harness, timeout, data_only=True)
+    atomic_write_json(work / "response.json", raw_review)
+    review = SemanticReview.model_validate(raw_review)
+    review.validate_against(DecompositionRequest.model_validate(request), detailed)
+    semantic = review.model_dump(mode="json")
+    ids = [row["id"] for row in request["rubrics"]]
+    artifact = {
+        "module": "rubric_decomposition", "version": VERSION, "status": "SPECIFICATION_ONLY",
+        "harness": harness, "assurance_mode": "advisory_audit",
+        "prompt_sha256": specification_hash(payload),
+        "review_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "input": request, "detailed_rubrics": payload["candidate"],
+        "parent_tracks": {row["id"]: row["rubric_track"] for row in criteria},
+        "semantic_audit": semantic,
+        "joint_audit": {"checked_original_ids": ids, "checked_parent_ids": ids,
+                        "issues": [], "semantic_audit": semantic},
+        "review_origin": {"kind": "HARDBENCH_V5_ADVISORY_REVIEW", "source": candidate["source"],
+                          "candidate_sha256": specification_hash(candidate),
+                          "response_sha256": specification_hash(raw_review)},
+    }
+    artifact = validate_rubric_specification(artifact, criteria, prompt=request["task_prompt"])
+    atomic_write_json(work / "detailed_rubrics.json", artifact, exclusive=True)
+    return artifact
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--decomposition", required=True, type=Path)
+    parser.add_argument("--bindings", required=True, type=Path)
+    parser.add_argument("--output-dir", required=True, type=Path)
+    args = parser.parse_args()
+    print(prepare_trajectory(args.decomposition, args.bindings, args.output_dir))
+
+
+if __name__ == "__main__":
+    main()

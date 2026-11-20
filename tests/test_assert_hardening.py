@@ -10,7 +10,7 @@
 import asyncio
 import copy
 
-from app.services.judge import _fuse_verdicts
+from app.services.deprecated.judge import _fuse_verdicts
 from probe_longhorizon import assert_engine as ae
 from probe_longhorizon import telemetry_check as tc
 

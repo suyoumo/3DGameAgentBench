@@ -348,7 +348,7 @@ async def main() -> int:
     args = ap.parse_args()
 
     from app.config import settings
-    from app.services.judge import _collect_evidence
+    from app.services.deprecated.judge import _collect_evidence
     from app.services.scoring import JudgeUnmeasurable
 
     names = [args.only] if args.only else list(FIXTURES)
