@@ -1,6 +1,8 @@
 """Bounded visual acquisition; actor decisions are audit data, never verdicts."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
 import hashlib
 import json
 import math
@@ -79,6 +81,21 @@ class _RejectedNativeDecision(Exception):
     """An archived, unexecuted response that consumes one actor decision."""
 
 
+# A transient failed send is resent unchanged inside the same decision; it never
+# refills the decision budget and every send keeps its own invocation receipt.
+DECISION_SEND_ATTEMPTS = 3
+# Shared request slots are bounded by the other roles' own provider timeouts.
+# This finite bound only keeps the host clock check on the queue step.
+QUEUE_LIMIT_MS = 3_600_000
+
+
+def _transient(error):
+    """429, 5xx/transport, timeout or an unparsable reply; not credentials or truncation."""
+    from app.services.scoring import JudgeUnmeasurable
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, JudgeUnmeasurable) and error.kind in {"rate_limit", "service", "invalid_scene_attempt"})
+
+
 PROMPT = """Collect evidence from the EXISTING game; you are not its judge.
 Read the attached actual screenshot, timestamped state, frozen scenario and contracts.
 Choose a short native action fragment to observe the requested feature, or stop.
@@ -106,12 +123,12 @@ def _fail(message):
     raise InvalidAttempt(message)
 
 
-def _file(work, relative, directory):
+def _file(work, relative, directory, *, nonempty=True):
     if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
         _fail("unsafe adaptive evidence path")
     path = (work / relative).resolve()
     if (not path.is_relative_to(work.resolve() / directory)
-            or not path.is_file() or not path.stat().st_size):
+            or not path.is_file() or nonempty and not path.stat().st_size):
         _fail(f"missing or unsafe adaptive evidence: {relative}")
     return path
 
@@ -122,7 +139,9 @@ def adaptive_capture_files(work):
     result = {}
     for path in sorted((work / "acquisition").rglob("*")):
         if path.is_file():
-            _file(work, path.relative_to(work).as_posix(), "acquisition")
+            # A retained failed send may hold an empty provider body. Required
+            # decision files are size-checked when the capture is validated.
+            _file(work, path.relative_to(work).as_posix(), "acquisition", nonempty=False)
             result[path.relative_to(work).as_posix()] = _sha(path)
     return result
 
@@ -284,6 +303,53 @@ class AdaptiveCapture:
                     self.persist()
                     _fail(str(error))
 
+    async def _send(self, directory, step, record, save):
+        """One decision's request, resent only after a failed send; every send is retained."""
+        name = f"acquire-{step:04d}"
+
+        def decide():
+            return self.timing.run(
+                "adaptive decision",
+                lambda: self.model_call(directory, PROMPT, name, self.policy.harness_id,
+                                        self.policy.decision_timeout_s, data_only=True,
+                                        data_images=[directory / "observation.png"]),
+                limit_ms=self.policy.decision_timeout_s * 1000)
+
+        for attempt in range(1, DECISION_SEND_ATTEMPTS + 1):
+            sent = set(directory.glob("invocations/*"))
+            try:
+                if self.request_slot is None:
+                    return await decide()
+                async with AsyncExitStack() as slot:
+                    # Waiting for a shared slot and pacing is a separate host step,
+                    # not actor time. A stop is honoured before a scene's first
+                    # decision; once one is archived, the live session finishes.
+                    _, record["queue"] = await self.timing.run(
+                        "adaptive decision queue",
+                        lambda: slot.enter_async_context(self.request_slot(in_flight=step > 1)),
+                        limit_ms=QUEUE_LIMIT_MS)
+                    return await decide()
+            except Exception as error:
+                attempted = sorted(set(directory.glob("invocations/*")) - sent)
+                integrity = self.row.get("integrity_error")
+                timed_out = (integrity is not None and integrity.get("operation") == "adaptive decision"
+                             and integrity.get("reason") == "driver_operation_timeout")
+                if (attempt == DECISION_SEND_ATTEMPTS or not attempted
+                        or not (timed_out or integrity is None and _transient(error))):
+                    raise
+                failure = {"attempt": attempt, "error": f"{type(error).__name__}: {error}"[:2000],
+                           "invocations": [path.relative_to(directory).as_posix() for path in attempted]}
+                if timed_out:
+                    # Actor latency, not a driver interruption: keep it with the send.
+                    failure["timeout"] = self.row.pop("integrity_error")
+                record.setdefault("provider_failures", []).append(failure)
+                save()
+                # A CLI transport reuses this output path; its bytes stay in the invocation.
+                (directory / f"{name}.json").unlink(missing_ok=True)
+                delay = 2 ** (attempt - 1)
+                await self.timing.run("adaptive decision retry wait", lambda: asyncio.sleep(delay),
+                                      expected_ms=delay * 1000)
+
     async def _next_batch(self):
         cursor = len(self.row["actions"])
         if cursor >= self.policy.max_actions:
@@ -317,21 +383,8 @@ class AdaptiveCapture:
             self.persist()
 
         save()
-
-        async def call():
-            invoke = lambda: self.model_call(directory, PROMPT, f"acquire-{step:04d}",
-                                             self.policy.harness_id, self.policy.decision_timeout_s,
-                                             data_only=True, data_images=[directory / "observation.png"])
-            if self.request_slot is None:
-                return await invoke()
-            # A stop is honoured before the first actor request. Once a decision
-            # is archived, the live session finishes instead of being discarded.
-            async with self.request_slot(in_flight=step > 1):
-                return await invoke()
-
         try:
-            response, interval = await self.timing.run(
-                "adaptive decision", call, limit_ms=self.policy.decision_timeout_s * 1000)
+            response, interval = await self._send(directory, step, record, save)
             atomic_write_json(directory / "response.json", response)
             parsed, invocation = _invocation(directory, f"acquire-{step:04d}", self.settings, request)
             if parsed != response:
