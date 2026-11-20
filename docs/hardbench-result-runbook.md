@@ -21,6 +21,8 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
 
 评估命令返回 `3` 表示已生成报告但未达到完整评分条件，不应用作完成成绩。
 
+正式导出包校验失败时，可在仓库运行 `.venv/bin/python scripts/inspect_authoring_package.py "/导出包根目录"`，查看清单中哪些文件缺失、变更、多出或为链接。该命令只读，不解压日志，不调用 judge。返回 `0` 只说明清单匹配，不能证明题面、模型身份或游戏来源已经核实；它不能生成或授权排名。
+
 | 跑题产物 | 评估器怎样处理 |
 | --- | --- |
 | 正式 `arena-authoring-task-package` 导出目录 | 仅有一个 build 时直接传包根；有多个模型或多次运行时传原包内对应的 `builds/<build>/`，不要把它单独拷走。读取该次生成的模型回执、已发布的逐轮入口，并将冻结题面与评分包对照。 |
