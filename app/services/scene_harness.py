@@ -772,15 +772,15 @@ def source_inventory(source_dir: Path, sources, omitted):
 
 
 CODEX_XHIGH_SUFFIX = "@xhigh"
-HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-sol{CODEX_XHIGH_SUFFIX}"
+HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-terra{CODEX_XHIGH_SUFFIX}"
 
 
 def scene_codex_model(harness_id: str, *, allow_xhigh: bool = False) -> str | None:
     """Resolve scene-only Codex selectors without adding generation presets."""
     if allow_xhigh:
         harness_id = harness_id.removesuffix(CODEX_XHIGH_SUFFIX)
-    if harness_id == "codex+gpt-6.1-sol":
-        return "gpt-6.1-sol"
+    if harness_id in ("codex+gpt-6.1-sol", "codex+gpt-6.1-terra"):
+        return harness_id.removeprefix("codex+")
     spec = get_harness_spec(harness_id)
     if spec and spec.binary == "codex":
         args = spec.args_template

@@ -21,6 +21,8 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
 
 评估命令返回 `3` 表示已生成报告但未达到完整评分条件，不应用作完成成绩。
 
+只评最后一轮时，预检和正式运行都加 `--final-round-only`。结果仍须包含全部轮次快照以核对跑题身份，但只复核、取证和评判最终检查点；较早轮次只作为该轮题面历史，因此冻结输入与完整运行的最后一轮相同。范围写入运行身份：运行ID不同，不会续跑或混入完整轨迹报告。报告的 `summary.evaluation_scope` 为 `final_checkpoint`，`evaluated_checkpoints` 为最后一轮；此时 `summary.complete` 只表示该轮评分完整，`trajectory` 与 `trajectory_scores` 为 `null`，只使用 `final`/`final_scores`，不能当作轨迹成绩。不加该参数时行为与以前相同。
+
 | 跑题产物 | 评估器怎样处理 |
 | --- | --- |
 | 正式 `arena-authoring-task-package` 导出目录 | 仅有一个 build 时直接传包根；有多个模型或多次运行时传原包内对应的 `builds/<build>/`，不要把它单独拷走。读取该次生成的模型回执、已发布的逐轮入口，并将冻结题面与评分包对照。 |
@@ -43,4 +45,6 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
 
 该目录是评估侧私有运行目录，不应整目录交给跑题模型。Arena 服务的数据库和取证缓存仍由服务自身配置；换输出目录不迁移这些服务数据。此入口使用 `rubric_cp_v1`，不会自动批准发布实验批次。
 
-新包的评估侧固定使用 `codex+gpt-6.1-sol@xhigh`：含评分规格复核、场景构建与评判，以及启用时的进度模型。使用 Codex CLI 传输，不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。这不改变游戏**生成侧**的实测条件：正式 authoring Codex ACP 使用其 preset 的 `xhigh`；旧实验手册中的 `medium` 是历史对照，不应修改旧成绩的标签。
+HardBench v5 `evaluate` 入口默认使用 `codex+gpt-6.1-terra@xhigh`：评分规格复核、场景构建、判分及启用的进度模型使用同一选择器。CLI 发出 `-m gpt-6.1-terra -c model_reasoning_effort="xhigh"`。所选模型写入运行身份；新运行不会覆盖或续跑旧 Sol 报告。复现旧条件时，在预检和正式命令中都显式加 `--judge-harness codex+gpt-6.1-sol@xhigh`，并使用对应的冻结代码版本。
+
+更新后重启 Arena；启动器和服务的 `PATH` 都需要能访问已登录、获准使用目标模型的 `codex`。不要设置 `ARENA_JUDGE_TRANSPORT=zcode-agent`。此入口当前只接受 Codex `@xhigh` 选择器。judge 默认值不改变游戏生成侧的模型或历史成绩。
