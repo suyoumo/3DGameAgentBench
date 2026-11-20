@@ -1177,10 +1177,11 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
             continue
         if previous is not None and ((previous / "runtime.json").exists() or (previous / "game").exists()):
             status = read(previous / "validation-status.json") if (previous / "validation-status.json").exists() else {}
-            if previous != work and not status.get("error"):
-                # An old process crash may have lost its exception. Re-run this
-                # approved plan once here to retain the real error or a valid
-                # capture; the old incomplete evidence is never overwritten.
+            if previous != work and (not status.get("error") or status.get("status") == "PAUSED"):
+                # An old process crash may have lost its exception, and a pause
+                # reason is not a capture result. Re-run this approved plan once
+                # here to retain the real error or a valid capture; the old
+                # incomplete evidence is never overwritten.
                 continue
             cause = status.get("error", "Interrupted acquisition retained; use a new acquisition attempt")
             raise CandidateFailure("capture", RuntimeError(cause))

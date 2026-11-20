@@ -888,6 +888,27 @@ def test_stop_before_browser_slot_resumes_same_candidate_without_repair(setup, t
     assert [a["status"] for a in driver.read(work / "acquisition-attempts.json")["attempts"]] == ["completed"]
 
 
+def test_paused_origin_reason_is_not_carried_into_reuse_as_capture_failure(setup, tmp_path, monkeypatch):
+    source, spec, _, _, policy, calls, captures = setup
+    origin, work = tmp_path / "paused", tmp_path / "reused"
+
+    async def interrupted(*args, **kwargs):
+        raise driver.EvaluationInterrupted("Stop file requested: STOP")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver, "execute_plan", interrupted)
+        with pytest.raises(driver.EvaluationInterrupted):
+            asyncio.run(driver.acquire(origin, spec, source, "index.html", policy, driver.Pool(10)))
+    # run_parent publishes the pause reason; it is not a capture result.
+    driver.write(origin / "validation-status.json", {
+        "status": "PAUSED", "error_type": "EvaluationInterrupted", "error": "Stop file requested: STOP"})
+    before = driver.files(origin)
+    assert asyncio.run(driver.acquire(work, spec, source, "index.html", policy, driver.Pool(10),
+                                      reuse_from=origin)) == work
+    assert len(calls) == 2 and captures == [work] and driver.files(origin) == before
+    assert not (work / "acquisition-attempts").exists() and not (work / "candidate-failure.json").exists()
+
+
 def test_completed_max_acquisition_and_capture_reused_under_high_without_calls(setup, tmp_path, monkeypatch):
     budget_fixture(setup, monkeypatch, [])
     setup[4].pop("max_output_tokens_ceiling")
