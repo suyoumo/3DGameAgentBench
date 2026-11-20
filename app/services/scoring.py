@@ -88,6 +88,7 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
     ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
                     r"|first payload timeout|idle timeout waiting for SSE"),
     ("service", r"custom model service error|service error|internal server error|500 internal"
+                r"|selected model is at capacity|model is at capacity|experiencing high load|server_overloaded"
                 r"|upstream (error|timeout)|model service unavailable|service unavailable"
                 r"|bad gateway|http 50[023]\b|50[023] (internal|bad gateway|service unavailable)"),
 ]

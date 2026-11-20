@@ -20,10 +20,13 @@ BACKOFF_SECONDS = (60, 180, 600, 1200)
 TIMEOUT_RETRIES = 1
 PROCESS_EXIT_RETRIES = 2
 PROCESS_EXIT_WAIT_SECONDS = 30
-USAGE_LIMIT_MAX_WAIT_SECONDS = 6 * 3600
+# In-evaluation waits stay well inside run_folder_trajectory's task polling window (6 h by
+# default); a longer limit stops the evaluation as quota and the launcher waits instead.
+USAGE_LIMIT_MAX_WAIT_SECONDS = 2 * 3600
 USAGE_LIMIT_DEFAULT_WAIT_SECONDS = 1800
-USAGE_LIMIT_MAX_WAITS = 12
+USAGE_LIMIT_MAX_WAITS = 4
 USAGE_LIMIT_MARGIN_SECONDS = 120
+USAGE_LIMIT_JUST_PASSED_SECONDS = 1800  # a stated clock time this recent means "now", not tomorrow
 
 _UNITS = {"day": 86400, "hour": 3600, "hr": 3600, "minute": 60, "min": 60, "second": 1, "sec": 1}
 
@@ -78,6 +81,8 @@ def usage_limit_reset_seconds(detail, now=None):
             return max(0.0, (target - now).total_seconds())
         target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if target <= now:
+            if (now - target).total_seconds() <= USAGE_LIMIT_JUST_PASSED_SECONDS:
+                return 0.0
             target += timedelta(days=1)
         return (target - now).total_seconds()
     if re.search(r"try again", text, re.IGNORECASE):
@@ -115,22 +120,26 @@ def retry_delay(error, retry_index, *, call_name=None, now=None):
 
 async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, on_wait=None, ledger=None,
                           **call_kwargs):
-    """Run one model call, waiting out transient failures. Every wait is appended to `ledger`."""
-    retry_index = 0
+    """Run one model call, waiting out transient failures. Every wait is appended to `ledger`.
+
+    Each failure kind has its own retry count, so a rate limit does not use up the timeout retry.
+    """
+    retries = {}
     while True:
         try:
             return await model_call(work, prompt, name, harness, timeout, **call_kwargs)
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            delay = retry_delay(error, retry_index, call_name=name)
+            kind = "timeout" if isinstance(error, TimeoutError) else getattr(error, "kind", type(error).__name__)
+            delay = retry_delay(error, retries.get(kind, 0), call_name=name)
             if delay is None:
                 raise
-            entry = {"call": name, "retry": retry_index + 1, "wait_seconds": delay,
+            retries[kind] = retries.get(kind, 0) + 1
+            entry = {"call": name, "kind": kind, "retry": retries[kind], "wait_seconds": delay,
                      "error_type": type(error).__name__, "error": str(error)[:1000]}
             if ledger is not None:
                 ledger.append(entry)
             if on_wait is not None:
                 await on_wait(entry)
             await _sleep(delay)
-            retry_index += 1

@@ -38,9 +38,11 @@ repair_feedback. Return a PATCH in the same schema:
   into several with new unique ids, but every id in keep_flagged_ids must still be returned (a
   carried_forward scenario depends on it). Never return or change a carried_forward scenario; a
   repaired scenario may name one in depends_on.
-- unplannable: only flagged_cases that genuinely have no safe feasible native route.
-Every flagged case must be covered exactly once, by your scenarios or by unplannable. Do not
-cover any other case.
+- unplannable: only flagged_cases (or open_unplannable_cases) that genuinely have no safe
+  feasible native route.
+Every flagged case must be covered exactly once, by your scenarios or by unplannable. A case in
+open_unplannable_cases (an earlier unplannable declaration the audit may dispute) may instead be
+covered by one of your scenarios; its declaration is then dropped. Do not cover any other case.
 """
 
 TARGETED_REVIEW_RULES = """
@@ -49,10 +51,11 @@ exactly those in checked_scenario_ids. plan.json holds the repaired scenarios, a
 scenario that uses a definition the repair changed, every insertion, and the unplannable
 declarations for flagged cases. The host states below which insertions are frozen and which
 accepted scenarios are in scope. Accepted scenarios that are not in plan.json were audited with the
-frozen insertions and are out of scope. Audit the NEW insertions for bridge safety, and check that
-they do not redefine, overwrite, wrap or mutate anything defined by a frozen insertion or by the
-game. Report such interference, or any defect the new insertions cause in an out-of-scope accepted
-scenario, as an adapter issue with empty scenario_ids.
+frozen insertions and are out of scope. Audit the NEW insertions for bridge safety. A new insertion
+may redefine or extend a definition from a frozen insertion: the host has then put every accepted
+scenario that uses it into plan.json, so audit those scenarios against the code as it now runs.
+Report as an adapter issue with empty scenario_ids only an unsafe or active-on-load effect, or a
+defect the new insertions cause in an accepted scenario that is NOT in plan.json.
 """
 
 
@@ -196,6 +199,8 @@ def targeted_request(state):
         "flagged_scenario_ids": flagged_ids,
         "keep_flagged_ids": [sid for sid in flagged_ids if sid in needed],
         "flagged_cases": [case for s in state["flagged"] for case in scenario_cases(s)],
+        "open_unplannable_cases": [{"atom_id": u["atom_id"], "case_id": u["case_id"]}
+                                   for u in state["unplannable"]],
         "carried_forward_scenario_ids": [s["id"] for s in state["carried"]],
         "carried_forward_scenarios": copy.deepcopy(state["carried"]),
         "frozen_insertion_count": len(state["frozen_insertions"]),
@@ -301,13 +306,26 @@ def scene_uses(scene, names):
     return used
 
 
+def _prerequisite_scenes(scenario, owners):
+    """Scenes this scene must follow: depends_on plus owners of its checks' prerequisite cases."""
+    needed = set(scenario.get("depends_on") or [])
+    for check in scenario.get("atomic_checks") or []:
+        for prerequisite in check.get("prerequisites") or []:
+            owner = owners.get(case_key(prerequisite))
+            if owner is not None and owner != scenario["id"]:
+                needed.add(owner)
+    return needed
+
+
 def _dependency_order(scenarios):
-    """Stable order in which every dependency on a present scene comes first."""
+    """Stable topological order: a scene comes after every present scene it depends on."""
+    owners = {case_key(c): s["id"] for s in scenarios for c in s.get("atomic_checks") or []}
     present = {s["id"] for s in scenarios}
+    needs = {s["id"]: _prerequisite_scenes(s, owners) & present for s in scenarios}
     done, ordered, pending = set(), [], list(scenarios)
     while pending:
         for index, scenario in enumerate(pending):
-            if all(dep in done or dep not in present for dep in scenario.get("depends_on") or []):
+            if needs[scenario["id"]] <= done:
                 ordered.append(scenario)
                 done.add(scenario["id"])
                 del pending[index]
@@ -328,27 +346,49 @@ def merge_patch(state, patch):
     """
     carried = {s["id"]: s for s in state["carried"]}
     flagged_keys = {case_key(c) for s in state["flagged"] for c in scenario_cases(s)}
+    open_keys = {case_key(u) for u in state["unplannable"]}
     frozen = state["frozen_insertions"]
     returned = patch.get("scenarios") or []
     repaired = [copy.deepcopy(s) for s in returned if s["id"] not in carried]
+    duplicates = sorted({s["id"] for s in repaired if [r["id"] for r in repaired].count(s["id"]) > 1})
+    if duplicates:
+        raise ValueError(f"targeted repair returned duplicate scenario ids: {duplicates}")
     builder_copies = [{"scenario_id": s["id"], "identical": s == carried[s["id"]]}
                       for s in returned if s["id"] in carried]
-    new_insertions = [copy.deepcopy(i) for i in patch.get("insertions") or [] if i not in frozen]
+
+    def code_identity(insertion):  # A reworded rationale does not change what runs.
+        return insertion["path"], insertion["before"], insertion["code"]
+    frozen_code = {code_identity(i) for i in frozen}
+    new_insertions = [copy.deepcopy(i) for i in patch.get("insertions") or []
+                      if code_identity(i) not in frozen_code]
     # Frozen insertions always stay, first and verbatim; new code runs after them. A builder that
     # redefines or mutates a frozen definition instead of adding new names (observed: it re-emitted
     # the whole window.__evalHarness bridge) changes what accepted scenes run, so every accepted
     # scene that uses such a definition is audited again. Detection over-approximates: a false
     # positive costs one extra audit, a miss is backstopped by the re-audit's global finding.
-    frozen_names = set().union(*(global_definitions(i["code"]) for i in frozen)) if frozen else set()
+    frozen_defs = [global_definitions(i["code"]) for i in frozen]
+    frozen_names = set().union(*frozen_defs) if frozen else set()
     affected = set().union(*(mutated_globals(i["code"], frozen_names) for i in new_insertions)) \
         if new_insertions else set()
+    # Transitive: a frozen definition whose code uses a changed one now behaves differently too.
+    while True:
+        wrappers = set().union(*(names for names, insertion in zip(frozen_defs, frozen)
+                                 if not names <= affected and scene_uses({"code_js": insertion["code"]}, affected))) \
+            if frozen else set()
+        if wrappers <= affected:
+            break
+        affected |= wrappers
     rescoped = [sid for sid, scene in carried.items() if scene_uses(scene, affected)]
     carried = {sid: scene for sid, scene in carried.items() if sid not in rescoped}
     rescoped_scenes = {sid: copy.deepcopy(s) for s in state["carried"] if (sid := s["id"]) in rescoped}
-    kept_unplannable = [u for u in state["unplannable"] if case_key(u) not in flagged_keys]
+    patchable = flagged_keys | open_keys
+    repaired_keys = {case_key(c) for s in repaired for c in scenario_cases(s)}
     patch_unplannable = patch.get("unplannable") or []
-    added = [copy.deepcopy(u) for u in patch_unplannable if case_key(u) in flagged_keys]
-    ignored_unplannable = [copy.deepcopy(u) for u in patch_unplannable if case_key(u) not in flagged_keys]
+    added = [copy.deepcopy(u) for u in patch_unplannable
+             if case_key(u) in patchable and case_key(u) not in repaired_keys]
+    ignored_unplannable = [copy.deepcopy(u) for u in patch_unplannable if case_key(u) not in patchable]
+    replaced = flagged_keys | repaired_keys | {case_key(u) for u in added}
+    kept_unplannable = [u for u in state["unplannable"] if case_key(u) not in replaced]
     repaired_by_id = {s["id"]: s for s in repaired}
     ordered, placed = [], set()
     for sid in (s["id"] for s in state["plan"]["scenarios"]):
@@ -375,16 +415,18 @@ def merge_patch(state, patch):
         "rescoped_accepted_scenario_ids": rescoped,
         "builder_copies_of_carried_scenarios": builder_copies,
         "ignored_unplannable_outside_flagged_cases": ignored_unplannable,
+        "patched_unplannable_cases": [list(case_key(u)) for u in added],
+        "covered_formerly_unplannable_cases": sorted(list(k) for k in open_keys & repaired_keys),
     }
     return merged, [s["id"] for s in repaired] + rescoped, record
 
 
-def scope_plan(merged, scope_ids, flagged_keys):
-    """The part of a merged plan the scoped re-audit sees: repaired scenes and their declarations."""
+def scope_plan(merged, scope_ids, audited_keys):
+    """The part of a merged plan the scoped re-audit sees: repaired scenes and new declarations."""
     return {**copy.deepcopy(merged),
             "scenarios": [copy.deepcopy(s) for s in merged["scenarios"] if s["id"] in scope_ids],
             "unplannable": [copy.deepcopy(u) for u in merged.get("unplannable") or []
-                            if case_key(u) in flagged_keys]}
+                            if case_key(u) in audited_keys]}
 
 
 def scope_audit(raw, carried_ids):
@@ -399,11 +441,14 @@ def scope_audit(raw, carried_ids):
         return raw, []
     raw = copy.deepcopy(raw)
     if isinstance(raw.get("checked_scenario_ids"), list):
-        raw["checked_scenario_ids"] = [sid for sid in raw["checked_scenario_ids"] if sid not in carried_ids]
+        raw["checked_scenario_ids"] = [sid for sid in raw["checked_scenario_ids"]
+                                       if not (isinstance(sid, str) and sid in carried_ids)]
+    if not isinstance(raw.get("issues"), list):
+        return raw, []  # Leave a malformed audit for validation to reject.
     issues, dropped = [], []
-    for issue in raw.get("issues") or []:
+    for issue in raw["issues"]:
         ids = issue.get("scenario_ids") if isinstance(issue, dict) else None
-        if isinstance(ids, list) and ids:
+        if isinstance(ids, list) and ids and all(isinstance(sid, str) for sid in ids):
             outside = [sid for sid in ids if sid in carried_ids]
             kept = [sid for sid in ids if sid not in carried_ids]
             if outside:
@@ -416,8 +461,7 @@ def scope_audit(raw, carried_ids):
                 continue
             issue = {**issue, "scenario_ids": kept}
         issues.append(issue)
-    if "issues" in raw:
-        raw["issues"] = issues
+    raw["issues"] = issues
     return raw, dropped
 
 

@@ -290,13 +290,14 @@ def test_a_failed_scene_capture_is_repaired_alone(game, tmp_path, monkeypatch):
 
     async def execute(source, entry, safe, work, record_video, *, judge_harness):
         executed.append([s.id for s in safe.scenarios])
-        if len(executed) == 1:
+        if len(executed) <= 2:   # fails on the first run and on the unchanged re-run
             raise TaskCaptureFailure('first: action 0 (click) acquisition timed out; no game result may be inferred')
         return runtime_for([s.id for s in safe.scenarios])
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
     results, proof = run(game, tmp_path, spec, model)
-    assert executed == [['first', 'second'], ['first', 'second']]
+    # A first failure re-runs the same plan; only a repeat sends the scene to a targeted repair.
+    assert executed == [['first', 'second']] * 3 and len(builds) == 2
     assert builds[1]['targeted_repair']['flagged_scenario_ids'] == ['first']
     assert builds[1]['targeted_repair']['carried_forward_scenario_ids'] == ['second']
 
@@ -321,7 +322,7 @@ def test_a_failed_scene_capture_without_repairs_left_is_withheld(game, tmp_path,
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
     results, proof = run(game, tmp_path, spec, model, max_attempts=1)
-    assert executed == [['first', 'second'], ['second']]
+    assert executed == [['first', 'second'], ['first', 'second'], ['second']]
     work = tmp_path / 'attempts' / proof['directory']
     blocked = json.loads((work / 'blocked-adapter.json').read_text())['cases']
     assert {row['scenario_id'] for row in blocked} == {'first'}
@@ -341,10 +342,11 @@ def test_infrastructure_failure_without_a_scene_is_bounded(game, tmp_path, monke
         raise TaskCaptureFailure('game entry did not load: http://127.0.0.1/index.html')
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
-    from app.services.scene_harness import ADVISORY_HOST_ROUNDS, InvalidAttempt
+    from app.services.scene_harness import InvalidAttempt
     with pytest.raises(InvalidAttempt, match='invalid attempts; no result updated'):
         run(game, tmp_path, spec, model, max_attempts=1)
-    assert len(list((tmp_path / 'attempts').glob('attempt-*'))) == 1 + ADVISORY_HOST_ROUNDS
+    # One unchanged re-run; the same unattributed failure again, with no build left, stops.
+    assert len(list((tmp_path / 'attempts').glob('attempt-*'))) == 2
 
 
 # --- transient model-call failures ------------------------------------------------------------
@@ -386,7 +388,7 @@ def test_non_retryable_quota_stops_the_evaluation(game, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('message,seconds', [
-    ("You've hit your usage limit. Upgrade to Pro or try again in 2 hours 5 minutes.", 2 * 3600 + 300),
+    ("You've hit your usage limit. Upgrade to Pro or try again in 1 hour 5 minutes.", 3600 + 300),
     ("You've hit your usage limit. Try again in 45 minutes.", 45 * 60),
 ])
 def test_usage_limit_waits_until_the_stated_reset(message, seconds):
@@ -499,7 +501,7 @@ def test_a_judge_rejected_adapter_is_rebuilt_not_re_executed(game, tmp_path, mon
         if name == 'build':
             request = json.loads((work / 'request.json').read_text())
             if calls.count('build') == 2:
-                assert request['repair_feedback'][-1]['judge_rejected'] is True
+                assert request['repair_feedback'][-1]['judgment_failure']['judge_rejected'] is True
             return plan.model_dump()
         if name == 'review':
             ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
@@ -723,3 +725,231 @@ def test_scene_use_reads_only_the_scene_javascript():
     assert uses({'observe_js': 'state.position.x', 'tests': 'checkpoint position'}, {'position', 'checkpoint'}) == set()
     assert uses({'actions': [{'until_js': '__evalHarness.done()'}]}, {'__evalHarness'}) == {'__evalHarness'}
     assert uses({'prepare_js': "window['A'].x"}, {'A'}) == {'A'}
+
+
+
+# --- second review round -------------------------------------------------------------------
+
+def _runtime_with_unfinished(ids, unfinished, interruption=None):
+    rows = runtime_for(ids)
+    for row in rows:
+        row['error_collection'] = {'completed': row['id'] != unfinished}
+        if row['id'] == unfinished and interruption:
+            row['integrity_error'] = interruption
+    return rows
+
+
+def test_an_unnamed_scene_error_is_traced_through_runtime_and_repaired(game, tmp_path, monkeypatch):
+    """'acquisition condition must return a boolean' names no scene; runtime.json does."""
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    builds, executed = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(json.loads((work / 'request.json').read_text()))
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        executed.append(work.name)
+        ids = [s.id for s in safe.scenarios]
+        if len(executed) <= 2:
+            (work / 'runtime.json').write_text(json.dumps(_runtime_with_unfinished(ids, 'second')))
+            raise InvalidAttempt('acquisition condition must return a boolean')
+        return runtime_for(ids)
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    assert len(executed) == 3 and builds[1]['targeted_repair']['flagged_scenario_ids'] == ['second']
+
+
+def test_a_host_stall_is_re_run_before_the_scene_is_blamed(game, tmp_path, monkeypatch):
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    builds, executed = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(name)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        executed.append(work.name)
+        ids = [s.id for s in safe.scenarios]
+        if len(executed) <= 2:
+            (work / 'runtime.json').write_text(json.dumps(_runtime_with_unfinished(
+                ids, 'first', {'kind': 'driver_interruption_or_clock_discontinuity'})))
+            raise InvalidAttempt('first: driver interruption or clock discontinuity of 45 s')
+        return runtime_for(ids)
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    assert len(executed) == 3 and builds == ['build']      # two stalls re-run, never repaired
+
+
+def test_a_transient_model_failure_during_acquisition_waits_without_spending_host_rounds(
+        game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+    executed = []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        executed.append(work.name)
+        if len(executed) <= 4:   # more failures than host rounds: waits are budgeted separately
+            raise JudgeUnmeasurable('rate_limit', 'Too many requests from the adaptive actor')
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    from app.services import scene_harness
+    monkeypatch.setattr(scene_harness, 'ADVISORY_HOST_ROUNDS', 1)
+    results, proof = run(game, tmp_path, spec, model)
+    assert len(executed) == 5 and no_real_waits == list(model_call_retry.BACKOFF_SECONDS)
+
+
+def test_a_long_usage_limit_during_acquisition_stops_as_quota(game, tmp_path, monkeypatch, no_real_waits):
+    spec, plan = two_scene_spec()
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            return plan.model_dump()
+        ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+        return review_of(ids)
+
+    async def execute(*args, **kwargs):
+        raise JudgeUnmeasurable('usage_limit', "You've hit your usage limit. Try again in 3 days 1 hour.")
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        run(game, tmp_path, spec, model)
+    assert caught.value.kind == 'quota' and no_real_waits == []
+
+
+def test_a_persistent_snapshot_failure_ends_instead_of_looping(game, tmp_path, monkeypatch):
+    from app.services import scene_harness
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    calls = []
+
+    def broken_snapshot(*args, **kwargs):
+        calls.append(1)
+        raise OSError('source volume is gone')
+
+    async def model(*args, **kwargs):
+        raise AssertionError('no model call is reached')
+
+    monkeypatch.setattr(scene_harness, 'snapshot', broken_snapshot)
+    with pytest.raises(InvalidAttempt, match='invalid attempts'):
+        run(game, tmp_path, spec, model)
+    assert len(calls) == scene_harness.ADVISORY_MODEL_ROUNDS
+
+
+def test_a_judgment_failure_with_a_repair_left_rebuilds(game, tmp_path, monkeypatch):
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    builds = []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(json.loads((work / 'request.json').read_text()))
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        if len(builds) == 1:
+            raise InvalidAttempt('judgment input exceeds the character budget')
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    assert len(builds) == 2 and builds[1]['repair_feedback'][-1]['judgment_failure']['occurrence'] == 1
+
+
+def test_dependency_order_honours_check_prerequisites():
+    scenes = [{'id': 'A', 'depends_on': [], 'atomic_checks': [{'atom_id': 'a', 'case_id': 'x', 'prerequisites': [
+                  {'atom_id': 'c', 'case_id': 'x'}]}]},
+              {'id': 'B', 'depends_on': [], 'atomic_checks': [{'atom_id': 'b', 'case_id': 'x', 'prerequisites': [
+                  {'atom_id': 'a', 'case_id': 'x'}]}]},
+              {'id': 'C', 'depends_on': [], 'atomic_checks': [{'atom_id': 'c', 'case_id': 'x'}]}]
+    assert [s['id'] for s in targeted._dependency_order(scenes)] == ['C', 'A', 'B']
+
+
+def test_a_scene_using_a_frozen_wrapper_of_a_changed_definition_is_reaudited():
+    _, dump = _plan_dump()
+    dump['insertions'].append({'path': 'index.html', 'before': '</body>', 'rationale': 'wrapper',
+                               'code': '<script>window.W={go(){return window.A.ready()}}</script>'})
+    dump['scenarios'][1]['prepare_js'] = 'window.W.go()'
+    state = targeted.start_state(dump, review_of(['first', 'second'], ['first']))
+    patch = {'summary': 'p', 'scenarios': [copy.deepcopy(dump['scenarios'][0])], 'unplannable': [],
+             'insertions': [{'path': 'index.html', 'before': '</body>', 'code': '<script>window.A={}</script>',
+                             'rationale': 'repair'}]}
+    merged, scope, record = targeted.merge_patch(state, patch)
+    assert record['rescoped_accepted_scenario_ids'] == ['second']
+    assert record['changed_global_definitions'] == ['A', 'W']
+
+
+def test_a_patch_may_cover_a_disputed_unplannable_case():
+    _, dump = _plan_dump()
+    first, second = dump['scenarios']
+    second_key = targeted.scenario_cases(second)[0]
+    dump['scenarios'] = [first]
+    dump['unplannable'] = [{'atom_id': second_key['atom_id'], 'case_id': second_key['case_id'], 'reason': 'no route'}]
+    state = targeted.start_state(dump, review_of(['first'], ['first']))
+    assert targeted.targeted_request(state)['open_unplannable_cases'] == [
+        {'atom_id': second_key['atom_id'], 'case_id': second_key['case_id']}]
+    patch = {'summary': 'p', 'insertions': [], 'unplannable': [], 'scenarios': [copy.deepcopy(first), copy.deepcopy(second)]}
+    merged, scope, record = targeted.merge_patch(state, patch)
+    assert merged['unplannable'] == [] and sorted(scope) == ['first', 'second']
+    assert record['covered_formerly_unplannable_cases'] == [[second_key['atom_id'], second_key['case_id']]]
+
+
+def test_a_patch_with_duplicate_scenario_ids_is_rejected():
+    _, dump = _plan_dump()
+    state = targeted.start_state(dump, review_of(['first', 'second'], ['first']))
+    with pytest.raises(ValueError, match='duplicate'):
+        targeted.merge_patch(state, {'summary': 'p', 'insertions': [], 'unplannable': [],
+                                     'scenarios': [copy.deepcopy(dump['scenarios'][0])] * 2})
+
+
+def test_a_reworded_rationale_is_not_new_code():
+    _, dump = _plan_dump()
+    dump['scenarios'][1]['prepare_js'] = 'window.A.ready()'
+    state = targeted.start_state(dump, review_of(['first', 'second'], ['first']))
+    patch = copy.deepcopy(dump)
+    patch['insertions'][0]['rationale'] = 'the same bridge, described differently'
+    merged, scope, record = targeted.merge_patch(state, patch)
+    assert record['new_insertion_count'] == 0 and record['rescoped_accepted_scenario_ids'] == []
+
+
+def test_a_malformed_scoped_audit_stays_malformed():
+    scoped, dropped = targeted.scope_audit({'checked_scenario_ids': ['first'], 'bridge_safety': 'inert',
+                                            'bridge_reason': 'x', 'issues': None}, {'second'})
+    assert scoped['issues'] is None and dropped == []
+
+
+def test_a_reset_time_that_just_passed_means_now_and_capacity_is_transient():
+    now = datetime(2026, 11, 20, 15, 10)
+    assert model_call_retry.usage_limit_reset_seconds("You’ve hit your usage limit. Try again at 3:05 PM.", now=now) == 0.0
+    assert detect_infra_failure('Selected model is at capacity. Please try a different model.')[0] == 'service'
+
+
+def test_the_new_modules_are_part_of_the_evaluator_fingerprint():
+    from app.services.evidence_contract import EVALUATOR_FILES
+    assert {'app/services/scene_targeted_repair.py', 'app/services/model_call_retry.py'} <= set(EVALUATOR_FILES)

@@ -78,3 +78,26 @@ def test_candidate_freeze_stops_at_once_on_exhausted_credit(tmp_path, package, m
     with pytest.raises(InvalidDecomposition, match="quota"):
         asyncio.run(freeze_specification(item, prepared, tmp_path / "report.json"))
     assert len(calls) == 1
+
+
+def test_a_repeatedly_timed_out_spec_review_fails_the_checkpoint_cleanly(tmp_path, package, monkeypatch):
+    from app.services import model_call_retry
+    from scripts.prepare_hardbench_v5 import SPEC_REVIEW_ATTEMPTS
+    source, _, bindings = package
+    path = write_json(tmp_path / "bindings.json", bindings)
+    prepared = prepare(prepare_trajectory(source, path, tmp_path / "inputs"))
+    item = prepared["rounds"][0]
+    calls = []
+
+    async def no_sleep(seconds):
+        pass
+
+    async def slow(work, prompt, name, harness, timeout, *, data_only):
+        calls.append(prompt)
+        raise TimeoutError("review model call timed out after 900s")
+
+    monkeypatch.setattr(model_call_retry, "_sleep", no_sleep)
+    monkeypatch.setattr(scene_harness, "invoke_json", slow)
+    with pytest.raises(InvalidDecomposition, match="TimeoutError"):
+        asyncio.run(freeze_specification(item, prepared, tmp_path / "report.json"))
+    assert len(calls) == SPEC_REVIEW_ATTEMPTS * (1 + model_call_retry.TIMEOUT_RETRIES)

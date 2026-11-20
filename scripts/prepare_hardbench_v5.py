@@ -345,13 +345,16 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
             if not str(error.detail).startswith("review:"):
                 raise
             failures.append({"attempt": attempt, "error": str(error)[:4000]})
-        except ValueError as error:
-            failures.append({"attempt": attempt, "error": str(error)[:4000]})
+        except (ValueError, TimeoutError) as error:
+            # A malformed answer, or a call that timed out again after its own retry.
+            failures.append({"attempt": attempt, "error": f"{type(error).__name__}: {error}"[:4000]})
         else:
             if waits or failures:
                 atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
             return raw_review, review
-        atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
+        finally:
+            if waits or failures:
+                atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
     raise ValueError(f"advisory review failed host validation {SPEC_REVIEW_ATTEMPTS} times: {failures[-1]['error']}")
 
 

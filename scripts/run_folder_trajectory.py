@@ -215,6 +215,9 @@ def prepare(spec_path):
                  "app/config.py", "app/models.py", "app/schemas.py"]
         names += [p.relative_to(REPOSITORY).as_posix() for p in
                   sorted((REPOSITORY / "app/services/rubric_decomposition").glob("*.py"))]
+        # Advisory audit scoping, targeted repair and model-call waits decide what runs and is withheld.
+        names += ["app/services/scene_advisory.py", "app/services/scene_targeted_repair.py",
+                  "app/services/model_call_retry.py"]
         if any("rubric_candidate" in item for item in rounds):
             names.append("scripts/prepare_hardbench_v5.py")
         if (spec.get("progress_harness") or "").endswith(CODEX_XHIGH_SUFFIX):
