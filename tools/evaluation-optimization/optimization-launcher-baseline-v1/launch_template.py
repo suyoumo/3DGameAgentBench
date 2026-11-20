@@ -147,6 +147,7 @@ PROFILE_SCHEMA = "hardbench37-launcher-profile/v1"
 GUARD_STATE_SCHEMA = "hardbench37-launcher-guard-state/v1"
 DISPATCH_SCHEMA = "hardbench37-launcher-dispatch/v1"
 ACCEPTANCE_SCHEMA = "hardbench37-launcher-main-acceptance/v1"
+CONTINUATION_SCHEMA = "hardbench37-launcher-continuation/v1"
 JUDGMENT_ALIAS = re.compile(r"^judgment-(\d{4})-r([12])-a(\d+)$")
 GROUP_ALIAS = re.compile(r"^judgment-(g\d{4})-r([12])-a1$")
 ACQUIRE_ALIAS = re.compile(r"^acquire-(\d{4})$")
@@ -366,12 +367,65 @@ def load_profile(path) -> dict:
             raise Stopped("frozen-continuation must reuse the ORIGINAL batch manifest/"
                           "registry bytes (a rebuilt batch can never continue a frozen "
                           "batch - the duo v88 / T092 v95 / c6x8 v98 deadlock class)")
+    continuation = profile.get("continuation")
+    if ("allow_transient_continuation" in profile
+            and (type(profile["allow_transient_continuation"]) is not bool
+                 or profile["allow_transient_continuation"]
+                 and (continuation is not None or policy["judgment_grouping"] != "single"
+                      or policy["max_attempts"] != 1))):
+        raise Stopped("Continuation preauthorization requires an original one-shot single profile")
+    if continuation is not None:
+        if identity["policy_mode"] != "frozen-continuation":
+            raise Stopped("continuation metadata requires frozen-continuation identity")
+        if policy["judgment_grouping"] != "single":
+            raise Stopped("automatic continuation is limited to single judgment grouping")
+        required = (
+            "schema", "origin_profile", "origin_profile_sha256",
+            "origin_acceptance", "origin_acceptance_sha256",
+            "source_guard", "source_guard_sha256",
+            "source_dispatch", "source_dispatch_sha256",
+            "retry_session", "extra_attempts",
+        )
+        if (not isinstance(continuation, dict)
+                or continuation.get("schema") != CONTINUATION_SCHEMA
+                or any(not continuation.get(key) for key in required[:-1])
+                or type(continuation.get("extra_attempts")) is not int
+                or continuation["extra_attempts"] != 1
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}",
+                                    continuation["retry_session"])):
+            raise Stopped("Malformed single-slot continuation metadata")
+        for key in ("origin_profile", "origin_acceptance",
+                    "source_guard", "source_dispatch"):
+            candidate = root_path(continuation[key])
+            if not candidate.is_file() or candidate.is_symlink():
+                raise Stopped(f"Continuation source is missing or linked: {candidate}")
+        for key in ("origin_profile", "origin_acceptance",
+                    "source_guard", "source_dispatch"):
+            candidate = root_path(continuation[key])
+            digest_key = f"{key}_sha256"
+            if sha(candidate) != continuation[digest_key]:
+                raise Stopped(f"Continuation source changed: {candidate}")
+        origin_acceptance = read(root_path(continuation["origin_acceptance"]))
+        if origin_acceptance.get("accepted") is not True:
+            raise Stopped("Continuation requires an accepted origin launch")
+        source_guard = read(root_path(continuation["source_guard"]))
+        if source_guard.get("status") != "PARTIAL_COMPLETED_WITH_FAILURES":
+            raise Stopped("Continuation origin is not a partial terminal launch")
+        source_profile = read(root_path(continuation["origin_profile"]))
+        if source_profile.get("schema") != PROFILE_SCHEMA or source_profile.get("continuation"):
+            raise Stopped("Continuation origin must be the original non-continuation profile")
     if not profile.get("parents"):
         raise Stopped("Profile declares no parents")
+    seen_parents = set()
     for parent in profile["parents"]:
-        if ("/" in parent.get("parent", "") or not parent.get("task")
+        task, name = parent.get("task"), parent.get("parent")
+        if (not isinstance(task, str) or not task or not isinstance(name, str)
+                or "/" in name
                 or not isinstance(parent.get("scenarios_channels"), dict)):
-            raise Stopped(f"Malformed parent entry: {parent.get('task')}/{parent.get('parent')}")
+            raise Stopped(f"Malformed parent entry: {task}/{name}")
+        if (task, name) in seen_parents:
+            raise Stopped(f"Duplicate parent entry: {task}/{name}")
+        seen_parents.add((task, name))
     concurrency = profile.get("concurrency")
     if (not isinstance(concurrency, dict)
             or concurrency.get("policy") != policy["concurrency"]
@@ -451,7 +505,19 @@ def derived_send_whitelist(profile, parent):
     if not imported <= planned:
         raise Stopped(f"{parent['task']}/{parent['parent']}: imported slots outside the "
                       f"frozen plan: {sorted(imported - planned)}")
-    return {f"judgment-{slot}-a1" for slot in planned - imported}
+    continuation = profile.get("continuation")
+    if continuation is None:
+        if parent.get("continuation_fresh_slots") or parent.get("continuation_retry_slots"):
+            raise Stopped(f"{parent['task']}/{parent['parent']}: continuation slot lists "
+                          "require continuation metadata")
+        return {f"judgment-{slot}-a1" for slot in planned - imported}
+    fresh = set(parent.get("continuation_fresh_slots") or [])
+    retry = set(parent.get("continuation_retry_slots") or [])
+    if fresh & retry or imported & (fresh | retry) or planned - imported != fresh | retry:
+        raise Stopped(f"{parent['task']}/{parent['parent']}: continuation slot "
+                      "authorization does not cover exactly the unimported plan")
+    return ({f"judgment-{slot}-a1" for slot in fresh}
+            | {f"judgment-{slot}-a2" for slot in retry})
 
 
 def derive_profile(profile) -> dict:
@@ -527,6 +593,19 @@ def derive_profile(profile) -> dict:
                           f"this enumeration)")
         parent["_slots"] = sorted(names)
         parent["_whitelist"] = sorted(whitelist)
+        continuation = profile.get("continuation")
+        if continuation is not None:
+            fresh_slots = set(parent.get("continuation_fresh_slots") or [])
+            retry_slots = set(parent.get("continuation_retry_slots") or [])
+            parent["_authorized_calls"] = {
+                **{stem: f"judgment-{stem}-a1" for stem in fresh_slots},
+                **{stem: f"judgment-{stem}-a2" for stem in retry_slots},
+            }
+        else:
+            parent["_authorized_calls"] = {
+                stem: f"judgment-{stem}-a1"
+                for stem in names - set(parent.get("imported_slots") or [])
+            }
         parent["_acquire_timeout"] = acquire_timeout
         parent["_review_imported"] = review_imported
         parent["_capture_imported"] = capture_imported
@@ -549,7 +628,7 @@ def derive_profile(profile) -> dict:
         parent["_rejudge_allowance"] = len(whitelist) if grouping == "grouped" else 0
         totals["fresh_review"] += fresh_review
         totals["judgment_sends"] += len(whitelist)
-        totals["adaptive"] += sum(adaptive.values())
+        totals["adaptive"] += 0 if continuation is not None else sum(adaptive.values())
         totals["slots"] += len(names)
         totals["rejudge_sends"] += parent["_rejudge_allowance"]
     budget = profile.get("budget", {})
@@ -582,6 +661,9 @@ def profile_pins(profile) -> dict:
         pins[root_path(profile["identity"][key])] = None
     for document in profile["identity"].get("imports") or []:
         pins[root_path(document["manifest"])] = None
+    if profile.get("continuation") is not None:
+        for key in ("origin_profile", "origin_acceptance", "source_guard", "source_dispatch"):
+            pins[root_path(profile["continuation"][key])] = profile["continuation"][f"{key}_sha256"]
     pins[Path(profile["_path"])] = None
     return pins
 
@@ -782,6 +864,39 @@ def trigger_report(work: Path, parent):
     return report, (problems or None)
 
 
+def verified_partial_group(response, validation, scope):
+    """Bind a rejected group's individually accepted checks to the original reply."""
+    def case(row):
+        return tuple(row[field] for field in ("scenario_id", "atom_id", "case_id"))
+
+    try:
+        table = validation["normalized"]
+        requested = [tuple(row) for row in table["case_keys"]]
+        missing = [tuple(row) for row in table["missing"]]
+        accepted = {case(row): row for row in table["accepted"]}
+        if (validation["valid"] is not False
+                or table["schema"] != "atomic-judge-batch-validation/v1"
+                or table["valid"] is not False or not table["errors"]
+                or len(requested) != len(scope) or set(requested) != scope
+                or len(accepted) != len(table["accepted"]) or not accepted.keys() <= scope
+                or len(missing) != len(set(missing)) or set(missing) != scope - accepted.keys()
+                or response.get("valid") is not True or not isinstance(response["scenarios"], list)):
+            raise ValueError("invalid partial group validation table")
+        for member, row in accepted.items():
+            scenarios = [value for value in response["scenarios"]
+                         if isinstance(value, dict) and value.get("id") == member[0]]
+            if len(scenarios) != 1:
+                raise ValueError("partial group changed its accepted scenario")
+            matches = [check for check in scenarios[0]["checks"] if isinstance(check, dict)
+                       and (check.get("atom_id"), check.get("case_id")) == member[1:]]
+            if (len(matches) != 1 or {**matches[0], "scenario_id": member[0]} != row
+                    or row["status"] not in ("PASS", "FAIL", "UNKNOWN")):
+                raise ValueError("partial group changed its accepted check")
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError("invalid partial group validation table") from error
+    return {member: row["status"] for member, row in accepted.items()}, set(missing)
+
+
 def plan_rejudge_slots(slot_records):
     """Pure derivation of the grouped-mode re-judge schedule (component 10):
     after the grouped responses are parsed, every case slot whose own verdict
@@ -927,6 +1042,15 @@ def recompute_batch_identity(profile, driver, scratch: Path) -> Path:
 def validate_material(profile, *, scratch_root=None):
     """Full offline validation. Zero model calls, zero credentials. Fills the
     pin cache (profile['_pins']) and returns (driver, full, scene)."""
+    if profile.get("continuation") is not None:
+        path = HERE.parent / "optimization-batch-orchestrator-v1" / "launch_continuation.py"
+        spec = importlib.util.spec_from_file_location("launch_continuation_preflight", path)
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        source = root_path(profile["continuation"]["origin_profile"])
+        planned = recovery.from_origin(ROOT.resolve(), source, Path(__file__))
+        profile_path = Path(profile["_path"]).absolute()
+        recovery.verify_planned(profile_path, read(profile_path), planned, read=read)
     pins = fill_pins(profile_pins(profile))
     verify_pins(pins)
     profile["_pins"] = pins
@@ -945,6 +1069,23 @@ def validate_material(profile, *, scratch_root=None):
     for document in profile["identity"].get("imports") or []:
         verify_import(profile, document)
     driver, full, scene = load_runner()
+    if profile.get("continuation") is not None:
+        for parent, document in zip(profile["parents"], profile["identity"]["imports"], strict=True):
+            work = root_path(document["origin"])
+            driver.verify_capture_receipt(work, read(work / "capture-completed.json"))
+            driver.acquisition_history(work)
+            review_identity, parsed, *_ = driver.stage_history(work, "review")
+            if parsed != read(work / "review.json") or review_identity["policy"] != manifest_policy:
+                raise Stopped(f"{work}: original independent review did not replay")
+            for stem in parent["imported_slots"]:
+                response, validation = full.retained_judgment(work, f"judgment-{stem}-a1")
+                if response is None or validation is None or validation.get("valid") is not True:
+                    raise Stopped(f"{work}: retained judgment {stem} did not replay")
+            for stem in parent["continuation_retry_slots"]:
+                call = f"judgment-{stem}-a1"
+                process = read(work / f"{call}-process.json")
+                if full.verify_invocation(work / process["invocation"], require_completed=False)["process"] != process:
+                    raise Stopped(f"{work}: original failure {call} did not replay")
     scratch = Path(scratch_root or tempfile.mkdtemp(prefix="launcher-baseline-preflight-"))
     try:
         receipt = recompute_batch_identity(profile, driver, scratch)
@@ -1024,6 +1165,13 @@ def expected_acceptance(profile) -> dict:
         "implicit_resume_or_retry": False,
         "failure_scope": "acquisition_review_capture_or_host_error_not_valid_game_verdict",
     }
+    if profile.get("allow_transient_continuation") is True:
+        document["continuation_policy"] = {
+            "max_launches": 1,
+            "max_extra_attempts": 1,
+            "max_judgment_calls": totals["judgment_sends"],
+            "eligible_failures": ["service", "rate_limit"],
+        }
     if identity["policy_mode"] == "frozen-continuation":
         document["reused_frozen_batch"] = {
             "manifest": str(manifest_path), "registry": str(registry_path),
@@ -1037,6 +1185,10 @@ def expected_acceptance(profile) -> dict:
          "origin": str(root_path(d["origin"])),
          "parent": f"{d['task']}/{d['parent']}", "kind": d["kind"]}
         for d in identity.get("imports") or []]
+    if profile.get("continuation") is not None:
+        document["continuation"] = profile["continuation"]
+        if profile["continuation"].get("origin_preauthorized") is True:
+            document["accepted_by"] = "ORIGIN_PREAUTHORIZATION"
     return document
 
 
@@ -1153,6 +1305,7 @@ class Guard:
         the completion summary. A parent failure OUTSIDE the per-parent
         self-heal families may never hide inside a success-shaped terminal
         state - it latches a stop instead."""
+        self.require(self.state["first_failure"] is None, "Run already stopped; cannot finalize")
         parents = self.state["parents"]
         families = {key: failure_family(parent.get("failed"))
                     for key, parent in parents.items()}
@@ -1300,10 +1453,21 @@ class Guard:
                              f"judgment-<group>-rN-a1 group calls)")
             else:
                 # COMPONENT 7: the send whitelist. Imported slots may never
-                # re-send; every dispatch must be an authorized one-shot a1 send.
+                # re-send; a continuation may authorize exactly one a2 for a
+                # previously failed slot.
                 self.require(name in set(config["_whitelist"]),
                              f"{key}: {name} is outside the derived judgment send whitelist "
-                             f"(imported slots never re-send; only planned a1 sends dispatch)")
+                             f"(imported slots never re-send)")
+                alias = JUDGMENT_ALIAS.fullmatch(name)
+                stem = f"{alias.group(1)}-r{alias.group(2)}"
+                self.require(config["_authorized_calls"].get(stem) == name,
+                             f"{key}: {name} is not the authorized attempt for {stem}")
+                if self.profile.get("continuation") is not None:
+                    binding = config["_slot_bindings"][stem]
+                    self.require(kwargs == {
+                        "scenario_ids": [binding["scenario_id"]],
+                        "atomic_scope": (binding["atom_id"], binding["case_id"]),
+                    }, f"{key}: {name} does not match its frozen case scope")
             self.require(name not in state["judgment_slots"],
                          f"{key}: duplicate judgment slot identity")
             self.require(len(state["judgment_slots"])
@@ -1447,16 +1611,7 @@ class Guard:
         self.save()
 
     def mark_judgment_failure(self, key, kind):
-        """Component 6 self-heal, judgment family: judge_checkpoint RAISED
-        JudgeInfrastructureInterrupted (it records per-slot casualties and
-        the unsent queue in resume-status.json BEFORE raising - judgment
-        transmission is NOT fully self-healed inside the driver). For the
-        driver's local-outage kinds (service/rate_limit - the same family
-        run_parent never pauses the pool for) the failure is per-parent:
-        the partial slots are verified against the casualty contract and
-        the batch continues. Credential/class outages (auth/quota/
-        access_denied/binary_missing) stay latching - the driver stops the
-        shared credentials for them, so the whole pool is down anyway."""
+        """Record a local outage without stopping the other parents."""
         state = self.state["parents"][key]
         if state.get("failed") is not None:
             return  # an earlier per-parent failure already owns this parent
@@ -1565,6 +1720,12 @@ class Guard:
             state["judgment_unsent_slots"] = sorted(unsent)
         slot_files = sorted((Path(work) / "slots").glob("*.json"))
         stems = {path.stem for path in slot_files}
+        retained_unsent = set()
+        if casualty_mode and self.profile.get("continuation") is not None:
+            sent = set(state["judgment_slots"])
+            retained_unsent = {stem for stem in config["continuation_retry_slots"]
+                               if config["_authorized_calls"][stem] not in sent}
+            state["judgment_unsent_slots"] = sorted(unsent | retained_unsent)
         self.require(len(slot_files) == len(stems) == len(expected - unsent),
                      f"{key}: expected {len(expected - unsent)} slot files, "
                      f"found {len(slot_files)} "
@@ -1574,8 +1735,10 @@ class Guard:
                      f"{key}: slot file set != planned judgment slots")
         imported = set(config.get("imported_slots") or [])
         gated = set(state.get("not_triggered_slots") or [])
+        single_calls = {name for name in state["judgment_slots"]
+                        if JUDGMENT_ALIAS.fullmatch(name)}
         single_ledger = {f"{alias.group(1)}-r{alias.group(2)}"
-                         for name in state["judgment_slots"]
+                         for name in single_calls
                          for alias in [JUDGMENT_ALIAS.fullmatch(name)] if alias}
         if grouped:
             # The retained grouping manifest is the driver's own group
@@ -1604,7 +1767,8 @@ class Guard:
                              and re.fullmatch(r"g\d{4}-r[12]", group_id or "")
                              and isinstance(stems_here, set) and stems_here
                              and stems_here <= expected
-                             and len(stems_here) <= groups_doc["max_cases"],
+                             and len(stems_here) == len(members) <= groups_doc["max_cases"]
+                             and group_id not in group_stems and not cover & stems_here,
                              f"{key}: group {group_id!r} is malformed")
                 scenarios = {config["_slot_bindings"][stem]["scenario_id"]
                              for stem in stems_here}
@@ -1638,16 +1802,60 @@ class Guard:
                          f"(planned minus imported, not_triggered, driver drops "
                          f"and the recorded unsent queue)")
         else:
-            self.require(single_ledger == stems - imported - gated,
-                         f"{key}: ledger judgment slots != freshly dispatched slot files")
+            expected_calls = {config["_authorized_calls"][stem]
+                              for stem in stems - imported - gated - retained_unsent}
+            self.require(single_calls == expected_calls,
+                         f"{key}: ledger judgment slots != authorized slot calls")
         invocations = set()
         per_case = {}
         casualties = set()
+        grouped_missing = set()
+        retained_groups = {}
+        returned_kind = None
+
+        def retained_group(call):
+            if call not in retained_groups:
+                response, validation = full.retained_judgment(work, call, allow_partial=True)
+                self.require(response is not None and isinstance(validation, dict),
+                             f"{key}: {call} lacks retained host validation")
+                if validation.get("valid") is not True:
+                    members = set(stems_by_call[call]) - imported - gated - dropped - unsent
+                    scope = {tuple(config["_slot_bindings"][stem][field]
+                                   for field in ("scenario_id", "atom_id", "case_id"))
+                             for stem in members}
+                    reservation = read(Path(work) / "judgment-batches" /
+                                       f"{call.removeprefix('judgment-')}.json")
+                    reservation_slots = reservation.get("members") or []
+                    self.require(reservation.get("schema") == "atomic-judge-batch/v1"
+                                 and reservation.get("name") == call
+                                 and reservation.get("group_id") == call.removeprefix("judgment-").removesuffix("-a1")
+                                 and len(reservation_slots) == len(members)
+                                 and {row["slot"] for row in reservation_slots} == {f"{stem}.json" for stem in members}
+                                 and all(row.get("attempt") == 1 and row.get("attempt_limit") == 1
+                                         and all(row.get(field) == value for field, value
+                                                 in config["_slot_bindings"][row["slot"][:-5]].items())
+                                         for row in reservation_slots),
+                                 f"{key}: {call} partial group reservation disagrees")
+                    try:
+                        accepted, missing = verified_partial_group(response, validation, scope)
+                    except ValueError as error:
+                        self.require(False, f"{key}: {call}: {error}")
+                else:
+                    accepted, missing = None, set()
+                retained_groups[call] = response, accepted, missing
+            return retained_groups[call]
+
         for path in slot_files:
             slot = read(path)
             stem = path.stem
             if stem in imported:
                 continue  # byte-imported votes carry their own historical identity
+            if stem in retained_unsent:
+                document = next(d for d in self.profile["identity"]["imports"]
+                                if (d["task"], d["parent"]) == (config["task"], config["parent"]))
+                self.require(sha(path) == import_body(self.profile, document)["include"][f"slots/{path.name}"],
+                             f"{key}: unsent continuation slot {stem} changed")
+                continue
             if stem in gated:
                 # Component 9 audit: the gated slot must be exactly the
                 # recorded UNKNOWN-with-reason marker (never dispatched).
@@ -1674,18 +1882,78 @@ class Guard:
                 # error marker, never a verdict, stays re-judgeable.
                 casualties.add(stem)
                 continue
+            if not grouped and not casualty_mode and slot.get("judgment_completed") is not True:
+                # A normal return can contain an exhausted transport attempt.
+                # UNKNOWN without a final, bound failure is not a casualty.
+                kind = slot.get("last_error_kind")
+                call = config["_authorized_calls"][stem]
+                self.require(slot.get("judgment_completed") is False
+                             and slot.get("verdict") == "UNKNOWN"
+                             and "accepted_attempt" in slot and slot["accepted_attempt"] is None
+                             and not slot.get("preflight_error")
+                             and all(slot.get(field) == value for field, value
+                                     in config["_slot_bindings"][stem].items())
+                             and kind in JUDGMENT_CASUALTY_KINDS
+                             and slot.get("attempt_limit") == int(call.rsplit("-a", 1)[1]),
+                             f"{key}: slot {stem} not completed or a transient casualty")
+                try:
+                    verifier = getattr(full, "retained_provider_failure", None)
+                    receipt = verifier(work, call) if verifier else None
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    self.require(False, f"{key}: {call} failure receipt did not replay: {error}")
+                self.require(receipt is not None, f"{key}: {call} has no verified failure receipt")
+                process, invocation = receipt
+                policy = self.profile["policy"]
+                model = policy["harness"].split("+", 1)[-1]
+                status = process.get("http_status")
+                if status is None:
+                    transient = (kind == "service" and process.get("capacity_check") is None
+                                 and process.get("error", "").startswith(
+                                     ("_TransportFailure:", "URLError:", "TimeoutError:")))
+                else:
+                    transient = bool(process.get("response_sha256")) and (
+                        (kind == "rate_limit" and status == 429)
+                        or (kind == "service" and type(status) is int and 500 <= status < 600))
+                self.require(process.get("status") == "failed" and process.get("finished_at")
+                             and transient and full.provider_failure_kind(process) == kind
+                             and process.get("model") == model
+                             and process.get("actual_model") in (None, model)
+                             and process.get("endpoint_sha256")
+                             == hashlib.sha256(policy["base_url"].encode()).hexdigest()
+                             and process.get("max_output_tokens") == policy["max_output_tokens"]
+                             and not (invocation / "host-validation.json").exists(),
+                             f"{key}: {call} is not a verified transient failure")
+                casualties.add(stem)
+                returned_kind = returned_kind or kind
+                continue
+            if (grouped and slot.get("judgment_completed") is False
+                    and slot.get("last_error_kind") == "invalid_scene_attempt"):
+                calls = [name for name in dispatched_groups if stem in stems_by_call[name]]
+                self.require(len(calls) == 1 and slot.get("verdict") == "UNKNOWN",
+                             f"{key}: slot {stem} lacks a dispatched group for its host rejection")
+                call = calls[0]
+                _, _, missing = retained_group(call)
+                binding = config["_slot_bindings"][stem]
+                self.require(slot.get("batch_attempt")
+                             == f"judgment-batches/{call.removeprefix('judgment-')}.json"
+                             and all(slot.get(field) == value for field, value in binding.items())
+                             and tuple(binding[field] for field in ("scenario_id", "atom_id", "case_id")) in missing,
+                             f"{key}: slot {stem} is not a verified missing group member")
+                grouped_missing.add(stem)
+                continue
             if slot.get("batch_attempt"):
                 # Grouped member: its accepted vote is the GROUP call.
                 alias = re.fullmatch(r"judgment-(g\d{4})-r([12])-a(\d+)-parsed\.json",
-                                     slot.get("judgment", ""))
+                    slot.get("judgment") or "")
                 call = (f"judgment-{alias.group(1)}-r{alias.group(2)}-a{alias.group(3)}"
                         if alias else None)
-                self.require(alias is not None
+                self.require(grouped and alias is not None
                              and alias.group(2) == stem[-1]
                              and alias.group(3) == "1"
                              and slot.get("judgment_completed") is True
                              and slot.get("verdict") in {"PASS", "FAIL", "UNKNOWN"}
                              and slot.get("process") == f"{call}-process.json"
+                             and call in dispatched_groups and stem in stems_by_call[call]
                              and slot.get("batch_attempt")
                              == f"judgment-batches/{alias.group(1)}-r{alias.group(2)}-a1.json",
                              f"{key}: slot {stem} not completed as a one-shot a1 "
@@ -1696,15 +1964,26 @@ class Guard:
                 call = f"judgment-{stem}-a{alias.group(3)}" if alias else None
                 self.require(alias is not None
                              and f"{alias.group(1)}-r{alias.group(2)}" == stem
-                             and alias.group(3) == "1"
+                             and alias.group(3) in {"1", "2"}
                              and slot.get("judgment_completed") is True
                              and slot.get("verdict") in {"PASS", "FAIL", "UNKNOWN"}
-                             and slot.get("process") == f"judgment-{stem}-a1-process.json",
-                             f"{key}: slot {stem} not completed as a one-shot a1 judgment")
-            response, validation = full.retained_judgment(work, call)
-            self.require(response is not None and validation is not None
-                         and validation.get("valid") is True,
-                         f"{key}: slot {stem} lacks valid host acceptance")
+                             and slot.get("process") == f"judgment-{stem}-a{alias.group(3)}-process.json"
+                             and config["_authorized_calls"].get(stem)
+                             == f"judgment-{stem}-a{alias.group(3)}",
+                             f"{key}: slot {stem} not completed as an authorized judgment")
+            if slot.get("batch_attempt"):
+                response, accepted, _ = retained_group(call)
+                if accepted is not None:
+                    binding = config["_slot_bindings"][stem]
+                    member = tuple(binding[field] for field in ("scenario_id", "atom_id", "case_id"))
+                    self.require(all(slot.get(field) == value for field, value in binding.items())
+                                 and accepted.get(member) == slot["verdict"],
+                                 f"{key}: slot {stem} lacks valid host acceptance")
+            else:
+                response, validation = full.retained_judgment(work, call)
+                self.require(response is not None and validation is not None
+                             and validation.get("valid") is True,
+                             f"{key}: slot {stem} lacks valid host acceptance")
             invocation_path = str(Path(response.invocation_path).resolve()
                                   if Path(response.invocation_path).is_absolute()
                                   else (Path(work) / response.invocation_path).resolve())
@@ -1725,10 +2004,27 @@ class Guard:
                 self.require(len(entry["calls"]) == entry["repeats"],
                              f"{key}: case {atom_id}/{case_id} repeats share one "
                              f"judgment call (two votes must be two calls)")
-        if casualty_mode:
+        if returned_kind:
+            resume_path = Path(work) / "resume-status.json"
+            self.require(resume_path.is_file(), f"{key}: missing judgment resume status")
+            resume = read(resume_path)
+            self.require(resume.get("status") == "NEEDS_ATTENTION"
+                         and resume.get("interruption", False) is None
+                         and resume.get("unsent_slots") == []
+                         and resume.get("planned_slots") == len(expected)
+                         and resume.get("completed_slots") == len(expected - casualties - gated),
+                         f"{key}: resume status does not corroborate the returned casualties")
+            state["judgment_returned_partial"] = True
+            state["judgment_unsent_slots"] = []
+        if casualty_mode or returned_kind:
             state["judgment_casualty_slots"] = sorted(casualties)
+        if grouped_missing:
+            state["grouped_missing_slots"] = sorted(grouped_missing)
         state["judgments_verified"] = len(slot_files)
-        self.save()
+        if returned_kind:
+            self.mark_judgment_failure(key, returned_kind)
+        else:
+            self.save()
 
     def schedule_rejudge(self, key, work):
         """COMPONENT 10, grouped mode only: after the grouped responses are
@@ -1773,7 +2069,7 @@ class Guard:
         (grouped-call capacity / local payload). Everything else must be
         completed."""
         state = self.state["parents"][key]
-        tolerated = set(state.get("not_triggered_slots") or [])
+        tolerated = set(state.get("not_triggered_slots") or []) | set(state.get("grouped_missing_slots") or [])
         if self.profile["policy"]["judgment_grouping"] == "grouped":
             for path in sorted((Path(work) / "slots").glob("*.json")):
                 slot = read(path)
@@ -1786,7 +2082,9 @@ class Guard:
         """The post-run per-parent status check (factored from launch() so the
         conservative trigger-gate semantics are testable): a parent skipped
         by ANY per-parent self-heal family (review rejection, capture death,
-        judgment infra outage) is accepted as exactly that - the driver's
+        judgment infra outage) is accepted as exactly that. A locally
+        exhausted judgment stage that returned keeps its slot accounting.
+        A raised failure keeps the driver's
         own per-parent failure record with zero slot accounting in the
         parent result (ERROR/NEEDS_RETRY, no planned/completed slots; the
         real v111 shape; judgment casualties are accounted separately by
@@ -1799,6 +2097,13 @@ class Guard:
         parent = self.parent_config(key)
         state = self.state["parents"][key]
         status = read(Path(work) / "validation-status.json")
+        if state.get("judgment_returned_partial"):
+            self.require(status.get("status") == "NEEDS_RETRY"
+                         and status.get("planned_slots") == len(parent["_slots"])
+                         and status.get("completed_slots") == state["judgments_verified"]
+                         - len(state["judgment_casualty_slots"]) - len(state["not_triggered_slots"]),
+                         f"{key}: driver slot accounting does not corroborate the returned casualties")
+            return
         if failure_family(state.get("failed")) is not None:
             # Component 6 self-heal: the guard's skip must be corroborated
             # by the driver's own per-parent failure record, and no
@@ -1868,10 +2173,8 @@ class Guard:
             unsent = (set(self.state["parents"][key].get(
                 "judgment_unsent_slots") or [])
                 if family == "judgment" else set())
-            effective = [name for name in parent["_whitelist"]
-                         if name.removeprefix("judgment-").removesuffix("-a1")
-                         not in gated and name.removeprefix("judgment-")
-                         .removesuffix("-a1") not in unsent]
+            effective = sorted(name for stem, name in parent["_authorized_calls"].items()
+                               if stem not in gated | unsent)
             self.require(judgments == effective,
                          f"{key}: the dispatched judgments must equal the send "
                          f"whitelist exactly (one-shot; imported slots never "
@@ -1937,7 +2240,11 @@ def guarded_runner(profile, modules, guard):
     @wraps(original_judge)
     async def judge(work, frozen, limiter, **kwargs):
         key = guard.parent_key(work)
-        guard.require(kwargs == {}
+        continuation = guard.profile.get("continuation")
+        expected_kwargs = ({"retry_failed": continuation["retry_session"],
+                            "extra_attempts": continuation["extra_attempts"]}
+                           if continuation else {})
+        guard.require(kwargs == expected_kwargs
                       and frozen["manifest"]["policy"]["max_attempts"] == 1
                       and frozen["manifest"]["policy"].get("judgment_grouping", "single")
                       == DRIVER_GROUPING[guard.profile["policy"]["judgment_grouping"]],
@@ -1960,6 +2267,7 @@ def guarded_runner(profile, modules, guard):
             else:
                 guard.stop(f"{key}: judge: {type(error).__name__}")
             raise
+        guard.require(guard.state["first_failure"] is None, "Run already stopped during judgment")
         guard.verify_judgments(work, full)
         if guard.profile["policy"]["judgment_grouping"] == "grouped":
             guard.schedule_rejudge(key, work)
@@ -1976,6 +2284,17 @@ def guarded_runner(profile, modules, guard):
         stack.enter_context(patch.object(driver, "execute_plan", execute))
         stack.enter_context(patch.object(driver, "judge_checkpoint", judge))
         stack.enter_context(patch.object(driver.getpass, "getpass", no_prompt))
+        if hasattr(driver, "needs_automatic_retry"):
+            original_needs_retry = driver.needs_automatic_retry
+
+            def needs_automatic_retry(work, slots):
+                # A new send requires the launcher's explicit continuation,
+                # not the current driver's built-in second pass.
+                if guard.state["parents"][guard.parent_key(work)].get("judgment_returned_partial"):
+                    return False
+                return original_needs_retry(work, slots)
+
+            stack.enter_context(patch.object(driver, "needs_automatic_retry", needs_automatic_retry))
         yield
 
 
@@ -2010,6 +2329,7 @@ async def launch(profile, modules, acceptance_path):
     if not os.environ.get("JUDGE_API_KEY"):
         raise Stopped("MAIN must inject the model credential via JUDGE_API_KEY")
     pin_parameter_env(profile)
+    verify_pins(profile["_pins"])
     guard = Guard(profile)
     pins = profile["_pins"]
     manifest_path = root_path(profile["identity"]["manifest"])
@@ -2045,9 +2365,16 @@ async def launch(profile, modules, acceptance_path):
             if parent["_capture_imported"]:
                 guard.mark_imported_capture(f"{parent['task']}/{parent['parent']}")
         with guarded_runner(profile, modules, guard):
+            run_kwargs = {}
+            if profile.get("continuation") is not None:
+                run_kwargs.update(
+                    retry_failed=profile["continuation"]["retry_session"],
+                    extra_attempts=profile["continuation"]["extra_attempts"],
+                )
             await modules[0].run(manifest_path, output,
                                  prebuilt_candidates=root_path(
-                                     profile["identity"]["registry"]))
+                                     profile["identity"]["registry"]),
+                                 **run_kwargs)
         for parent in profile["parents"]:
             key = f"{parent['task']}/{parent['parent']}"
             work = output / parent["task"] / parent["parent"]
@@ -2055,7 +2382,9 @@ async def launch(profile, modules, acceptance_path):
             # slots - verify them against the casualty contract here (the
             # judge wrapper only verifies parents whose judge_checkpoint
             # returned).
-            if failure_family(guard.state["parents"][key].get("failed")) == "judgment":
+            state = guard.state["parents"][key]
+            if (failure_family(state.get("failed")) == "judgment"
+                    and not state.get("judgment_returned_partial")):
                 guard.verify_judgments(work, modules[1])
             guard.verify_run_completion(key, work)
         for parent in profile["parents"]:
