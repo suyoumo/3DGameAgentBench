@@ -37,8 +37,7 @@ from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scene_payload import (
     compact_judgment_material, compact_request_material, compact_source_inventory,
-    judgment_image_material, project_single_image_material,
-    label_judgment_events, project_native_evidence_material,
+    judgment_image_material, label_judgment_events, project_native_evidence_material,
     scope_atomic_judgment_material, scope_check_judgment_material, scope_judgment_material)
 from app.services.scene_source import (
     is_offline_node_tool, project_verified_library_regions, remove_source_display_labels,
@@ -933,7 +932,6 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             "independent judgment per check, not both repeats.\n")
     material = compact_request_material(material)
     if judgment_call:
-        material = project_single_image_material(material)
         material = project_native_evidence_material(material)
     material = compact_source_inventory(material)
     data_note = MODEL_DATA_NOTE
