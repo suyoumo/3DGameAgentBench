@@ -183,11 +183,55 @@ def test_count_preserves_auth_quota_and_shared_rate_limit_classification(
     assert not (invocation / "response-wire.bin").exists()
 
 
+@pytest.mark.parametrize("use_curl", [False, True])
+def test_count_scrubs_an_echoed_api_key_and_keeps_the_received_hash(tmp_path, monkeypatch, use_curl):
+    raw = json.dumps({"type": "error", "error": {
+        "type": "authentication_error", "message": "invalid API key offline-capacity-key"}}).encode()
+    error = urllib.error.HTTPError(ENDPOINT + "/count_tokens", 401, "rejected", {}, io.BytesIO(raw))
+    install_transport(monkeypatch, error, use_curl=use_curl)
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        api.invoke_deepseek_json(tmp_path, LARGE, "judgment", MODEL, 30, [])
+    assert caught.value.kind == "auth"
+    invocation, = (tmp_path / "invocations").iterdir()
+    record = verify_invocation(invocation, require_completed=False)["process"]["capacity_check"]
+    stored = (invocation / "capacity-response-wire.bin").read_bytes()
+    assert stored == raw.replace(b"offline-capacity-key", b"[REDACTED]")
+    assert record["response_sha256"] == sha256(stored) and record["received_response_sha256"] == sha256(raw)
+    assert not any(b"offline-capacity-key" in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+
+
 def test_count_http_200_quota_error_is_not_downgraded_to_retryable_service(tmp_path, monkeypatch):
     calls = install_transport(monkeypatch, {"error": {"message": "已达到 Token Plan 用量上限 (2056)"}})
     with pytest.raises(JudgeUnmeasurable) as caught:
         api.invoke_deepseek_json(tmp_path, LARGE, "judgment", MODEL, 30, [])
     assert caught.value.kind == "quota" and not caught.value.retryable and len(calls) == 1
+
+
+@pytest.mark.parametrize("model,kind", [(None, "service"), (" ", "service"), ([], "service"),
+                                        ("another-model", "model_mismatch")])
+def test_count_only_pauses_for_an_explicit_other_model(tmp_path, monkeypatch, model, kind):
+    calls = install_transport(monkeypatch, {"input_tokens": 10, "model": model})
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        api.invoke_deepseek_json(tmp_path, LARGE, "judgment", MODEL, 30, [])
+    assert len(calls) == 1
+    assert caught.value.kind == kind and caught.value.retryable is (kind == "service")
+
+
+def test_count_redacts_decoded_body_and_allowlisted_response_header(tmp_path, monkeypatch):
+    raw = br'{"error":{"message":"invalid API key \u006fffline-capacity-key"}}'
+    install_transport(monkeypatch, urllib.error.HTTPError(
+        ENDPOINT, 401, "denied", {"Request-ID": "offline-capacity-key"}, io.BytesIO(raw)))
+    with pytest.raises(JudgeUnmeasurable) as caught:
+        api.invoke_deepseek_json(tmp_path, LARGE, "judgment", MODEL, 30, [])
+    assert caught.value.kind == "auth"
+    invocation, = (tmp_path / "invocations").iterdir()
+    record = verify_invocation(invocation, require_completed=False)["process"]["capacity_check"]
+    assert record["response_headers"] == {"request-id": "[REDACTED]"}
+    assert record["received_response_sha256"] == sha256(raw)
+    stored = (invocation / "capacity-response-wire.bin").read_bytes()
+    assert json.loads(stored)["error"]["message"] == "invalid API key [REDACTED]"
+    assert record["response_sha256"] == sha256(stored)
+    assert all(b"offline-capacity-key" not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
 
 
 def test_capacity_redirect_rejected_with_original_response_retained():

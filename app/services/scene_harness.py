@@ -937,8 +937,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         material = project_native_evidence_material(material)
     material = compact_source_inventory(material)
     data_note = MODEL_DATA_NOTE
+    # A single-atom reply must hold exactly one check (validate_single); never ask it for every subclaim.
+    scope_rule = ("using all attached evidence" if atomic_scope is not None
+                  else "with every subclaim and all attached evidence")
     batch_note = ("\nThis is one batch of a larger evaluation. Judge and return ONLY the scenario IDs "
-                  "in judgment_scope, with every subclaim and all attached evidence. Other scenarios "
+                  f"in judgment_scope, {scope_rule}. Other scenarios "
                   "and criteria are context only; their images will be judged in separate batches. "
                   "Do not reject because images of out-of-scope scenarios are absent. The host "
                   "merges all batches and propagates dependencies before publishing any result.\n")

@@ -204,6 +204,19 @@ def test_anthropic_accepted_receipt_is_bound_to_native_text_and_envelope(tmp_pat
         verify_accepted(tmp_path, accepted)
 
 
+def test_key_split_between_native_text_blocks_does_not_reappear_in_answer(tmp_path, monkeypatch):
+    document = provider()
+    document["content"][1]["text"] = '{"echo":"offline-anthropic-'
+    document["content"][2]["text"] = 'secret"}'
+    raw = mock_response(monkeypatch, document)
+    response = invoke_deepseek_json(tmp_path, PROMPT, "judgment", MODEL, 180, [])
+    record = verify_invocation(tmp_path / response.invocation_path)
+    assert record["parsed"] == response == {"echo": "[REDACTED]"}
+    assert record["process"]["received_response_sha256"] == sha256(raw)
+    assert all(b"offline-anthropic-secret" not in path.read_bytes()
+               for path in tmp_path.rglob("*") if path.is_file())
+
+
 def test_resume_recognizes_original_anthropic_truncation(tmp_path, monkeypatch):
     from scripts.run_full_task_evaluation import retained_truncation
     document = provider()
@@ -236,11 +249,13 @@ def test_anthropic_failures_retain_wire_usage_without_creating_a_verdict(tmp_pat
         document.pop("type")
         document["choices"] = [{"message": {"content": json.dumps(ANSWER)}}]
     raw = mock_response(monkeypatch, document)
-    expected = JudgeUnmeasurable if failure in {"truncated", "model_mismatch"} else ValueError
+    # A malformed provider envelope is a transport failure, not an invalid answer.
+    kinds = {"truncated": "truncated", "model_mismatch": "model_mismatch", "openai_envelope": "service"}
+    expected = JudgeUnmeasurable if failure in kinds else ValueError
     with pytest.raises(expected) as error:
         invoke_deepseek_json(tmp_path, PROMPT, "judgment", MODEL, 180, [])
-    if failure in {"truncated", "model_mismatch"}:
-        assert error.value.kind == failure
+    if failure in kinds:
+        assert error.value.kind == kinds[failure]
     path = next((tmp_path / "invocations").iterdir())
     verified = verify_invocation(path, require_completed=False)
     assert verified["parsed"] is None and verified["process"]["status"] == "failed"

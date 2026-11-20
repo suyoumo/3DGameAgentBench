@@ -100,4 +100,10 @@ def test_api_call_uses_single_atom_projection_without_mutating_archives(tmp_path
     assert len(calls) == 1
     assert '"judgment_atomic_scope":{"scenario_id":"play","atom_id":"a","case_id":"default"' in calls[0][0]
     assert "SINGLE-ATOM CALL" in calls[0][0]
+    # validate_single accepts one check, so the scoped notice must not ask for every subclaim.
+    assert "every subclaim" not in calls[0][0]
+    assert "in judgment_scope, using all attached evidence." in calls[0][0]
+    asyncio.run(invoke_json(tmp_path, "Judge the evidence.", "judgment-scene",
+                            "deepseek-api+test", 10, scenario_ids=["play"]))
+    assert "with every subclaim and all attached evidence" in calls[1][0]
     assert all((tmp_path / name).read_bytes() == content for name, content in original.items())

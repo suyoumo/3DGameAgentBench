@@ -213,13 +213,16 @@ def test_no_stdout_body_fallback_when_output_file_empty(tmp_path, monkeypatch):
     assert not (invocation / "parsed.json").exists()
 
 
-def test_http_error_body_stays_exact_but_error_summaries_redact_known_values(tmp_path, monkeypatch):
+def test_http_error_body_scrubs_only_the_key_and_error_summaries_redact_known_values(tmp_path, monkeypatch):
     raw = json.dumps({"error": {"message": f"service echoed {KEY} at {URL}"}}).encode()
     calls = fake(monkeypatch, raw=raw, status=503)
     with pytest.raises(JudgeUnmeasurable) as caught:
         invoke(tmp_path)
-    process, invocation = retained(tmp_path, calls, raw)
-    assert json.loads((invocation / "api-response.json").read_bytes()) == json.loads(raw)
+    # The archive may be published: keep the received bytes' hash, never the echoed key.
+    stored = raw.replace(KEY.encode(), b"[REDACTED]")
+    process, invocation = retained(tmp_path, calls, stored)
+    assert process["received_response_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert json.loads((invocation / "api-response.json").read_bytes()) == json.loads(stored)
     assert KEY not in process["error"] and URL not in process["error"]
     assert KEY not in str(caught.value) and URL not in str(caught.value)
 
