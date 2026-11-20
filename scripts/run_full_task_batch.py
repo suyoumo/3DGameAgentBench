@@ -36,6 +36,9 @@ async def run_batch(batch_path, output, *, retry_failed=None, extra_attempts=3):
         raise ValueError("Batch task output directories must not overlap")
     if output in directories:
         raise ValueError("Batch state directory must differ from task output")
+    if len({driver.read(task["manifest"])["policy"].get("base_url") for task in prepared}) > 1:
+        # One process holds one JUDGE_API_KEY; never send it to another provider's endpoint.
+        raise ValueError("Batch manifests use different judge base_url values; run one batch per endpoint")
     scopes = [inspect_scope(task["manifest"], task.get("checkpoints")) for task in prepared]
     identity = {"batch_sha256": driver.file_sha256(batch_path),
                 "manifests": {task["manifest"]: driver.file_sha256(task["manifest"]) for task in prepared},

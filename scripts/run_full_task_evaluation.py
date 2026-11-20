@@ -64,6 +64,8 @@ from scripts.evidence_routing import evidence_selection
 
 
 AUTO_JUDGE_RETRY = "auto-judge-pass-2"
+# A credential this process prompted for is stored in os.environ; bind it to its endpoint.
+_PROMPTED_CREDENTIAL = {}
 
 
 class EvaluationInterrupted(RuntimeError):
@@ -1529,6 +1531,14 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
         generation_request_parameters(model)
         if not os.environ.get("JUDGE_API_KEY"):
             os.environ["JUDGE_API_KEY"] = getpass.getpass(f"{model} credential (not echoed): ")
+            _PROMPTED_CREDENTIAL.update(
+                sha256=hashlib.sha256(os.environ["JUDGE_API_KEY"].encode()).hexdigest(),
+                base_url=policy["base_url"])
+        elif (_PROMPTED_CREDENTIAL.get("sha256")
+              == hashlib.sha256(os.environ["JUDGE_API_KEY"].encode()).hexdigest()
+              and _PROMPTED_CREDENTIAL["base_url"] != policy["base_url"]):
+            raise ValueError("The judge credential prompted in this process belongs to another base_url; "
+                             "run each judge endpoint in its own process")
     limiter = asyncio.Semaphore(policy["concurrency"])
     started = time.monotonic()
     bundles = []
