@@ -172,29 +172,88 @@ class _TransportFailure(JudgeUnmeasurable):
         self.transport_diagnostics_status = diagnostics_status
 
 
-def _safe_headers(headers):
+def _redact_key(text, api_key):
+    if not api_key:
+        return text
+    if "\\" not in text:
+        return text.replace(api_key, "[REDACTED]")
+    # The provider envelope (and the JSON answer inside it) can escape even
+    # ASCII characters. Match just the known credential, not whole JSON fields.
+    parts = []
+    for char in api_key:
+        unicode_escape = char.encode("utf-16-be").hex()
+        units = [unicode_escape[i:i + 4] for i in range(0, len(unicode_escape), 4)]
+        forms = ["".join(r"\\+u(?i:" + unit + ")" for unit in units)]
+        short = json.dumps(char, ensure_ascii=False)[1:-1]
+        if short.startswith("\\") or char == "/":
+            forms.append(r"\\+" + re.escape(short[-1]))
+        parts.append("(?:" + "|".join([*forms, re.escape(char)]) + ")")
+    return re.sub("".join(parts), "[REDACTED]", text)
+
+
+def _safe_headers(headers, api_key=""):
     # Retain diagnostics without persisting response cookies or authentication material.
-    return {str(key).lower(): str(value) for key, value in (headers or {}).items()
+    return {str(key).lower(): _redact_key(str(value), api_key) for key, value in (headers or {}).items()
             if str(key).lower() in {"content-type", "date", "retry-after", "request-id", "x-request-id",
                                     "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"}}
 
 
 def _safe_transport_text(text, api_key, url):
     # Only in-memory known values and recognizable URLs, not arbitrary secrets.
-    for value in sorted((api_key, url), key=len, reverse=True):
-        if value:
-            text = text.replace(value, "[REDACTED]")
+    if url:
+        text = text.replace(url, "[REDACTED]")
+    text = _redact_key(text, api_key)
     return re.sub(r"https?://[^\s<>\"']+", "[REDACTED_URL]", text, flags=re.IGNORECASE)
 
 
-def _without_api_key(raw, api_key, record):
+def _without_api_key(raw, api_key, record, *, anthropic=False):
     """Never persist an echoed bearer token; record the hash of the bytes actually received."""
     raw = bytes(raw)
-    secret = api_key.encode() if api_key else b""
-    if not secret or secret not in raw:
+    if not api_key:
+        return raw
+    encoding = json.detect_encoding(raw)
+    try:
+        text = raw.decode(encoding)
+    except UnicodeDecodeError:
+        # Byte-preserving fallback for incomplete or non-JSON error bodies.
+        encoding = "latin1"
+        text = raw.decode(encoding)
+    clean = _redact_key(text, api_key)
+    retained = raw if clean == text else clean.encode(encoding)
+    # A partial or binary response may not match the inferred JSON encoding.
+    retained = retained.replace(api_key.encode(), b"[REDACTED]")
+    try:
+        document = json.loads(retained)
+    except ValueError:
+        document = None
+    if isinstance(document, dict):
+        if anthropic:
+            try:
+                answer = anthropic_response_text(document)
+            except ValueError:
+                answer = ""
+            fields = [(block, "text") for block in document["content"] if block["type"] == "text"] if answer else []
+        else:
+            choices = document.get("choices")
+            message = (choices[0].get("message") if isinstance(choices, list) and choices
+                       and isinstance(choices[0], dict) else None)
+            answer = message.get("content") if isinstance(message, dict) else None
+            fields = [(message, "content")] if isinstance(answer, str) else []
+        # JSON inside the decoded answer can use its own escapes. Anthropic also
+        # joins text blocks, so a credential need not occur in any one block.
+        if fields and (clean_answer := _redact_key(answer, api_key)) != answer:
+            for block, field in fields:
+                block[field], clean_answer = clean_answer, ""
+            retained = json.dumps(document).encode()
+    if retained == raw:
         return raw
     record.update(received_response_sha256=hashlib.sha256(raw).hexdigest(), response_redaction="api_key")
-    return raw.replace(secret, b"[REDACTED]")
+    return retained
+
+
+def _reported_model(document):
+    value = document.get("model")
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def _retry_after_seconds(headers, *, now=None):
@@ -369,7 +428,7 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
         raw = _without_api_key(raw, api_key, record)
         atomic_write_bytes(invocation / "capacity-response-wire.bin", raw)
         record.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
-                      response_headers=_safe_headers(headers))
+                      response_headers=_safe_headers(headers, api_key))
         return raw
 
     try:
@@ -406,6 +465,8 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
                 raise _http_failure(record["http_status"], record["response_headers"], raw, record,
                                     api_key=api_key, url=record["endpoint"])
             raise JudgeUnmeasurable("service", "Capacity endpoint returned no positive input token count")
+        if "model" in document and _reported_model(document) is None:
+            raise JudgeUnmeasurable("service", "Capacity endpoint returned an invalid model ID")
         if document.get("model", payload["model"]) != payload["model"]:
             raise JudgeUnmeasurable("model_mismatch", "Capacity endpoint returned a different model")
         record["input_tokens"] = document["input_tokens"]
@@ -497,10 +558,10 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         atomic_write_bytes(work / f"{name}-{suffix}", raw)
 
     def retain_response(raw, status=None, headers=None):
-        raw = _without_api_key(raw, api_key, process)
+        raw = _without_api_key(raw, api_key, process, anthropic=protocol == "anthropic")
         save_raw("response-wire.bin", raw)
         process.update(response_sha256=hashlib.sha256(raw).hexdigest(), http_status=status,
-                       response_headers=_safe_headers(headers))
+                       response_headers=_safe_headers(headers, api_key))
         save_json("process", process)
         return raw
 
@@ -539,13 +600,15 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         save_json("api-response", document)
         if not isinstance(document, dict):
             raise JudgeUnmeasurable("service", "Judge 2xx response is not a JSON object")
-        actual_model = document.get("model")
+        actual_model = _reported_model(document)
         process.update(actual_model=actual_model, usage=document.get("usage"))
         save_json("process", process)
         if document.get("error"):
             # Some gateways return provider errors with HTTP 200; that is not a model mismatch.
             raise _http_failure(process["http_status"], process["response_headers"], raw_response,
                                 process, api_key=api_key, url=request.full_url)
+        if actual_model is None:
+            raise JudgeUnmeasurable("service", "Judge 2xx response has no valid model ID")
         if actual_model != model:
             raise JudgeUnmeasurable("model_mismatch", f"Judge returned model {actual_model!r}, expected {model!r}")
         # A malformed provider envelope is a transport failure, not the model's answer.
@@ -595,7 +658,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             # Error envelopes can still report consumed tokens and the actual model.
             # Preserve only provider fields; absent usage is unknown, never zero.
             if "model" in document:
-                process["actual_model"] = document["model"]
+                process["actual_model"] = _reported_model(document)
             if "usage" in document:
                 process["usage"] = document["usage"]
         failure = _http_failure(error.code, error.headers, raw, process,

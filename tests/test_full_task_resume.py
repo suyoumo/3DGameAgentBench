@@ -296,7 +296,8 @@ def test_model_mismatch_stops_the_queue_without_spending_retries(tmp_path, monke
     assert driver.read(work / "resume-status.json")["status"] == "PAUSED"
 
 
-def test_malformed_2xx_envelope_retries_its_slot_without_cancelling_siblings(tmp_path, monkeypatch):
+@pytest.mark.parametrize("first_body", [{"model": "gpt-test"}, {}, {"model": ""}])
+def test_malformed_2xx_envelope_retries_its_slot_without_cancelling_siblings(tmp_path, monkeypatch, first_body):
     work, spec, frozen, spec_path = checkpoint(tmp_path)
     frozen["manifest"]["policy"]["max_attempts"] = 2
     calls, waits = wire(monkeypatch, spec, {})
@@ -305,7 +306,7 @@ def test_malformed_2xx_envelope_retries_its_slot_without_cancelling_siblings(tmp
     def first_without_choices(request, **kwargs):
         document = json.loads(reply(request, **kwargs).read())
         if calls == ["judgment-0001-r1-a1"]:
-            document.pop("choices")
+            document = first_body
         return BytesIO(json.dumps(document).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", first_without_choices)

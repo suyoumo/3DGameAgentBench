@@ -204,6 +204,19 @@ def test_anthropic_accepted_receipt_is_bound_to_native_text_and_envelope(tmp_pat
         verify_accepted(tmp_path, accepted)
 
 
+def test_key_split_between_native_text_blocks_does_not_reappear_in_answer(tmp_path, monkeypatch):
+    document = provider()
+    document["content"][1]["text"] = '{"echo":"offline-anthropic-'
+    document["content"][2]["text"] = 'secret"}'
+    raw = mock_response(monkeypatch, document)
+    response = invoke_deepseek_json(tmp_path, PROMPT, "judgment", MODEL, 180, [])
+    record = verify_invocation(tmp_path / response.invocation_path)
+    assert record["parsed"] == response == {"echo": "[REDACTED]"}
+    assert record["process"]["received_response_sha256"] == sha256(raw)
+    assert all(b"offline-anthropic-secret" not in path.read_bytes()
+               for path in tmp_path.rglob("*") if path.is_file())
+
+
 def test_resume_recognizes_original_anthropic_truncation(tmp_path, monkeypatch):
     from scripts.run_full_task_evaluation import retained_truncation
     document = provider()
