@@ -61,11 +61,16 @@ def _line_archive(tmp_path):
                 for parent in spec["input"]["rubrics"]]
     rows = aggregate_atomic(plan, batches[0], criteria, spec, runtime, work)
     assert batches == before
+    _replace_fixture_batches(tmp_path, run, batches)
+    # Every batch judges every case; the contract identity comes from these accepted calls.
+    for diagnostic in rows[0]["diagnostics"]:
+        diagnostic["repeat_judgments"] = [
+            {**repeat, "judgment_completed": True, "accepted_attempt": 1} for repeat in run["repeats"]]
     metadata = attach_evidence_contracts(
         rows, work=work, harness_id="codex+gpt-test", spec_sha256=canonical_hash(spec),
         source_hashes=source_hashes, plan_path=work / "plan.json", runtime_path=work / "runtime.json")
     _save(work / "result.json", {"results": rows, "source_sha256": source_hashes, **metadata})
-    _replace_fixture_batches(tmp_path, run, batches)
+    _refresh_run_manifest(work, run)
     return document, run, work, source_ref
 
 
