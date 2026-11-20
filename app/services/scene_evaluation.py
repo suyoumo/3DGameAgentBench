@@ -16,6 +16,7 @@ from app.services.scene_harness import evaluate_scenes
 from app.services.scoring import score_run
 from app.services import terra_judge
 from app.services.start_mapping import case_items
+from app.services.trajectory_evaluator import require_loaded_evaluator, require_pinned_judge
 
 
 _active: set[str] = set()
@@ -82,6 +83,10 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                     await emit(task_id, {"phase": "judge_step", "run_id": run.id, **info})
                 api_context = ExitStack()
                 try:
+                    evaluator = (run.metrics_json or {}).get("evaluator_sha256")
+                    if evaluator is not None:
+                        require_pinned_judge()
+                        await asyncio.to_thread(require_loaded_evaluator, evaluator)
                     if terra_judge.HARNESS in (task.judge_harness, task.progress_harness):
                         fingerprint = (run.metrics_json or {}).get("judge_api_sha256")
                         if not fingerprint:
@@ -132,6 +137,9 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         **({"recovery_from": recovery_from} if recovery_from is not None else {}))
                     outcome, rows = score_run(task.criteria_json, results,
                                               rubric_specification=task.rubric_specification_json)
+                    if evaluator is not None:
+                        require_pinned_judge()
+                        await asyncio.to_thread(require_loaded_evaluator, evaluator)
                     # All validation has finished. Replace rows, score and evidence pointer
                     # in ONE transaction, never clear an earlier result at attempt start.
                     await db.execute(delete(JudgeResult).where(JudgeResult.run_id == run.id))
@@ -160,6 +168,7 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                                             "independent_judgments": evidence.get("independent_judgments", 0),
                                             "repeatability_verified": evidence.get("repeatability_verified") is True,
                                             "repeat_summary": evidence.get("repeat_summary"),
+                                            **({"evaluator_sha256": evaluator} if evaluator is not None else {}),
                                             "score_use": "diagnostic", "formal_ranking": False}}
                     if frozen_mode:
                         run.metrics_json = {**run.metrics_json, "evaluation_attempt": {

@@ -286,6 +286,63 @@ def frozen_payload(built):
             "progress_harness": "codex+gpt-6-astra", "rubric_specification": spec}
 
 
+@pytest.mark.parametrize("problem", ["wrong_checkout", "unrestarted", "editable_dependency", "judge_override"])
+def test_bound_arena_rejects_mismatch_before_creating_task(client, built, monkeypatch, problem):
+    from app.services import trajectory_evaluator as identity
+
+    api, _, _ = client
+    loaded = identity.LOADED_EVALUATOR_SHA256
+    body = {**frozen_payload(built), "scoring_mode": "scene_harness", "evaluator_sha256": loaded}
+    if problem == "wrong_checkout":
+        body["evaluator_sha256"] = "0" * 64
+    elif problem == "unrestarted":
+        monkeypatch.setattr(identity, "evaluator_sha256", lambda: "0" * 64)
+    elif problem == "editable_dependency":
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(identity, "find_spec", lambda _: SimpleNamespace(origin="/old/checkout/__init__.py"))
+    else:
+        monkeypatch.setenv("ARENA_JUDGE_TRANSPORT", "zcode-agent")
+    assert api.get("/api/folder-eval/evaluator").status_code == (200 if problem == "wrong_checkout" else 409)
+    response = api.post("/api/folder-eval/bound", json=body)
+    assert response.status_code == 409, response.text
+    assert api.get("/api/eval").json() == []
+
+
+@pytest.mark.parametrize("drift_after_dispatch", [False, True])
+def test_bound_arena_only_publishes_with_loaded_evaluator(client, built, monkeypatch, drift_after_dispatch):
+    from app.services import trajectory_evaluator as identity
+
+    api, _, _ = client
+    loaded = identity.LOADED_EVALUATOR_SHA256
+    body = {**frozen_payload(built), "scoring_mode": "scene_harness", "evaluator_sha256": loaded}
+    for role in ("judge_harness", "progress_harness"):
+        body.pop(role)
+
+    async def evaluate(**kwargs):
+        assert kwargs["harness_id"] == kwargs["progress_harness"] == "codex+gpt-6.1-terra@xhigh"
+        if drift_after_dispatch:
+            monkeypatch.setattr(identity, "evaluator_sha256", lambda: "0" * 64)
+        return ([{"criterion_id": "r1", "passed": True, "evidence_type": "scene_harness",
+                  "scene_status": "PASS", "diagnostics": [{"id": "r1.a1", "status": "PASS"}],
+                  "judgments_completed": True, "judge_reasoning": "Observed"}], {"directory": "test"})
+
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", evaluate)
+    created = api.post("/api/folder-eval/bound", json=body)
+    assert created.status_code == 200, created.text
+    task = api.get(f"/api/eval/{created.json()['id']}").json()
+    run = task["runs"][0]
+    assert run["metrics"]["evaluator_sha256"] == loaded
+    if drift_after_dispatch:
+        assert task["status"] == "unmeasurable"
+        assert run["score"] is None and run["judge_results"] == []
+        assert "changed since startup" in run["error"]
+    else:
+        assert task["status"] == "completed"
+        assert run["metrics"]["scoring"]["evaluator_sha256"] == loaded
+        identity.require_task_evaluator(loaded, {"judge_harness": "codex+gpt-6.1-terra@xhigh"}, task)
+
+
 def test_frozen_spec_reaches_scene_runner_and_rejudge_with_unknown_coverage(client, built, monkeypatch):
     from app.services.rubric_specification import specification_hash
     api, _, _ = client

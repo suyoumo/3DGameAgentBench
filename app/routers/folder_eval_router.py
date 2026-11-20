@@ -18,7 +18,10 @@ from app.services import terra_judge
 from app.services.judge_provenance import object_sha256
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
-from app.services.scene_harness import CODEX_XHIGH_SUFFIX, scene_codex_model
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JUDGE_HARNESS, scene_codex_model
+from app.services.trajectory_evaluator import (
+    EVALUATOR_MISMATCH, EvaluatorMismatch, LOADED_EVALUATOR_SHA256, require_loaded_evaluator, require_pinned_judge,
+)
 from sqlalchemy import select
 
 router = APIRouter(prefix="/api/folder-eval", tags=["folder-eval"])
@@ -62,6 +65,7 @@ class FolderEvalRequest(ScanRequest):
     judge_model: str = "qwen3.7-plus"
     judge_harness: str = "qwencli+qwen3.7-plus"
     judge_api_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    evaluator_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     progress_harness: str | None = None
     judge_timeout: int = Field(default=3600, ge=60, le=7200)
     record_video: bool = True
@@ -90,8 +94,33 @@ async def judge_api():
         raise HTTPException(400, str(error)) from error
 
 
+@router.get("/evaluator")
+async def evaluator_identity():
+    return {"evaluator_sha256": await _require_evaluator(LOADED_EVALUATOR_SHA256)}
+
+
+async def _require_evaluator(expected):
+    try:
+        require_pinned_judge()
+        return await asyncio.to_thread(require_loaded_evaluator, expected)
+    except EvaluatorMismatch as error:
+        raise HTTPException(409, {"code": EVALUATOR_MISMATCH, "message": str(error)}) from error
+
+
+@router.post("/bound", response_model=EvalTaskResponse)
+async def create_bound(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    if req.evaluator_sha256 is None:
+        raise HTTPException(400, "A frozen evaluator fingerprint is required")
+    return await create(req, bg, db)
+
+
 @router.post("", response_model=EvalTaskResponse)
 async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+    bound = req.evaluator_sha256 is not None
+    if bound:
+        if req.rubric_specification is None or req.scoring_mode != "scene_harness":
+            raise HTTPException(400, "An evaluator fingerprint requires a frozen scene specification")
+        await _require_evaluator(req.evaluator_sha256)
     if req.scoring_mode is not None:
         if req.scoring_mode == "checkpoint_judge":
             raise HTTPException(410, "checkpoint_judge 已废弃；新评测请使用 scene_harness 与冻结原子规格。")
@@ -119,9 +148,9 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     specification = None
     if req.scene_harness:
         if "judge_harness" not in req.model_fields_set:
-            req.judge_harness = DEFAULT_HARNESS
+            req.judge_harness = HARDBENCH_V5_XHIGH_JUDGE_HARNESS if bound else DEFAULT_HARNESS
         if "progress_harness" not in req.model_fields_set:
-            req.progress_harness = (req.judge_harness if req.judge_harness == terra_judge.HARNESS
+            req.progress_harness = (req.judge_harness if bound or req.judge_harness == terra_judge.HARNESS
                                     else req.judge_harness.removesuffix(CODEX_XHIGH_SUFFIX))
         if "judge_model" not in req.model_fields_set:
             req.judge_model = req.judge_harness
@@ -203,6 +232,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                                "imported": True, "source_root": str(root), "scene_harness": req.scene_harness,
                                "scoring_mode": scoring_mode,
                                **({"judge_api_sha256": req.judge_api_sha256} if direct else {}),
+                               **({"evaluator_sha256": req.evaluator_sha256} if bound else {}),
                                "checkpoint_binding": (binding.model_dump(
                                    exclude={"case_policies"} if binding.case_policies is None else set())
                                    if binding else None),

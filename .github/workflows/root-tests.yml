@@ -70,6 +70,14 @@ jobs:
           python -m pytest tests/test_folder_eval.py tests/test_folder_trajectory_runner.py tests/test_rejudge_all.py
           -k 'not folder_frontend_scan_select_submit_and_invalidation'
           -q
+      - name: Verify HardBench evaluator identity and result binding
+        run: >-
+          python -m pytest
+          tests/test_hardbench_results.py
+          tests/test_hardbench_direct_api.py
+          tests/test_trajectory_integration.py
+          tests/test_codex_reasoning_paths.py
+          -q
       - name: Run evidence contract and admission gates
         run: >-
           python -m pytest

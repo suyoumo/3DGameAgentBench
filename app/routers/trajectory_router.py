@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models import EvalTask, ModelRun
 from app.routers.eval_router import _task_to_response
 from app.services.trajectory_eval import RUBRIC_CP_PROTOCOL, summarize, invalidate_rubric_summary
+from app.services.trajectory_evaluator import EVALUATOR_MISMATCH, EvaluatorMismatch, require_task_evaluator
 
 router = APIRouter(prefix="/api/trajectories", tags=["trajectories"])
 
@@ -47,6 +48,12 @@ async def report(report_id: str, db: AsyncSession = Depends(get_db)):
             if response.runs:
                 run = await db.get(ModelRun, response.runs[0].id)
                 item["recovery"] = (run.metrics_json or {}).get("verdict_recovery")
+        if "evaluator_sha256" in data and item.get("task_id"):
+            roles = {key: data[key] for key in ("judge_harness", "progress_harness")}
+            try:
+                require_task_evaluator(data["evaluator_sha256"], roles, response.model_dump() if task else {})
+            except EvaluatorMismatch:
+                integrity_error = EVALUATOR_MISMATCH
     summary = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
                         scope=data.get("evaluation_scope"))
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL and integrity_error:

@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -49,6 +52,7 @@ def test_result_only_binding_and_native_request(example):
     assert "OLD-SCORE-PRIVATE" not in json.dumps(data)
     assert data["progress_harness"] == data["decomposition_harness"] == data["judge_harness"] == hb.HARDBENCH_V5_XHIGH_JUDGE_HARNESS
     identity = hb.read(work / "result-binding.json")["identity"]
+    assert identity["evaluator_sha256"] == data["evaluator_sha256"] == payload["evaluator_sha256"]
     assert identity["run"]["thought_level"] == "low"
     assert identity["run"]["model"] == "new-model"
     assert hb.bind(pack, result, None, workspace) == (work, report_id)
@@ -57,9 +61,20 @@ def test_result_only_binding_and_native_request(example):
         hb.bind(pack, result, None, workspace)
 
 
+def test_launcher_rejects_checkout_without_identity(example, tmp_path):
+    pack, result, work = example
+    old_checkout = tmp_path / "old-checkout"
+    old_checkout.mkdir()
+    completed = subprocess.run([pack / "evaluate", result, "--output-dir", work, "--preflight-only"],
+                               env={**os.environ, "PYTHONPATH": "", "BENCH_REPO": str(old_checkout),
+                                    "BENCH_PYTHON": sys.executable}, capture_output=True, text=True, timeout=30)
+    assert completed.returncode == 2 and "evaluator identity unavailable" in completed.stderr
+    assert not work.exists()
+
+
 def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch):
     pack, result, workspace = example
-    terra, sol = "codex+gpt-6.1-terra@xhigh", "codex+gpt-6.1-sol@xhigh"
+    terra, sol = "codex+gpt-6.1-terra@xhigh", "codex+gpt-6.2-sol@xhigh"
     keys = ("judge_harness", "decomposition_harness", "progress_harness")
     default = hb.bind(pack, result, None, workspace)
     assert hb.bind(pack, result, None, workspace, judge_harness=terra) == default
@@ -67,8 +82,8 @@ def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch)
     assert selected[0] != default[0] and selected[1] != default[1]
     for (work, run_id), harness in ((default, terra), (selected, sol)):
         identity = hb.read(work / "result-binding.json")["identity"]
-        # Explicit Sol retains its historical binding shape, separate from Terra.
-        assert set(identity) == {"task", "result", "run", "package_hash", "source_hashes", "harnesses"}
+        assert set(identity) == {"task", "result", "run", "package_hash", "source_hashes", "harnesses",
+                                 "evaluator_sha256"}
         assert identity["harnesses"] == dict.fromkeys(keys, harness)
         assert run_id == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
         bindings = hb.read(work / "bindings.json")

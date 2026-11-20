@@ -30,12 +30,25 @@ def api_schema():
     }
 
 
-def supported_api(handle):
+def supported_api(handle, data=None):
     async def dispatch(request):
         if request.url.path == "/openapi.json":
             assert request.method == "GET"
             return httpx.Response(200, json=api_schema())
-        return await handle(request)
+        if request.url.path == "/api/folder-eval/evaluator":
+            return httpx.Response(200, json={"evaluator_sha256": data["evaluator_sha256"]})
+        response = await handle(request)
+        if data and data.get("scoring_protocol") == "rubric_cp_v1" and request.url.path.startswith("/api/eval/"):
+            body = response.json()
+            body.setdefault("id", request.url.path.rsplit("/", 1)[-1])
+            for role in ("judge_harness", "progress_harness"):
+                body.setdefault(role, data[role])
+            for run in body["runs"]:
+                metrics = run.setdefault("metrics", {})
+                metrics.setdefault("evaluator_sha256", data["evaluator_sha256"])
+                metrics.setdefault("scoring", {"evaluator_sha256": data["evaluator_sha256"]})
+            return httpx.Response(response.status_code, json=body)
+        return response
     return dispatch
 
 
@@ -173,6 +186,7 @@ def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompo
             posts.append(payload)
             cp = payload["rubric_specification"]["input"]["checkpoint"]
             assert payload["scene_harness"] is True
+            assert payload["evaluator_sha256"] == data["evaluator_sha256"]
             assert payload["judge_harness"] == payload["progress_harness"] == runner.DEFAULT_RUBRIC_HARNESS
             assert payload["prompt"] == f"Prepared prompt {cp}"
             assert [r["id"] for r in payload["criteria"]] == [f"r{cp}"]
@@ -185,7 +199,7 @@ def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompo
             {"id": f"run{cp}", "status": "completed", "score": 1, "judge_results": [
                 {"criterion_id": f"r{cp}", "passed": True, "evidence_type": "scene_harness"}]}]})
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     monkeypatch.setattr(runner, "decompose_rubrics", decompose)
     path = tmp_path / "report.json"
     args = SimpleNamespace(api="http://test", id="test")
@@ -235,7 +249,7 @@ def test_final_checkpoint_scope_scores_only_the_final_round_without_trajectory(t
 
     client = httpx.AsyncClient
     monkeypatch.setattr(runner.httpx, "AsyncClient",
-                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     monkeypatch.setattr(runner, "decompose_rubrics", decompose)
     path = tmp_path / "report.json"
     asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, path))
@@ -331,7 +345,7 @@ def test_unmeasurable_and_all_unknown_stop_polling_without_game_failure(tmp_path
             {"id": "run1", "status": status, "score": score, "judge_results": [
                 {"criterion_id": "r1", "passed": False, "evidence_type": "undiscover"}]}]})
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
     assert data["summary"]["finished"] and not data["summary"]["complete"]
     assert data["summary"]["trajectory"] is None
@@ -349,9 +363,9 @@ def test_polling_timeout_preserves_task_for_resume(tmp_path, monkeypatch):
     async def handle(request):
         assert request.method == "GET"
         return httpx.Response(200, json={"status": "judging",
-            "rubric_specification_sha256": item["rubric_specification_sha256"], "runs": []})
+            "rubric_specification_sha256": item["rubric_specification_sha256"], "runs": [{"id": "run1"}]})
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     path = tmp_path / "report.json"
     with pytest.raises(TimeoutError, match="saved task ID"):
         asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, path))
@@ -401,7 +415,7 @@ def test_changed_game_sources_fail_report_and_resume(tmp_path, monkeypatch, chan
         asset.write_text("original asset", encoding="utf-8")
         data["source_hashes"]["asset.js"] = runner.digest(asset)
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     path = tmp_path / "report.json"
     with pytest.raises(RuntimeError, match="sources changed"):
         asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, path))
@@ -430,7 +444,7 @@ def test_resume_refreshes_repaired_terminal_task_without_reposting(tmp_path, mon
     def forbidden(*args, **kwargs):
         pytest.fail("resume must reuse the frozen specification")
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     monkeypatch.setattr(runner, "decompose_rubrics", forbidden)
     asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
     assert requests == ["GET"] and item["task_status"] == "completed"
@@ -448,10 +462,10 @@ def test_resume_rejects_task_with_different_specification(tmp_path, monkeypatch,
                 task_id="wrong-task", task_status="completed")
     async def handle(request):
         assert request.method == "GET"
-        return httpx.Response(200, json={"status": "completed", "runs": [],
+        return httpx.Response(200, json={"status": "completed", "runs": [{"id": "run1"}],
                                          "rubric_specification_sha256": server_fingerprint})
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     with pytest.raises(ValueError, match="Server specification fingerprint"):
         asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
 
@@ -479,6 +493,37 @@ def test_old_server_rejected_before_decomposition_or_submission(tmp_path, monkey
         asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
     assert requests == [("GET", "/openapi.json")]
     assert not list(tmp_path.glob("*.specifications"))
+
+
+@pytest.mark.parametrize(("status", "body"), [
+    (404, {"detail": "Not Found"}), (200, {"evaluator_sha256": "0" * 64}),
+    (409, {"detail": "Arena evaluator files changed since startup"}),
+])
+def test_matching_openapi_without_matching_evaluator_stops_before_model_calls(
+        tmp_path, monkeypatch, status, body):
+    data = runner.prepare(checkpoint_manifest(tmp_path))
+
+    async def dispatch(request):
+        assert request.method == "GET"
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json=api_schema())
+        assert request.url.path == "/api/folder-eval/evaluator"
+        return httpx.Response(status, json=body)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(runner.httpx, "AsyncClient",
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(dispatch)))
+    monkeypatch.setattr(runner, "decompose_rubrics", lambda *a, **kw: pytest.fail("model called"))
+    with pytest.raises(ValueError, match="does not attest"):
+        asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
+    assert not list(tmp_path.glob("*.specifications"))
+
+
+def test_resume_code_override_cannot_accept_another_evaluator(tmp_path):
+    data = runner.prepare(checkpoint_manifest(tmp_path))
+    for old in (None, "0" * 64):
+        with pytest.raises(ValueError, match="evaluator_sha256"):
+            runner.check_resume({**data, "evaluator_sha256": old}, data, accept_evaluation_code_change=True)
 
 
 @pytest.mark.parametrize("concurrency", [1, 4])
@@ -537,7 +582,7 @@ def test_checkpoint_execution_obeys_concurrency(tmp_path, monkeypatch, concurren
         active -= 1
         return httpx.Response(200, json=completed_task(data, int(request.url.path[-1])))
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="test"), data, tmp_path / "report.json"))
     assert maximum == concurrency
 
@@ -560,7 +605,7 @@ def test_transient_polling_transport_retry_is_bounded_and_keeps_task(tmp_path, m
     async def fake_sleep(delay):
         delays.append(delay)
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     monkeypatch.setattr(runner.asyncio, "sleep", fake_sleep)
     path = tmp_path / "report.json"
     operation = runner.execute(SimpleNamespace(api="http://test", id="test"), data, path)
@@ -575,7 +620,7 @@ def test_transient_polling_transport_retry_is_bounded_and_keeps_task(tmp_path, m
         assert "after 3 attempts" in data["rounds"][0]["polling_error"]
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["rounds"][0]["task_id"] == "task1"
-    assert posts == ["/api/folder-eval"] and gets == ["/api/eval/task1"] * 3
+    assert posts == ["/api/folder-eval/bound"] and gets == ["/api/eval/task1"] * 3
     assert delays == [2, 4]
 
 
@@ -589,7 +634,7 @@ def test_uncertain_post_transport_failure_is_not_retried(tmp_path, monkeypatch):
         posts.append(request.url.path)
         raise httpx.RemoteProtocolError("response connection lost", request=request)
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     path = tmp_path / "report.json"
     args = SimpleNamespace(api="http://test", id="test")
     with pytest.raises(httpx.RemoteProtocolError):
@@ -599,7 +644,36 @@ def test_uncertain_post_transport_failure_is_not_retried(tmp_path, monkeypatch):
     assert "task_id" not in saved["rounds"][0]
     with pytest.raises(RuntimeError, match="Uncertain prior POST"):
         asyncio.run(runner.execute(args, saved, path))
-    assert posts == ["/api/folder-eval"]
+    assert posts == ["/api/folder-eval/bound"]
+
+
+def test_definite_evaluator_rejection_can_resume_after_restart(tmp_path, monkeypatch):
+    data = runner.prepare(checkpoint_manifest(tmp_path))
+    data["rounds"] = data["rounds"][:1]
+    freeze_test_inputs(data)
+    posts = []
+
+    async def handle(request):
+        if request.method == "POST":
+            assert request.url.path == "/api/folder-eval/bound"
+            posts.append(request)
+            if len(posts) == 1:
+                return httpx.Response(409, json={"detail": {
+                    "code": "evaluator_mismatch", "message": "Arena needs restarting"}})
+            return httpx.Response(200, json={"id": "task1"})
+        return httpx.Response(200, json=completed_task(data, 1))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(runner.httpx, "AsyncClient",
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
+    path = tmp_path / "report.json"
+    args = SimpleNamespace(api="http://test", id="test")
+    with pytest.raises(ValueError, match="needs restarting"):
+        asyncio.run(runner.execute(args, data, path))
+    saved = json.loads(path.read_text())
+    assert not saved["rounds"][0]["submitting"] and "task_id" not in saved["rounds"][0]
+    asyncio.run(runner.execute(args, saved, path))
+    assert len(posts) == 2 and saved["rounds"][0]["task_id"] == "task1"
 
 
 def test_failed_decomposition_does_not_stop_later_checkpoint_and_resume_retries(tmp_path, monkeypatch):
@@ -624,7 +698,7 @@ def test_failed_decomposition_does_not_stop_later_checkpoint_and_resume_retries(
         return httpx.Response(200, json=completed_task(data, int(request.url.path[-1])))
     client = httpx.AsyncClient
     monkeypatch.setattr(runner, "decompose_rubrics", decompose)
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     path = tmp_path / "report.json"
     args = SimpleNamespace(api="http://test", id="test")
     asyncio.run(runner.execute(args, data, path))
@@ -726,7 +800,7 @@ def test_code_revision_checks_live_tasks_before_acceptance(tmp_path, monkeypatch
             "runs": [{"id": "run1", "status": live_status, "score": None}]}
         return httpx.Response(200, json=body)
     client = httpx.AsyncClient
-    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, previous))))
     args = SimpleNamespace(api="http://test", id="test", evaluation_code_revision=revision)
     path = tmp_path / "report.json"
     if live_status == "unmeasurable":
@@ -853,7 +927,7 @@ def test_scene_plugin_binding_is_frozen_submitted_and_scored(tmp_path, monkeypat
 
     client = httpx.AsyncClient
     monkeypatch.setattr(runner.httpx, "AsyncClient",
-                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle))))
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
     asyncio.run(runner.execute(SimpleNamespace(api="http://test", id="scene"), data, tmp_path / "report.json"))
     assert len(posts) == 1
     assert data["summary"]["final"] == 1
