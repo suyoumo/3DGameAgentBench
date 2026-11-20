@@ -12,13 +12,15 @@ import json
 from pathlib import Path
 import re
 
-from app.services.judge_provenance import verify_accepted, verify_invocation
+from app.services.judge_provenance import sha256, verify_accepted, verify_invocation
+from app.services.judgment_sample_visibility import validate_check_visibility, visibility_from_prompt
 from app.services.atomic_scene import _runtime_refs, _validate_error_attributions, validate_atomic_evidence
 from app.services.evidence_contract import (
     PROTOCOL_VERSION, REPOSITORY, canonical_hash, evaluator_fingerprint, file_sha256, validate_evidence_contract,
 )
 from app.services.rubric_design.coverage_review import verify
 from app.services.scene_harness import MODEL_DATA_NOTE, InvalidAttempt, Plan, validate_captured_runtime
+from app.services.scene_payload import accepts_sparse_samples
 from app.services.rubric_specification import effective_weight, validate_rubric_specification
 from app.services.score_statistics import criterion_tracks, score_tracks
 from scripts.evidence_routing import UNSUPPORTED_RUNTIME_KINDS
@@ -201,17 +203,17 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted,
         settings["max_tokens"] = None
     policy = canonical_hash({"endpoint_sha256": endpoint, "transport": process.get("transport"),
                              "request": settings})
-    return {**verified, "judge_policy_sha256": policy, "api_response": provider}
+    prompt = (invocation / "prompt.txt").read_bytes()
+    _require(sha256(prompt) == verified["process"]["prompt_sha256"], "verified judge prompt changed")
+    return {**verified, "judge_policy_sha256": policy, "api_response": provider, "prompt": prompt.decode("utf-8")}
 
 
-def _attached_screenshots(directory, process_path, process):
+def _attached_screenshots(prompt, process):
     """Map runtime paths to the digests verified against the retained wire request."""
     images = process.get("images") or []
     if not images:
         return {}
-    invocation = (directory / process_path).parent / process["invocation"]
-    prompt = (invocation / "prompt.txt").read_text(encoding="utf-8")
-    _, marker, encoded = prompt.partition(MODEL_DATA_NOTE)
+    _, marker, encoded = prompt.rpartition(MODEL_DATA_NOTE)
     # Scoped calls add a batch notice before the trailing JSON data object.
     material = json.loads(encoded[encoded.index("{"):]) if marker else {}
     _require(isinstance(material, dict), "invalid judge request data object")
@@ -502,6 +504,19 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             seen_judgments.add(response_key)
         checks = _repeat_checks(accepted, repeat, verified)
         _require(set(checks) <= set(planned), "raw judgment contains unplanned cases")
+        try:
+            visibility = visibility_from_prompt(verified["prompt"])
+            if visibility is not None:
+                for key, check in checks.items():
+                    _require(key[0] in atom_map and accepts_sparse_samples(atom_map[key[0]][1], bindings[key].model_dump()),
+                             f"{key}: frozen atom or plan binding does not allow sparse samples")
+                    sid = check["scenario_id"]
+                    _require(sid in runtime, f"runtime scenario missing: {sid}")
+                    samples = runtime[sid].get("samples")
+                    _require(isinstance(samples, list), f"invalid runtime samples for {sid}")
+                    validate_check_visibility(visibility, sid, check, original_count=len(samples))
+        except ValueError as error:
+            raise ArtifactError(f"{process_path}: {error}") from error
         repeat_number = _repeat_number(repeat, process, verified, checks, planned_indices, read, files)
         selected_checks = expected_cases & set(checks)
         _require(selected_checks, "raw judgment has no selected cases")
@@ -543,7 +558,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                     path = event["screenshot"]
                     _require(path in files, "referenced screenshot not hash-bound")
                     if attachments is None:
-                        attachments = _attached_screenshots(directory, process_path, process)
+                        attachments = _attached_screenshots(verified["prompt"], process)
                     _require(files[path] == attachments.get(path),
                              "referenced screenshot differs from judge request attachment")
                 if ref["kind"] == "source":

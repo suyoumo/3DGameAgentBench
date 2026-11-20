@@ -51,6 +51,7 @@ from app.services.judge_provenance import (
     InvocationResult, atomic_write_json, record_host_validation, verify_invocation,
 )
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
+from app.services.judgment_sample_visibility import visibility_from_prompt, validate_check_visibility
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.progress_plugin import install_plugin
 from app.services.scene_checkpoint import SceneCheckpointStore
@@ -59,6 +60,7 @@ from app.services.scene_harness import (
     _check_atomic_plugin_plan, execute_plan, invoke_json, validate_captured_runtime, validate_captured_scene,
     bind_plan_actor, plan_actor_binding_record, apply_insertions,
 )
+from app.services.scene_payload import accepts_sparse_samples
 from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
@@ -249,7 +251,32 @@ def find_original_check(raw, scenario_id, atom_id, case_id):
     return row, matches[0]
 
 
-def _validate_original_check(row, check, scenario, binding, atom, runtime, work):
+def _invocation_visibility(raw, work):
+    # Plain legacy verdicts have no native receipt. Never downgrade a native result.
+    if not isinstance(raw, InvocationResult):
+        return None
+    try:
+        relative = Path(raw.invocation_path)
+        root = Path(work).resolve()
+        path = root / relative
+        if (relative.parent != Path("invocations") or relative.name == ".."
+                or path.resolve(strict=True) != path):
+            raise ValueError("invalid judgment invocation path")
+        process_path, prompt_path = path / "process.json", path / "prompt.txt"
+        if process_path.is_symlink() or prompt_path.is_symlink():
+            raise ValueError("symlinked judgment invocation record")
+        process = read(process_path)
+        prompt = prompt_path.read_bytes()
+        if (not isinstance(process, dict) or process.get("invocation_id") != path.name
+                or process.get("invocation") != relative.as_posix()
+                or process.get("prompt_sha256") != hashlib.sha256(prompt).hexdigest()):
+            raise ValueError("judgment invocation identity or prompt hash mismatch")
+        return visibility_from_prompt(prompt.decode("utf-8"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as error:
+        raise InvalidAttempt(f"Invalid judgment prompt binding: {error}") from error
+
+
+def _validate_original_check(row, check, scenario, binding, atom, runtime, work, visibility):
     if runtime.get("id") != scenario.id:
         raise InvalidAttempt("atomic evidence runtime belongs to a different scenario")
     if (check.get("status") not in {"PASS", "FAIL", "UNKNOWN"}
@@ -262,6 +289,16 @@ def _validate_original_check(row, check, scenario, binding, atom, runtime, work)
                                 "runtime", work=work)
     _validate_error_attributions(scenario.id, runtime.get("console_errors", []),
                                 row.get("console_error_attributions", []), "console", work=work)
+    if visibility is not None:
+        samples = runtime.get("samples")
+        if not isinstance(samples, list):
+            raise InvalidAttempt("thinned judgment lacks original runtime samples")
+        try:
+            validate_check_visibility(visibility, scenario.id, check, original_count=len(samples))
+        except ValueError as error:
+            raise InvalidAttempt(str(error)) from error
+        if not accepts_sparse_samples(atom, binding.model_dump()):
+            raise InvalidAttempt(f"{scenario.id}/{binding.atom_id}/{binding.case_id}: contract requires complete samples")
     resolved = _runtime_refs(check.get("evidence_refs", []), runtime, work,
                              allow_navigation=binding.trigger_phase == "navigation")
     validate_atomic_evidence(atom, check, resolved, binding=binding, runtime=runtime, work=work)
@@ -283,7 +320,8 @@ def validate_single(raw, scenario, binding, atom, runtime, work):
     check = checks[0]
     if (check.get("atom_id"), check.get("case_id")) != (binding.atom_id, binding.case_id):
         raise InvalidAttempt("single-atom reply changed its atom/case")
-    return _validate_original_check(row, check, scenario, binding, atom, runtime, work)
+    return _validate_original_check(row, check, scenario, binding, atom, runtime, work,
+                                    _invocation_visibility(raw, work))
 
 
 def validate_batch(raw, members, work):
@@ -309,6 +347,11 @@ def validate_batch(raw, members, work):
     if not isinstance(rows, list) or raw.get("valid") is not True:
         return {**metadata, "valid": False, "errors": ["invalid/rejected batch envelope"],
                 "accepted": [], "missing": [list(key) for key in expected]}
+    try:
+        visibility = _invocation_visibility(raw, work)
+    except InvalidAttempt as error:
+        return {**metadata, "valid": False, "errors": [str(error)],
+                "accepted": [], "missing": [list(key) for key in expected]}
     errors, accepted, missing = [], [], []
     scenario_ids = {key[0] for key in expected}
     for row in rows:
@@ -333,7 +376,7 @@ def validate_batch(raw, members, work):
     for key, (scenario, binding, atom, runtime) in expected.items():
         try:
             row, check = find_original_check(raw, *key)
-            _validate_original_check(row, check, scenario, binding, atom, runtime, work)
+            _validate_original_check(row, check, scenario, binding, atom, runtime, work, visibility)
             accepted.append({**check, "scenario_id": scenario.id})
         except (InvalidAttempt, ValueError, TypeError, KeyError) as error:
             errors.append({"case": list(key), "error": str(error)})
@@ -1013,7 +1056,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                                 break
                             invocation = asyncio.create_task(invoke_json(
                                 work, prompt, name, policy["harness"], policy["timeout_seconds"],
-                                scenario_ids=[scenario.id], atomic_scope=key))
+                                scenario_ids=[scenario.id], atomic_scope=key, defer_sample_validation=True))
                         try:
                             response = await asyncio.shield(invocation)
                             exhausted_scopes.clear()
@@ -1360,7 +1403,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     with output_token_budget(tokens):
                         invocation = asyncio.create_task(invoke_json(
                             work, prompt, call_name, policy["harness"], policy["timeout_seconds"],
-                            scenario_ids=[scope[0][0]], check_scope=scope))
+                            scenario_ids=[scope[0][0]], check_scope=scope, defer_sample_validation=True))
                     try:
                         await asyncio.shield(invocation)
                         exhausted_scopes.clear()
