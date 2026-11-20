@@ -9,9 +9,11 @@ from uuid import uuid4
 
 import pytest
 
+from app.services.deepseek_judge import invoke_deepseek_json
 from app.services.evidence_contract import evaluator_fingerprint
+from app.services.scoring import JudgeUnmeasurable
 from app.services.scene_harness import digest_files
-from scripts import run_full_task_evaluation as driver
+from scripts import acceptance_report, run_full_task_evaluation as driver
 from scripts.release_readiness import evaluate
 from test_atomic_scene import failure_evidence, verdict
 from test_release_readiness import archived_release
@@ -81,6 +83,53 @@ def release(work, spec_path, slots, *, repeats=None):
                                    "files": driver.files(work),
                                    "repeats": driver.repeat_descriptors(slots) if repeats is None else repeats}}]},
     }, base_dir=work.parent)
+
+
+@pytest.mark.parametrize("accept_votes", [True, False])
+def test_result_identity_uses_only_host_accepted_votes(tmp_path, monkeypatch, accept_votes):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    provider_replies(monkeypatch, spec)
+
+    def other_model_reply(request, **kwargs):
+        return BytesIO(json.dumps({"id": uuid4().hex, "model": "other-model", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(verdict(spec))}},
+        ]}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", other_model_reply)
+    with pytest.raises(JudgeUnmeasurable) as error:
+        invoke_deepseek_json(work, "wrong-model fixture", "judgment", "gpt-test", 1, [])
+    assert error.value.kind == "model_mismatch"
+    failed = driver.read(work / "judgment-process.json")
+    assert failed["status"] == "failed" and failed["actual_model"] == "other-model"
+    invoke_deepseek_json(work, "unaccepted fixture", "judgment-unaccepted", "other-model", 1, [])
+    unaccepted = driver.read(work / "judgment-unaccepted-process.json")
+    assert unaccepted["status"] == "completed"
+    audit = {path: path.read_bytes() for process in (failed, unaccepted)
+             for path in (work / process["invocation"]).rglob("*") if path.is_file()}
+    audit.update({path: path.read_bytes() for path in work.glob("judgment*-process.json")})
+
+    calls = provider_replies(monkeypatch, spec, malformed_all=not accept_votes)
+    slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
+    assert len(calls) == 4 and all(slot["judgment_completed"] == accept_votes for slot in slots)
+    report = driver.read(work / "result.json")
+    assert report["judge_model"] == ("gpt-test" if accept_votes else "unspecified")
+    assert report["judge_harness"] == frozen["manifest"]["policy"]["harness"]
+    if not accept_votes:
+        assert report["reasoning_effort"] == "unspecified" and report["judge_transport"] is None
+    for row in report["results"]:
+        for part in row["diagnostics"]:
+            assert part["evidence_contract"]["judge_model"] == report["judge_model"]
+    assert all(path.read_bytes() == original for path, original in audit.items())
+    ledger = driver.read(work / "evaluation-record.json")
+    assert ledger["all_recorded"]["model_mismatch_calls"] == 1
+    assert any(call["status"] == "failed" and call["actual_model"] == "other-model" for call in ledger["calls"])
+    assert release(work, spec_path, slots)["formal_ranking"] is accept_votes
+    if accept_votes:
+        assert not acceptance_report.contract_integrity({
+            **{key: report[key] for key in ("judge_harness", "reasoning_effort", "evidence_contract_version")},
+            "rubric_specification_sha256": report["spec_sha256"],
+            "source_hashes": report["source_sha256"],
+        }, {}, {"scene_evidence": {**report, "plan_sha256": driver.file_sha256(work / "plan.json")}})
 
 
 @pytest.mark.parametrize("runtime_errors", [False, True])

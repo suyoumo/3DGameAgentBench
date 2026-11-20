@@ -53,7 +53,9 @@ from app.services.scene_harness import (
 )
 from app.services.scoring import JudgeUnmeasurable
 from scripts.run_full_task_evaluation import (
-    EvaluationInterrupted, JudgeInfrastructureInterrupted, files, file_sha256, judge_checkpoint, output_lock, read, write,
+    AUTO_JUDGE_RETRY, needs_automatic_retry,
+    EvaluationInterrupted, JudgeDispatchStopped, JudgeInfrastructureInterrupted,
+    files, file_sha256, judge_checkpoint, output_lock, read, write,
     retained_truncation, run_local_check, load_atomic_start, advisory_input_hashes, advisory_blocked_cases,
 )
 from scripts.artifact_judgment_reuse import migrate_judgments
@@ -275,12 +277,13 @@ def project_parent(original, parent_id, original_sha):
 
 class RequestSemaphore(asyncio.Semaphore):
     """Also guard direct judge calls, without terminating in-flight transports."""
-    def __init__(self, value, check, requests_per_minute=None):
+    def __init__(self, value, check, requests_per_minute=None, *, on_hard_failure):
         super().__init__(value)
         if requests_per_minute is not None and (
                 type(requests_per_minute) is not int or requests_per_minute <= 0):
             raise ValueError("Requests per minute must be a positive integer")
         self.check = check
+        self.on_hard_failure = on_hard_failure
         self.dispatch_interval = 60 / requests_per_minute if requests_per_minute else None
         self.dispatch_lock = asyncio.Lock()
         self.next_dispatch = 0.0
@@ -321,15 +324,24 @@ class Pool:
         if type(browser_concurrency) is not int or not 1 <= browser_concurrency <= 10:
             raise ValueError("Browser concurrency must be 1..10")
         self.stopped = None
+        self.judge_hard_failure = None
         self.stop_file = Path(stop_file) if stop_file else None
         self.retry_infrastructure = retry_infrastructure
         self.extra_attempts = extra_attempts
-        self.limiter = RequestSemaphore(concurrency, self.check_stopped, requests_per_minute)
+        self.limiter = RequestSemaphore(concurrency, self.check_stopped, requests_per_minute,
+                                        on_hard_failure=self.stop_for_judge_failure)
         self.browsers = asyncio.Semaphore(browser_concurrency)
 
+    def stop_for_judge_failure(self, kind):
+        if not self.stopped:
+            self.judge_hard_failure = kind
+            self.stopped = kind
+
     def check_stopped(self):
-        if self.stop_file and self.stop_file.exists():
+        if not self.stopped and self.stop_file and self.stop_file.exists():
             self.stopped = f"Stop file requested: {self.stop_file}"
+        if self.judge_hard_failure:
+            raise JudgeDispatchStopped({"kind": self.judge_hard_failure})
         if self.stopped:
             raise EvaluationInterrupted(self.stopped)
 
@@ -351,7 +363,7 @@ class Pool:
                 if error.kind == "rate_limit":
                     self.limiter.on_rate_limit()
                 if error.kind in {"auth", "quota", "access_denied", "model_mismatch"}:
-                    self.stopped = error.kind
+                    self.stopped = self.stopped or error.kind
                 raise
 
 
@@ -795,6 +807,19 @@ def verify_capture_receipt(work, receipt):
         raise IntegrityError("Scene checkpoint capture files differ from the completed receipt")
 
 
+def verify_completed_capture(work, plan, receipt, plugin_context):
+    if files(work / "game") != receipt["game_sha256"]:
+        raise IntegrityError("Retained game differs from the completed capture")
+    verify_capture_receipt(work, receipt)
+    try:
+        runtime = read(work / "runtime.json")
+        validate_captured_runtime(plan, runtime, work, record_video=True)
+        if plugin_context is not None:
+            validate_atomic_plugin_capture(plugin_context, plan, runtime, work)
+    except (ValueError, JudgeUnmeasurable) as error:
+        raise IntegrityError(f"Retained completed capture is invalid: {error}") from error
+
+
 def scene_capture_identity(work, policy):
     """Reverify the completed provider stages each time a scene is committed/reused."""
     code = {"driver_sha256": file_sha256(__file__),
@@ -1099,19 +1124,11 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
     receipt_path = work / "capture-completed.json"
     if receipt_path.exists():
         receipt = read(receipt_path)
-        if receipt["game_sha256"] != game_hashes or await run_local_check(files, work / "game") != game_hashes:
+        if receipt["game_sha256"] != game_hashes:
             raise IntegrityError("Retained game differs from the reviewed bridge")
         if read(work / "interventions.json") != expected_interventions:
             raise IntegrityError("Retained interventions differ from the reviewed bridge")
-        await run_local_check(verify_capture_receipt, work, receipt)
-        try:
-            await run_local_check(validate_captured_runtime, plan, read(work / "runtime.json"), work,
-                                  record_video=True)
-            if plugin_context is not None:
-                await run_local_check(validate_atomic_plugin_capture, plugin_context, plan,
-                                      read(work / "runtime.json"), work)
-        except (ValueError, JudgeUnmeasurable) as error:
-            raise IntegrityError(f"Retained completed capture is invalid: {error}") from error
+        await run_local_check(verify_completed_capture, work, plan, receipt, plugin_context)
         return
     for previous in (work, reuse_from):
         if previous == work and scene_checkpoints is not None:
@@ -1214,6 +1231,26 @@ def acquisition_history(work):
             if index != len(ledger["attempts"]) or ledger.get("selected_attempt") != record["path"]:
                 raise IntegrityError("Selected acquisition candidate changed")
     return ledger
+
+
+def verify_retry_capture(work, original, plugin_context):
+    """Use only the exact completed candidate from the drained first pass."""
+    try:
+        ledger = acquisition_history(work)
+        attempts = ledger["attempts"]
+        if (not attempts or attempts[-1]["status"] != "completed"
+                or ledger.get("selected_attempt") != original["selected_attempt"]
+                or attempts[-1]["capture_sha256"] != original["auto_retry_pending"]):
+            raise IntegrityError("Selected acquisition changed before automatic judge retry")
+        selected = attempt_directory(work, attempts[-1]["attempt"])
+        if selected.resolve() != selected:
+            raise IntegrityError("Retained acquisition path changed before automatic judge retry")
+        receipt = read(selected / "capture-completed.json")
+        verify_completed_capture(selected, Plan.model_validate(read(selected / "plan.json")),
+                                 receipt, plugin_context)
+    except (OSError, KeyError, TypeError, AttributeError) as error:
+        raise IntegrityError(f"Retained acquisition is invalid: {error}") from error
+    return selected, receipt
 
 
 def reuse_plugin_ledger(work, origin):
@@ -1320,11 +1357,12 @@ async def acquire(work, spec, source, entry, policy, pool, *, reuse_from=None,
 
 
 async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_from=None,
-                     retry_failed=None, extra_attempts=3):
+                     retry_failed=None, extra_attempts=3, auto_retry=None):
     output = Path(output).resolve()
     reuse_from = Path(reuse_from).resolve() if reuse_from is not None else None
     work = output / task["id"] / parent_id
     selected_work, cancelled = work, None
+    default_pass = auto_retry is None and retry_failed is None and pool.retry_infrastructure is None
     with output_lock(work):
         started = time.monotonic()
         try:
@@ -1340,9 +1378,11 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
             if frozen_path.exists() and read(frozen_path) != parent_identity:
                 raise IntegrityError("Frozen parent changed")
             if not frozen_path.exists():
+                if auto_retry is not None:
+                    raise IntegrityError("Frozen parent is missing before automatic judge retry")
                 write(frozen_path, parent_identity)
             origin = Path(reuse_from) / task["id"] / parent_id if reuse_from else None
-            atomic_start, plugin_ledger = None, None
+            atomic_start, plugin_context = None, None
             if "atomic_start" in task:
                 saved, _, plugin_inputs = await run_local_check(
                     load_atomic_start, task["atomic_start"], read(task["specification"]),
@@ -1353,16 +1393,20 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                 atomic_start = await run_local_check(
                     project_atomic_start, saved, read(task["specification"]),
                     spec, Path(task["source"]), task["entry"])
-                context = validate_atomic_binding(
+                plugin_context = validate_atomic_binding(
                     atomic_start["atomic_start_binding"], spec, Path(task["source"]), task["entry"],
                     atomic_start["atomic_start_policies"])
-                await run_local_check(reuse_plugin_ledger, work, origin)
-                plugin_ledger = PluginEpochLedger(work, context)
-            selected_work = await acquire(work, spec, Path(task["source"]), task["entry"], policy, pool,
-                                          reuse_from=origin, prebuilt=prebuilt,
-                                          **({"atomic_start": atomic_start,
-                                              "plugin_epoch_ledger": plugin_ledger}
-                                             if atomic_start is not None else {}))
+            if auto_retry is not None:
+                selected_work, capture = await run_local_check(verify_retry_capture, work, auto_retry, plugin_context)
+            else:
+                acquisition_kwargs = {}
+                if atomic_start is not None:
+                    await run_local_check(reuse_plugin_ledger, work, origin)
+                    acquisition_kwargs = {"atomic_start": atomic_start,
+                                          "plugin_epoch_ledger": PluginEpochLedger(work, plugin_context)}
+                selected_work = await acquire(work, spec, Path(task["source"]), task["entry"], policy, pool,
+                                              reuse_from=origin, prebuilt=prebuilt, **acquisition_kwargs)
+                capture = read(selected_work / "capture-completed.json")
             if (file_sha256(task["specification"]) != identity["specifications"][task["id"]]
                     or await run_local_check(files, selected_work / "source") != identity["sources"][task["id"]]):
                 raise IntegrityError("Original task changed during acquisition")
@@ -1373,7 +1417,7 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
             cp = str(spec["input"]["checkpoint"])
             frozen = {"manifest": {"policy": policy},
                       "sources": {cp: await run_local_check(files, selected_work / "source")},
-                      "games": {cp: read(selected_work / "capture-completed.json")["game_sha256"]},
+                      "games": {cp: capture["game_sha256"]},
                       "evaluator_code_sha256": identity["evaluator_code_sha256"]}
             if atomic_start is not None:
                 frozen["inputs"] = identity["atomic_start_inputs"][task["id"]]
@@ -1395,9 +1439,18 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                         capture_origin = None
                 try:
                     migration = await run_local_check(migrate_judgments, selected_work, capture_origin, frozen)
-                    kwargs = ({"retry_failed": pool.retry_infrastructure, "retry_infrastructure_only": True,
-                               "extra_attempts": pool.extra_attempts} if pool.retry_infrastructure else
-                              {"retry_failed": retry_failed, "extra_attempts": extra_attempts} if retry_failed else {})
+                    if auto_retry is not None:
+                        pool.check_stopped()
+                        kwargs = {"retry_failed": AUTO_JUDGE_RETRY, "extra_attempts": 1}
+                    elif pool.retry_infrastructure:
+                        kwargs = {"retry_failed": pool.retry_infrastructure, "retry_infrastructure_only": True,
+                                  "extra_attempts": pool.extra_attempts}
+                    elif retry_failed:
+                        kwargs = {"retry_failed": retry_failed, "extra_attempts": extra_attempts}
+                    else:
+                        kwargs = {}
+                    if default_pass:
+                        capture_sha256 = file_sha256(selected_work / "capture-completed.json")
                     slots = await judge_checkpoint(selected_work, frozen, pool.limiter, **kwargs)
                 except ValueError as error:
                     raise IntegrityError(f"Frozen judgment identity or evidence changed: {error}") from error
@@ -1417,6 +1470,9 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                           "selected_attempt": selected_work.relative_to(work).as_posix()}
                 if migration:
                     result["judgment_migration"] = (selected_work / "judgment-migration.json").relative_to(work).as_posix()
+                if default_pass and needs_automatic_retry(selected_work, slots):
+                    # The pending marker also binds the exact first-pass receipt.
+                    result["auto_retry_pending"] = capture_sha256
         except asyncio.CancelledError as error:
             cancelled = error
             pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
@@ -1426,7 +1482,7 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
             local_outage = (isinstance(error, JudgeInfrastructureInterrupted)
                             and error.kind in {"service", "rate_limit"})
             if isinstance(error, (ValueError, EvaluationInterrupted)) and not local_outage:
-                pool.stopped = str(error)
+                pool.stopped = pool.stopped or str(error)
             result = {"status": ("PAUSED" if pool.stopped else "NEEDS_RETRY" if local_outage else "ERROR"),
                       "parent_id": parent_id,
                       "error_type": type(error).__name__, "error": str(error)}
@@ -1443,8 +1499,13 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
             result.update(status="PAUSED", error_type=type(error).__name__, error=pool.stopped)
         except (ValueError, OSError) as error:
             result.update(record_status="ERROR", record_error=f"{type(error).__name__}: {error}")
+        if cancelled:
+            result.pop("auto_retry_pending", None)
         result["wall_seconds_this_run"] = time.monotonic() - started
         result["wall_seconds_scope"] = "parent lock acquired through summary completion; excludes status publication"
+        if auto_retry is not None:
+            result["wall_seconds_this_run"] += auto_retry["wall_seconds_this_run"]
+            result["wall_seconds_scope"] += "; summed across initial and automatic retry passes"
         if selected_work != work:
             write(selected_work / "validation-status.json", result)
         write(work / "validation-status.json", result)
@@ -1591,9 +1652,13 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
             )
             if not os.environ.get("JUDGE_API_KEY"):
                 os.environ["JUDGE_API_KEY"] = getpass.getpass("Judge API credential (not echoed): ")
-        async def parent_worker(jobs):
+        worker_failed = False
+
+        async def parent_worker(jobs, pending):
+            nonlocal worker_failed
             for task, parent_id in jobs:
                 row = progress["tasks"][task["id"]]
+                previous = pending.get((task["id"], parent_id))
                 skipped = saturated_scope["parents"].get((task["id"], parent_id))
                 if skipped is not None:
                     result = {"status": "SKIPPED_SATURATED", "parent_id": parent_id,
@@ -1624,9 +1689,10 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
                 result = None
                 try:
                     result = await run_parent(task, parent_id, output, policy, pool, identity, reuse_from=reuse_from,
-                                              retry_failed=retry_failed, extra_attempts=extra_attempts)
+                                              retry_failed=retry_failed, extra_attempts=extra_attempts,
+                                              **({"auto_retry": previous} if previous is not None else {}))
                 except (IntegrityError, EvaluationInterrupted) as error:
-                    pool.stopped = str(error)
+                    pool.stopped = pool.stopped or str(error)
                     row["error"] = str(error)
                     result = {"status": "PAUSED", "parent_id": parent_id,
                               "error_type": type(error).__name__, "error": str(error)}
@@ -1634,13 +1700,17 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
                     pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
                     raise
                 except Exception as error:
+                    worker_failed = True
                     row["error"] = f"{type(error).__name__}: {error}"
                     result = {"status": "ERROR", "parent_id": parent_id,
                               "error_type": type(error).__name__, "error": str(error)}
                 finally:
                     if result is not None:
-                        row["parents"].append(result)
-                        row["parents"].sort(key=lambda parent: task["parent_ids"].index(parent["parent_id"]))
+                        if previous is not None:
+                            row["parents"][row["parents"].index(previous)] = result
+                        else:
+                            row["parents"].append(result)
+                            row["parents"].sort(key=lambda parent: task["parent_ids"].index(parent["parent_id"]))
                         print(json.dumps({"task": task["id"], **result}, ensure_ascii=False), flush=True)
                     active.remove(parent_id)
                     if len(active) == 1:
@@ -1651,7 +1721,7 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
                         row.pop("current_parents", None)
                     if pool.stopped:
                         row["status"] = "PAUSED"
-                    elif len(row["parents"]) == len(task["parent_ids"]):
+                    elif not active and len(row["parents"]) == len(task["parent_ids"]):
                         statuses = {p["status"] for p in row["parents"]}
                         row["status"] = ("NEEDS_ATTENTION" if statuses - {"COMPLETED", "SKIPPED_SATURATED"}
                                          else "COMPLETED_WITH_SKIPS" if "SKIPPED_SATURATED" in statuses
@@ -1660,21 +1730,42 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
                 if pool.stopped:
                     return
 
-        if parent_concurrency is None:
-            queues = [[(task, parent) for parent in task["parent_ids"]] for task in tasks]
-        else:
-            jobs = [(task, task["parent_ids"][index])
-                    for index in range(max(len(task["parent_ids"]) for task in tasks))
-                    for task in tasks if index < len(task["parent_ids"])]
-            queue = iter(jobs)
-            queues = [queue] * min(parent_concurrency, len(jobs))
-        workers = asyncio.gather(*(parent_worker(queue) for queue in queues), return_exceptions=True)
+        async def run_pass(pending):
+            def selected(task, parent_id):
+                return not pending or (task["id"], parent_id) in pending
+
+            if parent_concurrency is None:
+                queues = [[(task, parent) for parent in task["parent_ids"] if selected(task, parent)]
+                          for task in tasks]
+            else:
+                jobs = [(task, task["parent_ids"][index])
+                        for index in range(max(len(task["parent_ids"]) for task in tasks))
+                        for task in tasks if index < len(task["parent_ids"])
+                        and selected(task, task["parent_ids"][index])]
+                queue = iter(jobs)
+                queues = [queue] * min(parent_concurrency, len(jobs))
+            workers = asyncio.gather(*(parent_worker(queue, pending) for queue in queues), return_exceptions=True)
+            try:
+                results = await asyncio.shield(workers)
+            except asyncio.CancelledError:
+                pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
+                await workers
+                raise
+            return [f"{type(error).__name__}: {error}" for error in results if isinstance(error, BaseException)]
+
         try:
-            results = await asyncio.shield(workers)
-        except asyncio.CancelledError:
-            pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
-            await workers
-            raise
+            unexpected = await run_pass({})
+            if retry_failed is None and retry_infrastructure is None and not (worker_failed or unexpected or pool.stopped):
+                pending = {(task_id, parent["parent_id"]): parent
+                           for task_id, row in progress["tasks"].items()
+                           for parent in row["parents"] if parent.get("auto_retry_pending")}
+                if pending:
+                    try:
+                        pool.check_stopped()
+                    except EvaluationInterrupted:
+                        pass
+                    else:
+                        unexpected = await run_pass(pending)
         finally:
             progress["status"] = "PAUSED" if pool.stopped else "FINISHED"
             if pool.stopped:
@@ -1683,7 +1774,6 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
                 if row["status"] in {"QUEUED", "RUNNING"}:
                     row["status"] = "PAUSED" if pool.stopped else "NEEDS_ATTENTION"
             write(output / "progress.json", progress)
-        unexpected = [f"{type(error).__name__}: {error}" for error in results if isinstance(error, BaseException)]
         if unexpected:
             progress.update(status="NEEDS_ATTENTION", worker_errors=unexpected)
             write(output / "progress.json", progress)

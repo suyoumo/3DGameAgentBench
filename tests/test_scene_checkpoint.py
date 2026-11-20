@@ -316,6 +316,19 @@ def test_no_receipt_no_import_and_no_partial_assembly(resumed, tmp_path):
         checkpoints.assemble()
 
 
+def test_scene_checkpoint_rejects_case_only_ids_before_capture(tmp_path, monkeypatch):
+    work = tmp_path / "capture"
+    plan = fixture(work)
+    plan.scenarios[1].id = "FIRST"
+    checkpoints = store(work)
+    monkeypatch.setattr(checkpoints, "_current_identity", lambda: pytest.fail("Identity must not be created"))
+    before = hashes(work)
+    with pytest.raises(ContinuationRefused, match="unique.*case"):
+        checkpoints.prepare(work / "game", "index.html", plan, False)
+    assert hashes(work) == before
+    assert not (work / "capture-runs").exists()
+
+
 def test_plugin_capture_rejects_without_creating_run(tmp_path):
     work = tmp_path / "capture"
     plan = fixture(work)

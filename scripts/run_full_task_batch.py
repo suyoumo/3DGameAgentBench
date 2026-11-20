@@ -2,7 +2,9 @@
 
 Batch JSON: {"tasks": [{"id": "T145", "manifest": "T145.json", "output": "runs/T145"}]}.
 Paths are relative to the batch JSON. Rerun the same command after interruption;
-use a named --retry-failed session to grant failed slots additional attempts.
+after the first pass, eligible missing judgments get one automatic extra attempt.
+Tasks that need release review are reported without automatic retries.
+Use --retry-failed only to explicitly grant a different retry allowance.
 """
 import argparse
 import asyncio
@@ -51,39 +53,54 @@ async def run_batch(batch_path, output, *, retry_failed=None, extra_attempts=3):
         progress = {"status": "RUNNING", "tasks": [
             {"id": task["id"], "status": "QUEUED", "output": task["output"]} for task in prepared]}
         driver.write(output / "progress.json", progress)
-        for index, task in enumerate(prepared):
-            row = progress["tasks"][index]
-            row["status"] = "RUNNING"
-            driver.write(output / "progress.json", progress)
-            try:
-                if inspect_scope(task["manifest"], task.get("checkpoints")) != scopes[index]:
-                    raise ValueError("Scoring scope changed after batch intake")
-                # Completed tasks validate and reuse their receipts without new
-                # judge calls; failed/unsent slots keep their individual budgets.
-                result = await driver.run(
-                    Path(task["manifest"]), Path(task["output"]),
-                    checkpoints=task.get("checkpoints"), retry_failed=retry_failed,
-                    extra_attempts=extra_attempts)
-                row.update(result)
-            except driver.EvaluationInterrupted as error:
-                row.update(status="PAUSED", reason=str(error))
-                progress["status"] = "PAUSED"
+
+        async def run_pass(indices, session, allowance):
+            for index in indices:
+                task, row = prepared[index], progress["tasks"][index]
+                row["status"] = "RUNNING"
                 driver.write(output / "progress.json", progress)
-                return progress
-            except asyncio.CancelledError:
-                row["status"] = progress["status"] = "INTERRUPTED"
+                try:
+                    if inspect_scope(task["manifest"], task.get("checkpoints")) != scopes[index]:
+                        raise ValueError("Scoring scope changed after batch intake")
+                    # Reuse frozen capture and completed receipts in either pass.
+                    result = await driver.run(
+                        Path(task["manifest"]), Path(task["output"]),
+                        checkpoints=task.get("checkpoints"), retry_failed=session,
+                        extra_attempts=allowance)
+                    row.pop("auto_retry_pending", None)
+                    elapsed = row.get("wall_seconds", 0) + result["wall_seconds"]
+                    row.update(result)
+                    row["wall_seconds"] = elapsed
+                except driver.EvaluationInterrupted as error:
+                    row.update(status="PAUSED", reason=str(error))
+                    progress["status"] = "PAUSED"
+                    driver.write(output / "progress.json", progress)
+                    return False
+                except asyncio.CancelledError:
+                    row["status"] = progress["status"] = "INTERRUPTED"
+                    driver.write(output / "progress.json", progress)
+                    raise
+                except (ValueError, OSError, driver.InvalidAttempt) as error:
+                    # Evidence/identity problems need correction, not a judge retry.
+                    row.update(status="ERROR", reason=str(error))
+                    progress["status"] = "ERROR"
+                    driver.write(output / "progress.json", progress)
+                    raise
                 driver.write(output / "progress.json", progress)
-                raise
-            except (ValueError, OSError) as error:
-                # Evidence/identity problems need correction; never turn them
-                # into judge UNKNOWN or skip the affected task silently.
-                row.update(status="ERROR", reason=str(error))
-                progress["status"] = "ERROR"
-                driver.write(output / "progress.json", progress)
-                raise
-            driver.write(output / "progress.json", progress)
-        progress["status"] = ("NEEDS_RETRY" if any(row["status"] == "NEEDS_RETRY"
-                                                 for row in progress["tasks"]) else "COMPLETED")
+            return True
+
+        if not await run_pass(range(len(prepared)), retry_failed, extra_attempts):
+            return progress
+        if retry_failed is None:
+            pending = [index for index, row in enumerate(progress["tasks"])
+                       if row["status"] == "NEEDS_RETRY" and row.get("auto_retry_pending")]
+            if pending:
+                progress["phase"] = "AUTO_RETRY"
+                if not await run_pass(pending, driver.AUTO_JUDGE_RETRY, 1):
+                    return progress
+        statuses = {row["status"] for row in progress["tasks"]}
+        progress["status"] = next((status for status in ("NEEDS_RETRY", "NEEDS_REVIEW")
+                                   if status in statuses), "COMPLETED")
         driver.write(output / "progress.json", progress)
         return progress
 

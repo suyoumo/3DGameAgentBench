@@ -11,8 +11,8 @@ import urllib.request
 import pytest
 
 from scripts import run_full_task_evaluation as driver
-from test_full_task_evaluation import checkpoint
-from test_full_task_resume import judge, wire
+from test_full_task_evaluation import checkpoint, release
+from test_full_task_resume import http_failure, judge, wire
 
 
 @pytest.fixture(params=["openai", "anthropic"])
@@ -272,6 +272,71 @@ def test_sibling_auth_pause_keeps_pending_64k_upgrade_resumable(
     assert all(after[name] == digest for name, digest in retained.items())
     assert judge(work, frozen) == slots
     assert len(calls) == 6 and driver.files(work / "invocations") == after
+
+
+def test_rate_gate_auth_pause_does_not_drop_unsent_budget_upgrade(tmp_path, monkeypatch, protocol):
+    work, spec, frozen = budget_checkpoint(tmp_path)
+    sibling_in_flight, gate_waiting = threading.Event(), threading.Event()
+    auth_committed = asyncio.Event()
+    original_write = driver.write
+    dispatches = 0
+
+    class PacedLimiter(asyncio.Semaphore):
+        async def before_dispatch(self):
+            nonlocal dispatches
+            dispatches += 1
+            if dispatches == 3:
+                gate_waiting.set()
+                await asyncio.wait_for(auth_committed.wait(), timeout=5)
+
+    def write(path, value):
+        original_write(path, value)
+        if path == work / "slots/0001-r2.json" and value.get("last_error_kind") == "auth":
+            auth_committed.set()
+
+    def outcome(name):
+        if name == "judgment-0001-r1-a1":
+            assert sibling_in_flight.wait(timeout=5)
+            return "TRUNCATED"
+        if name == "judgment-0001-r2-a1":
+            sibling_in_flight.set()
+            assert gate_waiting.wait(timeout=5)
+            return http_failure(401)
+        return "PASS"
+
+    calls, _, sent = budget_wire(monkeypatch, spec, outcome, protocol)
+    monkeypatch.setattr(driver, "write", write)
+    with pytest.raises(driver.EvaluationInterrupted):
+        asyncio.run(driver.judge_checkpoint(work, frozen, PacedLimiter(2)))
+
+    paused = driver.read(work / "slots/0001-r1.json")
+    assert paused["output_budget_pending"] == 65536
+    assert paused["resume_state"] == "paused"
+    assert set(calls) == {"judgment-0001-r1-a1", "judgment-0001-r2-a1"}
+    assert all(slot["judgment_completed"] for slot in judge(work, frozen))
+    assert_archived_budgets(work, calls, sent, {**expected_calls(), "judgment-0001-r2-a2": 32768})
+
+
+@pytest.mark.parametrize("both_upgrade", [False, True])
+def test_release_ranks_independent_votes_with_their_original_budgets(
+        tmp_path, monkeypatch, protocol, both_upgrade):
+    work, spec, frozen, spec_path = checkpoint(tmp_path)
+    frozen["manifest"]["policy"].update(max_attempts=2, max_output_tokens_ceiling=65536)
+    truncated = {"judgment-0001-r1-a1": "TRUNCATED"}
+    expected = expected_calls()
+    if both_upgrade:
+        truncated["judgment-0001-r2-a1"] = "TRUNCATED"
+        expected["judgment-0001-r2-a2"] = 65536
+    calls, _, sent = budget_wire(monkeypatch, spec, truncated, protocol)
+    slots = judge(work, frozen)
+    assert all(slot["judgment_completed"] for slot in slots)
+    assert_archived_budgets(work, calls, sent, expected)
+    report = release(work, spec_path, slots)
+    assert report["status"] == "READY" and report["formal_ranking"]
+    assert report["result_status"] == "COMPLETED" and report["candidate_score"] == 1
+    original = driver.files(work / "invocations")
+    assert judge(work, frozen) == slots
+    assert driver.files(work / "invocations") == original and len(calls) == len(expected)
 
 
 @pytest.mark.parametrize("raised_outcome", ["PASS", "TRUNCATED"])

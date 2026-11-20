@@ -487,6 +487,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         save_json("process", process)
 
     def failed(error, status="failed"):
+        if isinstance(error, JudgeUnmeasurable):
+            process.update(error_kind=error.kind, retryable=error.retryable)
         process.update(status=status, finished_at=datetime.now(timezone.utc).isoformat(),
                        duration_seconds=time.monotonic() - started_monotonic,
                        error=_safe_transport_text(

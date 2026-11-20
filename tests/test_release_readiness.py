@@ -551,8 +551,6 @@ def archived_release(tmp_path, *, visual=False, cases=None, individual=False, ne
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="))
             runtime[0]["events"][1]["screenshot"] = "screenshots/action.png"
         save(work / "runtime.json", runtime)
-        save(work / "judgment-request.json", {"model": "gpt-test"})
-        save(work / "judgment-process.json", {"reasoning_effort": "xhigh"})
         rows = [result("FAIL" if "FAIL" in statuses.values() else "PASS")]
         rows[0]["diagnostics"] = []
         for case in frozen_cases:
@@ -563,9 +561,6 @@ def archived_release(tmp_path, *, visual=False, cases=None, individual=False, ne
                               evidence_refs=[{"kind": "image" if case["atom"]["dimension"] == "VISUAL" else "state",
                                               "event_index": 1}])
             rows[0]["diagnostics"].append(diagnostic)
-        meta = attach_evidence_contracts(rows, work=work, harness_id="codex+gpt-test", spec_sha256=fingerprint(spec),
-                                         source_hashes=source_hashes, plan_path=work / "plan.json", runtime_path=work / "runtime.json")
-        save(work / "result.json", {"results": rows, "source_sha256": source_hashes, **meta})
         repeats = []
         for index in (1, 2):
             raw = verdict(spec)
@@ -582,6 +577,17 @@ def archived_release(tmp_path, *, visual=False, cases=None, individual=False, ne
                     repeats.append(_archive_provider_reply(work, f"repeat-{index}-case-{position}", single))
             else:
                 repeats.append(_archive_provider_reply(work, f"repeat-{index}", raw))
+        by_case = {}
+        for repeat in repeats:
+            raw = json.loads((work / repeat["judgment"]).read_text())
+            for check in raw["scenarios"][0]["checks"]:
+                by_case.setdefault((check["atom_id"], check["case_id"]), []).append({
+                    **repeat, "judgment_completed": True, "accepted_attempt": 1})
+        for diagnostic in rows[0]["diagnostics"]:
+            diagnostic["repeat_judgments"] = by_case.get((diagnostic["atom_id"], diagnostic["case_id"]), [])
+        meta = attach_evidence_contracts(rows, work=work, harness_id="codex+gpt-test", spec_sha256=fingerprint(spec),
+                                         source_hashes=source_hashes, plan_path=work / "plan.json", runtime_path=work / "runtime.json")
+        save(work / "result.json", {"results": rows, "source_sha256": source_hashes, **meta})
         return {"id": name, "model": "opus5.5", "directory": name,
                 "files": {str(path.relative_to(work)): file_sha256(path) for path in work.rglob("*") if path.is_file()},
                 "repeats": repeats, "reviewed_by": "fixture-reviewer", "reason": "Known projectile-count implementation.",

@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import copy_context
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -49,16 +49,21 @@ from app.services.judge_provenance import (
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.progress_plugin import install_plugin
+from app.services.scene_checkpoint import SceneCheckpointStore
 from app.services.scene_harness import (
-    ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, _atomic_plugin_material,
+    ATOMIC_PLUGIN_JUDGE_RULES, InvalidAttempt, Plan, TaskCaptureFailure, _atomic_plugin_material,
     _check_atomic_plugin_plan, execute_plan, invoke_json, validate_captured_runtime, validate_captured_scene,
     bind_plan_actor, plan_actor_binding_record,
 )
+from app.services.scene_syntax import check_inserted_javascript
 from app.services.scoring import JudgeUnmeasurable
 from scripts.plan_evaluation import plan_specification, verified_plan_rows
 from scripts.release_readiness import evaluate
 from scripts.artifact_stage_retry import is_infrastructure_failure
 from scripts.evidence_routing import evidence_selection
+
+
+AUTO_JUDGE_RETRY = "auto-judge-pass-2"
 
 
 class EvaluationInterrupted(RuntimeError):
@@ -70,6 +75,10 @@ class JudgeInfrastructureInterrupted(EvaluationInterrupted):
     def __init__(self, interruption):
         self.kind = interruption["kind"]
         super().__init__(f"Judge infrastructure interrupted: {interruption}")
+
+
+class JudgeDispatchStopped(JudgeInfrastructureInterrupted):
+    """A shared judge hard stop denied a new dispatch, not an in-flight call."""
 
 
 _LOCAL_CHECK_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="evaluation-check")
@@ -124,6 +133,42 @@ def write(path, value):
 def files(root):
     return {p.relative_to(root).as_posix(): file_sha256(p)
             for p in sorted(Path(root).rglob("*")) if p.is_file()}
+
+
+def initialize_checkpoint(work, source, source_files, staging, *, plugin_context, plugin_start):
+    """Finish only an exact, pre-acquisition initialization."""
+    retained = {path.name for path in work.iterdir()}
+
+    def refuse(reason):
+        raise ValueError(f"Incomplete checkpoint staging {reason}; preserve it and use a new output root")
+
+    if retained:
+        # Unrecognized entries may belong to capture or a consumed actor/epoch budget.
+        if plugin_context is not None or retained - (staging.keys() | {"source", "game"}):
+            refuse("contains plugin state or non-staging artifacts")
+        for name in ("source", "game"):
+            tree = work / name
+            if (not tree.is_dir() or tree.is_symlink()
+                    or any(path.is_symlink() or not (path.is_dir() or path.is_file())
+                           for path in tree.rglob("*"))
+                    or files(tree) != source_files):
+                refuse(f"has a missing or changed {name} tree")
+        for name in retained & staging.keys():
+            path = work / name
+            expected = (json.dumps(staging[name], ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
+                refuse(f"has changed bytes in {name}")
+    else:
+        shutil.copytree(source, work / "source")
+        shutil.copytree(source, work / "game")
+        if plugin_context is not None:
+            write(work / "atomic-start.json", plugin_start)
+            write(work / "atomic-plugin-overlay.json",
+                  install_atomic_overlay((work / "source").resolve(), (work / "game").resolve(), plugin_context))
+    # request.json is the commit marker for fresh staging; leave matching legacy bytes untouched.
+    for name, value in staging.items():
+        if name not in retained:
+            write(work / name, value)
 
 
 def reference(path):
@@ -202,9 +247,10 @@ def _validate_original_check(row, check, scenario, binding, atom, runtime, work)
     if check["status"] == "UNKNOWN" and (
             not isinstance(check.get("unknown_reason"), str) or not check["unknown_reason"].strip()):
         raise InvalidAttempt("UNKNOWN requires its actual evidence gap")
-    _validate_error_attributions(scenario.id, runtime.get("errors", []), row.get("runtime_errors", []), "runtime")
+    _validate_error_attributions(scenario.id, runtime.get("errors", []), row.get("runtime_errors", []),
+                                "runtime", work=work)
     _validate_error_attributions(scenario.id, runtime.get("console_errors", []),
-                                row.get("console_error_attributions", []), "console")
+                                row.get("console_error_attributions", []), "console", work=work)
     resolved = _runtime_refs(check.get("evidence_refs", []), runtime, work,
                              allow_navigation=binding.trigger_phase == "navigation")
     validate_atomic_evidence(atom, check, resolved, binding=binding, runtime=runtime, work=work)
@@ -314,14 +360,14 @@ def retained_judgment(work, name, *, allow_partial=False):
     return InvocationResult(checked["parsed"], process["invocation"]), validation
 
 
-def retained_truncation(work, name):
-    """Recover a provider truncation even when cancellation prevented slot commit."""
+def retained_provider_failure(work, name):
+    """Check the frozen aliases and original native receipt before classifying failure."""
     process_path = work / f"{name}-process.json"
     if not process_path.exists():
-        return False
+        return None
     process = read(process_path)
     if process.get("schema") != "judge-invocation/v1" or process.get("status") == "completed":
-        return False
+        return None
     invocation = (work / process["invocation"]).resolve()
     if invocation.parent != work.resolve() / "invocations" or process.get("name") != name:
         raise ValueError("Cached invocation identity changed")
@@ -330,6 +376,15 @@ def retained_truncation(work, name):
     if (checked["process"] != process or request.get("model") != process["model"]
             or request.get("prompt") != (invocation / "prompt.txt").read_text()):
         raise ValueError("Cached invocation bindings changed")
+    return process, invocation
+
+
+def retained_truncation(work, name, *, receipt=None):
+    """Recover a provider truncation even when cancellation prevented slot commit."""
+    receipt = receipt if receipt is not None else retained_provider_failure(work, name)
+    if receipt is None:
+        return False
+    process, invocation = receipt
     if not process.get("response_sha256"):
         return False
     try:
@@ -343,6 +398,17 @@ def retained_truncation(work, name):
     choices = provider.get("choices")
     return bool(isinstance(choices, list) and choices and isinstance(choices[0], dict)
                 and choices[0].get("finish_reason") == "length")
+
+
+def provider_failure_kind(process):
+    if not process or process.get("status") != "failed" or not process.get("finished_at"):
+        return "interrupted"
+    kind = process.get("error_kind")
+    if kind:
+        return "unverified_truncation" if kind == "truncated" else kind
+    if process.get("actual_model") not in (None, process.get("model")):
+        return "model_mismatch"
+    return "service" if is_infrastructure_failure(process) else "invalid_response"
 
 
 def advisory_input_hashes(work):
@@ -536,9 +602,24 @@ def batch_slot_attempts(work, slot_name, identity):
     return attempts
 
 
+def automatic_retry_eligible(slot):
+    if slot["judgment_completed"] or slot.get("preflight_error"):
+        return False
+    kind = slot.get("last_error_kind")
+    if kind == "truncated":
+        return bool(slot.get("output_budget_pending"))
+    return kind in {"service", "rate_limit", "invalid_response", "invalid_scene_attempt"} or (
+        kind is None and slot.get("last_error_type") in {"InvalidAttempt", "ValueError"})
+
+
+def needs_automatic_retry(work, slots):
+    return (not (work / "retry-budgets" / f"{AUTO_JUDGE_RETRY}.json").exists()
+            and any(automatic_retry_eligible(slot) for slot in slots))
+
+
 def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3, *,
                    retry_infrastructure_only=False):
-    """Persist each explicit retry allowance once; resuming never refills it."""
+    """Persist each retry allowance once; resuming never refills it."""
     base = policy.get("max_attempts", 4)  # Initial call plus three retries.
     if type(base) is not int or base < 1 or type(extra_attempts) is not int or extra_attempts < 1:
         raise ValueError("Attempt budgets must be positive integers")
@@ -556,6 +637,9 @@ def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3, *,
     if retry_failed is not None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", retry_failed):
             raise ValueError("Retry session needs a short filename-safe identifier")
+        automatic = retry_failed == AUTO_JUDGE_RETRY
+        if automatic and (extra_attempts != 1 or retry_infrastructure_only):
+            raise ValueError("The automatic judge retry session allows exactly one extra attempt")
         path = work / "retry-budgets" / f"{retry_failed}.json"
         if path.exists():
             receipt = read(path)
@@ -570,6 +654,8 @@ def attempt_limits(work, jobs, policy, retry_failed=None, extra_attempts=3, *,
                 if slot and (slot["judgment_completed"] or slot.get("preflight_error")
                              or (slot.get("last_error_kind") == "truncated"
                                  and not slot.get("output_budget_pending"))):
+                    continue
+                if automatic and (slot is None or not automatic_retry_eligible(slot)):
                     continue
                 if retry_infrastructure_only:
                     processes = [(attempt, path) for attempt, path in
@@ -663,7 +749,48 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
     active_jobs = (jobs if capture_scope is None else
                    [job for job in jobs if job[1].id in capture_scope["available_scenario_ids"]])
     interruption = {}
-    global_failures = {"service", "rate_limit", "auth", "quota", "access_denied", "binary_missing"}
+    hard_stops = {"auth", "quota", "access_denied", "binary_missing"}
+    transient_failures = {"service", "rate_limit"}
+    infrastructure_failures = hard_stops | transient_failures
+    exhausted_scopes = set()
+    on_hard_failure = getattr(limiter, "on_hard_failure", None)
+
+    def stop_for_hard_failure(kind, slot, *, notify=True):
+        if interruption.get("kind") not in hard_stops:
+            # An in-flight credential failure takes priority over a transient pause.
+            interruption.clear()
+            interruption.update(kind=kind, slot=slot)
+            if notify and on_hard_failure is not None:
+                on_hard_failure(kind)
+
+    @asynccontextmanager
+    async def judgment_permit(slot):
+        async with AsyncExitStack() as stack:
+            try:
+                await stack.enter_async_context(limiter)
+            except JudgeDispatchStopped as error:
+                # Replay retained work and recap, without cancelling in-flight votes.
+                stop_for_hard_failure(error.kind, slot, notify=False)
+            yield
+
+    async def can_dispatch(slot):
+        before_dispatch = getattr(limiter, "before_dispatch", None)
+        if before_dispatch is not None and not interruption:
+            try:
+                await before_dispatch()
+            except JudgeDispatchStopped as error:
+                stop_for_hard_failure(error.kind, slot, notify=False)
+        return not interruption
+
+    def observe_exhaustion(kind, scope, slot):
+        if interruption:
+            return
+        # Both independent repeats may share the same broken payload. Look for
+        # another exhausted scope without an intervening successful provider call.
+        exhausted_scopes.add(tuple(scope))
+        if len(exhausted_scopes) >= 2:
+            interruption.update(kind=kind, slot=slot, exhausted_scopes=len(exhausted_scopes))
+
     model = policy["harness"].split("+", 1)[-1]
     endpoint = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
     judge_settings = {
@@ -753,7 +880,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
         slot_path = work / "slots" / f"{index:04d}-r{repeat}.json"
         key = binding.atom_id, binding.case_id
         limit = limits[slot_path.name]
-        async with limiter:
+        async with judgment_permit(slot_path.name):
             await run_local_check(verify)
             slot = {"atom_id": key[0], "case_id": key[1], "scenario_id": scenario.id,
                     "repeat": repeat, "verdict": "UNKNOWN", "judgment_completed": False,
@@ -793,6 +920,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 return {**slot, "resume_state": "not_started"}
             prompt = judge_prompt
             slot.pop("resume_state", None)
+            slot.pop("output_budget_pending", None)  # Rebuild from verified truncation receipts.
             retained_truncated = False
             token_budget = initial_tokens
             for attempt in range(1, limit + 1):
@@ -803,22 +931,29 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     if response is not None or validation is not None:
                         verify_judge(name)
                     if response is None:
+                        slot.pop("last_error_kind", None)
+                        slot.pop("last_error_type", None)
                         if validation and not validation["valid"]:
                             # Resume must carry the verified rejection forward,
                             # just as an uninterrupted retry does.
                             prompt = judgment_retry_prompt(validation["error"], base_prompt=judge_prompt)
-                        process_path = work / f"{name}-process.json"
-                        if (process_path.exists()
-                                and read(process_path).get("max_output_tokens") == ceiling_tokens):
-                            slot.pop("output_budget_pending", None)
-                        if retained_truncation(work, name):
+                            slot.update(last_error_kind="invalid_scene_attempt", last_error_type="InvalidAttempt")
+                        receipt = retained_provider_failure(work, name)
+                        if receipt is not None:
                             verify_judge(name)
-                            used = read(work / f"{name}-process.json").get("max_output_tokens")
-                            if used == initial_tokens and ceiling_tokens > initial_tokens:
-                                token_budget = ceiling_tokens
-                                slot["output_budget_pending"] = ceiling_tokens
+                            process, _ = receipt
+                            if retained_truncation(work, name, receipt=receipt):
+                                slot.update(last_error_type="JudgeUnmeasurable", last_error_kind="truncated")
+                                if (initial_tokens is not None and process["max_output_tokens"] == initial_tokens
+                                        and ceiling_tokens > initial_tokens):
+                                    token_budget = ceiling_tokens
+                                    slot["output_budget_pending"] = ceiling_tokens
+                                else:
+                                    retained_truncated = True
+                                    slot.pop("output_budget_pending", None)
                             else:
-                                retained_truncated = True
+                                slot.update(last_error_type="JudgeUnmeasurable",
+                                            last_error_kind=provider_failure_kind(process))
                         # Interrupted or rejected attempts still consume their original budget.
                         continue
                 elif retained_truncated:
@@ -831,16 +966,10 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                         if interruption:
                             slot["resume_state"] = "paused"
                             break
-                        slot.pop("output_budget_pending", None)
                         # Context-local overrides are inherited by the task and
                         # provider thread, without changing simultaneous calls.
                         with output_token_budget(token_budget):
-                            before_dispatch = getattr(limiter, "before_dispatch", None)
-                            if before_dispatch is not None:
-                                # Rate-limit actual attempts, including repairs;
-                                # verified cached judgments consume no sends.
-                                await before_dispatch()
-                            if interruption:
+                            if not await can_dispatch(slot_path.name):
                                 slot["resume_state"] = "paused"
                                 break
                             invocation = asyncio.create_task(invoke_json(
@@ -848,6 +977,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                                 scenario_ids=[scenario.id], atomic_scope=key))
                         try:
                             response = await asyncio.shield(invocation)
+                            exhausted_scopes.clear()
                         except asyncio.CancelledError:
                             # Thread-backed transports can still receive and archive
                             # an answer after task cancellation. Keep the writer lock
@@ -899,15 +1029,15 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                             slot.pop("output_budget_pending", None)
                             break
                         if not error.retryable:
-                            if error.kind in global_failures:
-                                interruption.update(kind=error.kind, slot=slot_path.name)
+                            if error.kind in hard_stops:
+                                stop_for_hard_failure(error.kind, slot_path.name)
                             break
                     kind = error.kind if isinstance(error, JudgeUnmeasurable) else (
                         "service" if isinstance(error, TimeoutError) else None)
-                    if kind in global_failures:
+                    if kind in transient_failures:
                         slot["last_error_kind"] = kind
                         if attempt == limit:
-                            interruption.update(kind=kind, slot=slot_path.name)
+                            observe_exhaustion(kind, [(scenario.id, *key)], slot_path.name)
                         elif not interruption:
                             await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 finally:
@@ -915,8 +1045,12 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
             if retained_truncated and not slot["judgment_completed"]:
                 slot.update(last_error_type="JudgeUnmeasurable", last_error_kind="truncated")
                 slot.pop("output_budget_pending", None)
+            if (attempt == 1 and slot.get("resume_state") == "paused"
+                    and "last_error_type" not in slot and not slot_path.exists()):
+                # The dispatch gate paused this slot before its first request.
+                return {**slot, "resume_state": "not_started"}
             if (interruption and not slot["judgment_completed"]
-                    and attempt < limit and slot.get("last_error_kind") in global_failures):
+                    and attempt < limit and slot.get("last_error_kind") in infrastructure_failures):
                 slot["resume_state"] = "paused"
             slot["attempt_limit"] = limit
             slot["finished_at"] = datetime.now(timezone.utc).isoformat()
@@ -950,9 +1084,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
         def failure(name, process, call_name, previous_limit):
             slot = states[name]
             truncated = retained_truncation(work, call_name) if process else False
-            kind = ("truncated" if truncated else process.get("error_kind") if process else None)
-            if not kind:
-                kind = "service" if process and is_infrastructure_failure(process) else "invalid_response"
+            kind = "truncated" if truncated else provider_failure_kind(process)
             slot.update(last_error_kind=kind, last_error_type="JudgeUnmeasurable")
             if truncated:
                 if (initial_tokens is not None and process["max_output_tokens"] == initial_tokens
@@ -961,7 +1093,9 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 else:
                     slot.pop("output_budget_pending", None)
                     terminal.add(name)
-            elif kind in JudgeUnmeasurable.NON_RETRYABLE and limits[name] <= previous_limit:
+            elif kind == "capacity" or (kind in JudgeUnmeasurable.NON_RETRYABLE - hard_stops
+                                        and limits[name] <= previous_limit):
+                # A hard stop pauses this invocation, not future runs after repair.
                 terminal.add(name)
             feedback[name] = "The previous invocation returned no valid judgment."
             return kind
@@ -1005,8 +1139,8 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                         or reservation["max_output_tokens"] != slot.get("output_budget_pending", initial_tokens)):
                     raise ValueError("Retained batch changed a member's attempt budget")
                 slot.update(attempts_used=member["attempt"], batch_attempt=relative)
-                if reservation["max_output_tokens"] == ceiling_tokens:
-                    slot.pop("output_budget_pending", None)
+                # Spending a raised attempt does not revoke the proven need for
+                # that budget. Acceptance or terminal truncation clears it.
             call_name = reservation["name"]
             process = verify_process(call_name, reservation)
             response, validation = retained_judgment(work, call_name, allow_partial=True)
@@ -1030,7 +1164,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 return None
             kinds = [failure(member["slot"], process, call_name, member["attempt_limit"])
                      for member in reservation["members"]]
-            return next((kind for kind in kinds if kind in global_failures), None)
+            return next((kind for kind in kinds if kind in infrastructure_failures), None)
 
         def commit(name):
             slot, old = states[name], saved.get(name)
@@ -1039,7 +1173,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
             if not slot["attempts_used"] and not slot.get("preflight_error"):
                 return {**slot, "resume_state": "not_started"}
             if (interruption and not slot["judgment_completed"] and slot["attempts_used"] < limits[name]
-                    and slot.get("last_error_kind") in global_failures):
+                    and slot.get("last_error_kind") in infrastructure_failures):
                 slot["resume_state"] = "paused"
             slot["attempt_limit"] = limits[name]
             if old and {k: v for k, v in old.items() if k != "finished_at"} == slot:
@@ -1103,7 +1237,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                     if validation:
                         feedback[name] = validation["error"]
 
-        async with limiter:
+        async with judgment_permit(next(iter(indexed))):
             await run_local_check(verify)
             reservations = []
             for path in (work / "judgment-batches").glob(f"{group_id}-a*.json"):
@@ -1146,6 +1280,12 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                             terminal.add(name)
                         selected = []
                         break
+                    except JudgeUnmeasurable as error:
+                        if error.kind not in hard_stops:
+                            raise
+                        stop_for_hard_failure(error.kind, selected[0])
+                        selected = []
+                        break
                     if (prepared["prompt_chars"] <= max_chars
                             and len(prepared["images"]) <= prepared["image_limit"]):
                         break
@@ -1160,10 +1300,7 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                 if not selected:
                     continue
                 await run_local_check(verify)
-                before_dispatch = getattr(limiter, "before_dispatch", None)
-                if before_dispatch is not None:
-                    await before_dispatch()
-                if interruption:
+                if not await can_dispatch(selected[0]):
                     break
                 sequence += 1
                 call_name = f"judgment-{group_id}-a{sequence}"
@@ -1186,31 +1323,46 @@ async def judge_checkpoint(work, frozen, limiter, *, retry_failed=None, extra_at
                             scenario_ids=[scope[0][0]], check_scope=scope))
                     try:
                         await asyncio.shield(invocation)
+                        exhausted_scopes.clear()
                     except asyncio.CancelledError:
                         await asyncio.gather(invocation, return_exceptions=True)
                         raise
                 except (JudgeUnmeasurable, TimeoutError, ValueError) as error:
                     dispatch_error = error
+                    if (on_hard_failure is not None and isinstance(error, JudgeUnmeasurable)
+                            and error.kind in hard_stops):
+                        stop_for_hard_failure(error.kind, selected[0])
                 finally:
                     await run_local_check(verify)
                 kind = replay(reservation, relative)
                 if dispatch_error is not None and not (work / f"{call_name}-process.json").exists():
-                    if isinstance(dispatch_error, InvalidAttempt):
+                    if isinstance(dispatch_error, InvalidAttempt) or (
+                            isinstance(dispatch_error, JudgeUnmeasurable) and dispatch_error.kind == "capacity"):
                         for name in selected:
                             states[name]["preflight_error"] = str(dispatch_error)
                             terminal.add(name)
                     elif isinstance(dispatch_error, JudgeUnmeasurable):
                         kind = dispatch_error.kind
-                for name in selected:
-                    commit(name)
-                if kind in global_failures:
+                    elif isinstance(dispatch_error, TimeoutError):
+                        kind = "service"
+                    if kind in infrastructure_failures:
+                        for name in selected:
+                            states[name].update(last_error_kind=kind,
+                                                last_error_type=type(dispatch_error).__name__)
+                delay = 0
+                if kind in hard_stops:
+                    stop_for_hard_failure(kind, selected[0])
+                if kind in transient_failures:
                     if kind == "rate_limit" and getattr(limiter, "on_rate_limit", None):
                         limiter.on_rate_limit()
-                    if (isinstance(dispatch_error, JudgeUnmeasurable) and not dispatch_error.retryable
-                            or all(states[name]["attempts_used"] >= limits[name] for name in selected)):
-                        interruption.update(kind=kind, slot=selected[0])
+                    if all(states[name]["attempts_used"] >= limits[name] for name in selected):
+                        observe_exhaustion(kind, scope, selected[0])
                     else:
-                        await asyncio.sleep(min(2 ** (max(states[name]["attempts_used"] for name in selected) - 1), 8))
+                        delay = min(2 ** (max(states[name]["attempts_used"] for name in selected) - 1), 8)
+                for name in selected:
+                    commit(name)
+                if delay and not interruption:
+                    await asyncio.sleep(delay)
             return [commit(name) for name in indexed]
 
     if grouping == "scene":
@@ -1381,6 +1533,9 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
     started = time.monotonic()
     bundles = []
     completed_slots = missing_slots = 0
+    auto_retry_pending = False
+    capture_failure = None
+    release_report = None
     for item in manifest["checkpoints"]:
         cp = item["checkpoint"]
         if checkpoints and cp not in checkpoints:
@@ -1398,22 +1553,20 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
             route = routing[entry.atom_id]
             if route["route"] != "runtime_unsupported" or not set(route["selected_evidence"]) & {"geometry", "video", "audio"}:
                 raise ValueError("Supported cases must have an actual capture and two judgments")
-        if not (work / "request.json").exists():
-            shutil.copytree(item["source"], work / "source")
-            shutil.copytree(item["source"], work / "game")
-            request = {"entry": item.get("entry", "index.html"),
-                  "checkpoint": cp, "task_prompt": spec["input"]["task_prompt"], "criteria": criteria,
-                  "rubric_specification": spec, "judge_harness": policy["harness"], "progress_harness": policy["harness"],
-                  "record_video": record_video}
-            if plugin_context is not None:
-                request["atomic_plugin"] = _atomic_plugin_material(plugin_context)
-                write(work / "atomic-start.json", plugin_starts[str(cp)])
-                write(work / "atomic-plugin-overlay.json",
-                      install_atomic_overlay((work / "source").resolve(), (work / "game").resolve(), plugin_context))
-            write(work / "request.json", request)
-            write(work / "plan.json", plan.model_dump(mode="json"))
-            write(work / "review.json", read(item["review"]))
-            write(work / "interventions.json", [])
+        request = {"entry": item.get("entry", "index.html"),
+                   "checkpoint": cp, "task_prompt": spec["input"]["task_prompt"], "criteria": criteria,
+                   "rubric_specification": spec, "judge_harness": policy["harness"], "progress_harness": policy["harness"],
+                   "record_video": record_video}
+        review = read(item["review"])
+        if plugin_context is not None:
+            request["atomic_plugin"] = _atomic_plugin_material(plugin_context)
+        capture_bindings = {"plan.json": plan.model_dump(mode="json"), "review.json": review,
+                            "interventions.json": [], "request.json": request}
+        required_staging = tuple(capture_bindings) + (
+            ("atomic-start.json", "atomic-plugin-overlay.json") if plugin_context is not None else ())
+        if not all((work / name).exists() for name in required_staging):
+            initialize_checkpoint(work, item["source"], sources[str(cp)], capture_bindings,
+                                  plugin_context=plugin_context, plugin_start=plugin_starts.get(str(cp)))
         if plugin_context is not None:
             if (read(work / "atomic-start.json") != plugin_starts[str(cp)]
                     or read(work / "request.json").get("atomic_plugin") != _atomic_plugin_material(plugin_context)
@@ -1421,14 +1574,44 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
                     or any(file_sha256(path) != digest for path, digest in inputs.items())):
                 raise ValueError("Frozen atomic plugin inputs or installed game changed")
         if not (work / "capture-completed.json").exists():
-            if (work / "runtime.json").exists():
+            scene_checkpoints = None
+            can_resume_capture = plugin_context is None and bool(plan.scenarios)
+            marker = work / "scene-capture-identity.json"
+            if (work / "runtime.json").exists() and (not can_resume_capture or not marker.exists()):
                 raise ValueError("Incomplete capture retained; correct acquisition in a new frozen run")
-            runtime = await execute_plan(
-                work / "game", item.get("entry", "index.html"), plan, work, record_video=record_video,
-                judge_harness=policy["harness"],
-                **({"atomic_plugin_context": plugin_context,
-                    "plugin_epoch_ledger": PluginEpochLedger(work, plugin_context)}
-                   if plugin_context is not None else {}))
+            if can_resume_capture:
+                def capture_identity():
+                    if (any(file_sha256(path) != digest for path, digest in inputs.items())
+                            or file_sha256(manifest_path) != frozen["manifest_sha256"]
+                            or any(read(work / name) != value for name, value in capture_bindings.items())):
+                        raise ValueError("Frozen whole-task capture inputs changed")
+                    return {"manifest_sha256": frozen["manifest_sha256"], "checkpoint": cp,
+                            "driver_sha256": file_sha256(__file__),
+                            "evaluator_code_sha256": evaluator_fingerprint()[1]}
+
+                if (files(work / "source") != sources[str(cp)] or files(work / "game") != sources[str(cp)]):
+                    raise ValueError("Frozen whole-task source or game changed")
+                await run_local_check(capture_identity)
+                if not marker.exists() and not (work / "adapter-syntax.json").exists():
+                    # Whole-task native capture uses the original game without additive edits.
+                    write(work / "adapter-syntax.json",
+                          await run_local_check(check_inserted_javascript, work / "source", work / "game", []))
+                scene_checkpoints = SceneCheckpointStore(work, identity=capture_identity)
+            capture_options = {}
+            if scene_checkpoints is not None:
+                capture_options["scene_checkpoints"] = scene_checkpoints
+            if plugin_context is not None:
+                capture_options.update(atomic_plugin_context=plugin_context,
+                                       plugin_epoch_ledger=PluginEpochLedger(work, plugin_context))
+            try:
+                runtime = await execute_plan(
+                    work / "game", item.get("entry", "index.html"), plan, work,
+                    record_video=record_video, judge_harness=policy["harness"], **capture_options)
+            except TaskCaptureFailure as error:
+                if evidence_only:
+                    raise
+                capture_failure = {"checkpoint": cp, "error": str(error)}
+                break
             validate_captured_runtime(plan, runtime, work, record_video=record_video)
             if plugin_context is not None:
                 validate_plugin_capture(work, read(work / "request.json"), plan, runtime)
@@ -1457,22 +1640,38 @@ async def _run(manifest_path, output, capture_only=False, checkpoints=None, *,
             raise
         completed_slots += sum(slot["judgment_completed"] for slot in slots)
         missing_slots += sum(not slot["judgment_completed"] for slot in slots)
+        auto_retry_pending |= needs_automatic_retry(work, slots)
         bundles.append({"checkpoint": cp, "specification": reference(item["specification"]),
                         "candidate": {"id": f'{manifest["task"]}-cp{cp}', "model": manifest["model"],
                                       "directory": str(work.resolve()), "files": files(work),
                                       "repeats": repeat_descriptors(slots)}})
         write(output / "progress.json", {"finished_checkpoint": cp, "wall_seconds": time.monotonic() - started})
-    if not evidence_only and len(bundles) == manifest["final_checkpoint"]:
+    if not evidence_only and (capture_failure or len(bundles) == manifest["final_checkpoint"]):
         document = {"task": manifest["task"], "final_checkpoint": manifest["final_checkpoint"],
                     "scope": {"kind": "task"}, "artifacts": {"checkpoints": bundles}}
+        if capture_failure:
+            # Keep checkpoint artifacts on disk, but replace any current READY
+            # input with a diagnostic input that cannot qualify for ranking.
+            document.update(artifacts={"checkpoints": []}, capture_failures=[capture_failure])
         write(output / "release-input.json", document)
-        report = evaluate(document, sota_model=manifest["model"], base_dir=output)
-        write(output / "release-report.json", report)
+        release_report = evaluate(document, sota_model=manifest["model"], base_dir=output)
+        if capture_failure:
+            release_report["capture_failures"] = document["capture_failures"]
+            release_report["failed_reasons"].insert(
+                0, f'artifacts:cp{capture_failure["checkpoint"]}:{capture_failure["error"]}')
+        write(output / "release-report.json", release_report)
         write(output / "evaluation-record.json", await run_local_check(summarize_evaluation, output, verify=True))
-        print(json.dumps({"status": report["status"], "failed_reasons": report["failed_reasons"]}), flush=True)
+        print(json.dumps({"status": release_report["status"],
+                          "failed_reasons": release_report["failed_reasons"]}), flush=True)
     status = {"status": "ACQUIRED" if acquire_only else "CAPTURED" if capture_only else "NEEDS_RETRY" if missing_slots else "COMPLETED",
               "completed_slots": completed_slots, "missing_slots": missing_slots,
               "wall_seconds": time.monotonic() - started}
+    if release_report is not None:
+        status["release_status"] = release_report["status"]
+        if capture_failure or (not missing_slots and release_report["result_status"] == "INCOMPLETE"):
+            status["status"] = "NEEDS_REVIEW"
+    if missing_slots and not capture_failure:
+        status["auto_retry_pending"] = auto_retry_pending
     write(output / "progress.json", status)
     return status
 
