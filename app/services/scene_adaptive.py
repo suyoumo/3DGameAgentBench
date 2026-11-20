@@ -256,9 +256,10 @@ def _decision(raw, policy, remaining):
 class AdaptiveCapture:
     """One model call per fragment, with its exact input retained before dispatch."""
 
-    def __init__(self, scenario, row, work, timing, model_call, persist):
+    def __init__(self, scenario, row, work, timing, model_call, persist, *, request_slot=None):
         self.scenario, self.row, self.work = scenario, row, Path(work)
         self.timing, self.model_call, self.persist = timing, model_call, persist
+        self.request_slot = request_slot
         self.policy = scenario.adaptive_policy
         root = self.work / "acquisition" / scenario.id
         root.mkdir(parents=True, exist_ok=False)
@@ -316,13 +317,21 @@ class AdaptiveCapture:
             self.persist()
 
         save()
+
+        async def call():
+            invoke = lambda: self.model_call(directory, PROMPT, f"acquire-{step:04d}",
+                                             self.policy.harness_id, self.policy.decision_timeout_s,
+                                             data_only=True, data_images=[directory / "observation.png"])
+            if self.request_slot is None:
+                return await invoke()
+            # A stop is honoured before the first actor request. Once a decision
+            # is archived, the live session finishes instead of being discarded.
+            async with self.request_slot(in_flight=step > 1):
+                return await invoke()
+
         try:
             response, interval = await self.timing.run(
-                "adaptive decision",
-                lambda: self.model_call(directory, PROMPT, f"acquire-{step:04d}",
-                                        self.policy.harness_id, self.policy.decision_timeout_s,
-                                        data_only=True, data_images=[directory / "observation.png"]),
-                limit_ms=self.policy.decision_timeout_s * 1000)
+                "adaptive decision", call, limit_ms=self.policy.decision_timeout_s * 1000)
             atomic_write_json(directory / "response.json", response)
             parsed, invocation = _invocation(directory, f"acquire-{step:04d}", self.settings, request)
             if parsed != response:

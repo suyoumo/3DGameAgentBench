@@ -836,6 +836,58 @@ def test_stop_file_drains_inflight_and_does_not_spend_queued_attempt(tmp_path, m
     assert called == ["first"] and not (tmp_path / "attempt.json").exists()
 
 
+def test_inflight_actor_slot_passes_stop_but_still_shares_slots(tmp_path, monkeypatch):
+    stop = tmp_path / "stop"
+
+    async def remote(name):
+        return {"name": name}
+
+    async def run():
+        monkeypatch.setattr(driver, "invoke_json", remote)
+        pool = driver.Pool(1, stop)
+        stop.touch()
+        with pytest.raises(driver.EvaluationInterrupted, match="Stop file"):
+            async with pool.request_slot():
+                pytest.fail("A new scene or stage must not dispatch after a stop")
+        async with pool.request_slot(in_flight=True):
+            assert pool.limiter.locked()  # The single shared slot is held.
+            assert await pool.dispatch("continuing-actor") == {"name": "continuing-actor"}
+        assert not pool.limiter.locked()
+        with pytest.raises(driver.EvaluationInterrupted):
+            await pool.call("queued")
+
+    asyncio.run(run())
+
+
+def test_stop_before_browser_slot_resumes_same_candidate_without_repair(setup, tmp_path, monkeypatch):
+    source, spec, _, _, policy, calls, captures = setup
+    stop, work, snapshots = tmp_path / "stop", tmp_path / "run", []
+    original_snapshot = driver.snapshot
+
+    def snapshot(*args):
+        snapshots.append(args[-1])
+        return original_snapshot(*args)
+
+    def syntax_then_stop(source, game, paths):
+        if game == work / "game":
+            stop.touch()  # The operator stops while the reviewed game is being frozen.
+        return {"valid": True}
+
+    monkeypatch.setattr(driver, "snapshot", snapshot)
+    with monkeypatch.context() as patch:
+        patch.setattr(driver, "check_inserted_javascript", syntax_then_stop)
+        with pytest.raises(driver.EvaluationInterrupted, match="Stop file"):
+            asyncio.run(driver.acquire(work, spec, source, "index.html", policy, driver.Pool(10, stop)))
+    assert (work / "game").is_dir() and (work / "adapter-syntax.json").exists() and not captures
+    game = driver.files(work / "game")
+    stop.unlink()
+    assert asyncio.run(driver.acquire(work, spec, source, "index.html", policy, driver.Pool(10))) == work
+    assert len(calls) == 2 and captures == [work] and snapshots == [work / "source", work / "game"]
+    assert driver.files(work / "game") == game
+    assert not (work / "candidate-failure.json").exists() and not (work / "acquisition-attempts").exists()
+    assert [a["status"] for a in driver.read(work / "acquisition-attempts.json")["attempts"]] == ["completed"]
+
+
 def test_completed_max_acquisition_and_capture_reused_under_high_without_calls(setup, tmp_path, monkeypatch):
     budget_fixture(setup, monkeypatch, [])
     setup[4].pop("max_output_tokens_ceiling")

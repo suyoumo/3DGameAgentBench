@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import fcntl
@@ -288,24 +288,28 @@ class RequestSemaphore(asyncio.Semaphore):
         self.dispatch_lock = asyncio.Lock()
         self.next_dispatch = 0.0
 
-    async def acquire(self):
-        self.check()
+    async def acquire(self, *, gated=True):
+        if gated:
+            self.check()
         await super().acquire()
         try:
-            self.check()
+            if gated:
+                self.check()
         except BaseException:
             self.release()
             raise
         return True
 
-    async def before_dispatch(self):
+    async def before_dispatch(self, *, gated=True):
         """Space actual sends across all roles; cached results never enter here."""
-        self.check()
+        if gated:
+            self.check()
         if self.dispatch_interval is None and self.next_dispatch <= time.monotonic():
             return
         async with self.dispatch_lock:
             while True:
-                self.check()
+                if gated:
+                    self.check()
                 remaining = self.next_dispatch - time.monotonic()
                 if remaining <= 0:
                     break
@@ -345,26 +349,46 @@ class Pool:
         if self.stopped:
             raise EvaluationInterrupted(self.stopped)
 
+    @asynccontextmanager
+    async def request_slot(self, *, in_flight=False):
+        """One shared request slot. A stop denies new work, but an adaptive scene
+        that already has archived decisions keeps its live browser session and
+        finishes at its own boundary; slots and pacing still apply to it."""
+        if not in_flight:
+            async with self.limiter:
+                await self.limiter.before_dispatch()
+                yield
+            return
+        await self.limiter.acquire(gated=False)
+        try:
+            await self.limiter.before_dispatch(gated=False)
+            yield
+        finally:
+            self.limiter.release()
+
+    async def dispatch(self, *args, **kwargs):
+        """Send inside a slot already held by the caller."""
+        invocation = asyncio.create_task(invoke_json(*args, **kwargs))
+        try:
+            return await asyncio.shield(invocation)
+        except asyncio.CancelledError:
+            # A scenario watchdog also cancels its own call. Drain its
+            # provider writer, but let the batch/parent cancellation owner
+            # decide whether unrelated work must stop.
+            await asyncio.gather(invocation, return_exceptions=True)
+            raise
+        except JudgeUnmeasurable as error:
+            if error.kind == "rate_limit":
+                self.limiter.on_rate_limit()
+            if error.kind in {"auth", "quota", "access_denied", "model_mismatch"}:
+                self.stopped = self.stopped or error.kind
+            raise
+
     async def call(self, *args, _attempt_path=None, _attempt_record=None, **kwargs):
-        async with self.limiter:
-            await self.limiter.before_dispatch()
+        async with self.request_slot():
             if _attempt_path is not None:
                 write(_attempt_path, _attempt_record)
-            invocation = asyncio.create_task(invoke_json(*args, **kwargs))
-            try:
-                return await asyncio.shield(invocation)
-            except asyncio.CancelledError:
-                # A scenario watchdog also cancels its own call. Drain its
-                # provider writer, but let the batch/parent cancellation owner
-                # decide whether unrelated work must stop.
-                await asyncio.gather(invocation, return_exceptions=True)
-                raise
-            except JudgeUnmeasurable as error:
-                if error.kind == "rate_limit":
-                    self.limiter.on_rate_limit()
-                if error.kind in {"auth", "quota", "access_denied", "model_mismatch"}:
-                    self.stopped = self.stopped or error.kind
-                raise
+            return await self.dispatch(*args, **kwargs)
 
 
 def token_budgets(policy):
@@ -875,6 +899,17 @@ def retained_scene_checkpoints(work, entry, policy, *, atomic_start=None, missin
         raise IntegrityError(f"Retained scene checkpoint is invalid: {error}") from error
 
 
+def uncaptured_bridge(work, game_hashes, interventions):
+    """Only the complete reviewed snapshot exists; no browser or actor evidence was written."""
+    capture = ("runtime.json", "screenshots", "videos", "acquisition", "capture-runs", "cleanup.json",
+               "scene-capture-identity.json", "scene-assembly.json", "asset-serving.json",
+               "frame-state-observer.js", "atomic-plugin-overlay.json", "atomic-plugin-capture.json")
+    return (not any((work / name).exists() for name in capture)
+            and (work / "adapter-syntax.json").exists()  # Written last by the snapshot step.
+            and read(work / "interventions.json") == interventions
+            and files(work / "game") == game_hashes)
+
+
 def reuse_capture(work, origin, plan, review, game_hashes, interventions):
     """Copy only a complete reviewed acquisition; retain its original receipt."""
     if origin is None or not (origin / "capture-completed.json").exists():
@@ -1130,8 +1165,15 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
             raise IntegrityError("Retained interventions differ from the reviewed bridge")
         await run_local_check(verify_completed_capture, work, plan, receipt, plugin_context)
         return
+    retained_bridge = False
     for previous in (work, reuse_from):
         if previous == work and scene_checkpoints is not None:
+            continue
+        if (previous == work and plugin_context is None and await run_local_check(
+                uncaptured_bridge, work, game_hashes, expected_interventions)):
+            # Stopped after the reviewed snapshot but before any browser work:
+            # nothing was captured, so this is not a capture failure.
+            retained_bridge = True
             continue
         if previous is not None and ((previous / "runtime.json").exists() or (previous / "game").exists()):
             status = read(previous / "validation-status.json") if (previous / "validation-status.json").exists() else {}
@@ -1146,7 +1188,7 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
         changed = {edit.path for edit in plan.insertions}
         if plugin_context is not None and plugin_context.package:
             changed.update(edit["path"] for edit in plugin_context.package["plan"]["insertions"])
-        if scene_checkpoints is None:
+        if scene_checkpoints is None and not retained_bridge:
             await run_local_check(snapshot, work / "source", web_files(work / "source"), work / "game")
             if plugin_context is not None:
                 overlay = await run_local_check(
@@ -1170,7 +1212,9 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
         async with pool.browsers:
             pool.check_stopped()
             runtime = await execute_plan(work / "game", entry, plan, work, record_video=True,
-                                         acquisition_model_call=pool.call, judge_harness=policy["harness"],
+                                         acquisition_model_call=pool.dispatch,
+                                         acquisition_request_slot=pool.request_slot,
+                                         judge_harness=policy["harness"],
                                          **({"atomic_plugin_context": plugin_context,
                                              "plugin_epoch_ledger": plugin_epoch_ledger}
                                              if plugin_context is not None else {}),

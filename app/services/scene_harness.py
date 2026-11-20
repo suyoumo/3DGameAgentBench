@@ -1771,7 +1771,7 @@ def _check_atomic_plugin_plan(context, plan):
 
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
                        *, atomic_plugin_context=None, plugin_epoch_ledger=None, acquisition_model_call=None,
-                       scene_checkpoints=None, judge_harness=None):
+                       acquisition_request_slot=None, scene_checkpoints=None, judge_harness=None):
     """Capture native inputs or explicit original-source scenes without browser work."""
     validate_plan_image_budget(plan, harness_id=judge_harness)
     source_rows = {}
@@ -2070,7 +2070,8 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                         pending = list(scenario.actions)
                         adaptive = (AdaptiveCapture(scenario, row, work, timing,
                                     acquisition_model_call or invoke_json,
-                                    lambda: write_json(work / "runtime.json", runtime))
+                                    lambda: write_json(work / "runtime.json", runtime),
+                                    request_slot=acquisition_request_slot)
                                     if scenario.acquisition_mode == "adaptive" else None)
                         while pending or adaptive:
                             if not pending:
