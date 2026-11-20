@@ -88,12 +88,13 @@ def retry_delay(error, retry_index, *, call_name=None, now=None):
     return None
 
 
-async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, on_wait=None, ledger=None):
+async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, on_wait=None, ledger=None,
+                          **call_kwargs):
     """Run one model call, waiting out transient failures. Every wait is appended to `ledger`."""
     retry_index = 0
     while True:
         try:
-            return await model_call(work, prompt, name, harness, timeout)
+            return await model_call(work, prompt, name, harness, timeout, **call_kwargs)
         except asyncio.CancelledError:
             raise
         except Exception as error:

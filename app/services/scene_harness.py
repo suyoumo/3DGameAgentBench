@@ -89,6 +89,10 @@ class AdvisoryRepairRequired(InvalidAttempt):
         self.review = review
 
 
+class JudgeRejectedAttempt(InvalidAttempt):
+    """The judge returned valid:false: it considers the executed adapter or capture invalid."""
+
+
 class TaskCaptureFailure(InvalidAttempt):
     """A task-local acquisition failed without evidence of an integrity or infrastructure stop."""
 
@@ -2413,7 +2417,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 # An explicitly invalid adapter requires repair/recapture, not
                 # a synthetic UNKNOWN under a supposedly safe execution.
                 if isinstance(verdict, dict) and verdict.get("valid") is False:
-                    raise
+                    raise JudgeRejectedAttempt(str(error.detail)) from error
                 invocation_prompt = judge_prompt + (
                     "\nThe previous judgment failed host validation. Independently review ALL checks and "
                     "their actual evidence kinds/references against the unchanged contracts and runtime. "
@@ -2509,6 +2513,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
 
 ADVISORY_MODEL_ROUNDS = 3  # one complete build plus up to two targeted repairs
 ADVISORY_HOST_ROUNDS = 3   # re-executions of an accepted plan that need no new build
+ADVISORY_REVIEW_ATTEMPTS = 3  # audits asked for again when their shape or scenario ids are invalid
 
 
 def _dry_run_insertions(source: Path, plan: Plan):
@@ -2560,7 +2565,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             if on_step:
                 await on_step({"action": action, "detail": detail, "scene_attempt": number})
 
-        candidate, waits, capture, executed = None, [], None, None
+        candidate, waits, capture, executed, rejected = None, [], None, None, None
         patch = final is None and state is not None
         try:
             await asyncio.to_thread(snapshot, source, web_files(source), work / "source")
@@ -2597,6 +2602,30 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 write_json(work / "transient-waits.json", waits)
                 await emit("scene_wait", f"{wait['call']}: transient failure, retrying in "
                                          f"{wait['wait_seconds']:.0f}s: {wait['error'][:200]}")
+
+            async def audit_call(prompt_text, audited_plan, out_of_scope_ids=None):
+                """Ask for an audit; a malformed one is asked for again instead of costing a rebuild."""
+                failures = []
+                for review_attempt in range(1, ADVISORY_REVIEW_ATTEMPTS + 1):
+                    text = prompt_text if not failures else prompt_text + (
+                        "\nThe previous audit failed host validation of its shape or scenario ids (not of "
+                        "its findings). Return a complete new audit matching schema.json. Validation "
+                        "error: " + failures[-1][:2000] + "\n")
+                    try:
+                        raw_audit = await call_with_retry(model_call, work, text, "review", progress_harness,
+                                                          timeout, on_wait=on_wait, ledger=waits)
+                        dropped = []
+                        if out_of_scope_ids is not None:
+                            raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
+                        return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan)
+                    except JudgeUnmeasurable as review_error:
+                        if not review_error.retryable:
+                            raise
+                        failures.append(str(review_error))
+                    except ValueError as review_error:
+                        failures.append(str(review_error))
+                    write_json(work / "review-retries.json", failures)
+                raise InvalidAttempt(f"audit failed host validation {ADVISORY_REVIEW_ATTEMPTS} times: {failures[-1]}")
 
             if final is not None:
                 plan_dump, audit_dump = final["plan"], final["audit"]
@@ -2641,19 +2670,15 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     write_json(work / "review-scope-plan.json", scoped)
                     write_json(work / "plan.json", scoped)  # the re-audit sees only the patch
                     try:
-                        raw = await call_with_retry(model_call, work, audit_prompt + targeted.TARGETED_REVIEW_RULES,
-                                                    "review", progress_harness, timeout, on_wait=on_wait, ledger=waits)
+                        raw, out_of_scope, audit = await audit_call(
+                            audit_prompt + targeted.TARGETED_REVIEW_RULES, Plan.model_validate(scoped),
+                            {s["id"] for s in state["carried"]} - set(scope_ids))
                     finally:
                         write_json(work / "plan.json", plan_dump)
-                    raw, out_of_scope = targeted.scope_audit(
-                        raw, {s["id"] for s in state["carried"]} - set(scope_ids))
                     if out_of_scope:
                         write_json(work / "review-out-of-scope.json", out_of_scope)
-                    audit = validate_scene_audit(raw, Plan.model_validate(scoped))
                 else:
-                    raw = await call_with_retry(model_call, work, audit_prompt, "review", progress_harness,
-                                                timeout, on_wait=on_wait, ledger=waits)
-                    audit = validate_scene_audit(raw, plan)
+                    raw, _, audit = await audit_call(audit_prompt, plan)
                 check_request()
                 audit_dump = audit.model_dump(mode="json")
                 write_json(work / "review-scope.json", audit_dump)
@@ -2703,12 +2728,16 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 raise
             write_json(work / "runtime.json", runtime)
             check_request()
-            return await _judge_scene_attempt(
-                work=work, source=source, plan=safe_plan, criteria=criteria,
-                rubric_specification=rubric_specification, source_hashes=original_hashes,
-                game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
-                timeout=timeout, model_call=model_call, number=number, emit=emit,
-                frozen_evaluator_code=frozen_evaluator_code)
+            try:
+                return await _judge_scene_attempt(
+                    work=work, source=source, plan=safe_plan, criteria=criteria,
+                    rubric_specification=rubric_specification, source_hashes=original_hashes,
+                    game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
+                    timeout=timeout, model_call=model_call, number=number, emit=emit,
+                    frozen_evaluator_code=frozen_evaluator_code)
+            except JudgeRejectedAttempt as error:
+                rejected = error
+                raise
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -2742,6 +2771,14 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                               "audit": (targeted.withhold(executed["audit"], failed, reason)
                                         if failed is not None else executed["audit"]),
                               "reason": f"acquisition failed{' in ' + failed if failed else ''}: {reason[:300]}"}
+            elif rejected is not None and model_round < model_rounds:
+                # The judge found the executed adapter invalid: re-executing it cannot help.
+                record["judge_rejected"] = feedback_entry["judge_rejected"] = True
+                previous_candidate, state = executed["plan"], None
+                write_json(work / "invalid.json", record)
+                feedback.append(feedback_entry)
+                final = None
+                continue
             elif executed is not None:
                 next_final = {**executed, "source_attempt": work.name,
                               "reason": f"execution or judgment failed after the plan was accepted: {str(error)[:300]}"}

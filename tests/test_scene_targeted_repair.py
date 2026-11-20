@@ -452,3 +452,57 @@ def test_a_rewritten_shared_bridge_is_reaudited_with_every_scene_that_uses_it(ga
     merge = json.loads(next((tmp_path / 'attempts').glob('attempt-2-*/targeted-merge.json')).read_text())
     assert merge['superseded_frozen_insertions'] == [0]
     assert merge['rescoped_accepted_scenario_ids'] == ['second']
+
+
+def test_a_malformed_audit_is_asked_for_again_without_a_rebuild(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    calls = []
+
+    async def model(work, prompt, name, *args):
+        calls.append(name)
+        if name == 'build':
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            if calls.count('review') == 1:
+                assert 'failed host validation' not in prompt
+                return review_of(ids[:1])            # omits a scenario: invalid shape
+            assert 'failed host validation' in prompt
+            return review_of(ids)
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    assert calls == ['build', 'review', 'review', 'judgment', 'judgment'] and proof['attempt'] == 1
+    work = tmp_path / 'attempts' / proof['directory']
+    assert 'exactly once' in json.loads((work / 'review-retries.json').read_text())[0]
+
+
+def test_a_judge_rejected_adapter_is_rebuilt_not_re_executed(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    calls, judged = [], []
+
+    async def model(work, prompt, name, *args):
+        calls.append(name)
+        if name == 'build':
+            request = json.loads((work / 'request.json').read_text())
+            if calls.count('build') == 2:
+                assert request['repair_feedback'][-1]['judge_rejected'] is True
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        judged.append(work)
+        if calls.count('build') == 1:
+            return {'valid': False, 'issues': ['observe_js reads a stale copy'], 'scenarios': []}
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    assert calls.count('build') == 2 and proof['attempt'] == 2

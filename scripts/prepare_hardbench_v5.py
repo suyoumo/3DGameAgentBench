@@ -312,6 +312,47 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     return path
 
 
+SPEC_REVIEW_ATTEMPTS = 3
+
+
+async def _advisory_review(call, work, prompt, request, detailed, *, harness, timeout):
+    """One advisory semantic review that survives transient and malformed responses.
+
+    This single call gates every checkpoint, so a 429, a crashed CLI or a response with the wrong
+    shape used to leave the whole checkpoint without a specification. Transient failures are
+    waited out; a response that fails host validation (shape, ids, protocol, never its findings)
+    is asked for again, at most SPEC_REVIEW_ATTEMPTS times. Every retry is recorded.
+    """
+    from app.services.model_call_retry import call_with_retry
+    from app.services.scoring import JudgeUnmeasurable
+
+    request_model = DecompositionRequest.model_validate(request)
+    waits, failures = [], []
+    for attempt in range(1, SPEC_REVIEW_ATTEMPTS + 1):
+        attempt_prompt = prompt if not failures else prompt + (
+            "\nThe previous review response failed host validation of its shape, ids or protocol "
+            "(not of its findings). Return a complete new review matching schema.json. "
+            "Validation error: " + failures[-1]["error"][:2000] + "\n")
+        try:
+            raw_review = await call_with_retry(call, work, attempt_prompt, "review", harness, timeout,
+                                               ledger=waits, data_only=True)
+            atomic_write_json(work / "response.json", raw_review)
+            review = SemanticReview.model_validate(raw_review)
+            review.validate_against(request_model, detailed)
+        except JudgeUnmeasurable as error:
+            if not error.retryable:
+                raise
+            failures.append({"attempt": attempt, "error": str(error)[:4000]})
+        except ValueError as error:
+            failures.append({"attempt": attempt, "error": str(error)[:4000]})
+        else:
+            if waits or failures:
+                atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
+            return raw_review, review
+        atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
+    raise ValueError(f"advisory review failed host validation {SPEC_REVIEW_ATTEMPTS} times: {failures[-1]['error']}")
+
+
 async def review_candidate(candidate, request, criteria, work, *, harness, timeout, model_call=None):
     """Freeze exactly the imported atoms only after an actual advisory review response."""
     from app.services.rubric_decomposition.prompt import REVIEW_PROMPT
@@ -324,10 +365,8 @@ async def review_candidate(candidate, request, criteria, work, *, harness, timeo
     atomic_write_json(work / "request.json", payload)
     atomic_write_json(work / "schema.json", SemanticReview.model_json_schema())
     (work / "prompt.txt").write_text(prompt, encoding="utf-8")
-    raw_review = await (model_call or invoke_json)(work, prompt, "review", harness, timeout, data_only=True)
-    atomic_write_json(work / "response.json", raw_review)
-    review = SemanticReview.model_validate(raw_review)
-    review.validate_against(DecompositionRequest.model_validate(request), detailed)
+    raw_review, review = await _advisory_review(model_call or invoke_json, work, prompt, request, detailed,
+                                                harness=harness, timeout=timeout)
     semantic = review.model_dump(mode="json")
     ids = [row["id"] for row in request["rubrics"]]
     artifact = {
