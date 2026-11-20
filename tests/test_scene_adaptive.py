@@ -479,3 +479,124 @@ def test_decision_timing_is_accounted_without_a_false_between_steps_gap(monkeypa
     interval = asyncio.run(sequence())
     assert interval["host_end"]["monotonic_ms"] - interval["host_start"]["monotonic_ms"] == 45000
     assert "integrity_error" not in row
+
+
+def test_slot_queue_is_outside_the_decision_clock_and_later_decisions_are_in_flight(tmp_path):
+    from contextlib import asynccontextmanager
+
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "decision_timeout_s": 1})
+    slots = []
+
+    @asynccontextmanager
+    async def request_slot(*, in_flight):
+        slots.append(in_flight)
+        await asyncio.sleep(1.2)  # Other roles hold the shared slots and pacing.
+        yield
+
+    WIRE_REPLIES.extend([{"decision": "act", "actions": [{"kind": "wait", "ms": 1}]},
+                         {"decision": "stop", "reason": "Enough evidence"}])
+    runtime = asyncio.run(execute_plan(game, "index.html", candidate, work, record_video=False,
+                                       acquisition_model_call=invoke_json,
+                                       acquisition_request_slot=request_slot))
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+    assert slots == [False, True]
+    for step in ("0001", "0002"):
+        record = json.loads((work / f"acquisition/look/{step}/decision.json").read_text())
+        queue, decision = record["queue"], record["capture"]
+        assert queue["host_end"]["monotonic_ms"] - queue["host_start"]["monotonic_ms"] >= 1200
+        assert decision["host_start"]["monotonic_ms"] >= queue["host_end"]["monotonic_ms"]
+        assert decision["host_end"]["monotonic_ms"] - decision["host_start"]["monotonic_ms"] < 1000
+
+
+@pytest.mark.parametrize("hard_stop", [False, True])
+def test_second_decision_cannot_resend_after_stop(tmp_path, monkeypatch, hard_stop):
+    import urllib.error
+    from scripts import run_artifact_validation as driver
+
+    game, work = fixture(tmp_path)
+    stop = tmp_path / "STOP"
+    pool = driver.Pool(1, stop)
+    sends = []
+
+    def wire(request, **kwargs):
+        sends.append(request.data)
+        if len(sends) == 2:
+            stop.touch()
+            raise urllib.error.HTTPError(request.full_url, 503, "offline failure", {}, BytesIO(b""))
+        answer = ({"decision": "act", "actions": [{"kind": "wait", "ms": 1}]}
+                  if len(sends) == 1 else {"decision": "stop"})
+        return BytesIO(json.dumps({"model": "adaptive-test", "choices": [
+            {"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}).encode())
+
+    async def model_call(*args, **kwargs):
+        try:
+            return await pool.dispatch(*args, **kwargs)
+        finally:
+            if hard_stop and len(sends) == 2:
+                pool.limiter.on_hard_failure("auth")
+
+    monkeypatch.setattr("urllib.request.urlopen", wire)
+    with pytest.raises(driver.EvaluationInterrupted, match="auth" if hard_stop else "Stop file"):
+        asyncio.run(execute_plan(game, "index.html", plan(), work, record_video=False,
+                                 acquisition_model_call=model_call, acquisition_request_slot=pool.request_slot))
+    decision = work / "acquisition/look/0002"
+    assert len(sends) == 2 and len(list((decision / "invocations").iterdir())) == 1
+    assert json.loads((decision / "decision.json").read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("sends,outcome", [
+    (["503", "garbage", "stop"], "completed"),
+    (["slow", "stop"], "completed"),
+    (["503", "503", "503"], "service"),
+    (["402"], "quota"),
+])
+def test_transient_failed_sends_are_retained_and_resent_within_one_decision(
+        tmp_path, monkeypatch, sends, outcome):
+    import time
+    import urllib.error
+    from app.services.scoring import JudgeUnmeasurable
+
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "decision_timeout_s": 1})
+    queue = list(sends)
+
+    def wire(request, **kwargs):
+        kind = queue.pop(0)
+        if kind in {"503", "402"}:
+            raise urllib.error.HTTPError(request.full_url, int(kind), "offline failure", {}, BytesIO(b""))
+        if kind == "slow":
+            time.sleep(1.5)  # Paid but past the decision clock; never executed.
+        content = "not json" if kind == "garbage" else json.dumps(
+            {"decision": "stop", "reason": "Initial image suffices"})
+        return BytesIO(json.dumps({"id": "offline", "model": json.loads(request.data)["model"],
+            "choices": [{"finish_reason": "stop", "message": {"content": content}}]}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", wire)
+    execute = execute_plan(game, "index.html", candidate, work, record_video=False,
+                           acquisition_model_call=invoke_json)
+    record_path = work / "acquisition/look/0001/decision.json"
+    if outcome != "completed":
+        with pytest.raises(JudgeUnmeasurable) as caught:
+            asyncio.run(execute)
+        assert caught.value.kind == outcome and not queue
+        record = json.loads(record_path.read_text())
+        assert record["status"] == "failed" and len(record.get("provider_failures", [])) == len(sends) - 1
+        assert len(list((work / "acquisition/look/0001/invocations").iterdir())) == len(sends)
+        return
+    runtime = asyncio.run(execute)
+    assert not queue
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+    adaptive_capture_files(work)  # Empty retained provider bodies stay protected.
+    record = json.loads(record_path.read_text())
+    failures = record["provider_failures"]
+    assert record["status"] == "completed" and len(failures) == len(sends) - 1
+    invocations = {path.name for path in (work / "acquisition/look/0001/invocations").iterdir()}
+    assert len(invocations) == len(sends)
+    assert {name.split("/", 1)[1] for failure in failures for name in failure["invocations"]} < invocations
+    assert "integrity_error" not in runtime[0]
+    if sends[0] == "slow":
+        assert failures[0]["timeout"]["reason"] == "driver_operation_timeout"
+    assert runtime[0]["acquisition"]["stop_reason"] == "agent_stop"

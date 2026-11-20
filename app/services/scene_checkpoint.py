@@ -77,6 +77,8 @@ class SceneCheckpointStore:
     runner configuration, including optional safe-subplan identities. This module
     additionally binds the actual full plan, frozen files, execution code/config,
     source and game. A receipt grants no candidate, provider, actor or epoch budget.
+    An adaptive scene interrupted before its receipt is never continued: it restarts
+    whole in a new run, which names the retained interrupted runs in run.json.
     Existing partial captures without this format are deliberately not imported.
     """
 
@@ -168,16 +170,22 @@ class SceneCheckpointStore:
         self.completed = self._load_completed()
         pending = [scene for scene in plan.scenarios if scene.id not in self.completed]
         adaptive_pending = {scene.id for scene in pending if scene.acquisition_mode == "adaptive"}
+        self.restarts = {}
         if adaptive_pending:
-            for run in (self.work / "capture-runs").glob("*"):
+            for run in sorted((self.work / "capture-runs").glob("*")):
                 rows = _read(run / "runtime.json") if (run / "runtime.json").exists() else []
                 if not isinstance(rows, list):
                     raise ContinuationRefused("Invalid interrupted scene runtime")
                 started = {row.get("id") for row in rows if isinstance(row, dict) and "acquisition" in row}
-                if any(scene_id in started or (run / "acquisition" / scene_id).exists()
-                       for scene_id in adaptive_pending):
-                    raise ContinuationRefused(
-                        "Incomplete adaptive scene cannot be restarted; actor allowance is not renewed")
+                for scene_id in sorted(adaptive_pending):
+                    actor = run / "acquisition" / scene_id
+                    if scene_id in started or actor.exists():
+                        # A live browser session cannot be continued. The scene
+                        # restarts whole; the interrupted run keeps its paid
+                        # decisions and is named in the new run's identity.
+                        self.restarts.setdefault(scene_id, []).append({
+                            "run_id": run.name, "run_sha256": file_sha256(run / "run.json"),
+                            "acquisition": _tree_records(actor) if actor.exists() else {}})
         return pending
 
     def new_run(self, scenarios):
@@ -186,11 +194,16 @@ class SceneCheckpointStore:
         self.run_id = uuid.uuid4().hex
         self.run_work = self.work / "capture-runs" / self.run_id
         self.run_work.mkdir(parents=True, exist_ok=False)
+        restarts = {scene.id: self.restarts[scene.id] for scene in scenarios if scene.id in self.restarts}
         _write_new(self.run_work / "run.json", {
             "schema": "arena-scene-capture-run/v1", "run_id": self.run_id,
             "identity_sha256": self.identity_sha256,
             "scenario_ids": [scene.id for scene in scenarios],
             "clock": "monotonic_ms since this execute_plan invocation; separate runs are not continuous",
+            **({"restarted_adaptive_scenes": restarts,
+                "restart_scope": ("Interrupted adaptive scenes restart whole with a new browser session "
+                                  "and actor allowance; no interrupted evidence is reused or judged.")}
+               if restarts else {}),
         })
         if any(scene.acquisition_mode == "adaptive" for scene in scenarios):
             copy_evaluation_file(self.work / "request.json", self.run_work / "request.json")

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import fcntl
@@ -55,7 +55,7 @@ from app.services.scene_harness import (
 )
 from app.services.scoring import JudgeUnmeasurable
 from scripts.run_full_task_evaluation import (
-    AUTO_JUDGE_RETRY, needs_automatic_retry,
+    AUTO_JUDGE_RETRY, JUDGE_HARD_STOPS, needs_automatic_retry,
     EvaluationInterrupted, JudgeDispatchStopped, JudgeInfrastructureInterrupted,
     files, file_sha256, judge_checkpoint, output_lock, read, write,
     retained_truncation, run_local_check, load_atomic_start, advisory_input_hashes, advisory_blocked_cases,
@@ -66,6 +66,10 @@ from scripts.artifact_stage_retry import stage_attempt_limits
 
 class IntegrityError(ValueError):
     """A frozen identity changed; stop the whole experiment before new sends."""
+
+
+class OperatorPause(EvaluationInterrupted):
+    """A stop file lets an already started scene finish its normal decisions."""
 
 
 class LocalPreflightError(InvalidAttempt):
@@ -290,24 +294,24 @@ class RequestSemaphore(asyncio.Semaphore):
         self.dispatch_lock = asyncio.Lock()
         self.next_dispatch = 0.0
 
-    async def acquire(self):
-        self.check()
+    async def acquire(self, *, in_flight=False):
+        self.check(in_flight=in_flight)
         await super().acquire()
         try:
-            self.check()
+            self.check(in_flight=in_flight)
         except BaseException:
             self.release()
             raise
         return True
 
-    async def before_dispatch(self):
+    async def before_dispatch(self, *, in_flight=False):
         """Space actual sends across all roles; cached results never enter here."""
-        self.check()
+        self.check(in_flight=in_flight)
         if self.dispatch_interval is None and self.next_dispatch <= time.monotonic():
             return
         async with self.dispatch_lock:
             while True:
-                self.check()
+                self.check(in_flight=in_flight)
                 remaining = self.next_dispatch - time.monotonic()
                 if remaining <= 0:
                     break
@@ -325,8 +329,7 @@ class Pool:
             raise ValueError("API concurrency must be 1..150")
         if type(browser_concurrency) is not int or not 1 <= browser_concurrency <= 10:
             raise ValueError("Browser concurrency must be 1..10")
-        self.stopped = None
-        self.judge_hard_failure = None
+        self._stop_error = None
         self.stop_file = Path(stop_file) if stop_file else None
         self.retry_infrastructure = retry_infrastructure
         self.extra_attempts = extra_attempts
@@ -334,39 +337,66 @@ class Pool:
                                         on_hard_failure=self.stop_for_judge_failure)
         self.browsers = asyncio.Semaphore(browser_concurrency)
 
+    @property
+    def stopped(self):
+        if isinstance(self._stop_error, JudgeDispatchStopped):
+            return self._stop_error.kind
+        return str(self._stop_error) if self._stop_error is not None else None
+
+    def stop(self, reason):
+        if self._stop_error is None or isinstance(self._stop_error, OperatorPause):
+            self._stop_error = (reason if isinstance(reason, (OperatorPause, JudgeDispatchStopped))
+                                else EvaluationInterrupted(str(reason)))
+
     def stop_for_judge_failure(self, kind):
-        if not self.stopped:
-            self.judge_hard_failure = kind
-            self.stopped = kind
+        self.stop(JudgeDispatchStopped({"kind": kind}))
 
-    def check_stopped(self):
-        if not self.stopped and self.stop_file and self.stop_file.exists():
-            self.stopped = f"Stop file requested: {self.stop_file}"
-        if self.judge_hard_failure:
-            raise JudgeDispatchStopped({"kind": self.judge_hard_failure})
-        if self.stopped:
-            raise EvaluationInterrupted(self.stopped)
+    def check_stopped(self, *, in_flight=False):
+        if self._stop_error is None and self.stop_file and self.stop_file.exists():
+            self.stop(OperatorPause(f"Stop file requested: {self.stop_file}"))
+        if self._stop_error is not None and not (in_flight and isinstance(self._stop_error, OperatorPause)):
+            if isinstance(self._stop_error, JudgeDispatchStopped):
+                raise JudgeDispatchStopped({"kind": self._stop_error.kind})
+            raise type(self._stop_error)(str(self._stop_error))
 
-    async def call(self, *args, _attempt_path=None, _attempt_record=None, **kwargs):
-        async with self.limiter:
-            await self.limiter.before_dispatch()
-            if _attempt_path is not None:
-                write(_attempt_path, _attempt_record)
-            invocation = asyncio.create_task(invoke_json(*args, **kwargs))
+    @asynccontextmanager
+    async def request_slot(self, *, in_flight=False):
+        """Reserve a paced slot and provide a final check for separately timed sends."""
+        await self.limiter.acquire(in_flight=in_flight)
+        try:
+            await self.limiter.before_dispatch(in_flight=in_flight)
+            yield lambda: self.check_stopped(in_flight=in_flight)
+        finally:
+            self.limiter.release()
+
+    async def dispatch(self, *args, **kwargs):
+        """Send inside a slot already held by the caller."""
+        async def send():
+            self.check_stopped(in_flight=True)  # A hard stop can arrive after the slot check.
             try:
-                return await asyncio.shield(invocation)
-            except asyncio.CancelledError:
-                # A scenario watchdog also cancels its own call. Drain its
-                # provider writer, but let the batch/parent cancellation owner
-                # decide whether unrelated work must stop.
-                await asyncio.gather(invocation, return_exceptions=True)
-                raise
+                return await invoke_json(*args, **kwargs)
             except JudgeUnmeasurable as error:
                 if error.kind == "rate_limit":
                     self.limiter.on_rate_limit()
-                if error.kind in {"auth", "quota", "access_denied", "model_mismatch"}:
-                    self.stopped = self.stopped or error.kind
+                if error.kind in JUDGE_HARD_STOPS:
+                    self.stop_for_judge_failure(error.kind)
                 raise
+
+        invocation = asyncio.create_task(send())
+        try:
+            return await asyncio.shield(invocation)
+        except asyncio.CancelledError:
+            # A scenario watchdog also cancels its own call. Drain its
+            # provider writer, but let the batch/parent cancellation owner
+            # decide whether unrelated work must stop.
+            await asyncio.gather(invocation, return_exceptions=True)
+            raise
+
+    async def call(self, *args, _attempt_path=None, _attempt_record=None, **kwargs):
+        async with self.request_slot():
+            if _attempt_path is not None:
+                write(_attempt_path, _attempt_record)
+            return await self.dispatch(*args, **kwargs)
 
 
 def token_budgets(policy):
@@ -877,6 +907,17 @@ def retained_scene_checkpoints(work, entry, policy, *, atomic_start=None, missin
         raise IntegrityError(f"Retained scene checkpoint is invalid: {error}") from error
 
 
+def uncaptured_bridge(work, game_hashes, interventions):
+    """Only the complete reviewed snapshot exists; no browser or actor evidence was written."""
+    capture = ("runtime.json", "screenshots", "videos", "acquisition", "capture-runs", "cleanup.json",
+               "scene-capture-identity.json", "scene-assembly.json", "asset-serving.json",
+               "frame-state-observer.js", "atomic-plugin-overlay.json", "atomic-plugin-capture.json")
+    return (not any((work / name).exists() for name in capture)
+            and (work / "adapter-syntax.json").exists()  # Written last by the snapshot step.
+            and read(work / "interventions.json") == interventions
+            and files(work / "game") == game_hashes)
+
+
 def reuse_capture(work, origin, plan, review, game_hashes, interventions):
     """Copy only a complete reviewed acquisition; retain its original receipt."""
     if origin is None or not (origin / "capture-completed.json").exists():
@@ -1132,15 +1173,23 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
             raise IntegrityError("Retained interventions differ from the reviewed bridge")
         await run_local_check(verify_completed_capture, work, plan, receipt, plugin_context)
         return
+    retained_bridge = False
     for previous in (work, reuse_from):
         if previous == work and scene_checkpoints is not None:
             continue
+        if (previous == work and plugin_context is None and await run_local_check(
+                uncaptured_bridge, work, game_hashes, expected_interventions)):
+            # Stopped after the reviewed snapshot but before any browser work:
+            # nothing was captured, so this is not a capture failure.
+            retained_bridge = True
+            continue
         if previous is not None and ((previous / "runtime.json").exists() or (previous / "game").exists()):
             status = read(previous / "validation-status.json") if (previous / "validation-status.json").exists() else {}
-            if previous != work and not status.get("error"):
-                # An old process crash may have lost its exception. Re-run this
-                # approved plan once here to retain the real error or a valid
-                # capture; the old incomplete evidence is never overwritten.
+            if previous != work and (not status.get("error") or status.get("status") == "PAUSED"):
+                # An old process crash may have lost its exception, and a pause
+                # reason is not a capture result. Re-run this approved plan once
+                # here to retain the real error or a valid capture; the old
+                # incomplete evidence is never overwritten.
                 continue
             cause = status.get("error", "Interrupted acquisition retained; use a new acquisition attempt")
             raise CandidateFailure("capture", RuntimeError(cause))
@@ -1148,7 +1197,7 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
         changed = {edit.path for edit in plan.insertions}
         if plugin_context is not None and plugin_context.package:
             changed.update(edit["path"] for edit in plugin_context.package["plan"]["insertions"])
-        if scene_checkpoints is None:
+        if scene_checkpoints is None and not retained_bridge:
             await run_local_check(snapshot, work / "source", web_files(work / "source"), work / "game")
             if plugin_context is not None:
                 overlay = await run_local_check(
@@ -1172,7 +1221,9 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
         async with pool.browsers:
             pool.check_stopped()
             runtime = await execute_plan(work / "game", entry, plan, work, record_video=True,
-                                         acquisition_model_call=pool.call, judge_harness=policy["harness"],
+                                         acquisition_model_call=pool.dispatch,
+                                         acquisition_request_slot=pool.request_slot,
+                                         judge_harness=policy["harness"],
                                          **({"atomic_plugin_context": plugin_context,
                                              "plugin_epoch_ledger": plugin_epoch_ledger}
                                              if plugin_context is not None else {}),
@@ -1201,7 +1252,7 @@ async def _acquire_candidate(work, spec, source, entry, policy, pool, *, reuse_f
         raise IntegrityError(f"Scene checkpoint continuity failed: {error}") from error
     except Exception as error:
         if pool.stopped:
-            raise EvaluationInterrupted(pool.stopped) from error
+            pool.check_stopped()
         raise CandidateFailure("capture", error) from error
     await run_local_check(capture_receipt, work, game_hashes)
 
@@ -1477,14 +1528,14 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
                     result["auto_retry_pending"] = capture_sha256
         except asyncio.CancelledError as error:
             cancelled = error
-            pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
+            pool.stop("Cancelled; draining dispatched requests")
             result = {"status": "PAUSED", "parent_id": parent_id, "error_type": type(error).__name__,
                       "error": pool.stopped}
         except Exception as error:
             local_outage = (isinstance(error, JudgeInfrastructureInterrupted)
                             and error.kind in {"service", "rate_limit"})
             if isinstance(error, (ValueError, EvaluationInterrupted)) and not local_outage:
-                pool.stopped = pool.stopped or str(error)
+                pool.stop(error)
             result = {"status": ("PAUSED" if pool.stopped else "NEEDS_RETRY" if local_outage else "ERROR"),
                       "parent_id": parent_id,
                       "error_type": type(error).__name__, "error": str(error)}
@@ -1497,7 +1548,7 @@ async def run_parent(task, parent_id, output, policy, pool, identity, *, reuse_f
             # The local helper has drained before this point; retain the lock
             # through status publication even when cancellation arrived in summary.
             cancelled = cancelled or error
-            pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
+            pool.stop("Cancelled; draining dispatched requests")
             result.update(status="PAUSED", error_type=type(error).__name__, error=pool.stopped)
         except (ValueError, OSError) as error:
             result.update(record_status="ERROR", record_error=f"{type(error).__name__}: {error}")
@@ -1712,12 +1763,12 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
                                               retry_failed=retry_failed, extra_attempts=extra_attempts,
                                               **({"auto_retry": previous} if previous is not None else {}))
                 except (IntegrityError, EvaluationInterrupted) as error:
-                    pool.stopped = pool.stopped or str(error)
+                    pool.stop(error)
                     row["error"] = str(error)
                     result = {"status": "PAUSED", "parent_id": parent_id,
                               "error_type": type(error).__name__, "error": str(error)}
                 except asyncio.CancelledError:
-                    pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
+                    pool.stop("Cancelled; draining dispatched requests")
                     raise
                 except Exception as error:
                     worker_failed = True
@@ -1768,7 +1819,7 @@ async def run(manifest_path, output, *, prepare_only=False, reuse_from=None, sto
             try:
                 results = await asyncio.shield(workers)
             except asyncio.CancelledError:
-                pool.stopped = pool.stopped or "Cancelled; draining dispatched requests"
+                pool.stop("Cancelled; draining dispatched requests")
                 await workers
                 raise
             return [f"{type(error).__name__}: {error}" for error in results if isinstance(error, BaseException)]
