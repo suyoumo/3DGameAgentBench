@@ -353,11 +353,21 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
     shape used to leave the whole checkpoint without a specification. Transient failures are
     waited out; a response that fails host validation (shape, ids, protocol, never its findings)
     is asked for again, at most SPEC_REVIEW_ATTEMPTS times. Every retry is recorded.
+
+    A review by the direct Terra API is published bound to exactly one provider invocation
+    (validate_publication with judge_api), so it keeps that single call: no wait and no re-ask.
     """
+    from app.services import terra_judge
     from app.services.model_call_retry import call_with_retry
     from app.services.scene_harness import InvalidAttempt
 
     request_model = DecompositionRequest.model_validate(request)
+    if harness == terra_judge.HARNESS:
+        raw_review = await call(work, prompt, "review", harness, timeout, data_only=True)
+        atomic_write_json(work / "response.json", raw_review)
+        review = SemanticReview.model_validate(raw_review)
+        review.validate_against(request_model, detailed)
+        return raw_review, review
     waits, failures = [], []
     for attempt in range(1, SPEC_REVIEW_ATTEMPTS + 1):
         attempt_prompt = prompt if not failures else prompt + (

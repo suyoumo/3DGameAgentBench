@@ -103,3 +103,25 @@ def test_a_repeatedly_timed_out_spec_review_fails_the_checkpoint_cleanly(tmp_pat
     with pytest.raises(InvalidDecomposition, match="TimeoutError"):
         asyncio.run(freeze_specification(item, prepared, tmp_path / "report.json"))
     assert len(calls) == SPEC_REVIEW_ATTEMPTS * (1 + model_call_retry.TIMEOUT_RETRIES)
+
+
+def test_direct_api_spec_review_keeps_its_single_bound_invocation(tmp_path, package):
+    """validate_publication binds a direct Terra API review to exactly one provider invocation."""
+    from app.services import terra_judge
+    from scripts.prepare_hardbench_v5 import review_candidate
+    source, _, bindings = package
+    path = write_json(tmp_path / "bindings.json", bindings)
+    prepared = prepare(prepare_trajectory(source, path, tmp_path / "inputs"))
+    item = prepared["rounds"][0]
+    calls = []
+
+    async def malformed(work, prompt, name, harness, timeout, *, data_only):
+        calls.append(harness)
+        return {"rubrics": []}
+
+    work = tmp_path / "direct-review"
+    with pytest.raises(ValueError, match="must cover every requested rubric"):
+        asyncio.run(review_candidate(item["rubric_candidate"], item["decomposition_request"], item["criteria"],
+                                     work, harness=terra_judge.HARNESS, timeout=60, model_call=malformed))
+    assert calls == [terra_judge.HARNESS]          # no re-ask, so no second provider invocation
+    assert not (work / "review-retries.json").exists()
