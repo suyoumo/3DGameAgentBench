@@ -59,6 +59,8 @@ def test_candidate_freeze_fails_only_after_repeated_malformed_reviews(tmp_path, 
         asyncio.run(freeze_specification(item, prepared, tmp_path / "report.json"))
     assert len(calls) == SPEC_REVIEW_ATTEMPTS
     assert "failed host validation" in calls[-1] and "failed host validation" not in calls[0]
+    retries = json.loads(next((tmp_path / "inputs").parent.rglob("review-retries.json")).read_text())
+    assert len(retries["invalid_responses"]) == SPEC_REVIEW_ATTEMPTS   # every failure is recorded
     assert "rubric_specification" not in item
 
 

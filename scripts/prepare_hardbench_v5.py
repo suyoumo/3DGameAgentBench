@@ -333,6 +333,7 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
             "\nThe previous review response failed host validation of its shape, ids or protocol "
             "(not of its findings). Return a complete new review matching schema.json. "
             "Validation error: " + failures[-1]["error"][:2000] + "\n")
+        accepted = False
         try:
             raw_review = await call_with_retry(call, work, attempt_prompt, "review", harness, timeout,
                                                ledger=waits, data_only=True)
@@ -349,11 +350,16 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
             # A malformed answer, or a call that timed out again after its own retry.
             failures.append({"attempt": attempt, "error": f"{type(error).__name__}: {error}"[:4000]})
         else:
+            accepted = True
             if waits or failures:
-                atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
+                # The published review_prompt_sha256 names the base prompt (resume compares it);
+                # a re-asked answer was produced by the extended prompt, recorded here.
+                atomic_write_json(work / "review-retries.json", {
+                    "transient_waits": waits, "invalid_responses": failures,
+                    "accepted_prompt_sha256": hashlib.sha256(attempt_prompt.encode("utf-8")).hexdigest()})
             return raw_review, review
         finally:
-            if waits or failures:
+            if (waits or failures) and not accepted:
                 atomic_write_json(work / "review-retries.json", {"transient_waits": waits, "invalid_responses": failures})
     raise ValueError(f"advisory review failed host validation {SPEC_REVIEW_ATTEMPTS} times: {failures[-1]['error']}")
 
