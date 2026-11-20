@@ -72,7 +72,9 @@ def test_browser_controls_lifecycle_input_and_failure_isolation(fixture):
     assert result[0]["input_validated"] and result[0]["arrival"]["ready"]
 
 
-@pytest.mark.parametrize("progress_harness", ["codex+gpt-5.6-sol", "deepseek-api+MiniMax-M3.1-Flash"])
+@pytest.mark.parametrize("progress_harness", [
+    "codex+gpt-5.6-sol", "codex+gpt-6.1-sol@xhigh", "deepseek-api+MiniMax-M3.1-Flash",
+])
 def test_standalone_build_api_no_scoring_and_tampering(fixture, progress_harness):
     root, raw = fixture
     calls = []

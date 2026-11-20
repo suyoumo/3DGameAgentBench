@@ -108,6 +108,22 @@ def test_mapping_binds_exact_attempt_and_reuses_frozen_file(fixture):
     assert calls == ["attempt-1"] and path.read_bytes() == stored
 
 
+def test_xhigh_mapping_does_not_reuse_medium_binding(fixture):
+    root, raw = fixture
+    job = plugin_job(root, raw, failed=("next",))
+    calls = []
+    kwargs = {"attempt_id": "attempt-1", "model_call": mapper(calls)}
+    medium, _, _ = asyncio.run(sm.map_starts(job, sample_items(), **kwargs))
+    harness = "codex+gpt-6.1-sol@xhigh"
+    path, binding, reused = asyncio.run(sm.map_starts(
+        job, sample_items(), harness_id=harness, **kwargs))
+    assert path != medium and not reused
+    assert binding["harness"] == harness
+    assert asyncio.run(sm.map_starts(
+        job, sample_items(), harness_id=harness, **kwargs)) == (path, binding, True)
+    assert calls == ["attempt-1", "attempt-1"]
+
+
 def test_load_binding_checks_source_plugin_items_and_controls(fixture):
     root, raw = fixture
     job = plugin_job(root, raw, failed=("next",))

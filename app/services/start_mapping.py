@@ -14,7 +14,7 @@ from app.services.progress_build import artifact, job_path, read
 from app.services.progress_plugin import fingerprint
 from app.services.rubric_decomposition.schema import DecompositionRequest
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
-from app.services.scene_harness import StrictModel, digest_files, invoke_json, write_json
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, StrictModel, digest_files, invoke_json, write_json
 from app.services.scoring import JudgeUnmeasurable
 
 DEFAULT_HARNESS = "codex+gpt-5.6-sol"
@@ -243,6 +243,9 @@ def binding_file(work: Path, package: dict | None, items: list[dict], *,
                  harness_id: str = DEFAULT_HARNESS, prompt_sha256: str | None = None) -> Path:
     identity = {"plugin_id": package["plugin_id"] if package else None,
                 "items_sha256": specification_hash(items)}
+    if package is not None and harness_id.endswith(CODEX_XHIGH_SUFFIX):
+        identity.update(harness=harness_id, prompt_sha256=prompt_sha256 or hashlib.sha256(
+            (PROMPT + (ALLOWED_START_RULES if allowed_starts is not None else "")).encode("utf-8")).hexdigest())
     if allowed_starts is not None:
         identity.update(allowed_starts_sha256=_allowed_starts_hash(allowed_starts),
                         harness=harness_id, prompt_sha256=prompt_sha256 or hashlib.sha256(
@@ -263,6 +266,8 @@ async def _isolated_call(model_call, attempt: Path, harness_id: str, timeout: in
             for path in isolated.iterdir():
                 if path.is_file() and path.name not in {"request.json", "schema.json"}:
                     shutil.copy2(path, attempt / path.name)
+                elif path.name == "invocations" and path.is_dir() and harness_id.endswith(CODEX_XHIGH_SUFFIX):
+                    shutil.copytree(path, attempt / path.name)
 
 
 async def map_starts(job_id: str, items: list[dict], *, attempt_id: str | None,
@@ -285,7 +290,7 @@ async def map_starts(job_id: str, items: list[dict], *, attempt_id: str | None,
     if path.exists():
         binding = load_start_binding(path, source_dir=work / "source", package=package, items=items,
                                      allowed_starts=allowed_starts)
-        if allowed_starts is not None and (
+        if (allowed_starts is not None or harness_id.endswith(CODEX_XHIGH_SUFFIX)) and (
                 binding.get("harness") != (harness_id if package is not None and candidates else None)
                 or binding.get("prompt_sha256") != (prompt_sha if package is not None and candidates else None)):
             raise ValueError("Start binding was mapped with a different harness or prompt")

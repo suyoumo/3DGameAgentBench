@@ -131,6 +131,25 @@ def test_decomposition_option_requires_prompt_and_freezes_before_judging(client,
     assert len(observed) == 1
 
 
+@pytest.mark.parametrize("explicit_progress", [False, True])
+def test_scene_xhigh_selector_preserves_explicit_progress(client, built, explicit_progress):
+    from test_rubric_specification import specification, parent_criteria
+
+    api, _, _ = client
+    harness = "codex+gpt-6.1-sol@xhigh"
+    artifact = specification()
+    body = {**payload(built), "scoring_mode": "scene_harness", "judge_harness": harness,
+            "rubric_specification": artifact, "prompt": artifact["input"]["task_prompt"],
+            "criteria": parent_criteria(artifact)}
+    if explicit_progress:
+        body["progress_harness"] = harness
+    response = api.post("/api/folder-eval", json=body)
+    assert response.status_code == 200, response.text
+    saved = api.get(f"/api/eval/{response.json()['id']}").json()
+    assert saved["judge_harness"] == harness
+    assert saved["progress_harness"] == (harness if explicit_progress else "codex+gpt-6.1-sol")
+
+
 def test_scan_prefers_index_and_reports_invalid_root(client, built):
     api, _, _ = client
     root, entry = built

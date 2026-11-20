@@ -16,6 +16,7 @@ from app.services.orchestrator import LEGACY_OPT_IN
 from app.services.atomic_plugin import AtomicCaseStartPolicy, validate_case_policies
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
+from app.services.scene_harness import CODEX_XHIGH_SUFFIX, scene_codex_model
 from sqlalchemy import select
 
 router = APIRouter(prefix="/api/folder-eval", tags=["folder-eval"])
@@ -109,7 +110,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if "judge_harness" not in req.model_fields_set:
             req.judge_harness = DEFAULT_HARNESS
         if "progress_harness" not in req.model_fields_set:
-            req.progress_harness = req.judge_harness
+            req.progress_harness = req.judge_harness.removesuffix(CODEX_XHIGH_SUFFIX)
         if "judge_model" not in req.model_fields_set:
             req.judge_model = req.judge_harness
     if req.rubric_specification is not None:
@@ -130,16 +131,20 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                 validate_case_policies(specification, binding.case_policies)
             except (ValueError, TypeError) as error:
                 raise HTTPException(400, str(error)) from error
-    if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and req.judge_harness == "codex+gpt-6.1-sol"):
+    if req.judge_harness not in HARNESS_PRESETS and not (
+            req.scene_harness and scene_codex_model(req.judge_harness, allow_xhigh=True)):
         raise HTTPException(400, "Unknown judge harness")
-    if req.scene_harness and req.judge_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.judge_harness]["binary"] != "codex":
+    if req.scene_harness and not scene_codex_model(req.judge_harness, allow_xhigh=True):
         raise HTTPException(400, "自动场景准备目前需要选择 Codex judge。")
+    if req.decompose_rubrics and req.judge_harness.endswith(CODEX_XHIGH_SUFFIX):
+        raise HTTPException(400, "@xhigh requires a separately frozen rubric specification")
     if req.progress_harness is not None:
         if scoring_mode != "scene_harness":
             raise HTTPException(400, "进度控制模型仅用于 scene_harness 自动场景准备。")
-        if req.progress_harness != "codex+gpt-6.1-sol" and req.progress_harness not in HARNESS_PRESETS:
+        progress_model = scene_codex_model(req.progress_harness, allow_xhigh=True)
+        if not progress_model and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
-        if req.progress_harness != "codex+gpt-6.1-sol" and HARNESS_PRESETS[req.progress_harness]["binary"] != "codex":
+        if not progress_model:
             raise HTTPException(400, "进度控制目前需要选择 Codex harness。")
     if len({c.id for c in req.criteria}) != len(req.criteria):
         raise HTTPException(400, "评分标准 ID 不能重复。")

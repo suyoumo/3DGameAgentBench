@@ -49,3 +49,6 @@ arena-外审工具包/*
 
 # 跑题器本地测试产物（误生成，勿提交）
 /OUTPUT_DATA/
+# Private v5 rubric material and staged game checkpoints.
+/output/hardbench-v5/
+/data/trajectories/hb5-*

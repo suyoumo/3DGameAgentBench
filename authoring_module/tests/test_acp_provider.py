@@ -114,6 +114,32 @@ class _FakeConnection:
 
 
 class AcpProviderTests(unittest.TestCase):
+    def test_formal_codex_presets_send_xhigh_when_acp_reports_medium(self):
+        from arena_authoring.config import AUTHORING_ADAPTER_SPECS
+
+        async def exercise():
+            adapters = [spec for spec in AUTHORING_ADAPTER_SPECS
+                        if spec.id.startswith("codex+") and spec.execution_mode == "acp_process"]
+            self.assertTrue(adapters)
+            for adapter in adapters:
+                self.assertEqual(adapter.acp_thought_level, "xhigh")
+            response = _session_response(NewSessionResponse, "session-1")
+            response.config_options.append(SessionConfigOptionSelect(
+                type="select", id="thinking", name="Thinking", category="thought_level",
+                current_value="medium", options=[
+                    SessionConfigSelectOption(value="medium", name="Medium"),
+                    SessionConfigSelectOption(value="xhigh", name="Extra high"),
+                ],
+            ))
+            connection = _FakeConnection(None, load=False)
+            await runtime_acp.configure_session(
+                connection, "session-1", response, None, None, adapters[0].acp_thought_level)
+            self.assertEqual(connection.config_calls, [
+                {"config_id": "thinking", "session_id": "session-1", "value": "xhigh"},
+            ])
+
+        asyncio.run(exercise())
+
     def test_model_discovery_reads_session_config_without_prompting(self):
         async def exercise():
             tree = _FakeTree()
