@@ -2604,11 +2604,12 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
     # Retrying a task after a worker restart must not forget already rejected designs.
     for previous in sorted(destination.glob("*/invalid.json"), key=lambda p: p.stat().st_mtime)[-3:]:
         try:
-            saved = json.loads(previous.read_text(encoding="utf-8"))
-            entry = {"attempt": previous.parent.name, "error": str(saved["error"])[:4000]}
-            if isinstance(saved.get("review"), dict):
-                entry["review"] = saved["review"]
-            feedback.append(entry)
+            saved_attempt = json.loads(previous.read_text(encoding="utf-8"))
+            # Not `entry`: that name is the game's entry file for every later request.
+            feedback_entry = {"attempt": previous.parent.name, "error": str(saved_attempt["error"])[:4000]}
+            if isinstance(saved_attempt.get("review"), dict):
+                feedback_entry["review"] = saved_attempt["review"]
+            feedback.append(feedback_entry)
             for name in ("plan.json", "build.json"):
                 try:
                     saved_candidate = json.loads((previous.parent / name).read_text(encoding="utf-8"))
@@ -2741,13 +2742,13 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             raise
         except Exception as error:
             record = {"error": str(error), "result_updated": False}
-            entry = {"attempt": number, "error": str(error)[:4000]}
+            feedback_entry = {"attempt": number, "error": str(error)[:4000]}
             if isinstance(error, AdvisoryRepairRequired):
-                record["review"] = entry["review"] = error.review
+                record["review"] = feedback_entry["review"] = error.review
             write_json(work / "invalid.json", record)
             if isinstance(candidate, dict):
                 previous_candidate = candidate
-            feedback.append(entry)
+            feedback.append(feedback_entry)
             await emit("scene_invalid", f"Attempt discarded; existing results unchanged: {str(error)[:500]}")
             if isinstance(error, JudgeUnmeasurable) and not error.retryable:
                 raise

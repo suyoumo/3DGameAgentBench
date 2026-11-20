@@ -177,6 +177,8 @@ def test_adapter_repair_feedback_carries_the_complete_review(tmp_path, monkeypat
         destination=tmp_path / 'attempts', rubric_specification=spec,
         model_call=model, harness_id='mock', max_attempts=8))
     feedback = builds[1]['repair_feedback']
+    # The repair build still points at the game's entry file, not at a feedback record.
+    assert [b['entry'] for b in builds] == ['index.html', 'index.html']
     assert feedback[0]['review'] == first_review
     assert feedback[0]['review']['issues'][0]['reason'].endswith('END-OF-REVIEW')
     assert 'Advisory adapter repair required' in feedback[0]['error']
@@ -195,10 +197,12 @@ def test_restarted_evaluation_reloads_the_complete_saved_review(tmp_path):
     review = {'issues': [{'kind': 'adapter', 'scenario_ids': ['a'], 'reason': 'y' * 5000 + ' END'}]}
     (previous / 'invalid.json').write_text(json.dumps({'error': 'invalid_scene_attempt: Advisory adapter '
                                                        'repair required', 'review': review}))
-    seen = []
+    seen, entries = [], []
 
     async def build(work, prompt, name, *args):
-        seen.append(json.loads((work / 'request.json').read_text())['repair_feedback'])
+        request = json.loads((work / 'request.json').read_text())
+        seen.append(request['repair_feedback'])
+        entries.append(request['entry'])
         return {}
 
     with pytest.raises(InvalidAttempt, match='no result updated'):
@@ -206,3 +210,4 @@ def test_restarted_evaluation_reloads_the_complete_saved_review(tmp_path):
                                    prompt='move', destination=destination, harness_id='mock',
                                    model_call=build, max_attempts=1))
     assert seen[0][0]['review'] == review
+    assert entries == ['index.html']
