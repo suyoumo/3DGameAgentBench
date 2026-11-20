@@ -97,6 +97,33 @@ def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch)
         hb.bind(pack, result, None, workspace, judge_harness=terra)
 
 
+def test_final_round_only_scope_is_bound_into_run_identity(example, monkeypatch):
+    pack, result, workspace = example
+    full = hb.bind(pack, result, None, workspace)
+    final = hb.bind(pack, result, None, workspace, final_round_only=True)
+    assert final[0] != full[0] and final[1] != full[1]
+    identity = hb.read(final[0] / "result-binding.json")["identity"]
+    assert identity["evaluation_scope"] == "final_checkpoint"
+    assert final[1] == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
+    for name in ("result-binding.json", "bindings.json", "inputs/trajectory.json"):
+        assert "evaluation_scope" not in json.dumps(hb.read(full[0] / name))
+    assert hb.read(final[0] / "bindings.json")["evaluation_scope"] == "final_checkpoint"
+    full_data = runner.prepare(full[0] / "inputs/trajectory.json")
+    data = runner.prepare(final[0] / "inputs/trajectory.json")
+    assert [r["checkpoint"] for r in full_data["rounds"]] == [1, 2]
+    assert data["evaluation_scope"] == "final_checkpoint" and [r["checkpoint"] for r in data["rounds"]] == [2]
+
+    calls = []
+    monkeypatch.setattr(hb.subprocess, "run", lambda command, **_: calls.append(command) or SimpleNamespace(returncode=1))
+    (full[0] / f"{full[1]}.json").write_text("{}")
+    args = ["evaluate", "run", "--package", str(pack), str(result), "--output-dir", str(workspace)]
+    for extra in ([], ["--final-round-only"]):
+        monkeypatch.setattr(hb.sys, "argv", args + extra)
+        assert hb.main() == 1
+    # The final-only run never resumes the full report under another scope.
+    assert [(c[c.index("--id") + 1], "--resume" in c) for c in calls] == [(full[1], True), (final[1], False)]
+
+
 def test_cp_completeness_and_identity(example):
     pack, result, workspace = example
     with pytest.raises(ValueError, match="conflicting task"):

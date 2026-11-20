@@ -18,6 +18,7 @@ from app.services.archive_package_v3 import verify_checkpoint
 from app.services.folder_eval import scan_folder, web_files
 from app.services.judge_provenance import atomic_write_json, object_sha256
 from app.services.scene_harness import CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JUDGE_HARNESS, scene_codex_model
+from app.services.trajectory_eval import FINAL_CHECKPOINT_SCOPE
 from scripts.prepare_hardbench_v5 import prepare_trajectory
 
 
@@ -388,7 +389,7 @@ def game_files(result, n, archive_hashes=None, *, authoring=None):
 
 
 def bind(package, result, requested, work_base, *, authoring=None,
-         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS):
+         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS, final_round_only=False):
     if not judge_harness.endswith(CODEX_XHIGH_SUFFIX) or not scene_codex_model(judge_harness, allow_xhigh=True):
         raise ValueError(f"HardBench v5 requires a Codex @xhigh judge harness: {judge_harness}")
     package, result = package.resolve(), result.resolve(strict=True)
@@ -427,6 +428,9 @@ def bind(package, result, requested, work_base, *, authoring=None,
     binding = {"task": key, "result": str(selected),
                "run": receipt, "package_hash": object_sha256(index),
                "source_hashes": source_hashes, "harnesses": harnesses}
+    # Absent means the whole trajectory, so existing run IDs are unchanged.
+    scope = {"evaluation_scope": FINAL_CHECKPOINT_SCOPE} if final_round_only else {}
+    binding.update(scope)
     run_id = f"hb5-{key}-{object_sha256(binding)[:20]}"
     work = work_base.resolve() / key / run_id
     result_root = selected.parents[1] if authoring else selected
@@ -456,7 +460,7 @@ def bind(package, result, requested, work_base, *, authoring=None,
                 copy_evaluation_file(original, path)
                 if sha(path) != source_hashes[dest.as_posix()]:
                     raise ValueError(f"Game changed while copying: {original}")
-        bindings = {**harnesses, "root": str(game_root), "isolated_checkpoints": True, "rounds": [
+        bindings = {**harnesses, **scope, "root": str(game_root), "isolated_checkpoints": True, "rounds": [
             {"checkpoint": cp, "entry": entry, "prompt_file": str(private / row["prompt_path"]),
              "rubric_file": str(private / row["rubric_path"])}
             for row, (cp, entry, _) in zip(rows, outputs)]}
@@ -487,6 +491,8 @@ def main():
                      help="Parent of per-task reports, reviewed specifications and resume state")
     run.add_argument("--judge-harness", default=HARDBENCH_V5_XHIGH_JUDGE_HARNESS,
                      help="Codex @xhigh selector for review, scene preparation, judgment and progress")
+    run.add_argument("--final-round-only", action="store_true",
+                     help="Evaluate only the final checkpoint; the report has no trajectory score")
     run.add_argument("--preflight-only", action="store_true")
     run.add_argument("--api", default="http://127.0.0.1:8404")
     args = parser.parse_args()
@@ -509,7 +515,7 @@ def main():
             except BlockingIOError:
                 raise ValueError("Another process is evaluating this result") from None
             work, run_id = bind(args.package, result, args.task, output, authoring=authoring,
-                                judge_harness=args.judge_harness)
+                                judge_harness=args.judge_harness, final_round_only=args.final_round_only)
             report = work / f"{run_id}.json"
             command = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
                        str(work / "inputs/trajectory.json"), "--id", run_id, "--api", args.api,
