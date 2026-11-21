@@ -55,7 +55,7 @@ def test_deepseek_json_call_is_pinned_and_does_not_archive_credentials(tmp_path,
     assert result == {"ok": True}
     assert captured["payload"]["temperature"] == 0
     assert captured["payload"]["response_format"] == {"type": "json_object"}
-    assert captured["payload"]["max_tokens"] == 4096
+    assert captured["payload"]["max_tokens"] == 8192
     assert "reasoning_effort" not in captured["payload"]
     assert captured["payload"]["thinking"] == {"type": "disabled"}
     assert captured["payload"]["messages"][0]["role"] == "system"

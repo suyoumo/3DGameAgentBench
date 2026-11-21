@@ -118,19 +118,33 @@ async def _load_task_criteria(task: EvalTask) -> list[dict]:
     if task.criteria_json:
         return task.criteria_json
 
+    candidates = []  # N1 fix: initialize to avoid NameError when prompt_id is empty
     if task.suite_id and task.prompt_id:
-        suite_path = settings.sandbox_dir.parent / "benchmarks" / task.suite_id / "suite.json"
-        if suite_path.exists():
-            suite_data = json.loads(suite_path.read_text(encoding="utf-8"))
-            for prompt in suite_data.get("prompts", []):
-                if prompt.get("id") == task.prompt_id and prompt.get("criteria"):
-                    criteria = prompt["criteria"]
-                    log.info(
-                        "Using pre-stored criteria from suite %s/%s (%d criteria)",
-                        task.suite_id, task.prompt_id, len(criteria),
-                    )
-                    return criteria
+        # P0 fix: use repo-relative BENCHMARKS_DIR (same as suite_runner.py) instead of
+        # settings.sandbox_dir.parent which silently drifts when ARENA_SANDBOX_DIR or CWD changes.
+        from app.services.suite_runner import BENCHMARKS_DIR
+        candidates = [
+            BENCHMARKS_DIR / task.suite_id / "suite.json",
+            settings.sandbox_dir.parent / "benchmarks" / task.suite_id / "suite.json",
+        ]
+        for suite_path in candidates:
+            if suite_path.exists():
+                suite_data = json.loads(suite_path.read_text(encoding="utf-8"))
+                for prompt in suite_data.get("prompts", []):
+                    if prompt.get("id") == task.prompt_id and prompt.get("criteria"):
+                        criteria = prompt["criteria"]
+                        log.info(
+                            "Using pre-stored criteria from suite %s/%s (%d criteria, source=%s)",
+                            task.suite_id, task.prompt_id, len(criteria), suite_path,
+                        )
+                        return criteria
 
+    log.warning(
+        "Falling back to LLM-generated criteria for task %s (suite=%s, prompt=%s). "
+        "Frozen suite criteria not found in %s. Set ARENA_SANDBOX_DIR or run from the repo root.",
+        task.id, task.suite_id, task.prompt_id,
+        [str(p) for p in candidates] if candidates else "N/A",
+    )
     return await generate_criteria(task.prompt, task.judge_model)
 
 
