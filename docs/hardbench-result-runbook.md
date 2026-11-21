@@ -1,23 +1,24 @@
 # HardBench v5：从跑题产物开始评估
 
-这是**评估方私有包**。不要把这个目录、隐藏评分点、评分原文或运行工作目录给生成游戏的模型。跑题端只交付每轮游戏快照和 runner 的原始 `run.json`。评估机需要本版本仓库、已安装的 Python 环境及可用的本地 Arena 评测服务。默认通过 Codex CLI 调用 judge；也可以显式选择下述直连 API。
+这是**评估方私有包**。不要把这个目录、隐藏评分点、评分原文或运行工作目录给生成游戏的模型。跑题端只交付每轮游戏快照和 runner 的原始 `run.json`。评估机需要支持本包协议的仓库、已安装的 Python 环境及可用的本地 Arena 评测服务。默认通过 Codex CLI 调用 judge；也可以显式选择下述直连 API。
 
 在分发包所在目录执行：
 
 ```bash
+export BENCH_REPO="/绝对路径/3DGameAgentBench"
 ./evaluate "/路径/到/某题/某模型/某批次" --preflight-only
 ./evaluate "/路径/到/某题/某模型/某批次"
 ```
 
-第一条只验证本地输入和代码，不连接 Arena 或调用模型；第二条自动绑定、复核评分规格、生成取证计划、运行游戏并评分。预检输出 `evaluator_sha256`、`judge_harness` 及每轮模型可见源码的字符数 `source_prompt_chars`；仅源码就超过 950000 字符上限的轮次无法评分，预检直接失败。同一版本和输入重复执行会复用同一份报告。默认 API 为 `http://127.0.0.1:8404`，可用 `--api` 指定实际端口。换机器先设置 `BENCH_REPO` 为安装了此版本的仓库绝对路径；默认使用该目录的 `.venv/bin/python`。API 服务与启动器需要在可读同一快照路径的机器上运行。
+预检只验证本地输入和代码，不连接 Arena 或调用模型；去掉 `--preflight-only` 才复核评分规格、生成取证计划、运行游戏并评分。预检输出 `evaluator_sha256`、`judge_harness` 及每轮模型可见源码的字符数 `source_prompt_chars`；仅源码就超过 950000 字符上限的轮次无法评分，预检直接失败。同一版本和输入重复执行会复用同一份报告。默认 API 为 `http://127.0.0.1:8404`，可用 `--api` 指定实际端口。可用 `BENCH_PYTHON` 覆盖默认的 `$BENCH_REPO/.venv/bin/python`。API 服务与启动器需要在可读同一快照路径的机器上运行。
 
-**发布时把包与代码一起冻结。** 从本次发布的 Git 提交（不要用会移动的分支名）建立评估 worktree，从该 checkout 再构建评估包，并从同一 checkout 启动 Arena。旧版包里的 `evaluate` 可能默认指向旧 worktree，且不会主动核对版本，不要用旧包的入口开正式批次。新版启动器内置构建包时的指纹；正式调用模型前比对 Arena 的 `/api/folder-eval/evaluator`，再从 `/api/folder-eval/bound` 提交。上一个进程、旧 editable 依赖、错版本任务或缺少判分发布指纹的成绩均不接受。发生代码升级时新建运行 ID，旧成绩原样保留；`--accept-evaluation-code-change` 不可跳过正式指纹校验。
+**分发包不锁定代码版本。** `./evaluate` 使用 `BENCH_REPO` 中的入口，不与构包时的代码指纹比较。实际本地指纹会写入绑定和报告；题面、游戏快照、评分规格和包清单仍需完整匹配。默认建议从同一个 checkout 启动 Arena，避免部署或协议差异。代码升级后用新运行，旧报告原样保留。
 
 **直连 Terra API**：在预检和正式命令中都加 `--judge-harness deepseek-api+gpt-6.1-terra@xhigh`，可与 `--final-round-only` 合用。`deepseek-api+` 是现有执行器的命名前缀，不会把请求送到 DeepSeek。启动器和 Arena 服务都需要从环境取得 `JUDGE_API_KEY` 和 `JUDGE_BASE_URL`；后者须为获准使用该模型的服务商 HTTPS API 基址（如 `https://api.openai.com/v1`）或完整 Chat Completions 地址，不要填代理地址、URL 密钥或查询参数。不要将密钥写入命令、配置文件或评估包。
 
 规格复核、场景构建、进度和判分使用同一模型；直接发送 `reasoning_effort=xhigh` 和 `max_completion_tokens`（默认 32768，可通过 `JUDGE_MAX_OUTPUT_TOKENS` 调整），不发送 `max_tokens` 或 `temperature`。不支持其他协议、禁用推理、curl 或替代传输。预检只检查本地配置，不验证账号权限；正式运行在复核前核对 Arena 的非密设置。端点哈希、协议、模型和实发参数属于运行身份；改变端点或预算需新运行，只轮换密钥不改变运行 ID。连接失败或服务商返回不同模型时不切换到 Codex。
 
-已有 Arena 只有在指纹相同时才可复用，续跑时还要保留原服务数据库。首次部署、且希望数据库和录像缓存也不占用代码仓库时，可在发布 checkout 根目录运行（先执行 `uv sync` 安装本 checkout 的依赖）：
+续跑需要保留原服务数据库和本次运行绑定的 evaluator。首次部署、且希望数据库和录像缓存也不占用代码仓库时，可在所选 checkout 根目录运行（先执行 `uv sync` 安装本 checkout 的依赖）：
 
 ```bash
 cache="$HOME/Desktop/3DGameAgentBench_DataSet/正式提交/.arena"
@@ -25,9 +26,14 @@ ARENA_DATA_DIR="$cache/data" ARENA_SANDBOX_DIR="$cache/sandbox" ARENA_SERVER_POR
   .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8404
 ```
 
-用 `curl -fsS http://127.0.0.1:8404/api/folder-eval/evaluator` 检查实际运行中的 Arena。返回的 `evaluator_sha256` 要与预检一致；404 表示服务太旧，409 表示需要修正运行环境或重启。
+用 `curl -fsS http://127.0.0.1:8404/api/folder-eval/evaluator` 检查实际运行中的 Arena。新入口接受能够接收冻结规格、回报版本和任务指纹的兼容服务。报告的 `evaluator_sha256` 是本地版本，`arena_binding.evaluator_sha256` 是 Arena 版本；不同会记录 `arena_binding.version_mismatch: true`，不因差异拒绝提交。没有受支持的 API（如 404）、服务无法证明实际版本（如 409）、错题、错规格或错 judge 仍会报错。续跑沿用已绑定的服务地址、版本、任务 ID 和数据库；遇到这类错误先核对启动路径和服务日志。
 
-评估命令返回 `3` 表示已生成报告但未达到完整评分条件，不应用作完成成绩。
+| 结果 | 如何使用 |
+| --- | --- |
+| 退出 `0`，`summary.complete: true` 且 `source_unchanged: true` | 本次所选范围评分完整。完整报告也不等于获准发布排名。 |
+| 退出 `0`，`summary.execution_status: completed_with_known_gaps` | 可执行检查已经完成，只剩导入审计登记的证据缺口。`summary.known_gap_atom_ids_by_checkpoint` 列出原子 ID，`summary.complete` 仍为 `false`。可查看诊断分、分数区间和覆盖，不纳入完整成绩。 |
+| 退出 `3` | 已有报告，但存在未完成的可执行检查，或无法确认它们已完成。查看逐轮状态、judge 判词和 Arena 日志；不要填 0 分。 |
+| 其他非零 | 输入、服务、评估程序或运行状态出错。保留日志和报告，处理该题后再续跑；其他题可以独立开始。 |
 
 正式导出包校验失败时，可在仓库运行 `.venv/bin/python scripts/inspect_authoring_package.py "/导出包根目录"`，查看清单中哪些文件缺失、变更、多出或为链接。该命令只读，不解压日志，不调用 judge。返回 `0` 只说明清单匹配，不能证明题面、模型身份或游戏来源已经核实；它不能生成或授权排名。
 

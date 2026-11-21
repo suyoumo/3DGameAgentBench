@@ -565,6 +565,215 @@ def completed_task(data, checkpoint):
                 {"criterion_id": f"r{checkpoint}", "passed": True, "evidence_type": "scene_harness"}]}]}
 
 
+@pytest.fixture
+def portable_run(tmp_path, monkeypatch):
+    manifest = checkpoint_manifest(tmp_path)
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "evaluation_scope": "final_checkpoint"}))
+    data = runner.prepare(manifest)
+    freeze_test_inputs(data)
+    args = SimpleNamespace(api="http://test", id="portable", allow_arena_version_difference=True)
+    path = tmp_path / f"{args.id}.json"
+    schema = api_schema()
+    schema["components"]["schemas"]["FolderEvalRequest"]["properties"]["evaluator_sha256"] = {}
+    schema["paths"]["/api/folder-eval/bound"] = {"post": {}}
+    arena = SimpleNamespace(sha="0" * 64, requests=[], schema=schema, attestation=None, task=None)
+    client = httpx.AsyncClient
+
+    async def handle(request):
+        arena.requests.append((request.method, request.url.path))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json=arena.schema)
+        if request.url.path == "/api/folder-eval/evaluator":
+            if arena.attestation:
+                return arena.attestation()
+            return httpx.Response(200, json={"evaluator_sha256": arena.sha})
+        if request.url.path == "/api/folder-eval/judge-api":
+            return httpx.Response(200, json={"different": "judge settings"})
+        item = data["rounds"][0]
+        body = {"id": "task", "status": "queued", "judge_harness": data["judge_harness"],
+                "progress_harness": data["progress_harness"],
+                "rubric_specification_sha256": item["rubric_specification_sha256"],
+                "runs": [{"id": "run", "metrics": {"evaluator_sha256": arena.sha}}]}
+        if request.method == "POST":
+            assert request.url.path == "/api/folder-eval/bound"
+            assert json.loads(path.read_text())["arena_binding"]["evaluator_sha256"] == arena.sha
+            payload = json.loads(request.content)
+            assert payload["evaluator_sha256"] == arena.sha
+            assert payload["rubric_specification"] == item["rubric_specification"]
+        else:
+            assert request.url.path == "/api/eval/task"
+            body.update(status="completed")
+            body["runs"][0].update(status="completed", score=1, judge_results=[
+                {"criterion_id": "r2", "passed": True, "evidence_type": "scene_harness"}])
+            body["runs"][0]["metrics"]["scoring"] = {"evaluator_sha256": arena.sha}
+        if arena.task:
+            arena.task(request.method, body)
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(runner.httpx, "AsyncClient",
+                        lambda **kw: client(**kw, transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(runner, "decompose_rubrics", lambda *a, **kw: pytest.fail("model called"))
+
+    def execute(report=None):
+        asyncio.run(runner.execute(args, data if report is None else report, path))
+
+    return manifest, data, args, path, arena, execute
+
+
+@pytest.mark.parametrize("versions_match", [False, True])
+def test_portability_records_both_versions_and_resumes_without_reposting(
+        portable_run, monkeypatch, capsys, versions_match):
+    manifest, data, args, path, arena, execute = portable_run
+    if versions_match:
+        arena.sha = data["evaluator_sha256"]
+
+    def first_poll(method, body):
+        if method == "GET" and arena.requests.count(("GET", "/api/eval/task")) == 1:
+            body["status"] = "judging"
+            body["runs"][0]["score"] = None
+
+    async def no_wait(delay):
+        pass
+
+    arena.task = first_poll
+    monkeypatch.setattr(runner.asyncio, "sleep", no_wait)
+    execute()
+    saved = json.loads(path.read_text())
+    assert saved["evaluator_sha256"] == data["evaluator_sha256"]
+    assert saved["arena_binding"] == {"evaluator_sha256": arena.sha, "version_mismatch": not versions_match,
+                                      "api_sha256": runner.object_sha256("http://test")}
+    assert saved["summary"]["complete"] and saved["summary"]["final"] == 1
+    assert saved["rounds"][0]["run"]["metrics"]["scoring"]["evaluator_sha256"] == arena.sha
+    assert arena.requests == [
+        ("GET", "/openapi.json"), ("GET", "/api/folder-eval/evaluator"), ("POST", "/api/folder-eval/bound"),
+        ("GET", "/api/eval/task"), ("GET", "/api/eval/task"),
+        ("GET", "/api/folder-eval/evaluator"), ("GET", "/api/folder-eval/evaluator"),
+    ]
+    assert capsys.readouterr().err.count("Warning: Arena evaluator") == int(not versions_match)
+    runner.check_resume(saved, runner.prepare(manifest))
+    execute(saved)
+    assert [method for method, _ in arena.requests].count("POST") == 1
+    args.allow_arena_version_difference = False
+    with pytest.raises(ValueError, match="requires --allow-arena-version-difference"):
+        execute(saved)
+
+
+def test_portability_flag_is_explicit_and_resume_keeps_input_hashes(portable_run, monkeypatch, capsys):
+    manifest, _, args, _, arena, _ = portable_run
+    argv = ["run_folder_trajectory.py", str(manifest), "--id", args.id, "--api", args.api,
+            "--report-dir", str(manifest.parent)]
+    monkeypatch.setattr(runner.sys, "argv", argv)
+
+    async def freeze(item, data, path):
+        freeze_test_inputs(data)
+
+    monkeypatch.setattr(runner, "freeze_specification", freeze)
+    with pytest.raises(ValueError, match="does not attest"):
+        runner.main()
+    argv.extend(["--resume", "--allow-arena-version-difference"])
+    runner.main()
+    assert arena.requests.count(("POST", "/api/folder-eval/bound")) == 1
+
+    (manifest.parent / "round2_prompt.md").write_text("changed prompt")
+    arena.requests.clear()
+    with pytest.raises(SystemExit):
+        runner.main()
+    assert "Resume fingerprint mismatch: input_hashes" in capsys.readouterr().err
+    assert not arena.requests
+
+
+@pytest.mark.parametrize("status, body", [
+    (404, {}), (409, {"evaluator_sha256": "0" * 64}), (200, {}),
+    (200, {"evaluator_sha256": "not-a-hash"}), (200, {"evaluator_sha256": "Z" * 64}),
+    (200, {"evaluator_sha256": "0" * 64, "extra": True}),
+])
+def test_portability_still_requires_valid_attestation(portable_run, status, body):
+    _, _, _, path, arena, execute = portable_run
+    arena.attestation = lambda: httpx.Response(status, json=body)
+    with pytest.raises(ValueError, match="does not attest"):
+        execute()
+    assert not path.exists()
+    assert arena.requests == [("GET", "/openapi.json"), ("GET", "/api/folder-eval/evaluator")]
+
+
+@pytest.mark.parametrize("guard", ["bound_endpoint", "local_identity", "judge_override", "judge_api"])
+def test_portability_keeps_capability_and_local_guards(portable_run, monkeypatch, guard):
+    _, data, _, path, arena, execute = portable_run
+    if guard == "bound_endpoint":
+        arena.schema["paths"].clear()
+    elif guard == "local_identity":
+        data["evaluator_sha256"] = arena.sha
+    elif guard == "judge_override":
+        monkeypatch.setenv("ARENA_JUDGE_TRANSPORT", "zcode-agent")
+    else:
+        data.update(judge_harness=runner.terra_judge.HARNESS, judge_api={"expected": "settings"})
+        arena.schema["components"]["schemas"]["FolderEvalRequest"]["properties"]["judge_api_sha256"] = {}
+    with pytest.raises((RuntimeError, ValueError), match={
+        "bound_endpoint": "重启更新后的评测服务", "local_identity": "Evaluator code mismatch",
+        "judge_override": "zcode-agent", "judge_api": "judge API settings unavailable or different",
+    }[guard]):
+        execute()
+    assert not path.exists()
+    assert all(method == "GET" for method, _ in arena.requests)
+
+
+@pytest.mark.parametrize("change", ["endpoint", "version", "capability", "terminal_attestation", "final_attestation"])
+def test_portability_preserves_accepted_report_when_arena_changes(portable_run, change):
+    _, _, args, path, arena, execute = portable_run
+    execute()
+    original = path.read_bytes()
+    arena.requests.clear()
+    if change == "endpoint":
+        args.api = "http://another-arena"
+    elif change == "version":
+        arena.sha = "1" * 64
+    elif change == "capability":
+        arena.schema["paths"].clear()
+    else:
+        def attest():
+            count = arena.requests.count(("GET", "/api/folder-eval/evaluator"))
+            changed = count >= (2 if change == "terminal_attestation" else 3)
+            return httpx.Response(200, json={"evaluator_sha256": "1" * 64 if changed else arena.sha})
+        arena.attestation = attest
+        arena.task = lambda method, body: body["runs"][0].update(score=0)
+    with pytest.raises((ValueError, RuntimeError), match="saved Arena binding|does not attest|重启更新后的评测服务"):
+        execute(json.loads(original))
+    assert path.read_bytes() == original
+    assert all(method == "GET" for method, _ in arena.requests)
+    if change == "endpoint":
+        assert not arena.requests
+
+
+@pytest.mark.parametrize("where", ["POST", "GET"])
+@pytest.mark.parametrize("field, error", [
+    ("evaluator", "frozen evaluator fingerprint"), ("specification", "Server specification fingerprint"),
+    ("role", "frozen evaluator fingerprint"), ("receipt", "publication receipt"),
+])
+def test_portability_checks_bound_task_responses(portable_run, where, field, error):
+    _, data, _, path, arena, execute = portable_run
+
+    def alter(method, body):
+        if method != where:
+            return
+        if field == "evaluator":
+            body["runs"][0]["metrics"]["evaluator_sha256"] = data["evaluator_sha256"]
+        elif field == "specification":
+            body["rubric_specification_sha256"] = "changed"
+        elif field == "role":
+            body["progress_harness"] = "different-role"
+        else:
+            body["status"] = "completed"
+            body["runs"][0]["metrics"].pop("scoring", None)
+
+    arena.task = alter
+    with pytest.raises(ValueError, match=error):
+        execute()
+    saved = json.loads(path.read_text())
+    assert "summary" not in saved
+    assert saved["rounds"][0]["task_id"] == "task"
+    assert not saved["rounds"][0]["submitting"]
+
+
 @pytest.mark.parametrize("concurrency", [1, 2])
 def test_checkpoint_execution_obeys_concurrency(tmp_path, monkeypatch, concurrency):
     data = runner.prepare(checkpoint_manifest(tmp_path))
