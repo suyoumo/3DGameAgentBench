@@ -64,11 +64,57 @@ def test_result_only_binding_and_native_request(example):
 def test_launcher_rejects_checkout_without_identity(example, tmp_path):
     pack, result, work = example
     old_checkout = tmp_path / "old-checkout"
-    old_checkout.mkdir()
+    (old_checkout / "scripts").mkdir(parents=True)
+    (old_checkout / "scripts/hardbench_results.py").write_text('raise AssertionError("unsupported entry ran")')
     completed = subprocess.run([pack / "evaluate", result, "--output-dir", work, "--preflight-only"],
-                               env={**os.environ, "PYTHONPATH": "", "BENCH_REPO": str(old_checkout),
+                               cwd=hb.REPO, env={**os.environ, "PYTHONPATH": "", "BENCH_REPO": str(old_checkout),
                                     "BENCH_PYTHON": sys.executable}, capture_output=True, text=True, timeout=30)
     assert completed.returncode == 2 and "evaluator identity unavailable" in completed.stderr
+    assert not work.exists()
+
+
+def test_refresh_launcher_selects_checkout_without_build_time_pin(example, tmp_path):
+    pack, result, work = example
+    pack = pack.rename(tmp_path / "private pack")
+    result = result.rename(tmp_path / "new result")
+    launcher = pack / "evaluate"
+    inputs = {p: p.read_bytes() for p in pack.rglob("*") if p.is_file() and p != launcher}
+    launcher.unlink()
+    launcher.symlink_to(pack / "package.json")
+    hb.write_launcher(pack)
+    assert not launcher.is_symlink()
+    assert {p: p.read_bytes() for p in pack.rglob("*") if p.is_file() and p != launcher} == inputs
+
+    checkout = tmp_path / "selected checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "app/services").mkdir(parents=True)
+    (checkout / "app/__init__.py").touch()
+    digest = "1" * 64
+    assert digest != hb.LOADED_EVALUATOR_SHA256
+    (checkout / "app/services/trajectory_evaluator.py").write_text(
+        f"LOADED_EVALUATOR_SHA256 = {digest!r}\n"
+        "def require_loaded_evaluator(expected):\n"
+        "    assert expected == LOADED_EVALUATOR_SHA256\n")
+    (checkout / "scripts/hardbench_results.py").write_text(
+        "import json, sys\n"
+        "from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256\n"
+        "print(json.dumps([LOADED_EVALUATOR_SHA256, sys.argv[1:]]))\n")
+    args = [result.name, "--output-dir", work.name, "--preflight-only"]
+    completed = subprocess.run(
+        [launcher, *args], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(hb.REPO), "BENCH_REPO": checkout.name, "BENCH_PYTHON": sys.executable},
+        capture_output=True, text=True, check=True, timeout=30)
+    assert json.loads(completed.stdout) == [digest, ["run", "--package", str(pack.resolve()), *args]]
+
+
+def test_frozen_launcher_cli_still_rejects_wrong_evaluator(example, monkeypatch, capsys):
+    pack, result, work = example
+    monkeypatch.setattr(sys, "argv", ["hardbench_results.py", "--expected-evaluator", "0" * 64,
+                                     "run", str(result), "--package", str(pack), "--output-dir", str(work),
+                                     "--preflight-only"])
+    with pytest.raises(SystemExit, match="2"):
+        hb.main()
+    assert "Evaluator code mismatch" in capsys.readouterr().err
     assert not work.exists()
 
 

@@ -45,6 +45,35 @@ def relative_file(root, name):
     return target
 
 
+def write_launcher(package):
+    """Refresh only the executable launcher in an existing package directory."""
+    with TemporaryDirectory(dir=package) as temp:
+        launcher = Path(temp) / "evaluate"
+        launcher.write_text(
+            '#!/bin/sh\nset -eu\nhere=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\n'
+            f'default_repo={shlex.quote(str(REPO))}\n'
+            'repo=$(CDPATH= cd -- "${BENCH_REPO:-$default_repo}" && pwd -P)\n'
+            'python=${BENCH_PYTHON:-"$repo/.venv/bin/python"}\n'
+            'entry="$repo/scripts/hardbench_results.py"\n'
+            'export PYTHONPATH="$repo:$repo/runtime_module:$repo/authoring_module${PYTHONPATH:+:$PYTHONPATH}"\n'
+            'if [ ! -f "$entry" ] || ! "$python" -P - "$repo" <<\'PY\'\n'
+            'import sys\n'
+            'from importlib.util import find_spec\n'
+            'from pathlib import Path\n'
+            'spec = find_spec("app.services.trajectory_evaluator")\n'
+            'expected_path = Path(sys.argv[1]) / "app/services/trajectory_evaluator.py"\n'
+            'if spec is None or not spec.origin or Path(spec.origin).resolve() != expected_path:\n'
+            '    sys.exit("Evaluator module does not resolve to BENCH_REPO")\n'
+            'from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256, require_loaded_evaluator\n'
+            'require_loaded_evaluator(LOADED_EVALUATOR_SHA256)\n'
+            'PY\nthen\n'
+            '  printf "HardBench: evaluator identity unavailable; check BENCH_REPO and BENCH_PYTHON\\n" >&2\n'
+            '  exit 2\nfi\n'
+            'exec "$python" "$entry" run --package "$here" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        launcher.replace(package / "evaluate")
+
+
 def build(group, assignments, dest, projections=None):
     dest = dest.resolve()
     if dest.exists():
@@ -95,25 +124,7 @@ def build(group, assignments, dest, projections=None):
             shutil.copyfile(projections, stage / "blind-projections.json")
             index["projection_sha256"] = sha(stage / "blind-projections.json")
         atomic_write_json(stage / "package.json", index)
-        launcher = stage / "evaluate"
-        launcher.write_text(
-            '#!/bin/sh\nset -eu\nhere=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-            f'default_repo={shlex.quote(str(REPO))}\n'
-            'repo=$(CDPATH= cd -- "${BENCH_REPO:-$default_repo}" && pwd -P)\n'
-            'python=${BENCH_PYTHON:-"$repo/.venv/bin/python"}\n'
-            'export PYTHONPATH="$repo:$repo/runtime_module:$repo/authoring_module${PYTHONPATH:+:$PYTHONPATH}"\n'
-            f'expected={shlex.quote(require_loaded_evaluator(LOADED_EVALUATOR_SHA256))}\n'
-            'actual=$(cd "$repo" && "$python" -c '
-            "'from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256; print(LOADED_EVALUATOR_SHA256)') || {\n"
-            '  printf "HardBench: evaluator identity unavailable; check BENCH_REPO and BENCH_PYTHON\\n" >&2\n'
-            '  exit 2\n}\n'
-            'if [ "$actual" != "$expected" ]; then\n'
-            '  printf "HardBench: wrong evaluator checkout (expected %s, got %s)\\n" "$expected" "$actual" >&2\n'
-            '  exit 2\nfi\n'
-            'exec "$python" "$repo/scripts/hardbench_results.py" '
-            '--expected-evaluator "$expected" '
-            'run --package "$here" "$@"\n', encoding="utf-8")
-        launcher.chmod(0o755)
+        write_launcher(stage)
         shutil.copyfile(REPO / "docs/hardbench-result-runbook.md", stage / "README.md")
         stage.rename(dest)
     return dest
@@ -543,6 +554,8 @@ def main():
             command = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
                        str(work / "inputs/trajectory.json"), "--id", run_id, "--api", args.api,
                        "--report-dir", str(work)]
+            if args.expected_evaluator is None:
+                command.append("--allow-arena-version-difference")
             if args.preflight_only:
                 command.append("--preflight-only")
             elif report.exists():
@@ -551,15 +564,135 @@ def main():
             status = subprocess.run(command, cwd=REPO, check=False).returncode
             if not status and not args.preflight_only:
                 saved = read(report)
+                known_gaps = _known_evidence_gaps(work, saved)
+                if known_gaps:
+                    saved["summary"].update(execution_status="completed_with_known_gaps",
+                                            known_gap_atom_ids_by_checkpoint=known_gaps)
+                    atomic_write_json(report, saved)
         if status or args.preflight_only:
             return status
         print(f"Report: {report}", flush=True)
+        if known_gaps:
+            print("Evaluation finished with known import-time evidence gaps; no complete score is available.",
+                  file=sys.stderr)
+            return 0
         if saved.get("source_unchanged") is not True or not saved.get("summary", {}).get("complete"):
             print("Incomplete evaluation; inspect the checkpoint statuses before using this score.", file=sys.stderr)
             return 3
         return 0
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(2, f"HardBench: {exc}\n")
+
+
+def _known_evidence_gaps(work, report):
+    """Identify import gaps from a report the runner has just verified and saved."""
+    try:
+        summary = report["summary"]
+        if (report["source_unchanged"] is not True or summary["complete"] is not False
+                or summary["finished"] is not True or summary.get("integrity_error")
+                or summary.get("provenance_valid") is False):
+            return {}
+        binding = read(work / "result-binding.json")
+        frozen = binding["identity"]
+        audit_path = work / "inputs/import-audit.json"
+        if sha(audit_path) != binding["inputs"]["inputs/import-audit.json"]:
+            return {}
+        imported = read(audit_path)["rounds"]
+        if frozen.get("evaluation_scope") == FINAL_CHECKPOINT_SCOPE:
+            imported = imported[-1:]
+        if (not any(r["counts"].get("UNRESOLVED_EVIDENCE_POLICY") for r in imported)
+                or [r["checkpoint"] for r in report["rounds"]] != [r["checkpoint"] for r in imported]):
+            return {}
+
+        from app.services.atomic_scene import atomic_cases
+
+        gaps, source_hashes = {}, {}
+        for item, audit in zip(report["rounds"], imported, strict=True):
+            cp = item["checkpoint"]
+            prefix = f"cp{cp:02d}/"
+            sources = {name[len(prefix):]: digest for name, digest in frozen["source_hashes"].items()
+                       if name.startswith(prefix)}
+            source_hashes.update({prefix + name: digest for name, digest in sources.items()})
+            candidate_path = relative_file(work / "inputs", audit["candidate"])
+            candidate = item["rubric_candidate"]
+            spec_sha = item["rubric_specification_sha256"]
+            run = item["run"]
+            metrics = run["metrics"]
+            evidence = metrics["scene_evidence"]
+            attempt = metrics["evaluation_attempt"]
+            known_atoms = [(a["parent_id"], a["atom_id"]) for a in audit["atoms"]
+                           if a["status"] == "UNRESOLVED_EVIDENCE_POLICY"]
+            status, attempt_status, error = (("unmeasurable", "incomplete", "incomplete_scene_judgments")
+                                             if known_atoms else ("completed", "completed", None))
+            if (item.get("submitting") or item.get("specification_error") or item.get("polling_error") or attempt.get("error")
+                    or not item["task_id"] or not run["id"]
+                    or report["input_hashes"][str(candidate_path)] != binding["inputs"][f"inputs/{audit['candidate']}"]
+                    or candidate != read(candidate_path)
+                    or not sources or evidence["source_fingerprint_sha256"] != object_sha256(sources)
+                    or evidence["spec_sha256"] != spec_sha
+                    or evidence["rubric_specification_sha256"] != spec_sha
+                    or item["task_status"] != status or run["status"] != status
+                    or run.get("error") != error or attempt["status"] != attempt_status):
+                return {}
+            cases = atomic_cases(candidate)
+            parents = candidate["detailed_rubrics"]["rubrics"]
+            rows = {row["criterion_id"]: row for row in run["judge_results"]}
+            if len(rows) != len(run["judge_results"]) or rows.keys() != {p["criterion_id"] for p in parents}:
+                return {}
+            gap_ids = iter(known_atoms)
+            for parent in parents:
+                cid = parent["criterion_id"]
+                row = rows[cid]
+                fusion = row["fusion"]
+                planned = {(c["atom_id"], c["case_id"]) for c in cases if c["criterion_id"] == cid}
+                unresolved = parent["unresolved"]
+                diagnostics = {d["id"]: d for d in fusion["diagnostics"]}
+                if (len(diagnostics) != len(fusion["diagnostics"])
+                        or fusion["required_case_count"] != len(planned) or fusion["completed_case_count"] != len(planned)
+                        or fusion["missing_case_ids"] or fusion["unknown_case_ids"]
+                        or fusion["judgments_completed"] is not (bool(planned) and not unresolved)
+                        or fusion["unresolved_requirement_count"] != len(unresolved)):
+                    return {}
+                verdict = "UNKNOWN" if unresolved else "PASS"
+                for atom_id, case_id in planned:
+                    part = diagnostics.pop(f"{atom_id}/{case_id}")
+                    state = part["status"]
+                    # Even a completed runtime UNKNOWN is not a frozen import gap.
+                    if ((part["criterion_id"], part["atom_id"], part["case_id"]) != (cid, atom_id, case_id)
+                            or not part["scenario_id"] or part["judgment_completed"] is not True
+                            or state not in {"PASS", "FAIL"} or part.get("score_status", state) != state
+                            or part.get("unknown_reason") or part.get("cause")
+                            or part["evidence_contract"]["execution_status"] != "completed"
+                            or part["repeat_summary"]["judgments_completed"] is not True
+                            or part["repeat_summary"]["verdicts"] != [state, state]):
+                        return {}
+                    if state == "FAIL":
+                        verdict = "FAIL"
+                for i, issue in enumerate(unresolved, 1):
+                    part = diagnostics.pop(f"{cid}/unresolved-{i}")
+                    expected = {"criterion_id": cid, "atom_id": None, "case_id": None, "scenario_id": None,
+                                "status": "UNKNOWN", "unknown_reason": "unresolved_specification", "evidence_refs": [],
+                                "source_quote": issue["source_quote"], "reasoning": issue["reason"]}
+                    parent_id, atom_id = next(gap_ids, (None, None))
+                    if (parent_id != cid or not issue["reason"].startswith(f"{atom_id}: ")
+                            or part["judgment_completed"] is not False or part.get("cause")
+                            or part["evidence_contract"]["execution_status"] != "not_executed"
+                            or any(part[key] != value for key, value in expected.items())):
+                        return {}
+                if (diagnostics or fusion["scene_status"] != verdict
+                        or row["evidence_type"] != ("undiscover" if verdict == "UNKNOWN" else "scene_harness")
+                        or row["status"] != verdict.lower()
+                        or row["passed"] is not (verdict == "PASS")):
+                    return {}
+            if next(gap_ids, None) is not None:
+                return {}
+            if known_atoms:
+                gaps[str(cp)] = [atom_id for _, atom_id in known_atoms]
+        if report["source_hashes"] == source_hashes and summary["missing_checkpoints"] == [int(cp) for cp in gaps]:
+            return gaps
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        pass
+    return {}
 
 
 if __name__ == "__main__":

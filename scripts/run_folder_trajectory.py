@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -136,6 +137,8 @@ def checkpoint_binding_fingerprints(bindings, rounds, source_hashes):
 def prepare(spec_path):
     spec_path = Path(spec_path).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+    if "arena_binding" in spec:
+        raise ValueError("arena_binding is runner report state, not a manifest input")
     inputs = {str(spec_path): digest(spec_path)}
     spec.setdefault("checkpoint_concurrency", 2)
     if type(spec["checkpoint_concurrency"]) is not int or not 1 <= spec["checkpoint_concurrency"] <= 4:
@@ -329,7 +332,7 @@ async def freeze_specification(item, data, path):
     return artifact
 
 
-def submission_payload(args, data, item):
+def submission_payload(args, data, item, *, arena_evaluator_sha256=None):
     source, entry = checkpoint_source(data, item) if data.get("isolated_checkpoints") else (data["root"], item["entry"])
     payload = {"root": str(source), "entries": [entry], "criteria": item["criteria"],
                "display_title": f"{args.id} / cp{item['round']} · 纯评测+录像",
@@ -346,7 +349,7 @@ def submission_payload(args, data, item):
             payload["progress_harness"] = data["progress_harness"]
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         payload.update(scoring_mode="scene_harness", scene_harness=True,
-                       evaluator_sha256=data["evaluator_sha256"],
+                       evaluator_sha256=arena_evaluator_sha256 or data["evaluator_sha256"],
                        progress_harness=data["progress_harness"],
                        rubric_specification=item["rubric_specification"])
         if terra_judge.HARNESS in (data["judge_harness"], data["progress_harness"]):
@@ -425,7 +428,23 @@ async def get_task_with_retry(client, url):
             await asyncio.sleep(2 ** (attempt + 1))
 
 
-async def check_server_capabilities(client, data):
+async def attest_arena_evaluator(client, expected):
+    response = await client.get("/api/folder-eval/evaluator")
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    actual = body["evaluator_sha256"] if isinstance(body, dict) and body.keys() == {"evaluator_sha256"} else None
+    if response.status_code != 200 or not isinstance(actual, str) or not re.fullmatch(r"[0-9a-f]{64}", actual):
+        raise EvaluatorMismatch(f"Arena does not attest to a valid evaluator fingerprint (HTTP {response.status_code})")
+    if expected is not None and actual != expected:
+        raise EvaluatorMismatch(
+            f"Arena does not attest to evaluator {expected}; it attests to {actual}. "
+            "Use the Arena checkout bound to this run.")
+    return actual
+
+
+async def check_server_capabilities(client, data, *, allow_arena_version_difference=False):
     rubric = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
     scoring_mode = data.get("scoring_mode")
     if not rubric and scoring_mode is None:
@@ -439,6 +458,9 @@ async def check_server_capabilities(client, data):
         if rubric:
             supported = ("rubric_specification" in properties and "rubric_specification_sha256" in
                          document["components"]["schemas"]["EvalTaskResponse"]["properties"])
+            if allow_arena_version_difference:
+                supported = supported and "evaluator_sha256" in properties and isinstance(
+                    document["paths"]["/api/folder-eval/bound"]["post"], dict)
         if scoring_mode is not None:
             supported = supported and "scoring_mode" in properties
         if data.get("checkpoint_bindings"):
@@ -450,30 +472,25 @@ async def check_server_capabilities(client, data):
         detail = "冻结评分规格与 scene 插件绑定" if rubric else "显式 scoring_mode"
         raise RuntimeError(f"评测服务尚不支持{detail}；请重启更新后的评测服务，再运行本批次。")
     if rubric:
-        expected = data["evaluator_sha256"]
-        require_loaded_evaluator(expected)
+        require_loaded_evaluator(data["evaluator_sha256"])
         require_pinned_judge()
-        response = await client.get("/api/folder-eval/evaluator")
-        try:
-            attested = response.status_code == 200 and response.json() == {"evaluator_sha256": expected}
-        except ValueError:
-            attested = False
-        if not attested:
-            raise EvaluatorMismatch(
-                f"Arena does not attest to evaluator {expected} (HTTP {response.status_code}); "
-                "restart it from the same release checkout. No checkpoint was submitted.")
+        arena_evaluator = await attest_arena_evaluator(
+            client, None if allow_arena_version_difference else data["evaluator_sha256"])
+    else:
+        arena_evaluator = None
     if terra_judge.HARNESS in (data.get("judge_harness"), data.get("progress_harness")):
         if "judge_api_sha256" not in properties:
             raise RuntimeError("Arena does not support pinned direct judge API settings")
         response = await client.get("/api/folder-eval/judge-api")
         if response.status_code != 200 or response.json() != data["judge_api"]:
             raise RuntimeError("Arena judge API settings unavailable or different from the frozen run")
+    return arena_evaluator
 
 
-def check_api_task(data, task):
+def check_api_task(data, task, *, arena_evaluator_sha256=None):
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         roles = {key: data[key] for key in ("judge_harness", "progress_harness")}
-        require_task_evaluator(data["evaluator_sha256"], roles, task)
+        require_task_evaluator(arena_evaluator_sha256 or data["evaluator_sha256"], roles, task)
     if terra_judge.HARNESS not in (data.get("judge_harness"), data.get("progress_harness")):
         return
     runs = task.get("runs") or []
@@ -485,8 +502,36 @@ def check_api_task(data, task):
 async def execute(args, data, path):
     semaphore = asyncio.Semaphore(data.get("checkpoint_concurrency", 2))
     rubric = data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL
+    portable = getattr(args, "allow_arena_version_difference", False)
+    if portable and not rubric:
+        raise ValueError("--allow-arena-version-difference requires rubric_cp_v1")
+    if "arena_binding" in data and not portable:
+        raise ValueError("Resuming an Arena-bound portability report requires --allow-arena-version-difference")
+    if portable and "arena_binding" not in data and (
+            any(item.get("task_id") or item.get("submitting") for item in data["rounds"])
+            or has_published_results(data["rounds"])):
+        raise EvaluatorMismatch("Cannot bind a portability report with existing tasks or results; use the original mode")
+
     async with httpx.AsyncClient(base_url=args.api, trust_env=False, timeout=120) as client:
-        await check_server_capabilities(client, data)
+        if portable:
+            api_sha256 = object_sha256(str(client.base_url))
+            saved_binding = data.get("arena_binding")
+            if "arena_binding" in data and (
+                    not isinstance(saved_binding, dict) or saved_binding.get("api_sha256") != api_sha256):
+                raise EvaluatorMismatch("Arena endpoint differs from the saved Arena binding")
+        arena_evaluator = await check_server_capabilities(client, data, allow_arena_version_difference=portable)
+        if portable:
+            binding = {"api_sha256": api_sha256, "evaluator_sha256": arena_evaluator,
+                       "version_mismatch": arena_evaluator != data["evaluator_sha256"]}
+            if saved_binding is None:
+                data["arena_binding"] = binding
+                save(path, data)
+            elif saved_binding != binding:
+                raise EvaluatorMismatch("Arena evaluator differs from the saved Arena binding")
+            if binding["version_mismatch"]:
+                print(f"Warning: Arena evaluator {arena_evaluator} differs from local evaluator "
+                      f"{data['evaluator_sha256']}; both are pinned for this report.", file=sys.stderr)
+
         def verified_task(response, item):
             if rubric and response.status_code == 404:
                 raise EvaluatorMismatch("Arena cannot find the bound task; check the Arena database for this run")
@@ -494,14 +539,14 @@ async def execute(args, data, path):
             task = response.json()
             if rubric and task.get("id") != item["task_id"]:
                 raise EvaluatorMismatch("Arena returned the wrong task ID")
-            check_api_task(data, task)
+            check_api_task(data, task, arena_evaluator_sha256=arena_evaluator)
             if rubric and task.get("rubric_specification_sha256") != item.get("rubric_specification_sha256"):
                 raise EvaluatorMismatch("Server specification fingerprint differs from the frozen checkpoint")
             return task
 
         def record_mismatch(item, error):
             item["polling_error"] = str(error)
-            if "summary" in data:
+            if not portable and "summary" in data:
                 invalidate_rubric_summary(data["summary"], EVALUATOR_MISMATCH)
             save(path, data)
 
@@ -528,6 +573,9 @@ async def execute(args, data, path):
             apply_evaluation_code_revision(data, revision)
             save(path, data)
             args.evaluation_code_revision = None
+
+        terminal_updates = {}
+
         async def run(item):
             async with semaphore:
                 if item.get("submitting") and not item.get("task_id"):
@@ -545,7 +593,7 @@ async def execute(args, data, path):
                         item.pop("task_status", None)
                         save(path, data)
                 if not item.get("task_id"):
-                    payload = submission_payload(args, data, item)
+                    payload = submission_payload(args, data, item, arena_evaluator_sha256=arena_evaluator)
                     item["submitting"] = True
                     save(path, data)
                     endpoint = "/api/folder-eval/bound" if rubric else "/api/folder-eval"
@@ -564,8 +612,17 @@ async def execute(args, data, path):
                             raise error
                     response.raise_for_status()
                     task = response.json()
-                    item.update(task_id=task["id"], submitting=False)
+                    task_id = task["id"]
+                    if portable and (not isinstance(task_id, str) or not task_id.strip()):
+                        raise EvaluatorMismatch("Arena POST returned no usable task ID; submission is uncertain")
+                    item.update(task_id=task_id, submitting=False)
                     save(path, data)
+                    if portable:
+                        try:
+                            verified_task(response, item)
+                        except EvaluatorMismatch as error:
+                            record_mismatch(item, error)
+                            raise
                     print(f"cp{item['round']} created {task['id']}", flush=True)
                 last = None
                 started = asyncio.get_running_loop().time()
@@ -587,9 +644,14 @@ async def execute(args, data, path):
                         last = task["status"]
                         print(f"cp{item['round']} {last}", flush=True)
                     if last in TERMINAL_STATUSES:
-                        item["task_status"] = last
-                        item["run"] = task["runs"][0] if task["runs"] else None
-                        save(path, data)
+                        update = {"task_status": last, "run": task["runs"][0] if task["runs"] else None}
+                        if portable:
+                            # Task GET can return old database rows even after Arena restarts.
+                            await attest_arena_evaluator(client, arena_evaluator)
+                            terminal_updates[item["round"]] = update
+                        else:
+                            item.update(update)
+                            save(path, data)
                         break
                     if asyncio.get_running_loop().time() - started >= data.get("task_timeout", 21600):
                         item["polling_error"] = "Task polling timed out; resume reuses the saved task ID"
@@ -601,6 +663,12 @@ async def execute(args, data, path):
             await asyncio.gather(*(run(item) for item in data["rounds"]))
         local_summary = rubric
         if local_summary:
+            if portable:
+                # Do not replace previously accepted receipts if final attestation fails.
+                await attest_arena_evaluator(client, arena_evaluator)
+                for item in data["rounds"]:
+                    if item["round"] in terminal_updates:
+                        item.update(terminal_updates[item["round"]])
             data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
                                         scope=data.get("evaluation_scope"))
             try:
@@ -639,6 +707,8 @@ def main():
     parser.add_argument("--report-dir", type=Path,
                         help="Store a rubric_cp_v1 report and its reviewed specifications here")
     parser.add_argument("--api", default="http://127.0.0.1:8404")
+    parser.add_argument("--allow-arena-version-difference", action="store_true",
+                        help="Allow an independently attested Arena version for rubric_cp_v1; pin it in the report")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--accept-evaluation-code-change", action="store_true",
                         help="With --resume, audit evaluator code changes only before any result is published")
@@ -646,6 +716,8 @@ def main():
     if args.accept_evaluation_code_change and not args.resume:
         parser.error("--accept-evaluation-code-change requires --resume")
     data = prepare(args.spec.resolve())
+    if args.allow_arena_version_difference and data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
+        parser.error("--allow-arena-version-difference requires rubric_cp_v1")
     source_chars = {}
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL or data.get("scoring_mode") == "scene_harness":
         for item in data["rounds"]:
