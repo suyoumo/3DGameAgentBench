@@ -93,6 +93,7 @@ EVALUATOR_FILES = (
     "app/services/rubric_design/direct_authoring.py",
     "app/services/rubric_design/schema.py",
     "app/services/legacy_evidence.py",
+    "app/services/terra_judge.py",
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {

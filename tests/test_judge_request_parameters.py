@@ -206,7 +206,7 @@ def test_failed_transport_keeps_parameters_of_the_attempted_actual_request(tmp_p
     verified = verify_invocation(path, require_completed=False)
     assert verified["process"]["status"] == "failed"
     assert verified["process"]["request_parameters"] == generation_parameters(payload, source="api_request")
-    assert verified["process"]["request_parameters"]["sent"]["max_tokens"] == 4096
+    assert verified["process"]["request_parameters"]["sent"]["max_tokens"] == 8192
 
 
 @pytest.mark.parametrize("tamper", ["invent_top_p", "change_response_format", "unknown_record"])
@@ -254,7 +254,7 @@ def test_legacy_receipt_without_parameter_summary_is_still_verifiable(tmp_path, 
 def test_actual_generation_configuration_changes_run_identity(monkeypatch):
     config = {"judge_model": "step-5-preview"}
     first = build_identity(config, b"{}", "prompt", "code", {})
-    assert first["provider"]["request_parameters"]["sent"]["max_tokens"] == 4096
+    assert first["provider"]["request_parameters"]["sent"]["max_tokens"] == 8192
     monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "65536")
     larger = build_identity(config, b"{}", "prompt", "code", {})
     assert larger["provider"]["request_parameters"]["sent"]["max_tokens"] == 65536
