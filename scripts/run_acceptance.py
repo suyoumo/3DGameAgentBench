@@ -46,7 +46,7 @@ from app.services.start_mapping import case_items, select_plugin
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "unmeasurable"}
-STOP_KINDS = ("quota", "auth", "cancelled")
+STOP_KINDS = ("quota", "usage_limit", "auth", "cancelled")
 POLL_SECONDS = 15
 ID_CHARS = set(string.ascii_letters + string.digits + "_-")
 

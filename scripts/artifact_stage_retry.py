@@ -7,7 +7,7 @@ from app.services.evidence_contract import canonical_hash, file_sha256
 from app.services.judge_provenance import atomic_write_json
 
 
-INFRASTRUCTURE_KINDS = {"service", "rate_limit", "auth", "quota", "access_denied", "binary_missing"}
+INFRASTRUCTURE_KINDS = {"service", "rate_limit", "auth", "quota", "usage_limit", "access_denied", "binary_missing"}
 
 
 def is_infrastructure_failure(process):

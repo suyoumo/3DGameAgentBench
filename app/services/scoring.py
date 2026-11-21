@@ -58,7 +58,9 @@ class JudgeUnmeasurable(Exception):
 
     @property
     def retryable(self) -> bool:
-        return self.kind not in self.NON_RETRYABLE
+        # A usage limit is waited out only by callers that do so explicitly (model_call_retry);
+        # everywhere else it stops exactly like exhausted quota.
+        return self.kind not in self.NON_RETRYABLE and self.kind != "usage_limit"
 
 
 # Judge-CLI output patterns that mean "the judge harness itself is broken".
@@ -76,6 +78,9 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
     ("auth", r"not logged in|please run\s*/login|unauthorized|invalid api ?key|authentication failed"
              r"|api key (not found|missing|invalid)|please (log ?in|login)|401 (unauthorized|error)"
              r"|http 401|未登录|请先登录"),
+    # A ChatGPT/Codex subscription window ("You've hit your usage limit ... try again at 5:14 PM").
+    # It resets on its own, unlike exhausted API credit; model_call_retry decides how long to wait.
+    ("usage_limit", r"hit your usage limit"),
     ("quota", r"quota exceeded|insufficient balance|out of credits|insufficient[_ ]quota"
               r"|exceeded your (?:current )?quota|额度(不足|用尽)|配额(不足|超限)"
               r"|已达到\s*Token\s+Plan\s*用量上限"),
@@ -84,6 +89,7 @@ _INFRA_PATTERNS: list[tuple[str, str]] = [
     ("stream_idle", r"model stream idle timeout|ModelStreamIdleTimeoutError|ETIMEDOUT"
                     r"|first payload timeout|idle timeout waiting for SSE"),
     ("service", r"custom model service error|service error|internal server error|500 internal"
+                r"|selected model is at capacity|model is at capacity|experiencing high load|server_overloaded"
                 r"|upstream (error|timeout)|model service unavailable|service unavailable"
                 r"|bad gateway|http 50[023]\b|50[023] (internal|bad gateway|service unavailable)"),
 ]

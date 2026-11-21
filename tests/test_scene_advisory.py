@@ -82,7 +82,7 @@ def test_bounded_adapter_repair_executes_only_safe_scenes(tmp_path, monkeypatch)
     source = tmp_path / 'game'
     source.mkdir()
     (source / 'index.html').write_text('original')
-    calls = []
+    calls, reviewed = [], []
 
     async def model(work, prompt, name, *args):
         calls.append(name)
@@ -90,6 +90,7 @@ def test_bounded_adapter_repair_executes_only_safe_scenes(tmp_path, monkeypatch)
             return plan.model_dump()
         if name == 'review':
             assert REVIEW_RULES not in prompt
+            reviewed.append([s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']])
             return audit(plan).model_dump()
         assert [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']] == ['second']
         raw = fixtures['verdict'](spec)
@@ -108,7 +109,10 @@ def test_bounded_adapter_repair_executes_only_safe_scenes(tmp_path, monkeypatch)
         criteria=fixtures['criteria'](spec), prompt=spec['input']['task_prompt'],
         destination=tmp_path / 'attempts', rubric_specification=spec,
         model_call=model, harness_id='mock', max_attempts=8))
+    # One complete build, then one targeted repair of 'first' only (the official advisory budget);
+    # 'second' was accepted once and is not re-audited. 'first' is then withheld and 'second' runs.
     assert calls == ['build', 'review', 'build', 'review', 'judgment', 'judgment']
+    assert reviewed == [['first', 'second'], ['first']]
     assert proof['attempt'] == 2 and results[0]['scene_status'] == 'EVALUATION_BLOCKED'
     work = tmp_path / 'attempts' / proof['directory']
     assert json.loads((work / 'blocked-adapter.json').read_text())['cases'][0]['cause'] == 'evaluator_error'
@@ -142,3 +146,72 @@ def test_all_unplannable_cases_are_reported_without_dummy_execution(tmp_path, mo
     assert results[0]['scene_status'] == 'UNKNOWN'
     assert len(results[0]['diagnostics']) == 2
     assert all(r['unknown_reason'] == 'unplannable_adapter_route' for r in results[0]['diagnostics'])
+
+
+def test_adapter_repair_feedback_carries_the_complete_review(tmp_path, monkeypatch):
+    """A review longer than JudgeUnmeasurable's 2000-character detail cap reaches the repair build whole."""
+    spec, plan = two_scene_spec()
+    source = tmp_path / 'game'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    long_reason = 'wrong native input binding; ' + 'x' * 6000 + ' END-OF-REVIEW'
+    first_review = {'checked_scenario_ids': [s.id for s in plan.scenarios], 'bridge_safety': 'inert',
+                    'bridge_reason': 'source inspected',
+                    'issues': [{'kind': 'adapter', 'scenario_ids': ['first'], 'reason': long_reason}]}
+    builds = []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(json.loads((work / 'request.json').read_text()))
+            return plan.model_dump()
+        if name == 'review':
+            return first_review if len(builds) == 1 else audit(plan).model_dump()
+        raw = fixtures['verdict'](spec)
+        raw['scenarios'][0].update(id='second', checks=[raw['scenarios'][0]['checks'][1]])
+        return raw
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+        runtime = fixtures['records']()
+        runtime[0]['id'] = 'second'
+        return runtime
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    asyncio.run(evaluate_scenes(source=source, entry='index.html',
+        criteria=fixtures['criteria'](spec), prompt=spec['input']['task_prompt'],
+        destination=tmp_path / 'attempts', rubric_specification=spec,
+        model_call=model, harness_id='mock', max_attempts=8))
+    feedback = builds[1]['repair_feedback']
+    # Every repair build still points at the game's entry file, not at a feedback record.
+    assert len(builds) >= 2 and {b['entry'] for b in builds} == {'index.html'}
+    assert feedback[0]['review'] == first_review
+    assert feedback[0]['review']['issues'][0]['reason'].endswith('END-OF-REVIEW')
+    assert 'Advisory adapter repair required' in feedback[0]['error']
+    saved = json.loads(next((tmp_path / 'attempts').glob('attempt-1-*/invalid.json')).read_text())
+    assert saved['review'] == first_review
+
+
+def test_restarted_evaluation_reloads_the_complete_saved_review(tmp_path):
+    """After a worker restart the saved invalid.json still supplies the whole review."""
+    from app.services.scene_harness import InvalidAttempt
+    source, destination = tmp_path / 'source', tmp_path / 'attempts'
+    source.mkdir()
+    (source / 'index.html').write_text('original')
+    previous = destination / 'attempt-1-old'
+    previous.mkdir(parents=True)
+    review = {'issues': [{'kind': 'adapter', 'scenario_ids': ['a'], 'reason': 'y' * 5000 + ' END'}]}
+    (previous / 'invalid.json').write_text(json.dumps({'error': 'invalid_scene_attempt: Advisory adapter '
+                                                       'repair required', 'review': review}))
+    seen, entries = [], []
+
+    async def build(work, prompt, name, *args):
+        request = json.loads((work / 'request.json').read_text())
+        seen.append(request['repair_feedback'])
+        entries.append(request['entry'])
+        return {}
+
+    with pytest.raises(InvalidAttempt, match='no result updated'):
+        asyncio.run(evaluate_scenes(source=source, entry='index.html', criteria=[{'id': 'C1'}],
+                                   prompt='move', destination=destination, harness_id='mock',
+                                   model_call=build, max_attempts=1))
+    assert seen[0][0]['review'] == review
+    assert entries == ['index.html']

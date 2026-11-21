@@ -206,12 +206,13 @@ def test_candidate_freeze_requires_review_and_reuses_retained_response(tmp_path,
         return {"rubrics": []} if len(calls) == 1 else deepcopy(review)
 
     monkeypatch.setattr(scene_harness, "invoke_json", offline_review)
-    with pytest.raises(InvalidDecomposition, match="must cover every requested rubric"):
-        asyncio.run(freeze_specification(item, prepared, report))
-    assert not report.exists()
-    assert "rubric_specification" not in item
-
+    # A malformed response is asked for again inside the same freeze instead of failing it.
     artifact = asyncio.run(freeze_specification(item, prepared, report))
+    assert len(calls) == 2 and calls[0] == calls[1]
+    retries = json.loads((calls[0] / "review-retries.json").read_text())
+    assert "must cover every requested rubric" in retries["invalid_responses"][0]["error"]
+    # The published hash names the base prompt; the retry log names the prompt actually answered.
+    assert retries["accepted_prompt_sha256"] != artifact["review_prompt_sha256"]
     assert artifact["assurance_mode"] == "advisory_audit"
     assert artifact["semantic_audit"] == review
     assert asyncio.run(freeze_specification(item, prepared, report)) == artifact

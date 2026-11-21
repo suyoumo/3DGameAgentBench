@@ -49,6 +49,8 @@ EVALUATOR_FILES = (
     "app/services/scene_source_acquisition.py",
     "app/services/scene_vendor_manifest.json",
     "app/services/scene_advisory.py",
+    "app/services/scene_targeted_repair.py",
+    "app/services/model_call_retry.py",
     "app/services/frame_state_observer.py",
     "app/services/scene_repeat.py",
     "app/services/scene_recovery.py",

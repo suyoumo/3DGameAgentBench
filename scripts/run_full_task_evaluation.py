@@ -70,7 +70,9 @@ from scripts.evidence_routing import evidence_selection
 
 
 AUTO_JUDGE_RETRY = "auto-judge-pass-2"
-JUDGE_HARD_STOPS = frozenset({"auth", "quota", "access_denied", "binary_missing", "model_mismatch"})
+# usage_limit: a Codex subscription usage limit stops like exhausted quota.
+JUDGE_HARD_STOPS = frozenset({"auth", "quota", "access_denied", "binary_missing", "model_mismatch",
+                              "usage_limit"})
 # A credential this process prompted for is stored in os.environ; bind it to its endpoint.
 _PROMPTED_CREDENTIAL = {}
 
