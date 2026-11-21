@@ -169,7 +169,7 @@ def saved_channel(tmp_path, monkeypatch, *, receipt=True, repair=False, response
     monkeypatch.setenv("JUDGE_BASE_URL", "https://judge.invalid")
     result = channel(spec(("code",), "LOGIC"), "static")
     identity = result["run_identity"]
-    identity["provider"] = provider or {"max_output_tokens": 4096}
+    identity["provider"] = provider or {"max_output_tokens": 8192}
     template = "Frozen diagnostic test instructions.\n\n"
     identity["prompt_sha256"] = hashlib.sha256(template.encode()).hexdigest()
     identity["identity_sha256"] = canonical_hash({k: v for k, v in identity.items() if k != "identity_sha256"})

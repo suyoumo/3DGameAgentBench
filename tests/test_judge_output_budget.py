@@ -31,9 +31,9 @@ def isolated_provider_environment(monkeypatch):
 
 @pytest.mark.parametrize("protocol,model,expected", [
     ("openai", "step-5-preview",
-     {"temperature": 0.0, "max_tokens": 4096, "response_format": {"type": "json_object"}, "stream": False}),
+     {"temperature": 0.0, "max_tokens": 8192, "response_format": {"type": "json_object"}, "stream": False}),
     ("openai", "deepseek-flash",
-     {"temperature": 0.0, "max_tokens": 4096, "response_format": {"type": "json_object"},
+     {"temperature": 0.0, "max_tokens": 8192, "response_format": {"type": "json_object"},
       "stream": False, "thinking": {"type": "disabled"}}),
     ("anthropic", "MiniMax-M3.1-Flash",
      {"max_tokens": 32768, "thinking": {"type": "adaptive"},
@@ -102,7 +102,7 @@ def test_thread_scope_restores_inherited_budget_without_changing_parent():
             assert judge.generation_request_parameters("judge-model")["max_tokens"] == 32768
 
     asyncio.run(exercise())
-    assert judge.generation_request_parameters("judge-model")["max_tokens"] == 4096
+    assert judge.generation_request_parameters("judge-model")["max_tokens"] == 8192
 
 
 @pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
@@ -140,7 +140,7 @@ def test_invalid_budget_is_rejected_without_changing_scope(tokens):
             with judge.output_token_budget(tokens):
                 pytest.fail("Invalid budget entered its scope")
         assert judge.generation_request_parameters("judge-model")["max_tokens"] == 32768
-    assert judge.generation_request_parameters("judge-model")["max_tokens"] == 4096
+    assert judge.generation_request_parameters("judge-model")["max_tokens"] == 8192
 
 
 @pytest.mark.parametrize("protocol", ["openai", "anthropic"])

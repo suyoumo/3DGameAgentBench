@@ -32,7 +32,7 @@ from app.services import terra_judge
 
 TRANSPORT = "deepseek-openai-chat"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
-MAX_OUTPUT_TOKENS = 4096
+MAX_OUTPUT_TOKENS = 8_192  # P0 fix: 4096 caused truncation; 8192 is DeepSeek's documented ceiling
 MINIMAX_MODEL = "MiniMax-M3.1-Flash"
 MINIMAX_MESSAGES_URL = "https://api.minimax.cn/anthropic/v1/messages"
 MINIMAX_CONTEXT_TOKENS = 1_000_000

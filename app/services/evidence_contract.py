@@ -88,6 +88,11 @@ EVALUATOR_FILES = (
     "scripts/plan_visual_actions.py",
     "app/config.py",
     "app/schemas.py",
+    # P1 fix: modules imported at runtime by fingerprinted files but were missing from the list
+    "app/services/rubric_scope.py",
+    "app/services/rubric_design/direct_authoring.py",
+    "app/services/rubric_design/schema.py",
+    "app/services/legacy_evidence.py",
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {

@@ -187,11 +187,13 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                     for existing in runs:
                         await db.refresh(existing)
                     completed = False
-                    if frozen_mode:
+                    # P1 fix: reach terminal state so pollers don't hang—but only
+                    # when there's no prior accepted evidence to preserve.
+                    if frozen_mode or not (run.metrics_json or {}).get("scene_evidence"):
                         attempt = dict((run.metrics_json or {}).get("evaluation_attempt") or {})
                         run.metrics_json = {**(run.metrics_json or {}),
                                             "evaluation_attempt": {**attempt, "status": "failed", "error": str(error)}}
-                        if not run.metrics_json.get("scene_evidence"):
+                        if not (run.metrics_json or {}).get("scene_evidence"):
                             run.status = "unmeasurable"
                             run.unmeasurable_reason = str(error)
                             run.error = str(error)
@@ -204,7 +206,7 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                 task.status = "completed"
                 await db.commit()
                 await emit(task_id, {"phase": "completed"})
-            elif frozen_mode:
+            elif frozen_mode or (not incomplete and not (run.metrics_json or {}).get("scene_evidence")):
                 task.status = (previous_status if not incomplete and
                                all((r.metrics_json or {}).get("scene_evidence") for r in runs)
                                else "unmeasurable")
