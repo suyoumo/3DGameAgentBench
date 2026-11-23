@@ -498,6 +498,53 @@ print("captured stderr", file=sys.stderr)
             self.assertEqual((checkpoint / "src" / "game.js").read_text(), "original")
             self.assertFalse((checkpoint / "src" / "game.js").stat().st_mode & 0o222)
 
+    def test_chromium_profile_churn_does_not_change_the_archived_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = self.make_task(root, rounds=1)
+            out = root / "out"
+            harness = "qodercli+qwen3.8-max-1m"
+            workspace = out / task.name / "ws"
+            profile_path = Path("_test/prof-123")
+            profile = workspace / profile_path
+            game_path = Path("_test/prof-456/game.js")
+
+            async def generate(*args, **kwargs):
+                (workspace / "index.html").write_text("game")
+                (profile / "Default").mkdir(parents=True)
+                for marker in ("Local State", "Last Version", "Default/Preferences"):
+                    (profile / marker).write_text("Chromium")
+                (workspace / game_path).parent.mkdir()
+                (workspace / game_path).write_text("game code")
+                return self.result()
+
+            def run(*, resume):
+                return runner.run_task(
+                    task, harness, out, 60, 0, self.provenance(task),
+                    resume=resume, session_mode="fresh",
+                )
+
+            with patch.object(runner, "execute_harness", new=AsyncMock(side_effect=generate)):
+                report = self.run_with_mocks(run(resume=False))
+            raw_fingerprint = runner.sha256_tree(workspace)
+            self.assertTrue(runner.workspace_matches(workspace, raw_fingerprint))
+            (profile / "Default/Preferences").write_text("updated by Chromium")
+            self.assertNotEqual(runner.sha256_tree(workspace), raw_fingerprint)
+            self.assertFalse(runner.workspace_matches(workspace, raw_fingerprint))
+            resumed = asyncio.run(run(resume=True))
+            self.assertEqual(resumed["status"], "complete")
+
+            package = out / task.name / runner.PACKAGE_FINAL_NAME
+            checkpoint = package / report["rounds"][0]["checkpoint"]["path"]
+            self.assertFalse((checkpoint / profile_path).exists())
+            self.assertEqual((checkpoint / game_path).read_text(), "game code")
+            metadata = json.loads((checkpoint / "checkpoint.json").read_text())["metadata"]
+            self.assertEqual(metadata["excluded_chromium_profiles"], [profile_path.as_posix()])
+
+            (workspace / game_path).write_text("changed game code")
+            with self.assertRaisesRegex(ValueError, "workspace changed after completed run"):
+                asyncio.run(run(resume=True))
+
     def test_round_one_retry_resumes_and_receives_crash_feedback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
