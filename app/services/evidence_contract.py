@@ -94,6 +94,11 @@ EVALUATOR_FILES = (
     "app/services/rubric_design/schema.py",
     "app/services/legacy_evidence.py",
     "app/services/terra_judge.py",
+    # The evaluation-method policy and its task-number rules decide what a run does.
+    "app/services/evaluation_policy.py",
+    "app/services/evaluation_policies.json",
+    # The host page-clock control changes what a captured scene's page time means.
+    "app/services/scene_clock.py",
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {

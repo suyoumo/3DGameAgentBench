@@ -20,7 +20,7 @@ import httpx
 from app.config import settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.atomic_plugin import validate_case_policies
-from app.services import terra_judge
+from app.services import evaluation_policy, terra_judge
 from app.services.judge_provenance import object_sha256
 from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
@@ -210,6 +210,13 @@ def prepare(spec_path):
         # Earlier checkpoints remain history in the final decomposition request; they are not evaluated.
         selected = selected[-1:]
         rounds = [rounds[-1]]
+    if "evaluation_policy" in spec:
+        if not rubric_mode:
+            raise ValueError("evaluation_policy requires rubric_cp_v1")
+        spec["evaluation_policy"] = evaluation_policy.validate_policy(spec["evaluation_policy"])
+    if "evaluation_policy_source" in spec and ("evaluation_policy" not in spec
+                                               or spec["evaluation_policy_source"] not in evaluation_policy.SOURCES):
+        raise ValueError("evaluation_policy_source names where an evaluation_policy was picked from")
     if spec.get("isolated_checkpoints") and (not rubric_mode or spec.get("checkpoint_bindings")):
         raise ValueError("Isolated checkpoint sources require rubric_cp_v1 without external plugin bindings")
     scan = None if spec.get("isolated_checkpoints") else scan_folder(spec["root"])
@@ -356,6 +363,8 @@ def submission_payload(args, data, item, *, arena_evaluator_sha256=None):
             payload["judge_api_sha256"] = object_sha256(data["judge_api"])
         if item["entry"] in data.get("checkpoint_bindings", {}):
             payload["checkpoint_bindings"] = {item["entry"]: data["checkpoint_bindings"][item["entry"]]}
+        if data.get("evaluation_policy") is not None:
+            payload["evaluation_policy"] = data["evaluation_policy"]
     return payload
 
 
@@ -376,7 +385,7 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
             "runner_sha256", "judge_sha256", "browser_sha256", "checkpoint_concurrency"]
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         keys += ["scoring_protocol", "evaluator_sha256", "progress_harness", "decomposition_harness", "task_timeout", "evaluation_code_hashes", "review_mode", "final_checkpoint",
-                 "evaluation_scope"]
+                 "evaluation_scope", "evaluation_policy"]
     if prepared.get("scoring_mode") is not None or previous.get("scoring_mode") is not None:
         keys.append("scoring_mode")
     if prepared.get("scoring_mode") == "scene_harness" and prepared.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
@@ -466,10 +475,15 @@ async def check_server_capabilities(client, data, *, allow_arena_version_differe
         if data.get("checkpoint_bindings"):
             supported = supported and "checkpoint_bindings" in properties and "case_policies" in (
                 document["components"]["schemas"]["CheckpointBinding"]["properties"])
+        if data.get("evaluation_policy") is not None:
+            # An older Arena drops the field and would evaluate under its own behaviour instead.
+            supported = supported and "evaluation_policy" in properties
     except (httpx.HTTPStatusError, ValueError, KeyError, AttributeError, TypeError):
         supported = False
     if not supported:
         detail = "冻结评分规格与 scene 插件绑定" if rubric else "显式 scoring_mode"
+        if data.get("evaluation_policy") is not None:
+            detail += "与评估方法策略（evaluation_policy）"
         raise RuntimeError(f"评测服务尚不支持{detail}；请重启更新后的评测服务，再运行本批次。")
     if rubric:
         require_loaded_evaluator(data["evaluator_sha256"])
@@ -488,12 +502,15 @@ async def check_server_capabilities(client, data, *, allow_arena_version_differe
 
 
 def check_api_task(data, task, *, arena_evaluator_sha256=None):
+    runs = task.get("runs") or []
     if data.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
         roles = {key: data[key] for key in ("judge_harness", "progress_harness")}
         require_task_evaluator(arena_evaluator_sha256 or data["evaluator_sha256"], roles, task)
+        if data.get("evaluation_policy") is not None and (len(runs) != 1 or (
+                (runs[0].get("metrics") or {}).get("evaluation_policy") != data["evaluation_policy"])):
+            raise ValueError("Arena task differs from the bound evaluation policy")
     if terra_judge.HARNESS not in (data.get("judge_harness"), data.get("progress_harness")):
         return
-    runs = task.get("runs") or []
     if (any(task.get(k) != data[k] for k in ("judge_harness", "progress_harness")) or len(runs) != 1
             or (runs[0].get("metrics") or {}).get("judge_api_sha256") != object_sha256(data["judge_api"])):
         raise ValueError("Arena task differs from the frozen judge API fingerprint")
@@ -671,6 +688,8 @@ async def execute(args, data, path):
                         item.update(terminal_updates[item["round"]])
             data["summary"] = summarize(data["rounds"], final_checkpoint=data.get("final_checkpoint"),
                                         scope=data.get("evaluation_scope"))
+            if data.get("evaluation_policy") is not None:
+                data["summary"]["evaluation_policy"] = data["evaluation_policy"]
             try:
                 require_loaded_evaluator(data["evaluator_sha256"])
             except EvaluatorMismatch:
@@ -735,6 +754,9 @@ def main():
                           "judge_harness": data["judge_harness"]} if "evaluator_sha256" in data else {}),
                       **({"judge_api": data["judge_api"]} if "judge_api" in data else {}),
                       **({"evaluation_scope": data["evaluation_scope"]} if "evaluation_scope" in data else {}),
+                      **({"evaluation_policy": data["evaluation_policy"]} if "evaluation_policy" in data else {}),
+                      **({"evaluation_policy_source": data["evaluation_policy_source"]}
+                         if "evaluation_policy_source" in data else {}),
                       "source_prompt_chars": source_chars, "prompt_char_limit": 950_000}), flush=True)
     over = sorted(round_ for round_, chars in source_chars.items() if chars > 950_000)
     if over and scene_codex_model(data["judge_harness"], allow_xhigh=True):

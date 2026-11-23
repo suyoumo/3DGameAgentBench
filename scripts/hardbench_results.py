@@ -16,7 +16,7 @@ sys.path.insert(0, str(REPO))
 from app.services.evaluation_copy import copy_evaluation_file
 from app.services.archive_package_v3 import verify_checkpoint
 from app.services.folder_eval import scan_folder, web_files
-from app.services import terra_judge
+from app.services import evaluation_policy, terra_judge
 from app.services.judge_provenance import atomic_write_json, object_sha256
 from app.services.scene_harness import CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JUDGE_HARNESS, scene_codex_model
 from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256, require_loaded_evaluator
@@ -74,7 +74,7 @@ def write_launcher(package):
         launcher.replace(package / "evaluate")
 
 
-def build(group, assignments, dest, projections=None):
+def build(group, assignments, dest, projections=None, policy=None):
     dest = dest.resolve()
     if dest.exists():
         raise ValueError(f"Package already exists: {dest}")
@@ -123,6 +123,10 @@ def build(group, assignments, dest, projections=None):
         if projections:
             shutil.copyfile(projections, stage / "blind-projections.json")
             index["projection_sha256"] = sha(stage / "blind-projections.json")
+        if policy is not None:
+            # The package marker: every task in it runs under this policy unless named otherwise.
+            evaluation_policy.resolve(package={"tasks": {}}, requested=policy)
+            index["evaluation_policy"] = policy
         atomic_write_json(stage / "package.json", index)
         write_launcher(stage)
         shutil.copyfile(REPO / "docs/hardbench-result-runbook.md", stage / "README.md")
@@ -414,7 +418,7 @@ def game_files(result, n, archive_hashes=None, *, authoring=None):
 
 
 def bind(package, result, requested, work_base, *, authoring=None,
-         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS, final_round_only=False):
+         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS, final_round_only=False, policy=None):
     if judge_harness == terra_judge.HARNESS:
         api = {"judge_api": terra_judge.DirectJudge.configured().identity}
     elif judge_harness.endswith(CODEX_XHIGH_SUFFIX) and scene_codex_model(judge_harness, allow_xhigh=True):
@@ -431,6 +435,10 @@ def bind(package, result, requested, work_base, *, authoring=None,
     receipt = dict(authoring[0]) if authoring else model_binding(result)
     key = choose_task(index["tasks"], selected, receipt, requested)
     task = index["tasks"][key]
+    # The evaluation method is part of this run's identity, like the evaluator fingerprint.
+    # Where the policy was picked from is recorded beside the identity, not inside it.
+    origin = evaluation_policy.resolve(key, package=index, requested=policy)
+    resolved = evaluation_policy.bindable(origin)
     private = package / key
     for name, expected in task["hashes"].items():
         if sha(relative_file(private, name)) != expected:
@@ -457,7 +465,8 @@ def bind(package, result, requested, work_base, *, authoring=None,
     evaluator = require_loaded_evaluator(LOADED_EVALUATOR_SHA256)
     binding = {"task": key, "result": str(selected), "evaluator_sha256": evaluator,
                "run": receipt, "package_hash": object_sha256(index),
-               "source_hashes": source_hashes, "harnesses": harnesses, **api}
+               "source_hashes": source_hashes, "harnesses": harnesses,
+               "evaluation_policy": resolved, **api}
     # Absent means the whole trajectory; final-only runs have a separate identity.
     scope = {"evaluation_scope": FINAL_CHECKPOINT_SCOPE} if final_round_only else {}
     binding.update(scope)
@@ -491,16 +500,19 @@ def bind(package, result, requested, work_base, *, authoring=None,
                 if sha(path) != source_hashes[dest.as_posix()]:
                     raise ValueError(f"Game changed while copying: {original}")
         bindings = {**harnesses, **scope, **api, "evaluator_sha256": evaluator, "root": str(game_root),
-                    "isolated_checkpoints": True, "rounds": [
-            {"checkpoint": cp, "entry": entry, "prompt_file": str(private / row["prompt_path"]),
-             "rubric_file": str(private / row["rubric_path"])}
-            for row, (cp, entry, _) in zip(rows, outputs)]}
+                    "evaluation_policy": resolved, "isolated_checkpoints": True, "rounds": [
+                        {"checkpoint": cp, "entry": entry, "prompt_file": str(private / row["prompt_path"]),
+                         "rubric_file": str(private / row["rubric_path"])}
+                        for row, (cp, entry, _) in zip(rows, outputs)]}
         if sidecar is not None:
             bindings["projection_file"] = str(sidecar)
+        bindings["evaluation_policy_source"] = origin["source"]
         atomic_write_json(work / "bindings.json", bindings)
         prepare_trajectory(source, work / "bindings.json", spec.parent)
         inputs = {p.relative_to(work).as_posix(): sha(p) for p in [work / "bindings.json", *spec.parent.glob("*.json")]}
-        atomic_write_json(work / "result-binding.json", {"identity": binding, "inputs": inputs}, exclusive=True)
+        atomic_write_json(work / "result-binding.json",
+                          {"identity": binding, "inputs": inputs, "evaluation_policy_source": origin["source"]},
+                          exclusive=True)
     except BaseException:
         shutil.rmtree(work)
         raise
@@ -515,6 +527,8 @@ def main():
     for opt in ("group", "assignments", "output"):
         pack.add_argument("--" + opt, required=True, type=Path)
     pack.add_argument("--projections", type=Path)
+    pack.add_argument("--evaluation-policy", dest="policy",
+                      help="Name of the evaluation policy to record as this package's marker")
     run = sub.add_parser("run")
     run.add_argument("result", type=Path)
     run.add_argument("--package", required=True, type=Path)
@@ -525,6 +539,9 @@ def main():
                      help=f"Codex @xhigh or {terra_judge.HARNESS} for all evaluation model roles")
     run.add_argument("--final-round-only", action="store_true",
                      help="Evaluate only the final checkpoint; the report has no trajectory score")
+    run.add_argument("--evaluation-policy", dest="policy",
+                     help="Named evaluation policy; it overrides the package marker and the task-number rules. "
+                          "The policy is part of the run ID.")
     run.add_argument("--preflight-only", action="store_true")
     run.add_argument("--api", default="http://127.0.0.1:8404")
     args = parser.parse_args()
@@ -532,7 +549,7 @@ def main():
         if args.expected_evaluator is not None:
             require_loaded_evaluator(args.expected_evaluator)
         if args.action == "build":
-            print(build(args.group, args.assignments, args.output, args.projections))
+            print(build(args.group, args.assignments, args.output, args.projections, policy=args.policy))
             return
         output = args.output_dir.resolve()
         result = args.result.resolve(strict=True)
@@ -549,7 +566,8 @@ def main():
             except BlockingIOError:
                 raise ValueError("Another process is evaluating this result") from None
             work, run_id = bind(args.package, result, args.task, output, authoring=authoring,
-                                judge_harness=args.judge_harness, final_round_only=args.final_round_only)
+                                judge_harness=args.judge_harness, final_round_only=args.final_round_only,
+                                policy=args.policy)
             report = work / f"{run_id}.json"
             command = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
                        str(work / "inputs/trajectory.json"), "--id", run_id, "--api", args.api,

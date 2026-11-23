@@ -101,6 +101,8 @@ class RunMetrics(BaseModel):
     judge_api_sha256: str | None = None
     evaluator_sha256: str | None = None
     checkpoint_binding: dict | None = None
+    # The evaluation-method policy this run was bound to; absent for runs without one.
+    evaluation_policy: dict | None = None
 
 
 class ModelRunResult(BaseModel):

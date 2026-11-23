@@ -13,12 +13,33 @@ class SceneFinding(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class WithheldCheck(BaseModel):
+    """One atom/case of a named scene; only the atom withhold scope reads these."""
+    model_config = ConfigDict(extra="forbid")
+    atom_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+
+
+class ScopedSceneFinding(SceneFinding):
+    # An adapter finding whose defect is confined to how these checks are bound. Absent or
+    # empty withholds every check of each named scene.
+    affected_checks: list[WithheldCheck] | None = None
+
+
 class SceneAdvisoryAudit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     checked_scenario_ids: list[str]
     bridge_safety: Literal["inert", "unsafe", "uncertain"]
     bridge_reason: str = Field(min_length=1)
     issues: list[SceneFinding]
+
+
+class ScopedSceneAdvisoryAudit(SceneAdvisoryAudit):
+    """The audit schema under withhold_scope=atom; otherwise identical."""
+    issues: list[ScopedSceneFinding]
+
+
+WITHHOLD_SCOPES = ("scenario", "atom")
 
 
 AUDIT_PROMPT = """Independently audit plan.json against the ORIGINAL source, frozen request and
@@ -74,15 +95,41 @@ scope if no scenario exists), or record its actual measurement/specification lim
 Never request dummy scenes merely to avoid an empty plan, and never infer game failure.
 """
 
+ATOM_WITHHOLD_RULES = """
+WITHHOLD SCOPE = ATOM (request.evaluation_policy.settings.withhold_scope):
+A scene-scoped adapter finding may carry affected_checks = [{"atom_id","case_id"}, ...]. Add it
+ONLY when the defect is confined to how those checks are bound (a wrong prerequisite, an evidence
+reference or a check-specific observation binding) and the scene's boot/prepare/actions/observe
+expressions and insertions remain valid for its other checks; the host then withholds exactly
+those checks and runs the rest. Omit affected_checks whenever the defect touches shared
+preparation, actions, ready/observe/until expressions or insertions, or when unsure: the host
+withholds every check of each named scene. Never narrow a shared defect to some checks just to
+keep a scene running.
+"""
 
-def validate_scene_audit(raw, plan):
-    audit = SceneAdvisoryAudit.model_validate(raw)
+
+def audit_model(scope):
+    """The audit schema of one withhold scope; a run without a policy audits with the plain one."""
+    if scope not in WITHHOLD_SCOPES:
+        raise ValueError(f"Unknown scene advisory withhold scope: {scope}")
+    return ScopedSceneAdvisoryAudit if scope == "atom" else SceneAdvisoryAudit
+
+
+def validate_scene_audit(raw, plan, *, scope="scenario"):
+    audit = audit_model(scope).model_validate(raw)
     ids = {s.id for s in plan.scenarios}
     if len(audit.checked_scenario_ids) != len(ids) or set(audit.checked_scenario_ids) != ids:
         raise ValueError("scene advisory audit must inspect every scenario exactly once")
+    owners = {(c.atom_id, c.case_id): s.id for s in plan.scenarios for c in s.atomic_checks}
     for issue in audit.issues:
         if len(issue.scenario_ids) != len(set(issue.scenario_ids)) or not set(issue.scenario_ids) <= ids:
             raise ValueError("scene advisory finding refers to duplicate or unknown scenarios")
+        checks = getattr(issue, "affected_checks", None)
+        if checks:
+            keys = [(c.atom_id, c.case_id) for c in checks]
+            if (issue.kind != "adapter" or len(set(keys)) != len(keys)
+                    or any(key not in owners or owners[key] not in issue.scenario_ids for key in keys)):
+                raise ValueError("scene advisory affected_checks must name distinct checks of the finding's adapter scenes")
     return audit
 
 
@@ -147,48 +194,112 @@ def prepare_missing_overlap_recovery(plan, criteria, specification):
     return binding
 
 
-def safe_subplan(plan, audit, *, missing_overlap_recovery=None):
-    """Host-only filtering: preserve every withheld atom/case in an explicit error ledger."""
+def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"):
+    """Host-only filtering: preserve every withheld atom/case in an explicit error ledger.
+
+    Every check of a named scene is withheld, except under the atom scope when the finding names
+    affected_checks: then only those checks are. A scene that keeps none of its primary
+    criterion's checks is withheld whole, and so is every scene that depends on a withheld one.
+    """
     from app.services.scene_harness import Plan
 
+    if scope not in WITHHOLD_SCOPES:
+        raise ValueError(f"Unknown scene advisory withhold scope: {scope}")
+    if scope != "atom" and any(getattr(issue, "affected_checks", None) for issue in audit.issues):
+        # Never narrow a finding silently: check-level findings exist only under the atom scope.
+        raise ValueError("scene advisory affected_checks require the atom withhold scope")
     overlap_scenes = set()
     if missing_overlap_recovery is not None:
         if missing_overlap_recovery != _missing_overlap_binding(plan):
             raise ValueError("Missing-route recovery binding differs from the original candidate")
-        validate_scene_audit(audit.model_dump(mode="json"), plan)
+        validate_scene_audit(audit.model_dump(mode="json"), plan, scope=scope)
         overlap_scenes.update(missing_overlap_recovery["scenario_ids"])
     global_reasons = [i.reason for i in audit.issues if i.kind == "adapter" and not i.scenario_ids]
     if audit.bridge_safety != "inert":
         global_reasons.append("Shared bridge safety is " + audit.bridge_safety + ": " + audit.bridge_reason)
-    blocked = {}
+    blocked = {}    # scene id -> why none of its checks may run
+    withheld = {}   # (atom_id, case_id) -> why this check alone may not run
     for scenario in plan.scenarios:
-        reasons = global_reasons + [i.reason for i in audit.issues
-                                   if i.kind == "adapter" and scenario.id in i.scenario_ids]
+        reasons = list(global_reasons)
+        for issue in audit.issues:
+            if issue.kind != "adapter" or scenario.id not in issue.scenario_ids:
+                continue
+            checks = getattr(issue, "affected_checks", None)
+            own = {(c.atom_id, c.case_id) for c in scenario.atomic_checks}
+            if scope == "atom" and checks and scenario.acquisition_mode != "source":
+                for check in checks:
+                    if (check.atom_id, check.case_id) in own:
+                        withheld.setdefault((check.atom_id, check.case_id), issue.reason)
+            else:
+                reasons.append(issue.reason)
         if scenario.id in overlap_scenes:
             reasons.append("Host withheld a zero-action explanation that duplicates top-level unplannable "
                            "cases. Original route claims remain unverified; preserve every obligation "
                            "as an evaluator error, not a game verdict or proof of infeasibility.")
         if reasons:
             blocked[scenario.id] = "; ".join(reasons)
-    # Dependencies do not share execution state, but a withheld necessary prerequisite
-    # cannot simply be removed to manufacture an independent local PASS.
+
+    def scene_keys(scenario):
+        return {(c.atom_id, c.case_id) for c in scenario.atomic_checks}
+
+    # A withheld necessary prerequisite cannot simply be dropped to manufacture an independent
+    # local PASS. Under the atom scope only the check that needs it is withheld; a scenario
+    # depends_on still needs the whole earlier scene.
+    prerequisite = "Necessary adapter prerequisite was withheld; not measured."
+    unserved = ("The scene keeps no check of its primary criterion after atom-level withholding; "
+                "every check is withheld.")
     while True:
-        blocked_keys = {(c.atom_id, c.case_id) for s in plan.scenarios if s.id in blocked for c in s.atomic_checks}
-        additions = {}
+        blocked_keys = set(withheld)
+        for scenario in plan.scenarios:
+            if scenario.id in blocked:
+                blocked_keys |= scene_keys(scenario)
+        additions, more = {}, {}
         for scenario in plan.scenarios:
             if scenario.id in blocked:
                 continue
-            if (set(scenario.depends_on) & set(blocked) or any(
-                    (p.atom_id, p.case_id) in blocked_keys for c in scenario.atomic_checks for p in c.prerequisites)):
-                additions[scenario.id] = "Necessary adapter prerequisite was withheld; not measured."
-        if not additions:
+            if set(scenario.depends_on) & set(blocked):
+                additions[scenario.id] = prerequisite
+            elif scope == "atom":
+                for check in scenario.atomic_checks:
+                    if ((check.atom_id, check.case_id) not in withheld and any(
+                            (p.atom_id, p.case_id) in blocked_keys for p in check.prerequisites)):
+                        more[(check.atom_id, check.case_id)] = prerequisite
+            elif any((p.atom_id, p.case_id) in blocked_keys
+                     for c in scenario.atomic_checks for p in c.prerequisites):
+                additions[scenario.id] = prerequisite
+        if scope == "atom":
+            for scenario in plan.scenarios:
+                if scenario.id in blocked or scenario.id in additions:
+                    continue
+                kept = [c for c in scenario.atomic_checks if (c.atom_id, c.case_id) not in withheld]
+                if kept and scenario.criterion_id not in {c.criterion_id or scenario.criterion_id for c in kept}:
+                    additions[scenario.id] = unserved
+        if not (additions or more):
             break
         blocked.update(additions)
-    ledger = [{"scenario_id": s.id, "criterion_id": c.criterion_id or s.criterion_id, "atom_id": c.atom_id,
-               "case_id": c.case_id, "cause": "evaluator_error", "reason": blocked[s.id]}
-              for s in plan.scenarios if s.id in blocked for c in s.atomic_checks]
+        withheld.update(more)
+    ledger = []
+    for s in plan.scenarios:
+        for c in s.atomic_checks:
+            if s.id in blocked:
+                # A check named by the finding keeps its own reason in front of the scene's.
+                reason = blocked[s.id]
+                specific = withheld.get((c.atom_id, c.case_id))
+                if specific and specific != reason:
+                    reason = f"{specific}; {reason}"
+            elif (c.atom_id, c.case_id) in withheld:
+                reason = withheld[(c.atom_id, c.case_id)]
+            else:
+                continue
+            ledger.append({"scenario_id": s.id, "criterion_id": c.criterion_id or s.criterion_id, "atom_id": c.atom_id,
+                           "case_id": c.case_id, "cause": "evaluator_error", "reason": reason})
     payload = plan.model_dump()
-    payload["scenarios"] = [s for s in payload["scenarios"] if s["id"] not in blocked]
+    if withheld:
+        for scenario in payload["scenarios"]:
+            scenario["atomic_checks"] = [c for c in scenario["atomic_checks"]
+                                         if (c["atom_id"], c["case_id"]) not in withheld]
+    payload["scenarios"] = [s for s in payload["scenarios"]
+                            if s["id"] not in blocked and (not withheld or s["atomic_checks"])]
     if overlap_scenes:
         blocked_keys = {(row["atom_id"], row["case_id"]) for row in ledger}
         payload["unplannable"] = [u for u in payload["unplannable"]

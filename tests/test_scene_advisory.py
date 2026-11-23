@@ -215,3 +215,173 @@ def test_restarted_evaluation_reloads_the_complete_saved_review(tmp_path):
                                    model_call=build, max_attempts=1))
     assert seen[0][0]['review'] == review
     assert entries == ['index.html']
+
+
+# --- atom withhold scope (evaluation policy withhold_scope=atom) -----------------------------
+
+def stacked_spec(cases=('first input', 'second input', 'third input')):
+    """One atom with cases: scene first holds the first two, scene second the third, which needs the first."""
+    spec = fixtures['specification'](cases=list(cases))
+    review = spec.pop('semantic_review')
+    spec.update(assurance_mode='advisory_audit', semantic_audit=review,
+                joint_audit={'checked_original_ids': ['C1'], 'checked_parent_ids': ['C1'],
+                             'issues': [], 'semantic_audit': review})
+    raw = fixtures['candidate'](spec)
+    checks = raw['scenarios'][0]['atomic_checks']
+    first, second = copy.deepcopy(raw['scenarios'][0]), copy.deepcopy(raw['scenarios'][0])
+    first.update(id='first', atomic_checks=checks[:2])
+    second.update(id='second', atomic_checks=[{**checks[2], 'prerequisites': [checks[0]]}])
+    raw['scenarios'] = [first, second]
+    return spec, Plan.model_validate(raw)
+
+
+def two_parent_spec():
+    """One scene whose four checks belong to two parents: its own C1 and C2."""
+    spec = fixtures['specification'](cases=['a', 'b'])
+    review = spec.pop('semantic_review')
+    spec.update(assurance_mode='advisory_audit', semantic_audit=review,
+                joint_audit={'checked_original_ids': ['C1'], 'checked_parent_ids': ['C1'],
+                             'issues': [], 'semantic_audit': review})
+    parent = spec['detailed_rubrics']['rubrics'][0]
+    other = copy.deepcopy(parent)
+    other.update(criterion_id='C2', unresolved=[])
+    for key in ('requirements', 'atoms'):
+        for row in other[key]:
+            row['id'] = row['id'].replace('C1.', 'C2.', 1)
+            if 'requirement_id' in row:
+                row['requirement_id'] = row['requirement_id'].replace('C1.', 'C2.', 1)
+            for ref in row.get('source_refs', []):
+                ref['criterion_id'] = 'C2'
+    spec['detailed_rubrics']['rubrics'].append(other)
+    spec['input']['rubrics'].append({'id': 'C2', 'text': parent['original_text'], 'weight': 1})
+    spec['semantic_audit']['rubrics'].append({'criterion_id': 'C2', 'issues': []})
+    for key in ('checked_original_ids', 'checked_parent_ids'):
+        spec['joint_audit'][key].append('C2')
+    raw = fixtures['candidate'](spec)
+    for check in raw['scenarios'][0]['atomic_checks'][2:]:
+        check['criterion_id'] = 'C2'
+    return spec, Plan.model_validate(raw)
+
+
+def finding(plan, scene, affected=None, *, kind='adapter', reason='defect'):
+    issue = {'kind': kind, 'scenario_ids': [scene], 'reason': reason}
+    if affected is not None:
+        issue['affected_checks'] = [{'atom_id': c.atom_id, 'case_id': c.case_id} for c in affected]
+    return {'checked_scenario_ids': [s.id for s in plan.scenarios], 'bridge_safety': 'inert',
+            'bridge_reason': 'source inspected', 'issues': [issue]}
+
+
+def withheld(safe):
+    return [(s.id, [c.case_id for c in s.atomic_checks]) for s in safe.scenarios]
+
+
+def test_atom_scope_withholds_only_the_named_checks_and_the_rest_of_the_scene_is_judged():
+    spec, plan = stacked_spec()
+    first = plan.scenarios[0]
+    audit = validate_scene_audit(finding(plan, 'first', [first.atomic_checks[1]]), plan, scope='atom')
+    safe, blocked = safe_subplan(plan, audit, scope='atom')
+    assert withheld(safe) == [('first', ['case-1']), ('second', ['case-3'])]
+    assert [(b['scenario_id'], b['case_id'], b['reason'], b['cause']) for b in blocked] == [
+        ('first', 'case-2', 'defect', 'evaluator_error')]
+    safe.check_coverage(fixtures['criteria'](spec), spec, blocked_cases=blocked)
+    runtime = fixtures['records']()
+    second = copy.deepcopy(runtime[0])
+    runtime[0]['id'], second['id'] = 'first', 'second'
+    runtime.append(second)
+    checks = fixtures['verdict'](spec)['scenarios'][0]['checks']
+    verdict = {'valid': True, 'issues': [], 'scenarios': [
+        {'id': 'first', 'checks': checks[0:1]}, {'id': 'second', 'checks': checks[2:3]}]}
+    results = aggregate_atomic(safe, verdict, fixtures['criteria'](spec), spec, runtime, blocked_cases=blocked)
+    # The withheld check is an evaluator error; its siblings keep their own verdicts and the full denominator.
+    # The host appends withheld cases after the executed ones.
+    assert [d['status'] for d in results[0]['diagnostics']] == ['PASS', 'PASS', 'BLOCKED_ADAPTER']
+    assert results[0]['scene_status'] == 'EVALUATION_BLOCKED'
+    assert len(results[0]['atoms'][0]['cases']) == results[0]['required_case_count'] == 3
+
+
+def test_atom_scope_withholds_only_the_check_whose_prerequisite_was_withheld():
+    spec, plan = stacked_spec()
+    first = plan.scenarios[0]
+    audit = validate_scene_audit(finding(plan, 'first', [first.atomic_checks[0]]), plan, scope='atom')
+    safe, blocked = safe_subplan(plan, audit, scope='atom')
+    # case-2 shares the defective scene but needs nothing from case-1; case-3 needs case-1.
+    assert withheld(safe) == [('first', ['case-2'])]
+    assert [(b['scenario_id'], b['case_id']) for b in blocked] == [('first', 'case-1'), ('second', 'case-3')]
+    assert blocked[1]['reason'].startswith('Necessary adapter prerequisite was withheld')
+    safe.check_coverage(fixtures['criteria'](spec), spec, blocked_cases=blocked)
+
+
+def test_a_finding_that_names_no_checks_withholds_the_whole_scene_under_both_scopes():
+    spec, plan = stacked_spec()
+    legacy = validate_scene_audit(finding(plan, 'first'), plan)
+    whole, blocked = safe_subplan(plan, legacy)
+    assert not whole.scenarios
+    assert sorted((b['scenario_id'], b['case_id']) for b in blocked) == [
+        ('first', 'case-1'), ('first', 'case-2'), ('second', 'case-3')]
+    scoped = validate_scene_audit(finding(plan, 'first'), plan, scope='atom')
+    assert safe_subplan(plan, scoped, scope='atom') == (whole, blocked)
+    # The legacy scope reads an explicitly empty list the same way.
+    empty = validate_scene_audit(finding(plan, 'first', []), plan, scope='atom')
+    assert safe_subplan(plan, empty, scope='atom') == (whole, blocked)
+
+
+def test_atom_scope_returns_a_scene_to_whole_when_its_primary_criterion_keeps_no_check():
+    spec, plan = two_parent_spec()
+    scene = plan.scenarios[0]
+    audit = validate_scene_audit(finding(plan, scene.id, scene.atomic_checks[:2]), plan, scope='atom')
+    safe, blocked = safe_subplan(plan, audit, scope='atom')
+    assert not safe.scenarios and len(blocked) == 4
+    scene_reason = blocked[2]['reason']
+    assert 'primary criterion' in scene_reason and blocked[3]['reason'] == scene_reason
+    # The two checks the finding named keep their own reason in front of the scene's.
+    assert [b['reason'] for b in blocked[:2]] == [f'defect; {scene_reason}'] * 2
+
+
+def test_atom_scope_keeps_a_scene_that_still_serves_its_primary_criterion():
+    spec, plan = two_parent_spec()
+    scene = plan.scenarios[0]
+    audit = validate_scene_audit(finding(plan, scene.id, scene.atomic_checks[:1]), plan, scope='atom')
+    safe, blocked = safe_subplan(plan, audit, scope='atom')
+    assert [(c.atom_id, c.case_id) for c in safe.scenarios[0].atomic_checks] == [
+        ('C1.a1', 'case-2'), ('C2.a1', 'case-1'), ('C2.a1', 'case-2')]
+    assert [(b['criterion_id'], b['case_id']) for b in blocked] == [('C1', 'case-1')]
+    safe.check_coverage(fixtures['criteria'](spec), spec, blocked_cases=blocked)
+
+
+def test_the_legacy_scope_refuses_check_level_findings():
+    spec, plan = stacked_spec()
+    with pytest.raises(ValueError, match='Extra inputs are not permitted'):
+        validate_scene_audit(finding(plan, 'first', plan.scenarios[0].atomic_checks[:1]), plan)
+    with pytest.raises(ValueError, match='require the atom withhold scope'):
+        safe_subplan(plan, validate_scene_audit(finding(plan, 'first', plan.scenarios[0].atomic_checks[:1]),
+                                                plan, scope='atom'))
+
+
+def test_affected_checks_must_be_distinct_checks_of_the_finding_s_adapter_scenes():
+    spec, plan = stacked_spec()
+    own, foreign = plan.scenarios[0].atomic_checks[0], plan.scenarios[1].atomic_checks[0]
+    for raw in (finding(plan, 'first', [foreign]), finding(plan, 'first', [own, own]),
+                finding(plan, 'first', [own], kind='measurement'), finding(plan, 'first', [own], kind='specification')):
+        with pytest.raises(ValueError, match='affected_checks must name distinct checks'):
+            validate_scene_audit(raw, plan, scope='atom')
+    global_finding = finding(plan, 'first', [own])
+    global_finding['issues'][0]['scenario_ids'] = []
+    with pytest.raises(ValueError, match='affected_checks must name distinct checks'):
+        validate_scene_audit(global_finding, plan, scope='atom')
+
+
+def test_an_unknown_withhold_scope_is_refused():
+    spec, plan = stacked_spec()
+    audit = validate_scene_audit(finding(plan, 'first'), plan)
+    for call in (lambda: validate_scene_audit(finding(plan, 'first'), plan, scope='case'),
+                 lambda: safe_subplan(plan, audit, scope='case')):
+        with pytest.raises(ValueError, match='withhold scope'):
+            call()
+
+
+def test_only_the_atom_scope_shows_affected_checks_to_the_auditor():
+    from app.services.scene_advisory import SceneAdvisoryAudit, ScopedSceneAdvisoryAudit, audit_model
+    legacy = json.dumps(SceneAdvisoryAudit.model_json_schema())
+    assert 'affected_checks' not in legacy
+    assert 'affected_checks' in json.dumps(ScopedSceneAdvisoryAudit.model_json_schema())
+    assert audit_model('scenario') is SceneAdvisoryAudit and audit_model('atom') is ScopedSceneAdvisoryAudit

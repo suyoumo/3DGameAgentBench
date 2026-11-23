@@ -124,6 +124,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                             await db.commit()
                             if start_binding is None or start_record.get("status") == "mapping_failed":
                                 raise ValueError(f"Explicit atomic plugin mapping failed: {start_record.get('error')}")
+                    # The policy bound at submission is the only source of evaluation behaviour here.
+                    policy = (run.metrics_json or {}).get("evaluation_policy")
                     results, evidence = await evaluate_scenes(
                         source=root, entry=entry_path(run.generated_html_path, root),
                         criteria=task.criteria_json, prompt=task.prompt,
@@ -134,7 +136,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         atomic_start_binding=start_binding,
                         atomic_start_policies=start_policies,
                         record_video=task.record_video, on_step=on_step,
-                        **({"recovery_from": recovery_from} if recovery_from is not None else {}))
+                        **({"recovery_from": recovery_from} if recovery_from is not None else {}),
+                        **({"evaluation_policy": policy} if policy is not None else {}))
                     outcome, rows = score_run(task.criteria_json, results,
                                               rubric_specification=task.rubric_specification_json)
                     if evaluator is not None:
@@ -169,6 +172,7 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                                             "repeatability_verified": evidence.get("repeatability_verified") is True,
                                             "repeat_summary": evidence.get("repeat_summary"),
                                             **({"evaluator_sha256": evaluator} if evaluator is not None else {}),
+                                            **({"evaluation_policy": policy} if policy is not None else {}),
                                             "score_use": "diagnostic", "formal_ranking": False}}
                     if frozen_mode:
                         run.metrics_json = {**run.metrics_json, "evaluation_attempt": {
