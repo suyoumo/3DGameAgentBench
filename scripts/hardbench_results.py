@@ -166,8 +166,10 @@ def _read_authoring_package_binding(result):
     if result.is_symlink():
         raise ValueError(f"Linked authoring input: {result}")
     verified = packages._verify_package_folder(root)
-    if (package.get("format"), package.get("version"), package.get("package_id"), package.get("task")) != (
-            packages.FORMAT_NAME, packages.FORMAT_VERSION, verified["package_id"], "task.json"):
+    version = package.get("version")
+    if (type(version) is not int or version not in packages.SUPPORTED_VERSIONS
+            or (package.get("format"), package.get("package_id"), package.get("task")) != (
+                packages.FORMAT_NAME, verified["package_id"], "task.json")):
         raise ValueError("Conflicting authoring package header")
     if any((p / name).exists() for p in (root, result)
            for name in ("run.json", "批次结果.json")) or (root / "build.json").exists():

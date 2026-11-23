@@ -32,9 +32,11 @@ def inspect(root: Path) -> dict:
                 observed[name] = {"path": name, "size": path.stat().st_size,
                                   "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
     marker = json.loads((root / packages.MARKER_NAME).read_bytes())
-    header = {"format": packages.FORMAT_NAME, "version": packages.FORMAT_VERSION,
+    version = marker.get("version") if isinstance(marker, dict) else None
+    header = {"format": packages.FORMAT_NAME, "version": version,
               "package_id": manifest.get("package_id")}
-    header_matches = bool(header["package_id"] and header == marker
+    header_matches = bool(header["package_id"] and type(version) is int
+                          and version in packages.SUPPORTED_VERSIONS and header == marker
                           and all(manifest.get(k) == v for k, v in header.items()))
     missing = sorted(expected.keys() - observed.keys())
     extra = sorted(observed.keys() - expected.keys())
