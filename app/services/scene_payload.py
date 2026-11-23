@@ -907,15 +907,50 @@ def _max_sample_gap(samples, kept):
     return largest
 
 
-def fit_judgment_samples(material, budget, finish=lambda value: value):
-    """Fit one frozen point-check scene; thin only an existing readable samples table."""
-    runtime = material.get("runtime.json") or []
-    if len(runtime) != 1 or "judgment_sample_thinning" in material:
-        return None
-    scene = _point_sample_scene(material, runtime[0].get("id"))
-    samples = runtime[0].get("samples")
+THINNING_NOTICE = ("For this scenario's samples only, this disclosure overrides any default "
+    "scope or transport notice claiming complete sample coverage. Only listed row_index "
+    "values were supplied; original indices in omitted_sample_ranges (inclusive) "
+    "were NOT supplied. Never cite or interpolate them; use each supplied "
+    "original row_index. Events, images, actions, polls, action boundaries and read "
+    "errors remain intact. The maximum gap uses same-action host t_ms or same-document "
+    "frame page_clock.now_ms; null means unknown. Missing proof remains UNKNOWN.")
+
+
+def _sample_plan(material, row):
+    """Anchors and optional samples of one judged scene's readable samples table, or None."""
+    scene = _point_sample_scene(material, row.get("id"))
+    samples = row.get("samples")
     if scene is None or not isinstance(samples, list) or not samples:
         return None
+    if any(type(s.get("action_index")) is not int or s["action_index"] < 0 for s in samples):
+        return None
+    anchors = {0, len(samples) - 1}
+    for i, sample in enumerate(samples):
+        if sample.get("read_errors") or sample.get("error"):
+            anchors.add(i)
+        if i and samples[i - 1]["action_index"] != sample["action_index"]:
+            anchors.update((i - 1, i))
+    return {"scene": scene, "samples": samples, "anchors": anchors,
+            "optional": [i for i in range(len(samples)) if i not in anchors]}
+
+
+def fit_judgment_samples(material, budget, finish=lambda value: value):
+    """Fit one judged scene or a batch of scenes; thin only readable samples tables.
+
+    Every selected check of every scene must resolve to exactly one eligible frozen atom, and each
+    scene needs its own samples table. Each scene keeps every anchor and a proportional, evenly
+    spaced share of its optional samples, and declares exactly what was omitted. Nothing else in
+    the material changes.
+    """
+    runtime = material.get("runtime.json") or []
+    if not runtime or "judgment_sample_thinning" in material:
+        return None
+    plans = []
+    for row in runtime:
+        plan = _sample_plan(material, row)
+        if plan is None:
+            return None
+        plans.append(plan)
 
     def fits(value):
         return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) <= budget
@@ -925,55 +960,59 @@ def fit_judgment_samples(material, budget, finish=lambda value: value):
     if fits(compact):
         return compact
     blocks = compact.get("runtime_observation_blocks")
-    ref = compact["runtime.json"][0]["samples"]
-    if not blocks or not isinstance(ref, dict) or set(ref) != {blocks["reference_key"]}:
+    rows = {row.get("id"): row for row in compact.get("runtime.json") or []}
+    if not blocks or not isinstance(blocks.get("tables"), list):
         return None
-    table_id = ref[blocks["reference_key"]]
-    table = blocks["tables"][table_id]
-    if any(type(s.get("action_index")) is not int or s["action_index"] < 0 for s in samples):
-        return None
-    anchors = {0, len(samples) - 1}
-    for i, sample in enumerate(samples):
-        if sample.get("read_errors") or sample.get("error"):
-            anchors.add(i)
-        if i and samples[i - 1]["action_index"] != sample["action_index"]:
-            anchors.update((i - 1, i))
-    optional = [i for i in range(len(samples)) if i not in anchors]
-    if not optional:
-        return None
+    tables_seen = set()
+    for plan in plans:
+        ref = (rows.get(plan["scene"]["id"]) or {}).get("samples")
+        if not isinstance(ref, dict) or set(ref) != {blocks.get("reference_key")}:
+            return None
+        table_id = ref[blocks["reference_key"]]
+        if (type(table_id) is not int or not 0 <= table_id < len(blocks["tables"])
+                or table_id in tables_seen):
+            return None      # A shared table cannot declare one scene's omissions.
+        tables_seen.add(table_id)
+        plan["table_id"] = table_id
 
-    def candidate(count):
-        kept = anchors | {i for n, i in enumerate(optional)
-                          if (n + 1) * count // len(optional) != n * count // len(optional)}
-        ordered = sorted(kept)
+    def declaration(plan, kept, ordered):
+        return {"schema": "deterministic-sample-thinning/v1", "scenario_id": plan["scene"]["id"],
+                "original_sample_count": len(plan["samples"]), "supplied_sample_count": len(kept),
+                "omitted_sample_ranges": [[a + 1, b - 1] for a, b in zip(ordered, ordered[1:]) if b > a + 1],
+                "nominal_sample_interval_ms": plan["scene"].get("sample_interval_ms"),
+                "max_supplied_gap_ms_within_action": _max_sample_gap(plan["samples"], ordered),
+                "notice": THINNING_NOTICE}
+
+    def candidate(permille):
         tables = list(blocks["tables"])
-        tables[table_id] = {**table, "blocks": [
-            {**block, "rows": retained} for block in table["blocks"]
-            if (retained := [r for r in block["rows"] if r["row_index"] in kept])]}
+        declarations = []
+        for plan in plans:
+            optional = plan["optional"]
+            if optional:
+                count = len(optional) * permille // 1000
+                kept = plan["anchors"] | {i for n, i in enumerate(optional)
+                                          if (n + 1) * count // len(optional) != n * count // len(optional)}
+            else:
+                kept = set(plan["anchors"])
+            ordered = sorted(kept)
+            table = tables[plan["table_id"]]
+            tables[plan["table_id"]] = {**table, "blocks": [
+                {**block, "rows": retained} for block in table["blocks"]
+                if (retained := [r for r in block["rows"] if r["row_index"] in kept])]}
+            declarations.append(declaration(plan, kept, ordered))
         return {**compact, "runtime_observation_blocks": {**blocks, "tables": tables},
-                "judgment_sample_thinning": {
-                    "schema": "deterministic-sample-thinning/v1", "scenario_id": scene["id"],
-                    "original_sample_count": len(samples), "supplied_sample_count": len(kept),
-                    "omitted_sample_ranges": [[a + 1, b - 1] for a, b in zip(ordered, ordered[1:]) if b > a + 1],
-                    "nominal_sample_interval_ms": scene.get("sample_interval_ms"),
-                    "max_supplied_gap_ms_within_action": _max_sample_gap(samples, ordered),
-                    "notice": "For this scenario's samples only, this disclosure overrides any default "
-                        "scope or transport notice claiming complete sample coverage. Only listed row_index "
-                        "values were supplied; original indices in omitted_sample_ranges (inclusive) "
-                        "were NOT supplied. Never cite or interpolate them; use each supplied "
-                        "original row_index. Events, images, actions, polls, action boundaries and read "
-                        "errors remain intact. The maximum gap uses same-action host t_ms or same-document "
-                        "frame page_clock.now_ms; null means unknown. Missing proof remains UNKNOWN."}}
+                # One scene keeps the single declaration; a batch declares each scene.
+                "judgment_sample_thinning": declarations[0] if len(declarations) == 1 else declarations}
 
     best = candidate(0)
     if not fits(best):
         return None
-    low, high = 1, len(optional) - 1
+    low, high = 0, 1000
     while low <= high:
-        count = (low + high) // 2
-        trial = candidate(count)
+        middle = (low + high) // 2
+        trial = candidate(middle)
         if fits(trial):
-            best, low = trial, count + 1
+            best, low = trial, middle + 1
         else:
-            high = count - 1
+            high = middle - 1
     return best

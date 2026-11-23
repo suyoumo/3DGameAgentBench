@@ -252,6 +252,20 @@ Apply these same rules when generating and independently reviewing the plan.
 """
 
 
+SHARED_TRIGGER_SCOPE_RULES = """
+SHARED TRIGGER SCOPE (request.evaluation_policy.settings.shared_trigger_scope):
+Some frozen parents give every atom the same `do`: the parent's whole trigger procedure and its
+complete list of observations, ending with an instruction to record this atom's own result. Read
+such a shared `do` in two parts. Its trigger (how to reach and initiate the situation) is a
+precondition shared by every atom of that parent. Its observation list is the union of what the
+parent's atoms observe: each atom is responsible only for the observations its own check and
+expect name, and each atom is judged against its own contract. Do not reject a plan, and do not
+judge UNKNOWN, merely because one atom's trial omitted an observation that belongs to a sibling
+atom's check. An atom whose own check needs several listed observations (for example a full flight
+path with landing and roll) still needs every one of them. When an atom's check neither clearly
+owns nor clearly excludes an observation, treat that observation as required.
+"""
+
 BUILD_RULES = """
 FIXED ATOMIC SPECIFICATION MODE:
 request.json.rubric_specification is frozen and authoritative for WHAT to test. Do not

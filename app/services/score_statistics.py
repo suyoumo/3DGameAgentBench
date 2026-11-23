@@ -91,6 +91,78 @@ def score_tracks(parents):
     return result
 
 
+ATOM_STATES = ("PASS", "FAIL", "BLOCKED_ADAPTER", "UNKNOWN")
+
+
+def _atom_state(cases, state_of):
+    """One status for an atom's cases: its worst one, a withheld case being an evaluator error."""
+    states = {state_of(case) for case in cases}
+    for state in ("FAIL", "BLOCKED_ADAPTER", "UNKNOWN"):
+        if state in states:
+            return state
+    return "PASS" if states == {"PASS"} else "UNKNOWN"
+
+
+def atom_statistics(parents):
+    """Atom-level outcome counts beside the parent scores; they never change a parent score.
+
+    A parent is all-or-nothing, so an atom that passed inside a parent that did not earn no credit.
+    Each atom is counted twice: by its own evidence, and after an unmet prerequisite excludes its
+    score effect. A withheld atom is an evaluator error, not a game failure, and is counted apart.
+    """
+    own_evidence = dict.fromkeys(ATOM_STATES, 0)
+    after_prerequisites = dict.fromkeys(ATOM_STATES, 0)
+    reasons, counted_parents = {}, 0
+    any_repeat_pass = repeat_atoms = 0
+    weight_sum = weighted_pass = 0.0
+    unresolved = 0
+    for parent in parents:
+        parts = [part for part in parent.get("diagnostics") or [] if isinstance(part, dict)]
+        unresolved += sum(1 for part in parts if part.get("atom_id") is None)
+        atoms = {}
+        for part in parts:
+            if part.get("atom_id") is not None:
+                atoms.setdefault(part["atom_id"], []).append(part)
+        if not atoms:
+            continue
+        passed_own = 0
+        for cases in atoms.values():
+            state = _atom_state(cases, lambda case: case.get("status"))
+            own_evidence[state] += 1
+            after_prerequisites[_atom_state(cases, lambda case: case.get("score_status", case.get("status")))] += 1
+            passed_own += state == "PASS"
+            if state == "UNKNOWN":
+                reason = next((case.get("unknown_reason") for case in cases
+                               if case.get("status") == "UNKNOWN" and case.get("unknown_reason")), "unspecified")
+                reasons[reason] = reasons.get(reason, 0) + 1
+            repeats = [case.get("repeat_judgments") for case in cases]
+            if all(isinstance(repeat, list) and repeat for repeat in repeats):
+                repeat_atoms += 1
+                any_repeat_pass += all(any(row.get("verdict") == "PASS" for row in repeat) for repeat in repeats)
+        counted_parents += 1
+        weight = parent.get("weight", 1)
+        weight_sum += weight
+        weighted_pass += weight * passed_own / len(atoms)
+    total = sum(own_evidence.values())
+    decisive = own_evidence["PASS"] + own_evidence["FAIL"]
+
+    def rate(numerator, denominator):
+        return numerator / denominator if denominator else None
+
+    return {
+        "unit": "atom", "score_use": "diagnostic",
+        "note": "How much of each parent was observed to hold. Parents remain all-or-nothing and keep their scores.",
+        "parents": counted_parents, "total": total,
+        "own_evidence": own_evidence, "after_prerequisites": after_prerequisites,
+        "unknown_reasons": reasons, "unresolved_requirements": unresolved,
+        "pass_rate_all": rate(own_evidence["PASS"], total),
+        "pass_rate_decisive": rate(own_evidence["PASS"], decisive),
+        "withheld_rate": rate(own_evidence["BLOCKED_ADAPTER"], total),
+        "any_repeat_pass": {"atoms": any_repeat_pass, "of": repeat_atoms} if repeat_atoms else None,
+        "parent_weighted_pass_rate": rate(weighted_pass, weight_sum),
+    }
+
+
 def summarize_round_scores(rounds, final_checkpoint):
     """Select the declared final round, and average applicable rounds separately.
 

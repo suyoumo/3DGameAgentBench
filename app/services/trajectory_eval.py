@@ -3,7 +3,7 @@ import copy
 import math
 
 from probe_longhorizon.change_scoring import checkpoint_score, trajectory_score
-from app.services.score_statistics import criterion_tracks, score_tracks, summarize_round_scores
+from app.services.score_statistics import atom_statistics, criterion_tracks, score_tracks, summarize_round_scores
 
 RUBRIC_CP_PROTOCOL = "rubric_cp_v1"
 FINAL_CHECKPOINT_SCOPE = "final_checkpoint"
@@ -209,7 +209,7 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
                     duplicates.add(cid)
                 rows[cid] = row
         tracks = criterion_tracks(item["criteria"], item.get("rubric_specification"))
-        outcomes, parents = [], []
+        outcomes, parents, atom_inputs = [], [], []
         for criterion in item["criteria"]:
             cid = criterion["id"]
             row = rows.get(cid, {}) if cid not in duplicates else {}
@@ -219,11 +219,13 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
             verdict = "UNKNOWN" if unknown or type(row.get("passed")) is not bool else (
                 "PASS" if row["passed"] else "FAIL")
             completed = _judgments_completed(row, verdict)
-            parent = {"criterion_id": cid, "weight": _criterion(criterion)["weight"],
+            weight = _criterion(criterion)["weight"]
+            parent = {"criterion_id": cid, "weight": weight,
                       "rubric_track": tracks[cid], "verdict": verdict,
                       "judgments_completed": completed, "processing_completed": completed,
                       "score_eligible": row.get("score_eligible", True)}
             parents.append(parent)
+            atom_inputs.append({"weight": weight, "diagnostics": row.get("diagnostics") or []})
             outcomes.append({**parent, "status": verdict.lower(),
                              "cause": "spec_unavailable" if spec_unavailable else None,
                              "reason": row.get("judge_reasoning") or row.get("evidence_text") or
@@ -254,7 +256,8 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
                        "spec_unavailable_weight": total_weight - spec_weight,
                        "counts": {"passed": combined["passed"], "failed": combined["failed"],
                                   "unknown": combined["unknown"], "spec_unavailable": len(spec_missing),
-                                  "evaluated": len(measured), "total": len(outcomes)}, "rubrics": outcomes})
+                                  "evaluated": len(measured), "total": len(outcomes)}, "rubrics": outcomes,
+                       "atom_statistics": atom_statistics(atom_inputs)})
     summary = summarize_round_scores(report, final_checkpoint)
     if scope == FINAL_CHECKPOINT_SCOPE:
         if final_checkpoint is None or [r["checkpoint"] for r in report] != [final_checkpoint]:
@@ -284,6 +287,8 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
             "spec_coverage": _avg("spec_coverage"), "judged_coverage": _avg("judged_coverage"),
             "end_to_end_coverage": _avg("end_to_end_coverage"),
             "spec_unavailable_weight": sum(r["spec_unavailable_weight"] for r in report),
+            # Atom-level counts of the last evaluated checkpoint; parents keep their scores.
+            "atom_statistics": report[-1]["atom_statistics"] if report else None,
             "missing_checkpoints": sorted(set(summary["missing_checkpoints"]) | {
                 r["checkpoint"] for r in report if not r["score_available"]}),
             "score_use": "diagnostic", "formal_ranking": False}

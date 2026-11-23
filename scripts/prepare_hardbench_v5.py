@@ -255,7 +255,8 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     if isolated:
         manifest["isolated_checkpoints"] = True
     for key in ("judge_harness", "progress_harness", "decomposition_harness", "judge_timeout",
-                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope", "evaluator_sha256"):
+                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope", "evaluator_sha256",
+                "evaluation_policy", "evaluation_policy_source"):
         if key in binding:
             manifest[key] = binding[key]
     if "judge_api" in binding:

@@ -12,7 +12,7 @@ import runpy
 
 import pytest
 
-from app.services import model_call_retry
+from app.services import evaluation_policy, model_call_retry
 from app.services import scene_targeted_repair as targeted
 from app.services.scene_harness import Plan, TaskCaptureFailure, evaluate_scenes
 from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
@@ -64,11 +64,12 @@ def no_real_waits(monkeypatch):
     return waits
 
 
-def run(game, tmp_path, spec, model, max_attempts=8):
+def run(game, tmp_path, spec, model, max_attempts=8, policy=None):
     return asyncio.run(evaluate_scenes(
         source=game, entry='index.html', criteria=fixtures['criteria'](spec),
         prompt=spec['input']['task_prompt'], destination=tmp_path / 'attempts',
-        rubric_specification=spec, model_call=model, harness_id='mock', max_attempts=max_attempts))
+        rubric_specification=spec, model_call=model, harness_id='mock', max_attempts=max_attempts,
+        **({'evaluation_policy': policy} if policy is not None else {})))
 
 
 # --- pure helpers -------------------------------------------------------------------------
@@ -224,7 +225,7 @@ def test_repair_never_rewrites_an_accepted_scene(game, tmp_path, monkeypatch):
             return review_of(ids, ['first'] if len(reviews) == 1 else (['second'] if 'second' in ids else []))
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append(safe.model_dump())
         return runtime_for([s.id for s in safe.scenarios])
 
@@ -260,7 +261,7 @@ def test_unusable_last_repair_runs_the_last_accepted_plan(game, tmp_path, monkey
             return review_of(ids, ['first'])
         return two_scene_verdict(spec, ids=('second',))
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append([s.id for s in safe.scenarios])
         return runtime_for([s.id for s in safe.scenarios])
 
@@ -288,7 +289,7 @@ def test_a_failed_scene_capture_is_repaired_alone(game, tmp_path, monkeypatch):
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append([s.id for s in safe.scenarios])
         if len(executed) <= 2:   # fails on the first run and on the unchanged re-run
             raise TaskCaptureFailure('first: action 0 (click) acquisition timed out; no game result may be inferred')
@@ -314,7 +315,7 @@ def test_a_failed_scene_capture_without_repairs_left_is_withheld(game, tmp_path,
             return review_of(ids)
         return two_scene_verdict(spec, ids=('second',))
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append([s.id for s in safe.scenarios])
         if 'first' in executed[-1]:
             raise TaskCaptureFailure('first: game boot readiness timed out')
@@ -366,7 +367,7 @@ def test_transient_build_failure_is_waited_out_without_spending_an_attempt(game,
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         return runtime_for([s.id for s in safe.scenarios])
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
@@ -450,7 +451,7 @@ def test_a_rewritten_shared_bridge_is_reaudited_with_every_scene_that_uses_it(ga
             return review_of(ids, ['first'] if len(reviews) == 1 else [])
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append(safe.model_dump())
         return runtime_for([s.id for s in safe.scenarios])
 
@@ -482,7 +483,7 @@ def test_a_malformed_audit_is_asked_for_again_without_a_rebuild(game, tmp_path, 
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         return runtime_for([s.id for s in safe.scenarios])
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
@@ -511,7 +512,7 @@ def test_a_judge_rejected_adapter_is_rebuilt_not_re_executed(game, tmp_path, mon
             return {'valid': False, 'issues': ['observe_js reads a stale copy'], 'scenarios': []}
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         return runtime_for([s.id for s in safe.scenarios])
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
@@ -540,7 +541,7 @@ def test_a_patch_the_reaudit_says_breaks_an_accepted_scene_falls_back(game, tmp_
                                                   'reason': 'the new insertion breaks second'}]}
         return two_scene_verdict(spec, ids=('second',))
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append([s.id for s in safe.scenarios])
         return runtime_for([s.id for s in safe.scenarios])
 
@@ -578,7 +579,7 @@ def test_last_round_keeps_the_plan_that_withholds_fewer_accepted_cases(game, tmp
             return review_of(ids, ['first'] if len(reviews) == 1 else ['second'])   # repair broke 'second'
         return two_scene_verdict(spec, ids=('second',))
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append(safe.model_dump())
         return runtime_for([s.id for s in safe.scenarios])
 
@@ -655,7 +656,7 @@ def test_a_usage_limit_through_every_judgment_attempt_stops_as_quota(game, tmp_p
             return review_of(ids)
         raise JudgeUnmeasurable('usage_limit', "You've hit your usage limit. Try again in 10 minutes.")
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         return runtime_for([s.id for s in safe.scenarios])
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
@@ -679,7 +680,7 @@ def test_a_judge_rejection_without_repairs_left_is_re_executed_once(game, tmp_pa
             return review_of(ids)
         return {'valid': False, 'issues': ['stale observation'], 'scenarios': []}
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executions.append(work.name)
         return runtime_for([s.id for s in safe.scenarios])
 
@@ -755,7 +756,7 @@ def test_an_unnamed_scene_error_is_traced_through_runtime_and_repaired(game, tmp
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append(work.name)
         ids = [s.id for s in safe.scenarios]
         if len(executed) <= 2:
@@ -782,7 +783,7 @@ def test_a_host_stall_is_re_run_before_the_scene_is_blamed(game, tmp_path, monke
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append(work.name)
         ids = [s.id for s in safe.scenarios]
         if len(executed) <= 2:
@@ -809,7 +810,7 @@ def test_a_transient_model_failure_during_acquisition_waits_without_spending_hos
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executed.append(work.name)
         if len(executed) <= 4:   # more failures than host rounds: waits are budgeted separately
             raise JudgeUnmeasurable('rate_limit', 'Too many requests from the adaptive actor')
@@ -875,7 +876,7 @@ def test_a_judgment_failure_with_a_repair_left_rebuilds(game, tmp_path, monkeypa
             raise InvalidAttempt('judgment input exceeds the character budget')
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         return runtime_for([s.id for s in safe.scenarios])
 
     monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
@@ -971,7 +972,7 @@ def _clean_model(spec, plan, judgment):
 
 
 def _executes(monkeypatch, record=None):
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         if record is not None:
             record.append(work.name)
         return runtime_for([s.id for s in safe.scenarios])
@@ -1082,7 +1083,7 @@ def test_failure_counts_start_again_for_a_rebuilt_plan(game, tmp_path, monkeypat
             return {'valid': False, 'issues': ['stale observation'], 'scenarios': []}
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executions.append(len(builds))
         if executions.count(len(builds)) == 1:     # every plan's first execution fails once
             raise TaskCaptureFailure('first: game boot readiness timed out')
@@ -1211,7 +1212,7 @@ def test_a_crashed_adaptive_actor_is_waited_out_not_blamed_on_its_scene(game, tm
             return review_of(ids)
         return two_scene_verdict(spec)
 
-    async def execute(source, entry, safe, work, record_video, *, judge_harness):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
         executions.append(work.name)
         if len(executions) <= 2:
             (work / 'runtime.json').write_text(json.dumps(_runtime_with_unfinished(['first', 'second'], 'first')))
@@ -1223,3 +1224,190 @@ def test_a_crashed_adaptive_actor_is_waited_out_not_blamed_on_its_scene(game, tm
     assert builds == [1] and len(executions) == 3
     assert no_real_waits == [model_call_retry.PROCESS_EXIT_WAIT_SECONDS] * 2
     assert json.loads((tmp_path / 'attempts' / proof['directory'] / 'blocked-adapter.json').read_text())['cases'] == []
+
+
+# --- the evaluation-method policy in the targeted advisory loop -----------------------------
+
+def verdict_for_plan(work, spec):
+    """The judgment a judge returns for whatever safe plan actually runs."""
+    plan = json.loads((work / 'plan.json').read_text())
+    full = fixtures['verdict'](spec)['scenarios'][0]['checks']
+    by_key = {(check['atom_id'], check['case_id']): check for check in full}
+    return {'valid': True, 'issues': [], 'scenarios': [
+        {'id': scene['id'], 'checks': [copy.deepcopy(by_key[(c['atom_id'], c['case_id'])])
+                                       for c in scene['atomic_checks']]}
+        for scene in plan['scenarios']]}
+
+
+def default_policy():
+    return evaluation_policy.bindable(evaluation_policy.resolve('T062'))   # no task rule
+
+
+def stub_execution(monkeypatch, executed, freezes):
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
+        freezes.append(options.get('freeze_clock'))
+        executed.append([s.id for s in safe.scenarios])
+        return runtime_for([s.id for s in safe.scenarios])
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+
+
+def test_the_policy_budget_pays_for_a_second_targeted_repair(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    builds, reviews, executed, freezes = [], [], [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(prompt)
+            if len(builds) == 1:
+                return original
+            return {'summary': 'repair', 'insertions': [],
+                    'scenarios': [copy.deepcopy(original['scenarios'][0])]}
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            reviews.append(prompt)
+            return review_of(ids, ['first'] if len(reviews) < 3 else [])
+        return verdict_for_plan(work, spec)
+
+    stub_execution(monkeypatch, executed, freezes)
+    results, _ = run(game, tmp_path, spec, model, policy=default_policy())
+    # One build plus two targeted repairs, then the repaired scene runs beside the accepted one.
+    assert len(builds) == 3 and executed == [['first', 'second']]
+    assert freezes == [True]                      # the default policy freezes the prepared clock
+    assert all(not d.get('cause') for d in results[0]['diagnostics'])
+    assert results[0]['scene_status'] == 'PASS'
+
+
+def test_without_a_policy_the_budget_still_stops_after_one_repair(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    builds, executed, freezes = [], [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(prompt)
+            if len(builds) == 1:
+                return original
+            return {'summary': 'repair', 'insertions': [],
+                    'scenarios': [copy.deepcopy(original['scenarios'][0])]}
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids, ['first'])          # never accepted
+        return verdict_for_plan(work, spec)
+
+    stub_execution(monkeypatch, executed, freezes)
+    results, _ = run(game, tmp_path, spec, model)
+    assert len(builds) == 2 and executed == [['second']] and freezes == [None]
+    assert results[0]['scene_status'] == 'EVALUATION_BLOCKED'
+    # The same run under the policy spends one more round before withholding.
+    second = tmp_path / 'policy'
+    second.mkdir()
+    builds.clear()
+    executed.clear()
+    run(game, second, spec, model, policy=default_policy())
+    assert len(builds) == 3
+
+
+def test_a_global_defect_that_cannot_be_rebuilt_still_publishes_a_judgment(game, tmp_path, monkeypatch):
+    """A1: a complete plan with a global adapter defect was rebuilt into unusable plans."""
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    builds, executed, freezes = [], [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(prompt)
+            if len(builds) == 1:
+                return original
+            broken = copy.deepcopy(original)
+            broken['scenarios'][0]['atomic_checks'].pop()     # omits a frozen case
+            return broken
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids, (), bridge='unsafe')        # global adapter defect every time
+        return verdict_for_plan(work, spec)
+
+    stub_execution(monkeypatch, executed, freezes)
+    results, proof = run(game, tmp_path, spec, model, policy=default_policy())
+    # Every rebuild was unusable, yet the last complete plan still yields an evaluator-error judgment.
+    # Every scene is withheld, so the executor is never started.
+    assert len(builds) == 3 and executed == []
+    assert results[0]['scene_status'] == 'EVALUATION_BLOCKED'
+    assert results[0]['required_case_count'] == 2 and len(results[0]['diagnostics']) == 2
+    work = tmp_path / 'attempts' / proof['directory']
+    assert json.loads((work / 'host-reexecution.json').read_text())['reason'].startswith(
+        'the complete rebuild of a plan with a global adapter defect failed')
+
+
+def test_the_policy_rules_reach_the_builder_the_reviewer_and_the_judge(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    prompts, executed, freezes = {}, [], []
+
+    async def model(work, prompt, name, *args):
+        prompts.setdefault('judge' if name.startswith('judgment') else name, prompt)
+        if name == 'build':
+            return original
+        if name == 'review':
+            return review_of([s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']], [])
+        return verdict_for_plan(work, spec)
+
+    stub_execution(monkeypatch, executed, freezes)
+    policy = evaluation_policy.bindable(evaluation_policy.resolve('T009'))
+    _, proof = run(game, tmp_path, spec, model, policy=policy)
+    for name in ('build', 'review'):
+        assert 'advisory_model_rounds = 3' in prompts[name] and 'WITHHOLD SCOPE = ATOM' in prompts[name]
+        assert 'freeze_clock = preparation' in prompts[name]
+    assert 'SHARED TRIGGER SCOPE' in prompts['build'] and 'SHARED TRIGGER SCOPE' in prompts['review']
+    assert 'SHARED TRIGGER SCOPE' in prompts['judge']
+    assert freezes == [True]
+    # The builder reads the policy from its frozen request, not from the prompt alone.
+    request = json.loads((tmp_path / 'attempts' / proof['directory'] / 'request.json').read_text())
+    assert request['evaluation_policy'] == policy and 'shared_trigger_scope' in json.dumps(policy)
+
+
+def test_a_legacy_policy_keeps_the_prompts_of_a_run_without_a_policy(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    prompts, executed, freezes = [], [], []
+
+    async def model(work, prompt, name, *args):
+        if name in ('build', 'review'):
+            prompts.append(prompt)
+        if name == 'build':
+            return original
+        if name == 'review':
+            return review_of([s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']], [])
+        return verdict_for_plan(work, spec)
+
+    stub_execution(monkeypatch, executed, freezes)
+    run(game, tmp_path, spec, model)
+    plain = list(prompts)
+    prompts.clear()
+    legacy = evaluation_policy.bindable(evaluation_policy.resolve('T009', requested='legacy-v5'))
+    legacy_dir = tmp_path / 'legacy'
+    legacy_dir.mkdir()
+    run(game, legacy_dir, spec, model, policy=legacy)
+    # The legacy policy is the pre-policy behaviour, so not one prompt byte changes.
+    assert prompts == plain and all('EVALUATION POLICY' not in text for text in plain)
+    assert freezes == [None, None]
+
+
+def test_a_policy_needs_the_advisory_loop_it_belongs_to(game, tmp_path):
+    from app.services.scene_harness import InvalidAttempt
+    strict = fixtures['specification'](cases=['first input', 'second input'])   # independent review, not advisory
+
+    async def model(*args, **kwargs):
+        raise AssertionError('no model call may reach a refused run')
+
+    with pytest.raises(InvalidAttempt, match='advisory scene loop'):
+        asyncio.run(evaluate_scenes(
+            source=game, entry='index.html', criteria=fixtures['criteria'](strict),
+            prompt=strict['input']['task_prompt'], destination=tmp_path / 'strict',
+            rubric_specification=strict, model_call=model, harness_id='mock', max_attempts=1,
+            evaluation_policy=default_policy()))
+    with pytest.raises(InvalidAttempt, match='frozen rubric specification'):
+        asyncio.run(evaluate_scenes(
+            source=game, entry='index.html', criteria=[{'id': 'C1'}], prompt='move',
+            destination=tmp_path / 'plain', harness_id='mock', model_call=model, max_attempts=1,
+            evaluation_policy=default_policy()))

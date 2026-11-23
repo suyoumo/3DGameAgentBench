@@ -22,6 +22,7 @@ from app.services.scene_harness import CODEX_XHIGH_SUFFIX, HARDBENCH_V5_XHIGH_JU
 from app.services.trajectory_evaluator import (
     EVALUATOR_MISMATCH, EvaluatorMismatch, LOADED_EVALUATOR_SHA256, require_loaded_evaluator, require_pinned_judge,
 )
+from app.services import evaluation_policy
 from sqlalchemy import select
 
 router = APIRouter(prefix="/api/folder-eval", tags=["folder-eval"])
@@ -76,6 +77,8 @@ class FolderEvalRequest(ScanRequest):
     checkpoint: int = Field(default=1, ge=1)
     rubric_specification: dict | None = None
     display_title: str | None = Field(default=None, max_length=300)
+    # Complete evaluation-method policy bound by the runner into its run ID.
+    evaluation_policy: dict | None = None
 
 
 @router.post("/scan")
@@ -199,6 +202,14 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             raise HTTPException(400, "进度控制需要选择 Codex harness 或直连 Terra @xhigh。")
     if len({c.id for c in req.criteria}) != len(req.criteria):
         raise HTTPException(400, "评分标准 ID 不能重复。")
+    policy = None
+    if req.evaluation_policy is not None:
+        if specification is None:
+            raise HTTPException(400, "An evaluation policy requires a frozen scene specification")
+        try:
+            policy = evaluation_policy.validate_policy(req.evaluation_policy)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
     try:
         root = folder_root(req.root)
         sandbox = settings.sandbox_dir.resolve()
@@ -233,6 +244,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                                "scoring_mode": scoring_mode,
                                **({"judge_api_sha256": req.judge_api_sha256} if direct else {}),
                                **({"evaluator_sha256": req.evaluator_sha256} if bound else {}),
+                               **({"evaluation_policy": policy} if policy is not None else {}),
                                "checkpoint_binding": (binding.model_dump(
                                    exclude={"case_policies"} if binding.case_policies is None else set())
                                    if binding else None),

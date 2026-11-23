@@ -129,15 +129,19 @@ def test_judge_harness_selector_is_bound_into_run_identity(example, monkeypatch)
     for (work, run_id), harness in ((default, terra), (selected, sol)):
         identity = hb.read(work / "result-binding.json")["identity"]
         assert set(identity) == {"task", "result", "run", "package_hash", "source_hashes", "harnesses",
-                                 "evaluator_sha256"}
+                                 "evaluator_sha256", "evaluation_policy"}
         assert identity["harnesses"] == dict.fromkeys(keys, harness)
         assert run_id == f"hb5-T001-{hb.object_sha256(identity)[:20]}"
         bindings = hb.read(work / "bindings.json")
         data = runner.prepare(work / "inputs/trajectory.json")
         assert all(bindings[key] == data[key] == harness for key in keys)
+        assert data["evaluation_policy"] == bindings["evaluation_policy"] == identity["evaluation_policy"]
     for key in keys:
         with pytest.raises(ValueError, match=key):
             runner.check_resume({**data, key: terra}, data)
+    # The evaluation method is part of the identity: a report cannot resume under another policy.
+    with pytest.raises(ValueError, match="evaluation_policy"):
+        runner.check_resume({**data, "evaluation_policy": hb.evaluation_policy.resolve("T001", requested="legacy-v5")}, data)
     calls = []
     monkeypatch.setattr(hb.subprocess, "run", lambda command, **_: calls.append(command) or SimpleNamespace(returncode=1))
     (default[0] / f"{default[1]}.json").write_text("{}")

@@ -14,6 +14,20 @@ export BENCH_REPO="/绝对路径/3DGameAgentBench"
 
 **分发包不锁定代码版本。** `./evaluate` 使用 `BENCH_REPO` 中的入口，不与构包时的代码指纹比较。实际本地指纹会写入绑定和报告；题面、游戏快照、评分规格和包清单仍需完整匹配。默认建议从同一个 checkout 启动 Arena，避免部署或协议差异。代码升级后用新运行，旧报告原样保留。
 
+**评估方法策略（evaluation policy）。** 一次运行的可选评估行为由一份完整策略决定，策略是运行身份的一部分：换策略就是新运行，旧报告原样保留。四个设置：`advisory_model_rounds`（写计划次数：一次完整构建加若干次定向修复）、`withhold_scope`（复核发现适配器缺陷时按 `scenario` 整场景还是按 `atom` 只扣受影响的原子）、`freeze_clock`（`preparation` 表示准备状态发布后、第一次输入前由宿主暂停页面时钟）、`shared_trigger_scope`（同一父项原子共用一段触发流程时，每个原子只对自己 check 声明的观察项负责）。
+
+策略的来源按优先级：命令行 `--evaluation-policy <名称>`、该题的包内标记（`package.json` 的 `tasks.<题号>.evaluation_policy`）、包的标记（`package.json` 的 `evaluation_policy`，构包时用 `build --evaluation-policy` 写入）、题号规则（`app/services/evaluation_policies.json` 的 `task_rules`）、默认策略 `default`。来源只作溯源记录，写在 `result-binding.json` 的 `evaluation_policy_source` 与预检输出里，不进入运行 ID；因此显式写 `--evaluation-policy default` 与不写是同一个运行。
+
+内置策略：`default`（3 轮、原子级扣下、准备期冻结时钟）与 `legacy-v5`（策略机制之前的行为：2 轮、按场景扣下、不冻结）。`shared-trigger-scope` 是 `default` 之上再启用共享触发范围解读，题号规则已按 54 题扫描结果登记了需要的题（第 1 组 9 题及 T091/T092/T099/T102/T110/T089/T090/T165/T122）。不带策略的运行与 `legacy-v5` 完全一致；Arena 不支持该字段时会先报错，不会静默按自己的行为评估。
+
+报告的 `summary.evaluation_policy` 复记本次运行的策略，`summary.atom_statistics` 给出末个已评估检查点的原子级计数（PASS/FAIL/UNKNOWN/扣下、未决前置的影响、两次判分不一致的原因、任一判分位 PASS 的比例）。父项仍是全或无，原子统计是诊断，不替代父项分。想对已有报告离线重算，无需新运行：
+
+```bash
+.venv/bin/python scripts/hardbench_atom_pass_rate.py "/输出目录/<运行ID>.json" [更多报告 ...] [--json 明细.json]
+```
+
+**证据量超出模型输入预算时**，宿主先按既有方式压缩传输；仍超限且场景的每个选择项都绑定到单个可稀疏判定的冻结原子时，会对**该次判分的每个场景**做确定性抽稀：每个场景保留全部锚点（首尾、读取错误、动作边界）并按比例均匀保留其余样本，逐场景在 `judgment_sample_thinning` 里声明原始数量、实际供给数量和被省略的原始下标区间，判分模型只能引用实际供给的下标。归档的 `runtime.json`、图片、事件和动作不受影响；单场景判分与批量判分同一规则。
+
 **直连 Terra API**：在预检和正式命令中都加 `--judge-harness deepseek-api+gpt-6.1-terra@xhigh`，可与 `--final-round-only` 合用。`deepseek-api+` 是现有执行器的命名前缀，不会把请求送到 DeepSeek。启动器和 Arena 服务都需要从环境取得 `JUDGE_API_KEY` 和 `JUDGE_BASE_URL`；后者须为获准使用该模型的服务商 HTTPS API 基址（如 `https://api.openai.com/v1`）或完整 Chat Completions 地址，不要填代理地址、URL 密钥或查询参数。不要将密钥写入命令、配置文件或评估包。
 
 规格复核、场景构建、进度和判分使用同一模型；直接发送 `reasoning_effort=xhigh` 和 `max_completion_tokens`（默认 32768，可通过 `JUDGE_MAX_OUTPUT_TOKENS` 调整），不发送 `max_tokens` 或 `temperature`。不支持其他协议、禁用推理、curl 或替代传输。预检只检查本地配置，不验证账号权限；正式运行在复核前核对 Arena 的非密设置。端点哈希、协议、模型和实发参数属于运行身份；改变端点或预算需新运行，只轮换密钥不改变运行 ID。连接失败或服务商返回不同模型时不切换到 Codex。
