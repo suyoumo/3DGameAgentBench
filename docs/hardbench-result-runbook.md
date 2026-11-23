@@ -18,7 +18,9 @@ export BENCH_REPO="/绝对路径/3DGameAgentBench"
 
 策略的来源按优先级：命令行 `--evaluation-policy <名称>`、该题的包内标记（`package.json` 的 `tasks.<题号>.evaluation_policy`）、包的标记（`package.json` 的 `evaluation_policy`，构包时用 `build --evaluation-policy` 写入）、题号规则（`app/services/evaluation_policies.json` 的 `task_rules`）、默认策略 `default`。来源只作溯源记录，写在 `result-binding.json` 的 `evaluation_policy_source` 与预检输出里，不进入运行 ID；因此显式写 `--evaluation-policy default` 与不写是同一个运行。
 
-内置策略：`default`（3 轮、原子级扣下、准备期冻结时钟）与 `legacy-v5`（策略机制之前的行为：2 轮、按场景扣下、不冻结）。`shared-trigger-scope` 是 `default` 之上再启用共享触发范围解读，题号规则已按 54 题扫描结果登记了需要的题（第 1 组 9 题及 T091/T092/T099/T102/T110/T089/T090/T165/T122）。不带策略的运行与 `legacy-v5` 完全一致；Arena 不支持该字段时会先报错，不会静默按自己的行为评估。
+内置策略：`default`（2 轮、原子级扣下、准备期冻结时钟）与 `legacy-v5`（策略机制之前的行为：2 轮、按场景扣下、不冻结）。
+
+**修复轮数按需开启。** 默认 2 轮（一次完整构建加一次定向修复）。需要第二次定向修复时三种开法，只改轮数、其余设置不动：单次运行加 `--evaluation-rounds 3`（1–5 均可）；构包时 `build --evaluation-rounds 3` 写入包标记；或在 `evaluation_policies.json` 的 `task_rules` 里给某题加 `"settings": {"advisory_model_rounds": 3}`。题号规则已为 T009、T016 开启 3 轮（第 1 组补丁报告：这两题一轮修复补不完）。轮数是运行身份的一部分，改轮数即新运行；`legacy-v5` 仍是 2 轮。`shared-trigger-scope` 是 `default` 之上再启用共享触发范围解读，题号规则已按 54 题扫描结果登记了需要的题（第 1 组 9 题及 T091/T092/T099/T102/T110/T089/T090/T165/T122）。不带策略的运行与 `legacy-v5` 完全一致；Arena 不支持该字段时会先报错，不会静默按自己的行为评估。
 
 报告的 `summary.evaluation_policy` 复记本次运行的策略，`summary.atom_statistics` 给出末个已评估检查点的原子级计数（PASS/FAIL/UNKNOWN/扣下、未决前置的影响、两次判分不一致的原因、任一判分位 PASS 的比例）。父项仍是全或无，原子统计是诊断，不替代父项分。想对已有报告离线重算，无需新运行：
 
