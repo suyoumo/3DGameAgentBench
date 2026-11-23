@@ -147,14 +147,35 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def sha256_tree(path: Path) -> str:
+def chromium_profile_roots(workspace: Path) -> set[Path]:
+    """Recognize Chromium user-data directories created by game self-tests."""
+    candidates = [workspace / ".scratch" / "profile"]
+    tests = workspace / "_test"
+    if tests.is_dir() and not tests.is_symlink():
+        candidates.extend(
+            item for item in tests.iterdir()
+            if re.fullmatch(r"(?:profile-\d+-\d+|prof-\d+)", item.name)
+        )
+    return {
+        profile.relative_to(workspace) for profile in candidates
+        if not profile.is_symlink() and not profile.parent.is_symlink()
+        and not (profile / "Default").is_symlink()
+        and all((profile / name).is_file() and not (profile / name).is_symlink()
+                for name in ("Local State", "Last Version", "Default/Preferences"))
+    }
+
+
+def sha256_tree(path: Path, *, exclude_chromium_profiles: bool = False) -> str:
     digest = hashlib.sha256()
     if not path.exists():
         return digest.hexdigest()
     skip_dirs = {"node_modules", ".git", "__pycache__", ".venv"}
+    profiles = chromium_profile_roots(path) if exclude_chromium_profiles else set()
     for item in sorted(p for p in path.rglob("*") if p.is_file()):
         relative_path = item.relative_to(path)
-        if any(part in skip_dirs for part in relative_path.parts[:-1]):
+        if any(part in skip_dirs for part in relative_path.parts[:-1]) or any(
+            relative_path.is_relative_to(profile) for profile in profiles
+        ):
             continue
         relative = relative_path.as_posix()
         digest.update(relative.encode())
@@ -162,6 +183,17 @@ def sha256_tree(path: Path) -> str:
         digest.update(sha256_file(item).encode())
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+def workspace_sha256(workspace: Path) -> str:
+    return sha256_tree(workspace, exclude_chromium_profiles=True)
+
+
+def workspace_matches(workspace: Path, expected: str) -> bool:
+    if workspace_sha256(workspace) == expected:
+        return True
+    # Existing reports can contain the original fingerprint, including profiles.
+    return bool(chromium_profile_roots(workspace)) and sha256_tree(workspace) == expected
 
 
 def protocol_sha256() -> str:
@@ -1349,11 +1381,14 @@ def publish_round_checkpoint(
         }
 
     excluded: list[str] = []
+    profiles = chromium_profile_roots(workspace)
     with tempfile.TemporaryDirectory(prefix="archive-checkpoint-", dir=task_out) as temporary:
         sanitized = Path(temporary) / "game"
         secure_directory(sanitized)
         for source in sorted(workspace.rglob("*")):
             relative = source.relative_to(workspace)
+            if any(relative.is_relative_to(profile) for profile in profiles):
+                continue
             if any(part in {"node_modules", ".git", ".venv", "__pycache__"} for part in relative.parts):
                 continue
             if source.is_symlink():
@@ -1368,11 +1403,14 @@ def publish_round_checkpoint(
                 destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 shutil.copyfile(source, destination)
                 os.chmod(destination, 0o600)
+        metadata = {"round": round_number, "excluded_credentials": excluded}
+        if profiles:
+            metadata["excluded_chromium_profiles"] = sorted(path.as_posix() for path in profiles)
         published = publish_checkpoint(
             sanitized,
             checkpoint_parent,
             "game",
-            metadata={"round": round_number, "excluded_credentials": excluded},
+            metadata=metadata,
             previous_checkpoint=previous,
         )
     return {
@@ -1714,13 +1752,8 @@ async def _run_task(
         expected_hash = (
             report["rounds"][-1].get("workspace_sha256") if report["rounds"] else None
         )
-        if (
-            expected_hash
-            and await asyncio.to_thread(
-                sha256_tree,
-                task_out / "ws",
-            )
-            != expected_hash
+        if expected_hash and not await asyncio.to_thread(
+            workspace_matches, workspace, expected_hash
         ):
             raise ValueError(f"workspace changed after completed run for {name}")
         await finalize_archive_uninterruptibly(
@@ -1743,7 +1776,7 @@ async def _run_task(
         )
         report["workspace_prepared"] = True
         report["workspace_baseline_sha256"] = await asyncio.to_thread(
-            sha256_tree,
+            workspace_sha256,
             workspace,
         )
         report["updated_at"] = utc_now()
@@ -1781,17 +1814,20 @@ async def _run_task(
 
     done = finalized_prefix(report, task_out)
     if not report["rounds"] and report.get("workspace_baseline_sha256"):
-        workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
-        if workspace_hash != report["workspace_baseline_sha256"]:
+        if not await asyncio.to_thread(
+            workspace_matches, workspace, report["workspace_baseline_sha256"]
+        ):
             raise ValueError(f"workspace changed before first round for {name}")
     if done and len(report["rounds"]) == done:
         expected_hash = report["rounds"][-1].get("workspace_sha256")
-        workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
-        if expected_hash and workspace_hash != expected_hash:
+        if expected_hash and not await asyncio.to_thread(
+            workspace_matches, workspace, expected_hash
+        ):
             raise ValueError(f"workspace changed after finalized round for {name}")
     if report.get("status") == "interrupted" and report.get("workspace_sha256"):
-        workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
-        if workspace_hash != report["workspace_sha256"]:
+        if not await asyncio.to_thread(
+            workspace_matches, workspace, report["workspace_sha256"]
+        ):
             raise ValueError(f"workspace changed after interruption for {name}")
 
     server, port = serve_dir(workspace)
@@ -2293,7 +2329,7 @@ async def _run_task(
                 record["chain_aborted"] = True
                 record["failure_reason"] = f"non-retryable infrastructure: {infra_kind}"
                 record["workspace_sha256"] = await asyncio.to_thread(
-                    sha256_tree,
+                    workspace_sha256,
                     workspace,
                 )
                 report["status"] = "failed"
@@ -2318,7 +2354,7 @@ async def _run_task(
                     record["snapshot_sha256"] = sha256_file(snapshot)
                     record["index_bytes"] = index_path.stat().st_size
                 record["workspace_sha256"] = await asyncio.to_thread(
-                    sha256_tree,
+                    workspace_sha256,
                     workspace,
                 )
                 record["finalized_at"] = utc_now()
@@ -2391,7 +2427,7 @@ async def _run_task(
                 previous_checkpoint,
             )
             record["workspace_sha256"] = await asyncio.to_thread(
-                sha256_tree,
+                workspace_sha256,
                 workspace,
             )
             record["status"] = "complete"
@@ -2431,7 +2467,7 @@ async def _run_task(
         if current_attempt is not None and current_attempt.get("status") == "running":
             current_attempt["status"] = "interrupted"
             current_attempt["finished_at"] = utc_now()
-        workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
+        workspace_hash = await asyncio.to_thread(workspace_sha256, workspace)
         if current_record is not None:
             current_record["status"] = "interrupted"
             current_record["workspace_sha256"] = workspace_hash
@@ -2452,7 +2488,7 @@ async def _run_task(
             current_attempt["error"] = redact_diagnostic(
                 f"{type(exc).__name__}: {exc}", 800
             )
-        workspace_hash = await asyncio.to_thread(sha256_tree, workspace)
+        workspace_hash = await asyncio.to_thread(workspace_sha256, workspace)
         if current_record is not None and current_record.get("status") == "running":
             current_record["status"] = "interrupted"
             current_record["workspace_sha256"] = workspace_hash
