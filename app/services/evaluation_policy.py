@@ -90,10 +90,17 @@ def _table():
         owners = set()
         for rule in rules:
             if (not isinstance(rule, dict) or not {"policy", "tasks"} <= set(rule)
-                    or set(rule) - {"policy", "reason", "tasks"}):
+                    or set(rule) - {"policy", "reason", "tasks", "settings"}):
                 raise ValueError(f"{TABLE.name}: invalid task rule")
             if rule["policy"] not in resolved:
                 raise ValueError(f"{TABLE.name}: task rule names unknown policy {rule['policy']!r}")
+            overrides = rule.get("settings", {})
+            if not isinstance(overrides, dict) or set(overrides) - set(LEGACY):
+                raise ValueError(f"{TABLE.name}: task rule settings must only override known settings")
+            try:
+                _check_settings({**resolved[rule["policy"]], **overrides})
+            except ValueError as error:
+                raise ValueError(f"{TABLE.name}: task rule for {rule['tasks'][:1]}: {error}") from error
             tasks = rule["tasks"]
             if (not isinstance(tasks, list) or not tasks
                     or any(not isinstance(task, str) or not task.strip() for task in tasks)):
@@ -106,30 +113,52 @@ def _table():
         raise ValueError(f"{TABLE.name}: invalid table ({error})") from error
 
 
-def resolve(task=None, *, package=None, requested=None):
+def _marker(value, resolved):
+    """(policy name, setting overrides) of one marker: a name or {name, settings}."""
+    if isinstance(value, str):
+        return value, {}
+    if isinstance(value, dict) and set(value) <= {"name", "settings"} and isinstance(value.get("name"), str):
+        settings = value.get("settings", {})
+        if not isinstance(settings, dict) or set(settings) - set(LEGACY):
+            raise ValueError("A policy marker's settings must only override known settings")
+        return value["name"], settings
+    raise ValueError("An evaluation policy marker is a policy name or {name, settings}")
+
+
+def resolve(task=None, *, package=None, requested=None, rounds=None):
     """The effective policy of one task and where it came from.
 
-    Order: a requested name, the task's own package marker, the package marker, the task-number
-    rules, then the default. A requested name always wins, so any task can be run under any policy.
+    The base name comes from the first source that names one: the command line, the task's own
+    package marker, the package marker, the task-number rules, then the default. Setting overrides
+    are applied on top of that base: the marker's or rule's own `settings`, then a per-run
+    `rounds` argument, which is therefore the only override that wins over everything.
     """
     resolved, rules = _table()
     tasks = (package or {}).get("tasks") or {}
-
-    def named(source, name):
-        if name is None:
-            return None
-        if not isinstance(name, str) or name not in resolved:
+    candidates = [
+        ("command_line", requested),
+        ("package", (tasks[task] or {}).get("evaluation_policy") if task in tasks else None),
+        ("package", (package or {}).get("evaluation_policy")),
+        *(("task_rule", rule) for rule in rules if task in rule["tasks"]),
+    ]
+    base, overrides, source = DEFAULT, {}, DEFAULT
+    for candidate_source, value in candidates:
+        if value is None:
+            continue
+        if candidate_source == "task_rule":
+            name, extra = value["policy"], value.get("settings", {})
+        else:
+            name, extra = _marker(value, resolved)
+        if name not in resolved:
             raise ValueError(f"Unknown evaluation policy {name!r}; known: {sorted(resolved)}")
-        return {"schema": SCHEMA, "name": name, "source": source, "settings": resolved[name]}
-    for source, name in (
-            ("command_line", requested),
-            ("package", (tasks[task] or {}).get("evaluation_policy") if task in tasks else None),
-            ("package", (package or {}).get("evaluation_policy")),
-            *(("task_rule", rule["policy"]) for rule in rules if task in rule["tasks"])):
-        policy = named(source, name)
-        if policy is not None:
-            return policy
-    return {"schema": SCHEMA, "name": DEFAULT, "source": DEFAULT, "settings": resolved[DEFAULT]}
+        base, overrides, source = name, extra, candidate_source
+        break
+    settings = dict(resolved[base])
+    settings.update(overrides)
+    if rounds is not None:
+        settings["advisory_model_rounds"] = rounds
+    return {"schema": SCHEMA, "name": base, "source": source,
+            "settings": _check_settings(settings)}
 
 
 def policy_settings(policy):

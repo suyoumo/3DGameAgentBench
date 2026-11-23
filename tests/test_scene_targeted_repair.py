@@ -1240,7 +1240,11 @@ def verdict_for_plan(work, spec):
 
 
 def default_policy():
-    return evaluation_policy.bindable(evaluation_policy.resolve('T062'))   # no task rule
+    return evaluation_policy.bindable(evaluation_policy.resolve('T062'))   # no task rule: two rounds
+
+
+def three_round_policy():
+    return evaluation_policy.bindable(evaluation_policy.resolve('T062', rounds=3))
 
 
 def stub_execution(monkeypatch, executed, freezes):
@@ -1270,7 +1274,7 @@ def test_the_policy_budget_pays_for_a_second_targeted_repair(game, tmp_path, mon
         return verdict_for_plan(work, spec)
 
     stub_execution(monkeypatch, executed, freezes)
-    results, _ = run(game, tmp_path, spec, model, policy=default_policy())
+    results, _ = run(game, tmp_path, spec, model, policy=three_round_policy())
     # One build plus two targeted repairs, then the repaired scene runs beside the accepted one.
     assert len(builds) == 3 and executed == [['first', 'second']]
     assert freezes == [True]                      # the default policy freezes the prepared clock
@@ -1304,8 +1308,15 @@ def test_without_a_policy_the_budget_still_stops_after_one_repair(game, tmp_path
     second.mkdir()
     builds.clear()
     executed.clear()
-    run(game, second, spec, model, policy=default_policy())
+    run(game, second, spec, model, policy=three_round_policy())
     assert len(builds) == 3
+    # The default policy spends the pre-review budget: one build and one repair.
+    third = tmp_path / 'default'
+    third.mkdir()
+    builds.clear()
+    executed.clear()
+    run(game, third, spec, model, policy=default_policy())
+    assert len(builds) == 2
 
 
 def test_a_global_defect_that_cannot_be_rebuilt_still_publishes_a_judgment(game, tmp_path, monkeypatch):
@@ -1328,7 +1339,7 @@ def test_a_global_defect_that_cannot_be_rebuilt_still_publishes_a_judgment(game,
         return verdict_for_plan(work, spec)
 
     stub_execution(monkeypatch, executed, freezes)
-    results, proof = run(game, tmp_path, spec, model, policy=default_policy())
+    results, proof = run(game, tmp_path, spec, model, policy=three_round_policy())
     # Every rebuild was unusable, yet the last complete plan still yields an evaluator-error judgment.
     # Every scene is withheld, so the executor is never started.
     assert len(builds) == 3 and executed == []

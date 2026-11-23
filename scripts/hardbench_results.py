@@ -74,7 +74,7 @@ def write_launcher(package):
         launcher.replace(package / "evaluate")
 
 
-def build(group, assignments, dest, projections=None, policy=None):
+def build(group, assignments, dest, projections=None, policy=None, rounds=None):
     dest = dest.resolve()
     if dest.exists():
         raise ValueError(f"Package already exists: {dest}")
@@ -123,10 +123,13 @@ def build(group, assignments, dest, projections=None, policy=None):
         if projections:
             shutil.copyfile(projections, stage / "blind-projections.json")
             index["projection_sha256"] = sha(stage / "blind-projections.json")
-        if policy is not None:
+        if policy is not None or rounds is not None:
             # The package marker: every task in it runs under this policy unless named otherwise.
-            evaluation_policy.resolve(package={"tasks": {}}, requested=policy)
-            index["evaluation_policy"] = policy
+            marker = policy if rounds is None else {
+                "name": policy or evaluation_policy.DEFAULT,
+                "settings": {"advisory_model_rounds": rounds}}
+            evaluation_policy.resolve(package={"tasks": {}}, requested=marker)
+            index["evaluation_policy"] = marker
         atomic_write_json(stage / "package.json", index)
         write_launcher(stage)
         shutil.copyfile(REPO / "docs/hardbench-result-runbook.md", stage / "README.md")
@@ -418,7 +421,7 @@ def game_files(result, n, archive_hashes=None, *, authoring=None):
 
 
 def bind(package, result, requested, work_base, *, authoring=None,
-         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS, final_round_only=False, policy=None):
+         judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS, final_round_only=False, policy=None, rounds=None):
     if judge_harness == terra_judge.HARNESS:
         api = {"judge_api": terra_judge.DirectJudge.configured().identity}
     elif judge_harness.endswith(CODEX_XHIGH_SUFFIX) and scene_codex_model(judge_harness, allow_xhigh=True):
@@ -437,7 +440,7 @@ def bind(package, result, requested, work_base, *, authoring=None,
     task = index["tasks"][key]
     # The evaluation method is part of this run's identity, like the evaluator fingerprint.
     # Where the policy was picked from is recorded beside the identity, not inside it.
-    origin = evaluation_policy.resolve(key, package=index, requested=policy)
+    origin = evaluation_policy.resolve(key, package=index, requested=policy, rounds=rounds)
     resolved = evaluation_policy.bindable(origin)
     private = package / key
     for name, expected in task["hashes"].items():
@@ -529,6 +532,8 @@ def main():
     pack.add_argument("--projections", type=Path)
     pack.add_argument("--evaluation-policy", dest="policy",
                       help="Name of the evaluation policy to record as this package's marker")
+    pack.add_argument("--evaluation-rounds", dest="rounds", type=int, choices=range(1, 6),
+                      help="Record this write-plan budget (1..5 rounds) in the package marker")
     run = sub.add_parser("run")
     run.add_argument("result", type=Path)
     run.add_argument("--package", required=True, type=Path)
@@ -542,6 +547,9 @@ def main():
     run.add_argument("--evaluation-policy", dest="policy",
                      help="Named evaluation policy; it overrides the package marker and the task-number rules. "
                           "The policy is part of the run ID.")
+    run.add_argument("--evaluation-rounds", dest="rounds", type=int, choices=range(1, 6),
+                     help="Write-plan budget for this run (1..5 rounds, one complete build plus targeted "
+                          "repairs); it overrides the policy's advisory_model_rounds and is part of the run ID.")
     run.add_argument("--preflight-only", action="store_true")
     run.add_argument("--api", default="http://127.0.0.1:8404")
     args = parser.parse_args()
@@ -549,7 +557,8 @@ def main():
         if args.expected_evaluator is not None:
             require_loaded_evaluator(args.expected_evaluator)
         if args.action == "build":
-            print(build(args.group, args.assignments, args.output, args.projections, policy=args.policy))
+            print(build(args.group, args.assignments, args.output, args.projections,
+                        policy=args.policy, rounds=args.rounds))
             return
         output = args.output_dir.resolve()
         result = args.result.resolve(strict=True)
@@ -567,7 +576,7 @@ def main():
                 raise ValueError("Another process is evaluating this result") from None
             work, run_id = bind(args.package, result, args.task, output, authoring=authoring,
                                 judge_harness=args.judge_harness, final_round_only=args.final_round_only,
-                                policy=args.policy)
+                                policy=args.policy, rounds=args.rounds)
             report = work / f"{run_id}.json"
             command = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
                        str(work / "inputs/trajectory.json"), "--id", run_id, "--api", args.api,

@@ -23,7 +23,8 @@ def test_the_table_names_the_policies_and_the_default_changes_the_legacy_behavio
     assert {"default", "legacy-v5", "shared-trigger-scope"} <= set(resolved)
     assert resolved["legacy-v5"] == evaluation_policy.LEGACY
     default = resolved["default"]
-    assert (default["advisory_model_rounds"], default["withhold_scope"], default["freeze_clock"]) == (3, "atom", "preparation")
+    # Two rounds by default; a third targeted repair is opt-in per task or per run.
+    assert (default["advisory_model_rounds"], default["withhold_scope"], default["freeze_clock"]) == (2, "atom", "preparation")
     # The task-number policy is the default plus one setting.
     shared = resolved["shared-trigger-scope"]
     assert shared.pop("shared_trigger_scope") is True and shared == {k: v for k, v in default.items() if k != "shared_trigger_scope"}
@@ -31,6 +32,45 @@ def test_the_table_names_the_policies_and_the_default_changes_the_legacy_behavio
     numbers = [task for rule in rules for task in rule["tasks"]]
     assert len(numbers) == len(set(numbers)) and "T009" in numbers
     assert all(evaluation_policy.resolve(task)["name"] == rule["policy"] for rule in rules for task in rule["tasks"])
+    # Only the two tasks whose evidence shows one repair is not enough pay for a third round.
+    assert evaluation_policy.resolve("T009")["settings"]["advisory_model_rounds"] == 3
+    assert evaluation_policy.resolve("T016")["settings"]["advisory_model_rounds"] == 3
+    assert evaluation_policy.resolve("T010")["settings"]["advisory_model_rounds"] == 2
+
+
+def test_the_repair_budget_is_two_rounds_unless_a_task_names_a_larger_one():
+    assert evaluation_policy.resolve("T062")["settings"]["advisory_model_rounds"] == 2
+    assert evaluation_policy.resolve()["settings"]["advisory_model_rounds"] == 2
+    legacy = evaluation_policy.resolve("T009", requested="legacy-v5")
+    assert legacy["settings"]["advisory_model_rounds"] == 2          # the name wins over the rule
+
+
+def test_a_run_can_change_only_the_repair_budget():
+    base = evaluation_policy.resolve("T062")
+    spent = evaluation_policy.resolve("T062", rounds=3)
+    assert spent["name"] == base["name"] and spent["source"] == base["source"]
+    assert {key for key in base["settings"]
+            if base["settings"][key] != spent["settings"][key]} == {"advisory_model_rounds"}
+    assert spent["settings"]["advisory_model_rounds"] == 3
+    # An explicit per-run budget wins over a task rule too.
+    assert evaluation_policy.resolve("T009", rounds=2)["settings"]["advisory_model_rounds"] == 2
+    for bad in (0, 6, 2.5, True, "3"):
+        with pytest.raises(ValueError, match="advisory_model_rounds"):
+            evaluation_policy.policy_settings(evaluation_policy.resolve("T062", rounds=bad))
+
+
+def test_a_marker_can_override_one_setting_and_nothing_unknown():
+    marker = {"name": "default", "settings": {"advisory_model_rounds": 3}}
+    policy = evaluation_policy.resolve("T062", package={"evaluation_policy": marker})
+    assert (policy["name"], policy["source"], policy["settings"]["advisory_model_rounds"]) == (
+        "default", "package", 3)
+    assert policy["settings"]["withhold_scope"] == "atom"            # the rest of the base policy is kept
+    for broken in ({"name": "default", "settings": {"speed": 3}},
+                   {"name": "default", "settings": {"advisory_model_rounds": 9}},
+                   {"settings": {"advisory_model_rounds": 3}},
+                   {"name": "ghost"}, {"name": 3}):
+        with pytest.raises(ValueError):
+            evaluation_policy.resolve("T062", package={"evaluation_policy": broken})
 
 
 def test_a_task_gets_the_policy_of_its_rule_a_package_marker_or_the_command_line():
@@ -52,11 +92,11 @@ def test_a_task_gets_the_policy_of_its_rule_a_package_marker_or_the_command_line
 
 @pytest.mark.parametrize("requested", ["no-such-policy", "", 3, "Default"])
 def test_an_unknown_policy_name_is_rejected(requested):
-    with pytest.raises(ValueError, match="Unknown evaluation policy"):
+    with pytest.raises(ValueError, match="policy"):
         evaluation_policy.resolve("T009", requested=requested)
-    with pytest.raises(ValueError, match="Unknown evaluation policy"):
+    with pytest.raises(ValueError, match="policy"):
         evaluation_policy.resolve("T009", package={"evaluation_policy": requested})
-    with pytest.raises(ValueError, match="Unknown evaluation policy"):
+    with pytest.raises(ValueError, match="policy"):
         evaluation_policy.resolve("T009", package={"tasks": {"T009": {"evaluation_policy": requested}}})
 
 
@@ -193,6 +233,25 @@ def test_build_records_the_package_marker_and_refuses_an_unknown_policy(example)
     with pytest.raises(ValueError, match="Unknown evaluation policy"):
         hb.build(group, assignments, workspace.parent / "ghost", policy="ghost")
     assert not (workspace.parent / "ghost").exists()
+
+
+def test_the_cli_rounds_option_reaches_the_bound_run(example, monkeypatch):
+    pack, result, workspace = example
+    three = hb.bind(pack, result, None, workspace, rounds=3)
+    identity = hb.read(three[0] / "result-binding.json")["identity"]
+    assert identity["evaluation_policy"]["settings"]["advisory_model_rounds"] == 3
+    assert hb.bind(pack, result, None, workspace) != three          # a different budget is a different run
+    data = runner.prepare(three[0] / "inputs/trajectory.json")
+    payload = runner.submission_payload(SimpleNamespace(id=three[1]), data,
+                                        {**data["rounds"][0], "rubric_specification": {}})
+    assert payload["evaluation_policy"]["settings"]["advisory_model_rounds"] == 3
+    # The option is a run input, so it cannot be changed on resume.
+    with pytest.raises(ValueError, match="evaluation_policy"):
+        runner.check_resume({**data, "evaluation_policy": evaluation_policy.bindable(
+            evaluation_policy.resolve("T001", rounds=2))}, data)
+    monkeypatch.setattr(hb.sys, "argv", ["hardbench_results.py", "run", str(result), "--package", str(pack),
+                                         "--output-dir", str(workspace), "--evaluation-rounds", "3"])
+    assert hb.main() == 1
 
 
 def test_the_cli_name_reaches_the_bound_run(example, monkeypatch):
