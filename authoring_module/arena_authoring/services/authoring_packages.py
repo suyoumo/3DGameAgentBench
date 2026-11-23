@@ -13,6 +13,8 @@ import shutil
 import stat
 import uuid
 import zipfile
+from collections import deque
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,10 +38,12 @@ from arena_authoring.models import (
     DraftTask,
 )
 from arena_authoring.services import authoring_checkpoints, authoring_exports, authoring_execution, authoring_lanes
+from arena_authoring.services.attempt_logs import HEADER as ATTEMPT_LOG_HEADER, ToolProgressEncoder, iter_log_lines
 
 
 FORMAT_NAME = "arena-authoring-task-package"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+SUPPORTED_VERSIONS = {1, FORMAT_VERSION}
 MANIFEST_NAME = "manifest.json"
 MARKER_NAME = ".arena-task-package.json"
 ACTIVE_ATTEMPT_STATES = {"starting", "running", "publishing", "cancelling"}
@@ -211,14 +215,7 @@ def _usage_from_lines(lines: list[str]) -> list[dict[str, int]]:
     return usage
 
 
-def _conversation_document(attempt: AuthoringRoundAttempt, prompt: str, lines: list[str], source: str) -> dict:
-    events = []
-    invalid_lines = []
-    for index, line in enumerate(lines, start=1):
-        try:
-            events.append(json.loads(line))
-        except (TypeError, json.JSONDecodeError):
-            invalid_lines.append({"line": index, "text": str(line)})
+def _conversation_document(attempt: AuthoringRoundAttempt, prompt: str, log_path: str, source: str) -> dict:
     return {
         "round_position": attempt.round_position,
         "attempt_ordinal": attempt.attempt_ordinal,
@@ -226,13 +223,45 @@ def _conversation_document(attempt: AuthoringRoundAttempt, prompt: str, lines: l
         "input": {"role": "user", "content": prompt},
         "history": {
             "source": source,
+            "log_path": log_path,
             "complete": source == "full_jsonl",
             "missing": source == "missing",
             "bounded_log_truncated": attempt.log_truncated,
         },
-        "events": events,
-        "invalid_lines": invalid_lines,
     }
+
+
+def _pack_attempt_log(lines: Iterable[str]) -> tuple[bytes, list[str]]:
+    encoder = ToolProgressEncoder()
+    payload = bytearray()
+    summary_lines = []
+    for line in iter_log_lines(lines):
+        if not payload:
+            payload.extend((ATTEMPT_LOG_HEADER + "\n").encode("utf-8"))
+        payload.extend((encoder.encode(line) + "\n").encode("utf-8"))
+        if any(key in line for key in ('"usage"', '"usageMetadata"', '"arena_session_continuity"')):
+            summary_lines.append(line)
+    return bytes(payload), summary_lines
+
+
+def _read_log_tail(path: Path) -> tuple[list[str], int, int]:
+    if not path.is_file():
+        return [], 0, 0
+    tail: deque[tuple[str, int]] = deque()
+    tail_bytes = 0
+    line_count = 0
+    with path.open(encoding="utf-8", errors="replace") as source:
+        for line in iter_log_lines(source):
+            line_count += 1
+            size = len(line.encode("utf-8")) + 1
+            if size > settings.authoring_log_max_bytes:
+                continue
+            while tail and (len(tail) >= 200 or tail_bytes + size > settings.authoring_log_max_bytes):
+                _, dropped_size = tail.popleft()
+                tail_bytes -= dropped_size
+            tail.append((line, size))
+            tail_bytes += size
+    return [line for line, _ in tail], line_count, tail_bytes
 
 
 def _session_continuity(lines: list[str]) -> dict | None:
@@ -409,11 +438,15 @@ def _verify_package_folder(root: Path) -> dict:
         marker = json.loads(marker_path.read_bytes())
         manifest_raw = manifest_path.read_bytes()
         manifest = json.loads(manifest_raw)
-        if marker != {"format": FORMAT_NAME, "version": FORMAT_VERSION, "package_id": marker.get("package_id")}:
+        version = marker.get("version")
+        if (
+            type(version) is not int or version not in SUPPORTED_VERSIONS
+            or marker != {"format": FORMAT_NAME, "version": version, "package_id": marker.get("package_id")}
+        ):
             raise AuthoringPackageError("package_invalid")
         if (
             manifest.get("format") != FORMAT_NAME
-            or manifest.get("version") != FORMAT_VERSION
+            or manifest.get("version") != version
             or manifest.get("package_id") != marker.get("package_id")
         ):
             raise AuthoringPackageError("package_invalid")
@@ -497,21 +530,23 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
             for attempt in attempts:
                 full_path = authoring_execution._attempt_log_path(lane_set.id, lane.ordinal, attempt.id)
                 if full_path.is_file() and not full_path.is_symlink():
-                    lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    with full_path.open(encoding="utf-8", errors="replace") as log:
+                        log_payload, summary_lines = _pack_attempt_log(log)
                     log_source = "full_jsonl"
                 elif attempt.log_tail_json:
-                    lines = list(attempt.log_tail_json)
+                    log_payload, summary_lines = _pack_attempt_log(attempt.log_tail_json)
                     log_source = "bounded_log_tail"
                 else:
-                    lines = []
+                    log_payload, summary_lines = b"", []
                     log_source = "missing"
                 stem = f"round-{attempt.round_position:02d}/attempt-{attempt.attempt_ordinal:02d}"
-                entries[f"{build_path}/logs/{stem}.jsonl"] = (("\n".join(lines) + "\n") if lines else "").encode("utf-8")
+                log_path = f"logs/{stem}.jsonl"
+                entries[f"{build_path}/{log_path}"] = log_payload
                 conversation = _conversation_document(
-                    attempt, prompt_by_round.get(attempt.round_position, ""), lines, log_source,
+                    attempt, prompt_by_round.get(attempt.round_position, ""), log_path, log_source,
                 )
                 entries[f"{build_path}/conversations/{stem}.json"] = _canonical_json(conversation)
-                usage = _usage_from_lines(lines)
+                usage = _usage_from_lines(summary_lines)
                 selected_usage = usage[-1] if usage else None
                 if selected_usage:
                     for key, value in selected_usage.items():
@@ -527,8 +562,8 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                 attempt_documents.append({
                     **_attempt_payload(attempt),
                     "log_source": log_source,
-                    "log_path": f"logs/{stem}.jsonl",
-                    "session_continuity": _session_continuity(lines),
+                    "log_path": log_path,
+                    "session_continuity": _session_continuity(summary_lines),
                 })
             entries[f"{build_path}/token-usage.json"] = _canonical_json({
                 "complete": all(item["usage"] is not None for item in usage_attempts),
@@ -733,7 +768,7 @@ async def import_task_package(db: AsyncSession, folder: Path) -> dict:
     root = folder.resolve()
     verified = _verify_package_folder(root)
     package = _read_json(root, "package.json")
-    if package.get("format") != FORMAT_NAME or package.get("version") != FORMAT_VERSION:
+    if package.get("format") != FORMAT_NAME or package.get("version") != _read_json(root, MARKER_NAME)["version"]:
         raise AuthoringPackageError("package_version_unsupported")
     task = _read_json(root, package.get("task", ""))
     rounds_document = _read_json(root, package.get("rounds_and_scoring", ""))
@@ -877,8 +912,13 @@ async def import_task_package(db: AsyncSession, folder: Path) -> dict:
                     attempt_id_map[source_attempt_id] = attempt_id
                     bounded = attempt_data.get("bounded_log") or {}
                     log_relative = f"{build_path}/{attempt_data.get('log_path')}"
+                    if not _safe_relative(log_relative):
+                        raise AuthoringPackageError("package_invalid")
                     log_path = root / log_relative
-                    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines() if log_path.is_file() else []
+                    try:
+                        log_tail, line_count, tail_bytes = _read_log_tail(log_path)
+                    except ValueError as error:
+                        raise AuthoringPackageError("package_invalid") from error
                     attempt = AuthoringRoundAttempt(
                         id=attempt_id,
                         lane_id=lane_id,
@@ -892,17 +932,21 @@ async def import_task_package(db: AsyncSession, folder: Path) -> dict:
                         generation_parameters_json=attempt_data.get("generation_parameters") if isinstance(attempt_data.get("generation_parameters"), dict) else {},
                         environment_policy_id=str(attempt_data.get("environment_policy_id") or lane.environment_policy_id),
                         owner_token=secrets.token_hex(16),
-                        log_tail_json=lines[-200:],
-                        log_line_count=int(bounded.get("line_count") or len(lines)),
-                        log_byte_count=min(int(bounded.get("byte_count") or sum(len(item.encode("utf-8")) + 1 for item in lines)), settings.authoring_log_max_bytes),
-                        log_truncated=bool(bounded.get("truncated")) or attempt_data.get("log_source") != "full_jsonl",
+                        log_tail_json=log_tail,
+                        log_line_count=int(bounded.get("line_count") or line_count),
+                        log_byte_count=min(int(bounded.get("byte_count") or tail_bytes), settings.authoring_log_max_bytes),
+                        log_truncated=(bool(bounded.get("truncated")) or len(log_tail) < line_count
+                                       or attempt_data.get("log_source") != "full_jsonl"),
                         exit_code=attempt_data.get("exit_code"),
                         terminal_reason=attempt_data.get("terminal_reason"),
                     )
                     db.add(attempt)
                     attempts_by_source[source_attempt_id] = attempt
                     target_log = authoring_execution._attempt_log_path(lane_set_id, lane.ordinal, attempt_id)
-                    target_log.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
+                    if log_path.is_file():
+                        shutil.copyfile(log_path, target_log)
+                    else:
+                        target_log.touch()
                     for event_data in attempt_data.get("events", []):
                         db.add(AuthoringAttemptEvent(
                             attempt_id=attempt_id,

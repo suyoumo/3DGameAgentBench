@@ -35,6 +35,7 @@ from arena_authoring.models import (
 )
 from arena_authoring.config import SESSION_EXECUTION_MODES, settings
 from arena_authoring.services import acp_provider, authoring_adapters, authoring_checkpoints, authoring_lanes, authoring_sessions, browser_preflight, capacity_backoff, cursor_cloud, kimi_failover
+from arena_authoring.services.attempt_logs import HEADER as ATTEMPT_LOG_HEADER, ToolProgressEncoder
 from arena_authoring.services.harness_invocation import resolve_command
 from arena_authoring.services.owned_process import OwnedProcessSpec, OwnedProcessTree, start_owned_process
 from arena_authoring.services.token_usage import export_token_usage
@@ -1170,9 +1171,14 @@ async def _run_attempt(
     try:
         full_log_path.parent.mkdir(parents=True, exist_ok=True)
         full_log = full_log_path.open("x", encoding="utf-8", newline="\n")
+        log_encoder = ToolProgressEncoder() if execution_mode == "acp_process" else None
+        if log_encoder is not None:
+            full_log.write(ATTEMPT_LOG_HEADER + "\n")
 
         def write_full_log(line: str) -> None:
             assert full_log is not None
+            if log_encoder is not None:
+                line = log_encoder.encode(line)
             full_log.write(line + "\n")
             full_log.flush()
 
