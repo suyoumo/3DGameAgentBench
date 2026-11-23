@@ -1,10 +1,13 @@
+import hashlib
 import json
+import shutil
 import time
 import zipfile
 from pathlib import Path
 
 from tests.test_authoring_execution import _AuthoringExecutionFixture
-from arena_authoring.services import authoring_packages
+from arena_authoring.services import authoring_execution, authoring_packages
+from arena_authoring.services.attempt_logs import HEADER as ATTEMPT_LOG_HEADER, iter_log_lines
 
 
 class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
@@ -83,6 +86,21 @@ class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
 
     def test_folder_and_zip_package_round_trip_restore_build_checkpoint_and_history(self):
         draft, lane_set, lane, attempt_id, terminal = self._run_first_round()
+        source_log = authoring_execution._attempt_log_path(lane_set["id"], lane["ordinal"], attempt_id)
+        progress = [
+            json.dumps({
+                "type": "[redacted]_session_update",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "fixture-tool",
+                    "status": "in_progress",
+                    "content": [{"type": "text", "text": "game output " * 120 + suffix}],
+                },
+            })
+            for suffix in ("first", "first, second")
+        ]
+        with source_log.open("a", encoding="utf-8") as log:
+            log.write("\n".join(progress) + "\n")
         checkpoint = terminal["checkpoints"][0]
         point = draft["rounds"][0]["scoring_points"][0]
         reviewed = self.client.post(
@@ -108,8 +126,14 @@ class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
         build = next((folder / "builds").iterdir())
         self.assertTrue((build / "build.json").is_file())
         self.assertTrue((build / "token-usage.json").is_file())
-        self.assertTrue((build / "conversations" / "round-01" / "attempt-01.json").is_file())
-        self.assertTrue((build / "logs" / "round-01" / "attempt-01.jsonl").is_file())
+        conversation = json.loads((build / "conversations/round-01/attempt-01.json").read_bytes())
+        log = build / conversation["history"]["log_path"]
+        self.assertNotIn("events", conversation)
+        self.assertTrue(conversation["history"]["complete"])
+        log_lines = log.read_text().splitlines()
+        self.assertEqual(log_lines[0], ATTEMPT_LOG_HEADER)
+        self.assertEqual(json.loads(log_lines[-1])["type"], "arena_tool_progress_delta")
+        self.assertEqual(list(iter_log_lines(log_lines))[-2:], progress)
         self.assertTrue((build / "checkpoints" / "cp1" / "index.html").is_file())
 
         downloaded = self.client.get(
@@ -146,6 +170,10 @@ class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
         self.assertEqual(execution.status_code, 200, execution.text)
         restored_lane = execution.json()["lanes"][0]
         self.assertEqual(len(restored_lane["attempts"]), 1)
+        restored_log = authoring_execution._attempt_log_path(
+            restored_set["id"], restored_set["lanes"][0]["ordinal"], restored_lane["attempts"][0]["id"],
+        )
+        self.assertEqual(restored_log.read_bytes(), log.read_bytes())
         self.assertEqual(len(restored_lane["checkpoints"]), 1)
         self.assertTrue(restored_lane["checkpoints"][0]["preview_url"])
         restored_review = self.client.get(
@@ -165,3 +193,33 @@ class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(imported_zip.status_code, 201, imported_zip.text)
         self.assertNotEqual(imported_zip.json()["draft_id"], imported_task["draft_id"])
+
+    def test_import_legacy_package_with_inline_conversation(self):
+        draft, _, _, _, _ = self._run_first_round()
+        exported = self.client.post(f"/api/drafts/{draft['id']}/task-package/export")
+        self.assertEqual(exported.status_code, 201, exported.text)
+        folder = self.root / "legacy"
+        shutil.copytree(exported.json()["folder_path"], folder)
+        build = next((folder / "builds").iterdir())
+        conversation_path = build / "conversations/round-01/attempt-01.json"
+        conversation = json.loads(conversation_path.read_bytes())
+        log_path = build / conversation["history"].pop("log_path")
+        with log_path.open(encoding="utf-8") as log:
+            original_lines = list(iter_log_lines(log))
+        log_path.write_text("\n".join(original_lines) + "\n", encoding="utf-8")
+        conversation["events"] = [json.loads(line) for line in original_lines]
+        conversation["invalid_lines"] = []
+        conversation_path.write_text(json.dumps(conversation), encoding="utf-8")
+        for name in ("package.json", authoring_packages.MARKER_NAME, authoring_packages.MANIFEST_NAME):
+            path = folder / name
+            data = json.loads(path.read_bytes())
+            data["version"] = 1
+            for item in data.get("files", []):
+                content = (folder / item["path"]).read_bytes()
+                item.update(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+            path.write_text(json.dumps(data), encoding="utf-8")
+        imported = self.client.post(
+            "/api/drafts/task-packages/import/folder", json={"folder_path": str(folder)},
+        )
+        self.assertEqual(imported.status_code, 201, imported.text)
+        self.assertEqual(imported.json()["checkpoint_count"], 1)

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from arena_authoring.config import AuthoringAdapterSpec, Settings
 from arena_authoring.database import Base, get_db
 from arena_authoring.main import app
+from arena_authoring.services.attempt_logs import HEADER as ATTEMPT_LOG_HEADER, iter_log_lines
 from arena_authoring.services.authoring_adapters import AuthoringAdapterAvailability, AuthoringAdapterProbe
 from arena_authoring.services.authoring_lanes import settings as lane_settings
 
@@ -730,6 +731,17 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
                     "values": ["fixture-secret", 100, True, None],
                 },
             })
+            for suffix in ("一", "一二"):
+                kwargs["on_event"]({
+                    "type": "acp_session_update",
+                    "session_id": "session-1",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tool-1",
+                        "status": "in_progress",
+                        "content": [{"type": "text", "text": "工具输出" * 100 + "fixture-secret" + suffix}],
+                    },
+                })
             return "end_turn"
 
         with patch("arena_authoring.services.authoring_adapters.AUTHORING_ADAPTER_SPECS", (acp,)), patch(
@@ -785,12 +797,22 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         logs = list((observed[0]["state_directory"].parent / "logs").glob("attempt-*.jsonl"))
         self.assertEqual(len(logs), 2)
         for log in logs:
-            events = [json.loads(line) for line in log.read_text().splitlines()]
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines[0], ATTEMPT_LOG_HEADER)
+            delta = next(json.loads(line) for line in lines if line.startswith('{"type":"arena_tool_progress_delta",'))
+            self.assertEqual(delta["update"]["status"], "in_progress")
+            events = [json.loads(line) for line in iter_log_lines(lines)]
             event = next(item for item in events if "update" in item)
             self.assertEqual(event["update"]["values"], ["[redacted]", 100, True, None])
             self.assertEqual(
                 event["update"]["content"]["text"],
                 "Built through ACP. [redacted][redacted][redacted] [redacted]quoted[redacted]",
+            )
+            tool_events = [item["update"] for item in events
+                           if item.get("update", {}).get("sessionUpdate") == "tool_call_update"]
+            self.assertEqual(
+                [item["content"][0]["text"] for item in tool_events],
+                ["工具输出" * 100 + "[redacted]" + suffix for suffix in ("一", "一二")],
             )
 
     def test_zcode_backend_reuses_session_client_retries_rate_limits_and_records_turn_trace(self):

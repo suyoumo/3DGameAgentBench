@@ -211,6 +211,11 @@ CLI 最终汇总替代中间消息计数，重试调用的消耗累计。未返�
 `status: "unavailable"`，未知字段为 `null`，不按零消耗处理。
 缓存和推理字段是明细，不再次加到总数；上下文窗口占用不作为消耗统计。
 
+ACP 日志对同一次工具调用的连续进度快照保存可逆增量，保留工具结束、错误和会话事件。
+读取完整事件流时，将日志文本传给 `arena_authoring.services.attempt_logs.iter_log_lines`。
+任务包 v2 的 `conversations/*.json` 通过 `history.log_path` 引用同一 build 下的事件流，
+避免把完整事件复制两次。新版仍可导入包含内嵌对话的 v1 任务包。
+
 GPT-6 的 Harness ID 为 `codex+gpt-6-astra`，使用模型 `gpt-6-astra`。
 造题器统一显示 Codex，内部使用 ACP；旧 `codex-acp+…` ID 继续兼容。
 

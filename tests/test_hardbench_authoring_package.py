@@ -2,6 +2,7 @@
 import asyncio
 import fcntl
 from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
@@ -10,6 +11,7 @@ from uuid import uuid4
 import pytest
 
 from arena_authoring.services import authoring_checkpoints, authoring_execution, authoring_packages
+from arena_authoring.services.attempt_logs import iter_log_lines
 from scripts import hardbench_results as hb
 from test_hardbench_results import example, source_fixture  # noqa: F401
 
@@ -68,6 +70,27 @@ def export():
     return Path(asyncio.run(authoring_packages.export_task_package(None, "fixture"))["folder_path"])
 
 
+def _convert_to_v1(root):
+    for conversation_path in root.glob("builds/*/conversations/round-*/attempt-*.json"):
+        build = conversation_path.parents[2]
+        conversation = json.loads(conversation_path.read_bytes())
+        log_path = build / conversation["history"].pop("log_path")
+        with log_path.open(encoding="utf-8") as log:
+            lines = list(iter_log_lines(log))
+        log_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        conversation["events"] = [json.loads(line) for line in lines]
+        conversation["invalid_lines"] = []
+        conversation_path.write_text(json.dumps(conversation), encoding="utf-8")
+    for name in ("package.json", authoring_packages.MARKER_NAME, authoring_packages.MANIFEST_NAME):
+        path = root / name
+        data = json.loads(path.read_bytes())
+        data["version"] = 1
+        for item in data.get("files", []):
+            content = (root / item["path"]).read_bytes()
+            item.update(size=len(content), sha256=sha256(content).hexdigest())
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+
 @pytest.mark.parametrize("explicit_build", [False, True])
 def test_official_export_binds_frozen_prompt_and_real_game(exported, explicit_build):
     pack, workspace, _ = exported
@@ -86,6 +109,22 @@ def test_official_export_binds_frozen_prompt_and_real_game(exported, explicit_bu
     assert not (work / "game/cp02/.env").exists()
     assert hb.read(work / "result-binding.json")["identity"]["result"] == str(build.resolve())
     assert hb.bind(pack, build if supplied == root else root, None, workspace) == (work, run_id)
+
+
+@pytest.mark.parametrize("explicit_build", [False, True])
+def test_legacy_v1_package_binds_and_passes_manifest_diagnostic(exported, explicit_build):
+    from scripts.inspect_authoring_package import inspect
+
+    pack, workspace, _ = exported
+    root = export()
+    _convert_to_v1(root)
+    build, = (root / "builds").iterdir()
+    supplied = build if explicit_build else root
+    assert hb.model_binding(supplied)["kind"] == "authoring_package_build"
+    work, _ = hb.bind(pack, supplied, None, workspace)
+    assert (work / "game/cp02/rounds/cp2/index.html").read_text() == "<html>real game 2</html>"
+    report = inspect(root)
+    assert report["header_matches"] and report["manifest_matches"]
 
 
 def test_cli_shares_resume_and_lock_between_root_and_build(exported, monkeypatch, capsys):
