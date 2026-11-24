@@ -980,7 +980,7 @@ def test_new_observation_window_cannot_bypass_complete_capture_receipts(tmp_path
 
     document = archived_release(tmp_path, visual=True, individual=True)
     run = document["artifacts"]["checkpoints"][0]["candidate"]
-    _set_fixture_binding(tmp_path, run, observe_before_action=0)
+    _set_fixture_binding(tmp_path, run, observe_before_action=0, required_phase="ready")
     # This older minimal fixture has no host capture receipts and cannot authorize a new window.
     with pytest.raises(InvalidAttempt, match="captured atom/case bindings changed|capture did not complete"):
         _verify_fixture_run(tmp_path, document)
