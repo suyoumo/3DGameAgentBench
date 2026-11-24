@@ -275,6 +275,13 @@ class Scenario(StrictModel):
                     or self.actions[index].kind not in {"press", "hold", "click", "mouse_down", "mouse_up", "wheel"}
                     or any(action.kind != "wait" for action in self.actions[:index])):
                 raise ValueError("observe_before_action requires a fresh unprepared page, waits, then a native input")
+            if index == 0 and check.required_phase is None and check.trigger_phase == "action":
+                # Only the original capture precedes an action boundary; evidence validation
+                # admits it solely with a required_phase witness, so no PASS/FAIL could pass.
+                # A navigation trigger instead admits same-document original captures itself.
+                raise ValueError("observe_before_action=0 leaves only the original capture, which counts as "
+                                 "pre-input proof only with required_phase; add a native wait before the input "
+                                 "or bind required_phase")
         return self
 
     @model_serializer(mode="wrap")

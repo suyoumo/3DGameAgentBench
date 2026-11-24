@@ -99,3 +99,30 @@ def test_native_prompt_removes_post_boundary_support_and_preserves_indices():
     assert {"kind": "image", "event_index": 2} not in legal
     assert "observe_before_action" in prompt
     assert runtime == original
+
+
+def _fixed_plan(actions, **binding):
+    from app.services.scene_harness import Plan
+    return Plan.model_validate({"summary": "Pre-input fixture", "scenarios": [{
+        "id": "start", "criterion_id": "C1", "goal": "Read the initial HUD",
+        "tests": "Observe the HUD, then press Enter", "forbidden": ["change state"],
+        "source_evidence": ["index.html"], "observe_js": "window.__arena_state",
+        "boot_js": "!!window.__arena_state", "actions": actions,
+        "atomic_checks": [{"atom_id": "a", "case_id": "default", **binding}]}]})
+
+
+def test_boundary_without_prior_wait_or_phase_is_rejected_at_plan_time():
+    # Only the original capture precedes action 0. Evidence validation admits that
+    # capture solely through required_phase, so this binding would reject every
+    # PASS/FAIL and exhaust all judgment repairs (T149 cp1 on three models).
+    with pytest.raises(ValueError, match="wait before the input or bind required_phase"):
+        _fixed_plan([{"kind": "press", "key": "Enter"}], observe_before_action=0)
+
+
+@pytest.mark.parametrize("actions,binding", [
+    ([{"kind": "wait", "ms": 500}, {"kind": "press", "key": "Enter"}], {"observe_before_action": 1}),
+    ([{"kind": "press", "key": "Enter"}], {"observe_before_action": 0, "required_phase": "title"}),
+])
+def test_satisfiable_pre_input_bindings_remain_valid(actions, binding):
+    check = _fixed_plan(actions, **binding).scenarios[0].atomic_checks[0]
+    assert check.observe_before_action == binding["observe_before_action"]
