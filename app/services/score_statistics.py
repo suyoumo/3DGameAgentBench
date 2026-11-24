@@ -94,6 +94,18 @@ def score_tracks(parents):
 ATOM_STATES = ("PASS", "FAIL", "BLOCKED_ADAPTER", "UNKNOWN")
 
 
+def judge_diagnostics(row):
+    """One judge row's atom diagnostics, from either shape it is stored in.
+
+    Live rows carry the list at `diagnostics`; saved reports write that key as null and keep
+    the list under `fusion`, so `row.get("diagnostics", fallback)` stops at the null.
+    """
+    if not isinstance(row, dict):
+        return []
+    fusion = row.get("fusion")
+    return row.get("diagnostics") or (fusion.get("diagnostics") if isinstance(fusion, dict) else None) or []
+
+
 def _atom_state(cases, state_of):
     """One status for an atom's cases: its worst one, a withheld case being an evaluator error."""
     states = {state_of(case) for case in cases}
