@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.services.score_statistics import atom_statistics
+from app.services.score_statistics import atom_statistics, judge_diagnostics
 
 
 def report_rows(path):
@@ -27,7 +27,7 @@ def report_rows(path):
         for row in run.get("judge_results", []):
             saved.setdefault(row.get("criterion_id"), row)
         parents = [{"weight": criterion.get("weight", 1),
-                    "diagnostics": (saved.get(criterion["id"]) or {}).get("diagnostics") or []}
+                    "diagnostics": judge_diagnostics(saved.get(criterion["id"]))}
                    for criterion in item.get("criteria", [])]
         if not parents:
             continue

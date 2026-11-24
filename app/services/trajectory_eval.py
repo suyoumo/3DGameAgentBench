@@ -3,7 +3,8 @@ import copy
 import math
 
 from probe_longhorizon.change_scoring import checkpoint_score, trajectory_score
-from app.services.score_statistics import atom_statistics, criterion_tracks, score_tracks, summarize_round_scores
+from app.services.score_statistics import (atom_statistics, criterion_tracks, judge_diagnostics,
+                                          score_tracks, summarize_round_scores)
 
 RUBRIC_CP_PROTOCOL = "rubric_cp_v1"
 FINAL_CHECKPOINT_SCOPE = "final_checkpoint"
@@ -167,7 +168,7 @@ def _judgments_completed(row, verdict):
         if not (type(required) is int and type(completed) is int and required > 0
                 and completed == required):
             return False
-    diagnostics = row.get("diagnostics", (row.get("fusion") or {}).get("diagnostics", []))
+    diagnostics = judge_diagnostics(row)
     if (row.get("unresolved_requirement_count")
             or (row.get("fusion") or {}).get("unresolved_requirement_count")
             or any(part.get("unknown_reason") == "unresolved_specification" for part in diagnostics)):
@@ -225,7 +226,7 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
                       "judgments_completed": completed, "processing_completed": completed,
                       "score_eligible": row.get("score_eligible", True)}
             parents.append(parent)
-            atom_inputs.append({"weight": weight, "diagnostics": row.get("diagnostics") or []})
+            atom_inputs.append({"weight": weight, "diagnostics": judge_diagnostics(row)})
             outcomes.append({**parent, "status": verdict.lower(),
                              "cause": "spec_unavailable" if spec_unavailable else None,
                              "reason": row.get("judge_reasoning") or row.get("evidence_text") or
