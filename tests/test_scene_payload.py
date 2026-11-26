@@ -1,7 +1,8 @@
 import copy
 import json
 
-from app.services.scene_payload import compact_judgment_material, scope_judgment_material
+from app.services.scene_payload import (_array_object_vector, _compact_runtime_rows,
+                                          compact_judgment_material, scope_judgment_material)
 
 
 def expand(material):
@@ -340,3 +341,44 @@ def test_identical_record_arrays_keep_the_smaller_literal_array_encoding():
     compact = _compact_readable_runtime(original)
     assert compact['runtime_observation_blocks']['encoding'].endswith('_v2')
     assert json.dumps(expand(compact)) == json.dumps(original['runtime.json'])
+
+
+def _decode_array_object_vector(vector):
+    columns = vector['array_object_columns']
+    values = [
+        [{key: column['value'] if 'value' in column else column['values'][row]
+          for key, column in zip(columns['keys'], slot, strict=True)}
+         for slot in columns['array_slots']]
+        for row in range(columns['row_count'])
+    ]
+    return [values[index] for index in vector['indices']] if 'indices' in vector else values
+
+
+def test_array_object_columns_preserve_shape_order_keys_and_negative_zero():
+    values = [
+        [{'id': 'A', 'distance': position, 'z': -0.0 if position % 2 else 0.0},
+         {'id': 'B', 'distance': None, 'z': 2.0}]
+        for position in range(8)
+    ]
+    vector = _array_object_vector(values, json.dumps)
+    assert json.dumps(_decode_array_object_vector(vector)) == json.dumps(values)
+    # Different key order or shape must fall back to the existing encoding.
+    assert _array_object_vector([[{'x': 1, 'y': 2}], [{'y': 2, 'x': 1}]], json.dumps) is None
+    assert _array_object_vector([[{'x': 1}], []], json.dumps) is None
+
+
+def test_runtime_rows_use_array_columns_only_when_shorter_and_stay_lossless():
+    rows = [
+        [{'long_repeated_field_name': 'horse', 'position': position + 0.123456789,
+          'steady_field': ['same value'] * 5}]
+        for position in range(10)
+    ]
+    expected = rows * 18
+    material = {'runtime.json': [{'samples': [{'actors': actors} for actors in expected]}]}
+    compact = _compact_runtime_rows(material)
+    assert material == {'runtime.json': [{'samples': [{'actors': actors} for actors in expected]}]}
+    assert len(json.dumps(compact)) < len(json.dumps(material))
+    table, = compact['runtime_row_tables']['tables']
+    vector, = [v for v in table['vectors'] if 'array_object_columns' in v]
+    assert 'indices' in vector
+    assert json.dumps(_decode_array_object_vector(vector)) == json.dumps(expected)

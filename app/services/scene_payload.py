@@ -510,6 +510,34 @@ def _compact_runtime_subtrees(material):
     return result if len(serialized(result)) < len(serialized(material)) else material
 
 
+def _array_object_vector(values, serialized):
+    """Encode a column of equal-shaped arrays while retaining list and key order."""
+    if len(values) < 2:
+        return None
+    first = values[0]
+    if not isinstance(first, list) or not first:
+        return None
+    if not isinstance(first[0], dict) or not first[0]:
+        return None
+    keys = list(first[0])
+    if any(not isinstance(row, list) or len(row) != len(first) or
+           any(not isinstance(item, dict) or list(item) != keys for item in row)
+           for row in values):
+        return None
+    slots = []
+    for index in range(len(first)):
+        columns = []
+        for key in keys:
+            column = [row[index][key] for row in values]
+            text = serialized(column[0])
+            if all(serialized(item) == text for item in column[1:]):
+                columns.append({'value': column[0]})
+            else:
+                columns.append({'values': column})
+        slots.append(columns)
+    return {'array_object_columns': {'row_count': len(values), 'keys': keys, 'array_slots': slots}}
+
+
 def _compact_runtime_rows(material):
     """Share named fixed fields and flat row columns, without dropping observations."""
     if not material.get('runtime.json') or 'runtime_row_tables' in material:
@@ -548,6 +576,12 @@ def _compact_runtime_rows(material):
         return result
 
     tables = []
+    array_instructions = (
+        ' A vector with array_object_columns reconstructs values before applying indices. For each '
+        'row from 0 to row_count - 1, build an array in array_slots order. For each slot, zip '
+        'keys with the slot columns to build an object in that key order. Read value for a constant '
+        'column and values[row_index] otherwise.'
+    )
 
     def encode_rows(rows, *, individual=False):
         if not rows or not all(isinstance(row, dict) for row in rows):
@@ -592,7 +626,18 @@ def _compact_runtime_rows(material):
                             if prefix:
                                 choices.append({'number_prefix': prefix,
                                                 'suffixes': [value[len(prefix):] for value in numbers], **extra})
-                    vectors.append(min(choices, key=lambda value: len(serialized(value))))
+                    best = min(choices, key=lambda value: len(serialized(value)))
+                    array_columns = _array_object_vector(values, serialized)
+                    if array_columns is not None:
+                        array_choices = [array_columns]
+                        if len(unique) < len(values):
+                            indexed_columns = _array_object_vector(unique, serialized)
+                            if indexed_columns is not None:
+                                array_choices.append({**indexed_columns, 'indices': indices})
+                        packed = min(array_choices, key=lambda value: len(serialized(value)))
+                        if len(serialized(packed)) + len(array_instructions) < len(serialized(best)):
+                            best = packed
+                    vectors.append(best)
                 refs.append(vector_ids[text])
             schemas.append({'field_order': [list(path) for path in group['paths']],
                             'fixed': restore(list(group['fixed'].items())),
@@ -623,6 +668,9 @@ def _compact_runtime_rows(material):
                 wait['checks'] = encode_rows(wait['checks'])
     if not tables:
         return material
+    array_instructions = array_instructions if any(
+        'array_object_columns' in vector for table in tables for vector in table['vectors']
+    ) else ''
     candidate = {**material, 'runtime.json': runtime, 'runtime_row_tables': {
         'encoding': 'lossless_named_columns_v1', 'reference_key': reference_key,
         'tables': tables,
@@ -644,7 +692,8 @@ def _compact_runtime_rows(material):
             'remains exact. No observation is inferred or carried forward. Each storage schema '
             'covers at most256 same-shape rows; it is not a game-state label. '
             'Runtime event/sample indices and screenshot paths are unchanged. Resolve the tables '
-            'before applying any separate runtime_value_pool decoder. Original files remain archived.')
+            'before applying any separate runtime_value_pool decoder. Original files remain archived.'
+            + array_instructions)
     }}
     return candidate if len(serialized(candidate)) < len(serialized(material)) else material
 
