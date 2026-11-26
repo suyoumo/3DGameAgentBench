@@ -138,6 +138,138 @@ def test_a_run_without_a_policy_keeps_the_behaviour_that_preceded_policies():
     assert evaluation_policy.policy_settings(legacy) == evaluation_policy.LEGACY
     assert evaluation_policy.policy_settings(None) != evaluation_policy.policy_settings(
         evaluation_policy.bindable(evaluation_policy.resolve("T009")))
+    assert evaluation_policy.policy_settings(None)["evidence_unit"] == "round"
+
+
+# --- settings added after policies were first bound ------------------------------------------
+
+OLD_KEYS = ("advisory_model_rounds", "withhold_scope", "freeze_clock", "shared_trigger_scope")
+
+
+def test_a_policy_bound_before_evidence_unit_existed_still_validates_as_round():
+    for name in ("default", "legacy-v5", "shared-trigger-scope"):
+        bound = picked(requested=name)
+        saved = {**bound, "settings": {key: bound["settings"][key] for key in OLD_KEYS}}
+        # A policy that keeps the earlier behaviour is bound exactly as before the setting existed.
+        assert evaluation_policy.validate_policy(json.loads(json.dumps(saved))) == saved == bound
+        assert evaluation_policy.policy_settings(saved)["evidence_unit"] == "round"
+        assert saved["settings"].keys() == set(OLD_KEYS)               # the caller's copy is not changed
+
+
+# Bound policies as main@096a31e resolved them for a task without a rule (T062), before evidence_unit
+# existed; the hash is judge_provenance.object_sha256 of the bindable policy, the run-ID input.
+ON_MAIN = {
+    ("default", None): ({"advisory_model_rounds": 2, "withhold_scope": "atom", "freeze_clock": "preparation",
+                         "shared_trigger_scope": False},
+                        "808d7227b68c95e957b8ee4ad2a62270c3b1e99b82461d9c025aa47416b4dc91"),
+    ("default", 3): ({"advisory_model_rounds": 3, "withhold_scope": "atom", "freeze_clock": "preparation",
+                      "shared_trigger_scope": False},
+                     "080127ef033836589ccb68711dea9a79820d234ba4ce3f9189dfad12119aeaa3"),
+    ("legacy-v5", None): ({"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
+                           "shared_trigger_scope": False},
+                          "c36a887b1768234acb484880d053fc94f1824e62537ea63fae63b776d0ed45bd"),
+    ("legacy-v5", 3): ({"advisory_model_rounds": 3, "withhold_scope": "scenario", "freeze_clock": "never",
+                        "shared_trigger_scope": False},
+                       "1dbbaa0bb0eea8134698a9154816a031208f3529410bf6715c09bb4bededb88e"),
+    ("shared-trigger-scope", None): ({"advisory_model_rounds": 2, "withhold_scope": "atom",
+                                      "freeze_clock": "preparation", "shared_trigger_scope": True},
+                                     "ac5ba059a6a0b31258d4dcc08fec41b3f4904b01f5a5d9adfc3bc8ca5cac3840"),
+    ("shared-trigger-scope", 3): ({"advisory_model_rounds": 3, "withhold_scope": "atom",
+                                   "freeze_clock": "preparation", "shared_trigger_scope": True},
+                                  "677b8bc42ae2581ef87f61250d6d7bbc2e0e7fff0f20b22c984076daebc61e39"),
+}
+
+
+@pytest.mark.parametrize("name, rounds", sorted(ON_MAIN, key=str))
+def test_policies_that_keep_the_earlier_behaviour_keep_their_identity(name, rounds):
+    from app.services.judge_provenance import object_sha256
+    settings, digest = ON_MAIN[name, rounds]
+    resolved = evaluation_policy.resolve("T062", requested=name, rounds=rounds)
+    assert list(resolved["settings"]) == list(OLD_KEYS) and resolved["settings"] == settings
+    bound = evaluation_policy.bindable(resolved)
+    assert bound == {"schema": evaluation_policy.SCHEMA, "name": name, "settings": settings}
+    assert object_sha256(bound) == digest
+    assert evaluation_policy.validate_policy(bound) == bound
+    assert evaluation_policy.policy_settings(bound) == {**settings, "evidence_unit": "round"}
+
+
+def test_a_bound_hardbench_run_carries_the_policy_it_carried_before(example):
+    from app.services.judge_provenance import object_sha256
+    pack, result, workspace = example
+    for name, rounds in (("default", None), ("legacy-v5", 3)):
+        work, _ = hb.bind(pack, result, None, workspace, policy=name, rounds=rounds)
+        bound = hb.read(work / "result-binding.json")["identity"]["evaluation_policy"]
+        assert bound["settings"] == ON_MAIN[name, rounds][0]
+        assert object_sha256(bound) == ON_MAIN[name, rounds][1]
+    work, _ = hb.bind(pack, result, None, workspace, policy="per-parent")
+    assert hb.read(work / "result-binding.json")["identity"]["evaluation_policy"]["settings"]["evidence_unit"] == "parent"
+
+
+def test_task_rules_keep_their_identity_too():
+    from app.services.judge_provenance import object_sha256
+    # T009: shared-trigger-scope with three rounds from its task rule.
+    assert object_sha256(picked("T009")) == ON_MAIN["shared-trigger-scope", 3][1]
+    assert evaluation_policy.resolve("T010")["settings"] == ON_MAIN["shared-trigger-scope", None][0]
+
+
+def test_only_a_departing_added_setting_is_bound():
+    per_parent = evaluation_policy.resolve("T149", requested="per-parent")
+    assert list(per_parent["settings"]) == [*OLD_KEYS, "evidence_unit"]
+    assert per_parent["settings"]["evidence_unit"] == "parent"
+    # A stored policy that names the earlier behaviour explicitly is the same policy as one that does not.
+    for name in ("default", "legacy-v5", "shared-trigger-scope"):
+        bound = picked("T062", requested=name)
+        explicit = {**bound, "settings": {**bound["settings"], "evidence_unit": "round"}}
+        assert evaluation_policy.validate_policy(explicit) == bound
+        assert evaluation_policy.policy_settings(explicit) == evaluation_policy.policy_settings(bound)
+    # A marker may name the earlier behaviour too; the run is the default run.
+    marker = {"name": "default", "settings": {"evidence_unit": "round"}}
+    assert evaluation_policy.resolve("T062", package={"evaluation_policy": marker})["settings"] == (
+        ON_MAIN["default", None][0])
+
+
+@pytest.mark.parametrize("policy", [
+    lambda: picked("T062"), lambda: picked("T009"), lambda: picked("T062", requested="legacy-v5"),
+    lambda: picked("T149", requested="per-parent"), lambda: picked("T149", requested="per-parent", rounds=4),
+    lambda: {**picked("T062"), "settings": {**picked("T062")["settings"], "evidence_unit": "round"}},
+])
+def test_validation_is_idempotent(policy):
+    once = evaluation_policy.validate_policy(policy())
+    assert evaluation_policy.validate_policy(once) == once
+    assert evaluation_policy.validate_policy(json.loads(json.dumps(once))) == once
+    assert set(evaluation_policy.policy_settings(once)) == set(evaluation_policy.LEGACY)
+
+
+def test_the_per_parent_policy_is_the_default_with_parent_evidence():
+    resolved, _ = evaluation_policy._table()
+    per_parent = evaluation_policy.resolve("T149", requested="per-parent")
+    assert (per_parent["name"], per_parent["source"]) == ("per-parent", "command_line")
+    assert per_parent["settings"] == resolved["per-parent"] == {**resolved["default"], "evidence_unit": "parent"}
+    assert resolved["default"]["evidence_unit"] == "round"
+    bound = evaluation_policy.bindable(per_parent)
+    assert evaluation_policy.policy_settings(bound)["evidence_unit"] == "parent"
+    # The per-run repair budget still applies on top of it.
+    assert evaluation_policy.resolve("T149", requested="per-parent", rounds=3)["settings"] == {
+        **per_parent["settings"], "advisory_model_rounds": 3}
+
+
+@pytest.mark.parametrize("value", ["parents", "Round", "", None, 1, True, ["parent"]])
+def test_an_invalid_evidence_unit_is_rejected(value):
+    good = picked(requested="per-parent")
+    with pytest.raises(ValueError, match="evidence_unit"):
+        evaluation_policy.validate_policy({**good, "settings": {**good["settings"], "evidence_unit": value}})
+    with pytest.raises(ValueError, match="evidence_unit"):
+        evaluation_policy.resolve("T062", package={"evaluation_policy": {
+            "name": "default", "settings": {"evidence_unit": value}}})
+
+
+@pytest.mark.parametrize("missing", OLD_KEYS)
+def test_a_policy_missing_one_of_the_original_settings_is_still_rejected(missing):
+    good = picked()
+    for settings in ({key: value for key, value in good["settings"].items() if key != missing},
+                     {key: good["settings"][key] for key in OLD_KEYS if key != missing}):
+        with pytest.raises(ValueError, match="exactly"):
+            evaluation_policy.validate_policy({**good, "settings": settings})
 
 
 def broken_tables():

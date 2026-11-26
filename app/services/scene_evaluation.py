@@ -12,6 +12,8 @@ from app.models import EvalTask, JudgeResult, ModelRun
 from app.services.atomic_plugin import validate_case_policies
 from app.services.folder_eval import entry_path
 from app.services.plugin_starts import acquire_plugin_starts
+from app.services.evaluation_policy import policy_settings
+from app.services.scene_by_parent import evaluate_scenes_by_parent
 from app.services.scene_harness import evaluate_scenes
 from app.services.scoring import score_run
 from app.services import terra_judge
@@ -126,7 +128,14 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                                 raise ValueError(f"Explicit atomic plugin mapping failed: {start_record.get('error')}")
                     # The policy bound at submission is the only source of evaluation behaviour here.
                     policy = (run.metrics_json or {}).get("evaluation_policy")
-                    results, evidence = await evaluate_scenes(
+                    by_parent = policy is not None and policy_settings(policy)["evidence_unit"] == "parent"
+                    results, evidence = await (evaluate_scenes_by_parent if by_parent else evaluate_scenes)(
+                        # Each parent's worker process pins the same evaluator and judge API itself.
+                        **({"evaluator_sha256": evaluator,
+                            "browser_gate": settings.sandbox_dir / ".scene-browser.lock",
+                            "judge_api_sha256": (run.metrics_json or {}).get("judge_api_sha256")
+                            if terra_judge.HARNESS in (task.judge_harness, task.progress_harness) else None}
+                           if by_parent else {}),
                         source=root, entry=entry_path(run.generated_html_path, root),
                         criteria=task.criteria_json, prompt=task.prompt,
                         destination=settings.sandbox_dir / task_id / f"judge_{run.id}" / "scene-attempts",

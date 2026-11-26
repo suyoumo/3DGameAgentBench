@@ -18,13 +18,27 @@ DEFAULT = "default"
 SOURCES = ("command_line", "package", "task_rule", "default")
 # The behaviour of a run that carries no policy.
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
-          "shared_trigger_scope": False}
+          "shared_trigger_scope": False, "evidence_unit": "round"}
 RANGES = {"advisory_model_rounds": range(1, 6)}
-CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation")}
+CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation"),
+           # "round": one plan, adapter and judgment for every parent of the round.
+           # "parent": each parent is planned, captured and judged on its own (scene_by_parent).
+           "evidence_unit": ("round", "parent")}
 FLAGS = ("shared_trigger_scope",)
+# Settings added after policies were first bound, with the behaviour that preceded each. A bound
+# policy names such a setting only when it departs from that behaviour, so every policy that
+# does not use it keeps the identity (and run IDs) it had before the setting existed.
+ADDED = {"evidence_unit": "round"}
+_ABSENT = object()
+
+
+def _bound(settings):
+    return {name: value for name, value in settings.items() if ADDED.get(name, _ABSENT) != value}
 
 
 def _check_settings(settings):
+    if isinstance(settings, dict):
+        settings = {**{name: value for name, value in ADDED.items() if name not in settings}, **settings}
     if not isinstance(settings, dict) or set(settings) != set(LEGACY):
         raise ValueError(f"Evaluation policy settings must be exactly {sorted(LEGACY)}")
     for name, allowed in RANGES.items():
@@ -47,7 +61,7 @@ def validate_policy(policy):
         raise ValueError(f"Unsupported evaluation policy schema: {policy['schema']}")
     if not isinstance(policy["name"], str) or not policy["name"].strip():
         raise ValueError("An evaluation policy needs a name")
-    return {**policy, "settings": _check_settings(policy["settings"])}
+    return {**policy, "settings": _bound(_check_settings(policy["settings"]))}
 
 
 def bindable(policy):
@@ -158,9 +172,9 @@ def resolve(task=None, *, package=None, requested=None, rounds=None):
     if rounds is not None:
         settings["advisory_model_rounds"] = rounds
     return {"schema": SCHEMA, "name": base, "source": source,
-            "settings": _check_settings(settings)}
+            "settings": _bound(_check_settings(settings))}
 
 
 def policy_settings(policy):
-    """Validated settings, or the pre-policy behaviour when a run carries no policy."""
-    return _check_settings(LEGACY) if policy is None else validate_policy(policy)["settings"]
+    """Every setting's effective value, or the pre-policy behaviour when a run carries no policy."""
+    return _check_settings(LEGACY if policy is None else validate_policy(policy)["settings"])

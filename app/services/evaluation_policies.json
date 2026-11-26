@@ -19,6 +19,13 @@
         "shared_trigger_scope": false
       }
     },
+    "per-parent": {
+      "description": "在默认策略上把取证单位从整轮改为父条款：每条父条款单独写方案、审查、执行、判分，一条出错只影响自己；判分规则、汇总规则和算分不变。",
+      "extends": "default",
+      "settings": {
+        "evidence_unit": "parent"
+      }
+    },
     "shared-trigger-scope": {
       "description": "在默认策略上启用「共享触发范围」解读：同一父项的原子共用同一段触发流程时，每个原子只对自己 check 声明的观察项负责。用于 v5 导出时原子继承父项整段触发流程的题。",
       "extends": "default",

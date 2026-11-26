@@ -99,6 +99,10 @@ EVALUATOR_FILES = (
     "app/services/evaluation_policies.json",
     # The host page-clock control changes what a captured scene's page time means.
     "app/services/scene_clock.py",
+    # Per-parent evidence: scheduling, the worker process and the merged evidence record.
+    "app/services/scene_by_parent.py",
+    "app/services/scene_parent_worker.py",
+    "app/services/scene_parent_merge.py",
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {
