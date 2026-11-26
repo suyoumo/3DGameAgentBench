@@ -45,8 +45,8 @@ from app.services.scene_source import (
     share_embedded_source_files, verified_vendor_manifest,
 )
 from app.services.scene_source_acquisition import (
-    SOURCE_ACQUISITION_RULES, source_runtime_record, validate_source_runtime_record,
-    validate_source_shape,
+    SOURCE_ACQUISITION_RULES, SOURCE_REVIEW_VIEW_RULES, source_review_view, source_runtime_record,
+    validate_source_runtime_record, validate_source_shape,
 )
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.judgment_sample_visibility import sample_visibility, validate_check_visibility
@@ -2397,7 +2397,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     only to a transient or crashed call, raise that error so the caller can wait and run the
     accepted plan again, instead of publishing the fused, incomplete result (the default).
     """
-    from app.services.atomic_scene import SHARED_TRIGGER_SCOPE_RULES, aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
+    from app.services.atomic_scene import (PARENT_ANCHORED_JUDGING_RULES, SHARED_TRIGGER_SCOPE_RULES,
+                                           aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT)
+    from app.services.evaluation_policy import policy_settings
     from app.services.rubric_specification import specification_hash
 
     atomic_mode = rubric_specification is not None
@@ -2413,6 +2415,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # The builder and the audit already read the same rule; the judge must share their reading.
         if evaluation_policy["settings"]["shared_trigger_scope"]:
             judge_prompt += SHARED_TRIGGER_SCOPE_RULES
+        if atomic_mode and policy_settings(evaluation_policy)["judging_clauses"] == "parent_anchored":
+            judge_prompt += PARENT_ANCHORED_JUDGING_RULES
     blocked_cases = []
     if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
         if (work / "blocked-adapter.json").is_file():
@@ -2508,7 +2512,6 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     from app.services.scene_repeat import fusion_repeat_judgments
     judge_request = None
     if evaluation_policy is not None:
-        from app.services.evaluation_policy import policy_settings
         if policy_settings(evaluation_policy)["reacquisition"] != "never":
             # A second evidence collection carries the first one's findings in request.json. A
             # judge that can open files gets the request its prompt has, and not the auditor's
@@ -2825,6 +2828,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
         if settings["shared_trigger_scope"]:
             audit_prompt += SHARED_TRIGGER_SCOPE_RULES
             build_prompt += SHARED_TRIGGER_SCOPE_RULES
+        if settings["source_review_view"] == "unset_omitted":
+            audit_prompt += SOURCE_REVIEW_VIEW_RULES
     model_rounds = max(1, min(max_attempts, settings["advisory_model_rounds"]))
     state = None         # targeted repair state once a plan with scene-scoped findings was audited
     complete = None      # (plan, audit) of the last complete plan carrying a global adapter defect
@@ -2897,30 +2902,46 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             async def audit_call(prompt_text, audited_plan, out_of_scope_ids=None):
                 """Ask for an audit; a malformed one is asked for again instead of costing a rebuild."""
                 failures = []
-                for review_attempt in range(1, ADVISORY_REVIEW_ATTEMPTS + 1):
-                    text = prompt_text if not failures else prompt_text + (
-                        "\nThe previous audit failed host validation of its shape or scenario ids (not of "
-                        "its findings). Return a complete new audit matching schema.json. Validation "
-                        "error: " + failures[-1][:2000] + "\n")
-                    raw_audit = None
-                    try:
-                        raw_audit = await call_with_retry(model_call, work, text, "review", progress_harness,
-                                                          timeout, on_wait=on_wait, ledger=waits)
-                        dropped = []
-                        if out_of_scope_ids is not None:
-                            raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
-                        return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan, scope=withhold)
-                    except InvalidAttempt as review_error:
-                        # Only an unparseable or error-field answer is malformed; a crashed or
-                        # rate-limited call that outlived its waits is not, and propagates.
-                        if not str(review_error.detail).startswith("review:"):
-                            raise
-                        failures.append(str(review_error))
-                    except ValueError as review_error:
-                        failures.append(str(review_error))
-                    write_json(work / f"review-retry-{review_attempt}.json",
-                               {"error": failures[-1], "response": raw_audit})
-                raise InvalidAttempt(f"audit failed host validation {ADVISORY_REVIEW_ATTEMPTS} times: {failures[-1]}")
+                # The audit reads plan.json. Under the unset_omitted view it reads source scenes
+                # without the fields the host verified unset; the file is put back afterwards, so
+                # the executed and judged plan is the complete one.
+                shown, omitted = (work / "plan.json").read_bytes(), []
+                if settings["source_review_view"] == "unset_omitted":
+                    view, omitted = source_review_view(json.loads(shown))
+                if omitted:
+                    write_json(work / "plan.json", view)
+                    write_json(work / "review-plan-view.json", {
+                        "note": "Source scenes were shown to the audit without these host-verified "
+                                "unset fields; the plan itself is unchanged.",
+                        "omitted": omitted})
+                try:
+                    for review_attempt in range(1, ADVISORY_REVIEW_ATTEMPTS + 1):
+                        text = prompt_text if not failures else prompt_text + (
+                            "\nThe previous audit failed host validation of its shape or scenario ids (not of "
+                            "its findings). Return a complete new audit matching schema.json. Validation "
+                            "error: " + failures[-1][:2000] + "\n")
+                        raw_audit = None
+                        try:
+                            raw_audit = await call_with_retry(model_call, work, text, "review", progress_harness,
+                                                              timeout, on_wait=on_wait, ledger=waits)
+                            dropped = []
+                            if out_of_scope_ids is not None:
+                                raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
+                            return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan, scope=withhold)
+                        except InvalidAttempt as review_error:
+                            # Only an unparseable or error-field answer is malformed; a crashed or
+                            # rate-limited call that outlived its waits is not, and propagates.
+                            if not str(review_error.detail).startswith("review:"):
+                                raise
+                            failures.append(str(review_error))
+                        except ValueError as review_error:
+                            failures.append(str(review_error))
+                        write_json(work / f"review-retry-{review_attempt}.json",
+                                   {"error": failures[-1], "response": raw_audit})
+                    raise InvalidAttempt(f"audit failed host validation {ADVISORY_REVIEW_ATTEMPTS} times: {failures[-1]}")
+                finally:
+                    if omitted:
+                        (work / "plan.json").write_bytes(shown)
 
             if final is not None:
                 plan_dump, audit_dump = final["plan"], final["audit"]

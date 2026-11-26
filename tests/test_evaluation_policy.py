@@ -191,8 +191,8 @@ def test_policies_that_keep_the_earlier_behaviour_keep_their_identity(name, roun
     assert bound == {"schema": evaluation_policy.SCHEMA, "name": name, "settings": settings}
     assert object_sha256(bound) == digest
     assert evaluation_policy.validate_policy(bound) == bound
-    assert evaluation_policy.policy_settings(bound) == {**settings, "evidence_unit": "round",
-                                                        "reacquisition": "never"}
+    # Every setting added since then reads back as the behaviour that preceded it.
+    assert evaluation_policy.policy_settings(bound) == {**settings, **evaluation_policy.ADDED}
 
 
 def test_a_bound_hardbench_run_carries_the_policy_it_carried_before(example):
@@ -234,6 +234,7 @@ def test_only_a_departing_added_setting_is_bound():
     lambda: picked("T062"), lambda: picked("T009"), lambda: picked("T062", requested="legacy-v5"),
     lambda: picked("T149", requested="per-parent"), lambda: picked("T149", requested="per-parent", rounds=4),
     lambda: picked("T149", requested="per-parent-reacquire"),
+    lambda: picked("T149", requested="per-parent-anchored"),
     lambda: {**picked("T062"), "settings": {**picked("T062")["settings"], "evidence_unit": "round"}},
 ])
 def test_validation_is_idempotent(policy):
@@ -251,7 +252,7 @@ def test_the_per_parent_policy_is_the_default_with_parent_evidence():
     assert (resolved["default"]["evidence_unit"], resolved["default"]["reacquisition"]) == ("round", "never")
     # Bound, it names only the added setting it departs from.
     assert per_parent["settings"] == {key: value for key, value in resolved["per-parent"].items()
-                                      if key != "reacquisition"}
+                                      if key not in evaluation_policy.ADDED or key == "evidence_unit"}
     bound = evaluation_policy.bindable(per_parent)
     assert evaluation_policy.policy_settings(bound) == resolved["per-parent"]
     assert evaluation_policy.policy_settings(bound)["reacquisition"] == "never"
@@ -363,6 +364,62 @@ def test_an_invalid_evidence_unit_is_rejected(value):
     with pytest.raises(ValueError, match="evidence_unit"):
         evaluation_policy.resolve("T062", package={"evaluation_policy": {
             "name": "default", "settings": {"evidence_unit": value}}})
+
+
+# --- the audit's view of source scenes and the fixed judging clauses ---------------------------------
+
+NEW_KEYS = ("source_review_view", "judging_clauses")
+
+
+def test_the_anchored_policy_is_per_parent_with_the_source_view_and_the_judging_clauses():
+    resolved, _ = evaluation_policy._table()
+    assert resolved["per-parent-anchored"] == {**resolved["per-parent"], "source_review_view": "unset_omitted",
+                                               "judging_clauses": "parent_anchored"}
+    assert resolved["per-parent-anchored"]["reacquisition"] == "never"
+    policy = evaluation_policy.resolve("T149", requested="per-parent-anchored")
+    assert (policy["name"], policy["source"]) == ("per-parent-anchored", "command_line")
+    assert list(policy["settings"]) == [*OLD_KEYS, "evidence_unit", *NEW_KEYS]
+    assert policy["settings"] == {**PER_PARENT_AT_8E39252[None][0], "source_review_view": "unset_omitted",
+                                  "judging_clauses": "parent_anchored"}
+    bound = evaluation_policy.bindable(policy)
+    assert "reacquisition" not in bound["settings"]
+    assert {key: bound["settings"][key] for key in NEW_KEYS} == {
+        "source_review_view": "unset_omitted", "judging_clauses": "parent_anchored"}
+    assert evaluation_policy.validate_policy(bound) == bound
+    assert evaluation_policy.validate_policy(json.loads(json.dumps(bound))) == bound
+    assert evaluation_policy.policy_settings(bound) == resolved["per-parent-anchored"]
+
+
+@pytest.mark.parametrize("name", ["default", "legacy-v5", "per-parent", "per-parent-reacquire",
+                                  "shared-trigger-scope"])
+@pytest.mark.parametrize("rounds", [None, 3])
+def test_policies_without_the_new_settings_do_not_bind_them(name, rounds):
+    bound = picked("T062", requested=name, rounds=rounds)
+    assert not set(NEW_KEYS) & set(bound["settings"])
+    settings = evaluation_policy.policy_settings(bound)
+    assert (settings["source_review_view"], settings["judging_clauses"]) == ("serialized", "frozen")
+    # Naming the earlier behaviour explicitly is the same bound policy.
+    explicit = {**bound, "settings": {**bound["settings"], "source_review_view": "serialized",
+                                      "judging_clauses": "frozen"}}
+    assert evaluation_policy.validate_policy(explicit) == bound
+
+
+def test_a_run_without_a_policy_keeps_the_serialized_view_and_the_frozen_clauses():
+    settings = evaluation_policy.policy_settings(None)
+    assert (settings["source_review_view"], settings["judging_clauses"]) == ("serialized", "frozen")
+
+
+@pytest.mark.parametrize("name, value", [
+    *(("source_review_view", value) for value in ("omitted", "Unset_Omitted", "", None, 1, True, ["unset_omitted"])),
+    *(("judging_clauses", value) for value in ("anchored", "Parent_Anchored", "", None, 1, True, ["frozen"])),
+])
+def test_an_invalid_source_review_view_or_judging_clauses_is_rejected(name, value):
+    good = picked("T149", requested="per-parent-anchored")
+    with pytest.raises(ValueError, match=name):
+        evaluation_policy.validate_policy({**good, "settings": {**good["settings"], name: value}})
+    with pytest.raises(ValueError, match=name):
+        evaluation_policy.resolve("T062", package={"evaluation_policy": {
+            "name": "per-parent", "settings": {name: value}}})
 
 
 @pytest.mark.parametrize("missing", OLD_KEYS)

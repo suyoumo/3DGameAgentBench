@@ -33,6 +33,14 @@
         "reacquisition": "undecided"
       }
     },
+    "per-parent-anchored": {
+      "description": "在 per-parent（不带补采）上改两处：审查读到的源码取证场景不再带主机已核实为未设置的字段（默认值不会被当成绑定扣下）；判分追加一段固定条文：原子比父条款多加的前置条件、取证方式、变量名不作为判未知的理由，原文没写容差时按固定默认口径读数，等间隔采样和游戏自身的因果结果算有效证据。判据（expected）和阈值不变，所有题同一段条文。",
+      "extends": "per-parent",
+      "settings": {
+        "source_review_view": "unset_omitted",
+        "judging_clauses": "parent_anchored"
+      }
+    },
     "shared-trigger-scope": {
       "description": "在默认策略上启用「共享触发范围」解读：同一父项的原子共用同一段触发流程时，每个原子只对自己 check 声明的观察项负责。用于 v5 导出时原子继承父项整段触发流程的题。",
       "extends": "default",

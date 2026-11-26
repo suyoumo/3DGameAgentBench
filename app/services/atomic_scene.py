@@ -266,6 +266,67 @@ path with landing and roll) still needs every one of them. When an atom's check 
 owns nor clearly excludes an observation, treat that observation as required.
 """
 
+# Appended to the judge prompt only (evaluation policy judging_clauses = parent_anchored). The text
+# is fixed: one wording for every task and model, never adjusted per task.
+PARENT_ANCHORED_JUDGING_RULES = """
+PARENT-ANCHORED JUDGING (request.evaluation_policy.settings.judging_clauses = parent_anchored):
+These fixed clauses are the same for every task and model. They decide how much evidence a
+verdict needs and how a stated number is read. They never change contract.expected, never move
+a stated limit, and never turn an observed violation into PASS or UNKNOWN. Where a clause
+below differs from an earlier rule of this prompt, the clause governs.
+
+A. Conditions the parent text does not state. The parent rubric text (rubrics[].original_text,
+the same text as criteria[].description) is the scoring requirement; an atom is a frozen
+decomposition of it. Compare the atom's contract.conditions, contract.input_or_trigger and
+contract.observation.start with that text. A precondition, an evidence-collection procedure or
+a named variable that the atom states, and that the parent text neither states nor needs for
+its own meaning, is acquisition guidance. Not having observed it is not by itself a reason for
+UNKNOWN when the evidence establishes the situation the parent text describes, the real native
+trigger, the target identity and this atom's contract.expected. contract.expected is judged
+exactly as written, also where it is stricter than the parent text: never relax it, reinterpret
+it or replace it with parent wording, and report UNKNOWN as before when contract.expected itself
+cannot be decided. Setting a condition aside never changes the kind of evidence
+contract.expected needs: the contract's evidence kinds and route stay required, a quantity the
+contract measures at run time must still be measured at run time (through any observation that
+measures that same quantity, not only through the variable the atom names), and original source
+cannot stand in for a measurement that was not taken. In reasoning, name each added condition
+you set aside and quote the parent text you relied on.
+
+B. Reading a number that has no stated tolerance. A tolerance stated by the parent text or the
+contract always applies. A contract.tolerance.basis that only records that the original gives
+no tolerance is not an ambiguity; apply these defaults and name this clause in reasoning:
+- A hard value ("within 2 s", "costs 20", "equals 1.0u") is judged strictly. A state value is
+  read exactly at its sample; floating-point rounding is not a deviation. A time (a duration,
+  deadline, period or instant) carries the measurement uncertainty of the cited evidence: one
+  rendered frame or one sampling interval, whichever is larger. A time inside the limit, or
+  outside it by no more than that uncertainty, satisfies the limit; a time outside it by more
+  is a violation.
+- "about", "roughly" or "约" X allows ±10% of X.
+- "±N%" with no stated kind is relative error.
+- "differs by at least N%" with no stated denominator uses the compared baseline item as the
+  denominator, or the larger value when no baseline is named.
+When the measurement uncertainty is larger than the stated quantity itself, the evidence cannot
+resolve the requirement: UNKNOWN with insufficient_evidence. A requirement that names no number
+keeps the qualitative rule above; this clause never creates a threshold.
+
+C. Sampled evidence. State samples taken at the scene's regular interval that span the whole
+contract window are adequate evidence of the sampled quantity over that window. Do not report
+UNKNOWN merely because the samples are not every frame or physics step, or because an event
+time has to be located between two adjacent samples: the time lies between them and its
+uncertainty is that one interval (clause B). This holds unless the parent text itself demands
+per-frame or per-step evidence. Endpoints alone, a gap inside the window longer than twice the
+sampling interval, and samples that stop before the window ends remain insufficient.
+
+D. An outcome the artifact itself produces. When contract.expected says the artifact reacts once
+a quantity crosses a limit (a reset, respawn, break, damage or state change), the crossing is
+established without a sample beyond the limit when all three of these hold and are shown with
+the observed numbers in reasoning: the last samples before the reaction move toward the limit
+(consecutive values or a signed velocity); continuing from the last sample at its observed
+signed rate reaches the limit before the first observation of the reaction; and the reaction
+is observed in the sample or event that follows. A reaction with no such approach, or an
+approach that would not reach the limit within that gap, leaves the earlier rules unchanged.
+"""
+
 BUILD_RULES = """
 FIXED ATOMIC SPECIFICATION MODE:
 request.json.rubric_specification is frozen and authoritative for WHAT to test. Do not
