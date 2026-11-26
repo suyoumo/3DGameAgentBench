@@ -80,6 +80,9 @@ def merge_evidence(specification, parts, *, source_hashes, harness_id, progress_
                 # Not understood here, so not merged: recorded with the parent it describes.
                 entry["unmerged"] = deepcopy(unknown)
             done.append((entry, evidence))
+        if part.get("reacquisition") is not None:
+            # Which of the parent's two evaluations is published here, and what the other one found.
+            entry["reacquisition"] = deepcopy(part["reacquisition"])
         entries.append(entry)
 
     # Parents whose plan had no scene made no judge call, as in a round whose plan is empty.

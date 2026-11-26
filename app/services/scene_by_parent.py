@@ -9,6 +9,11 @@ Here every parent runs that same `evaluate_scenes` on its own view of the frozen
 that cannot be evaluated is published as not executed (evaluator error), never as a game verdict,
 and the other parents are unaffected. Prompts, review, judgment, aggregation and scoring are
 untouched: every measured row is exactly the row `evaluate_scenes` returned for that parent.
+
+With the policy setting `reacquisition: undecided`, a parent whose first evaluation was judged
+but not decided gets one second, complete and independent evaluation that is told which evidence
+the first one lacked. A decided parent is never evaluated again, and rows are never assembled
+from two evaluations: the second row is published only when it decides the parent.
 """
 from __future__ import annotations
 
@@ -41,6 +46,7 @@ except ImportError:
     BROWSER_GATE = False
 
 PARENTS = "parents"
+REACQUIRE = "reacquire"
 REQUEST_NAME = "parent-request.json"
 OUTCOME_NAME = "parent-outcome.json"
 LOG_NAME = "parent-worker.log"
@@ -57,6 +63,12 @@ PARENT_TIMEOUT_SECONDS = 45 * 60
 CALL_TIMEOUT_SECONDS = 15 * 60
 # Time a stopped worker gets to cancel its own model calls and close its browser.
 STOP_GRACE_SECONDS = 30
+
+REACQUISITION_NOTE = (
+    "A first, independent evidence collection for this parent left the listed cases undecided. "
+    "Each finding quotes why a judge could not decide, or why the adapter was withheld. The "
+    "findings say which evidence was missing; they contain no verdict and no decided result. "
+    "Collect fresh native evidence that closes these gaps, for every case of the parent.")
 
 
 def unevaluated_rows(specification, criteria, reason):
@@ -83,6 +95,46 @@ def attach_unevaluated_contracts(rows, folder, view, source_hashes, harness_id):
                               source_hashes=source_hashes, plan_path=work / "plan.json",
                               runtime_path=work / "runtime.json")
     return rows
+
+
+def decided(row):
+    return row.get("scene_status") in {"PASS", "FAIL"}
+
+
+def case_statuses(row):
+    return {part["id"]: part["status"] for part in row.get("diagnostics", []) if part.get("atom_id") is not None}
+
+
+def undecided_findings(row):
+    """Why each executable case of a parent was left undecided, for a second evidence collection.
+
+    Only what was missing is passed on: the words of the judges who could not decide, and the
+    audit's reason for withholding an adapter. Decided cases, the reasoning of a judge who did
+    decide and the tally of a disagreement are left out, so the second collection is told what
+    to observe and never what was concluded.
+    """
+    findings = []
+    for part in row.get("diagnostics", []):
+        if part.get("atom_id") is None or part.get("status") not in {"UNKNOWN", "BLOCKED_ADAPTER"}:
+            continue
+        if part["status"] == "BLOCKED_ADAPTER":
+            route, reasons, codes = "evaluator_adapter", [part.get("reasoning")], []
+        else:
+            repeats = part.get("repeat_judgments") or []
+            undecided = [repeat["raw_judgment"] for repeat in repeats
+                         if repeat.get("verdict") == "UNKNOWN" and isinstance(repeat.get("raw_judgment"), dict)]
+            reasons = [judgment.get("reasoning") for judgment in undecided]
+            codes = {judgment.get("unknown_reason") for judgment in undecided}
+            if not repeats:
+                # Not judged at all (e.g. the builder declared no native route): the host's own words.
+                reasons, codes = [part.get("reasoning")], {part.get("unknown_reason")}
+            codes = sorted(code for code in codes if code)
+            route = "evaluator_route" if "unplannable_adapter_route" in codes else "evidence_or_contract_diagnosis"
+        findings.append({"parent_id": row["criterion_id"], "atom_id": part["atom_id"], "case_id": part["case_id"],
+                         "status": part["status"], "route": route, "unknown_reasons": codes,
+                         "reasons": [reason for reason in reasons if reason],
+                         "criterion_invalid_inferred": False})
+    return findings
 
 
 async def _stop_worker(tree):
@@ -140,7 +192,8 @@ async def evaluate_scenes_by_parent(*, source, entry, criteria, prompt, destinat
     if recovery_from is not None or atomic_start_binding is not None or atomic_start_policies is not None:
         raise InvalidAttempt("per-parent evaluation supports neither evidence recovery nor atomic plugin starts")
     policy = validate_policy(evaluation_policy)
-    if policy_settings(policy)["evidence_unit"] != "parent":
+    settings = policy_settings(policy)
+    if settings["evidence_unit"] != "parent":
         raise InvalidAttempt("evaluation policy does not select per-parent evidence")
     specification = validate_rubric_specification(rubric_specification, criteria, prompt=prompt)
     if specification.get("assurance_mode") != "advisory_audit":
@@ -170,6 +223,7 @@ async def evaluate_scenes_by_parent(*, source, entry, criteria, prompt, destinat
         concurrency = 1
     slots = asyncio.Semaphore(concurrency)
     deadline = clock() + wall_budget
+    views = {}  # parent id -> (directory number, single-parent view, identity of its first evaluation)
 
     async def emit(detail, number):
         if on_step is None:
@@ -185,7 +239,41 @@ async def evaluate_scenes_by_parent(*, source, entry, criteria, prompt, destinat
                                             root / number, view, source_hashes, harness_id)
         return {**part, "status": status, "error": error, "result": rows[0], "evidence": None}
 
-    async def one(number, parent_id):
+    async def evaluate(folder, view, parent_id, number, identity, label, feedback=None):
+        """One evaluation of one parent: its saved result, a new worker run, or None when out of budget."""
+        outcome_path = folder / OUTCOME_NAME
+        try:
+            saved = json.loads(outcome_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = None
+        if isinstance(saved, dict) and saved.get("status") == "completed" and saved.get("identity") == identity:
+            await emit(f"{parent_id}: reusing the completed {label} of this same evaluation", number)
+            return {**saved, "reused": True}
+        async with slots:
+            remaining = deadline - clock()
+            if remaining <= START_CUTOFF_SECONDS:
+                await emit(f"{parent_id}: {label} not started, wall budget exhausted", number)
+                return None
+            await emit(f"{parent_id}: {label} started", number)
+            request = {"parent_id": parent_id, "source": str(source), "entry": entry, "criteria": criteria,
+                       "prompt": prompt, "destination": str(folder), "harness_id": harness_id,
+                       "progress_harness": progress_harness, "timeout": call_timeout, "record_video": record_video,
+                       "rubric_specification": view, "evaluation_policy": policy,
+                       "evaluator_sha256": evaluator_sha256, "judge_api_sha256": judge_api_sha256,
+                       "browser_gate": gate, **({"initial_repair_feedback": feedback} if feedback else {})}
+            outcome = await run_parent(request, folder, min(PARENT_TIMEOUT_SECONDS, remaining))
+        if outcome["status"] == "completed":
+            write_json(outcome_path, {**outcome, "identity": identity})
+            await emit(f"{parent_id}: {label} completed", number)
+            return {**outcome, "reused": False}
+        await emit(f"{parent_id}: {label} gave no result ({outcome.get('kind')})", number)
+        if outcome.get("infrastructure"):
+            # Credentials, quota or a changed evaluator fail every parent alike: stop the others
+            # and publish nothing. Parents that already completed are reused by the next run.
+            raise JudgeUnmeasurable(outcome.get("kind") or "infrastructure", outcome.get("error", ""))
+        return {"status": "failed", "error": outcome.get("error") or "worker reported no error"}
+
+    async def first(number, parent_id):
         view = select_parents(specification, [parent_id])
         folder = root / number
         folder.mkdir(exist_ok=True)
@@ -194,56 +282,72 @@ async def evaluate_scenes_by_parent(*, source, entry, criteria, prompt, destinat
             # Nothing to plan or judge; only unresolved-requirement diagnostics describe this parent.
             return unevaluated(view, number, parent_id, part, "no_cases", None)
         identity = canonical_hash({**shared, "specification": specification_hash(view)})
-        outcome_path = folder / OUTCOME_NAME
-        try:
-            saved = json.loads(outcome_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            saved = None
-        if isinstance(saved, dict) and saved.get("status") == "completed" and saved.get("identity") == identity:
-            await emit(f"{parent_id}: reusing the completed result of this same evaluation", number)
-            return {**part, "status": "completed", "error": None, "reused": True,
-                    "result": saved["result"], "evidence": saved["evidence"]}
-        async with slots:
-            remaining = deadline - clock()
-            if remaining <= START_CUTOFF_SECONDS:
-                await emit(f"{parent_id}: not started, wall budget exhausted", number)
-                return unevaluated(view, number, parent_id, part, "skipped",
-                                   f"not started: the {int(wall_budget)}s wall budget of this evaluation was exhausted")
-            await emit(f"{parent_id}: started", number)
-            request = {"parent_id": parent_id, "source": str(source), "entry": entry, "criteria": criteria,
-                       "prompt": prompt, "destination": str(folder), "harness_id": harness_id,
-                       "progress_harness": progress_harness, "timeout": call_timeout, "record_video": record_video,
-                       "rubric_specification": view, "evaluation_policy": policy,
-                       "evaluator_sha256": evaluator_sha256, "judge_api_sha256": judge_api_sha256,
-                       "browser_gate": gate}
-            outcome = await run_parent(request, folder, min(PARENT_TIMEOUT_SECONDS, remaining))
-        if outcome["status"] == "completed":
-            write_json(outcome_path, {**outcome, "identity": identity})
-            await emit(f"{parent_id}: completed", number)
-            return {**part, "status": "completed", "error": None, "reused": False,
-                    "result": outcome["result"], "evidence": outcome["evidence"]}
-        await emit(f"{parent_id}: no result ({outcome.get('kind')})", number)
-        if outcome.get("infrastructure"):
-            # Credentials, quota or a changed evaluator fail every parent alike: stop the others
-            # and publish nothing. Parents that already completed are reused by the next run.
-            raise JudgeUnmeasurable(outcome.get("kind") or "infrastructure", outcome.get("error", ""))
-        return unevaluated(view, number, parent_id, part, "failed",
-                           outcome.get("error") or "worker reported no error")
+        views[parent_id] = (number, view, identity)
+        outcome = await evaluate(folder, view, parent_id, number, identity, "evaluation")
+        if outcome is None:
+            return unevaluated(view, number, parent_id, part, "skipped",
+                               f"not started: the {int(wall_budget)}s wall budget of this evaluation was exhausted")
+        if outcome["status"] != "completed":
+            return unevaluated(view, number, parent_id, part, "failed", outcome["error"])
+        return {**part, "status": "completed", "error": None, "reused": outcome["reused"],
+                "result": outcome["result"], "evidence": outcome["evidence"]}
 
-    try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(one(number, parent_id)) for number, parent_id in index.items()]
-    except BaseExceptionGroup as stopped:
-        # The first failure cancelled the other parents; report it as the single cause it is.
-        raise stopped.exceptions[0] from None
-    parts = [task.result() for task in tasks]
-    if await asyncio.to_thread(digest_files, source) != source_hashes:
-        raise InvalidAttempt("original game changed during per-parent evaluation; no result published")
+    async def second(part):
+        """One more complete evaluation of a judged but undecided parent, told what evidence was missing."""
+        findings = undecided_findings(part["result"]) if part["status"] == "completed" else []
+        if not findings or decided(part["result"]):
+            return part
+        parent_id = part["criterion_id"]
+        number, view, identity = views[parent_id]
+        feedback = [{"source": "first_evidence_collection", "policy": REACQUISITION_NOTE, "findings": findings}]
+        folder = root / number / REACQUIRE
+        folder.mkdir(exist_ok=True)
+        record = {"directory": f"{PARENTS}/{number}/{REACQUIRE}", "adopted": False, "status": None, "error": None,
+                  "reused": False, "decided": None,
+                  "undecided_cases": [f"{finding['atom_id']}/{finding['case_id']}" for finding in findings],
+                  "first_case_statuses": case_statuses(part["result"]),
+                  "second_case_statuses": None, "conflicting_cases": [], "first_directory": None}
+        outcome = await evaluate(folder, view, parent_id, number,
+                                 canonical_hash({"first": identity, "feedback": feedback}),
+                                 "second evidence collection", feedback)
+        if outcome is None:
+            return {**part, "reacquisition": {**record, "status": "skipped", "error": "wall budget exhausted"}}
+        if outcome["status"] != "completed":
+            return {**part, "reacquisition": {**record, "status": "failed", "error": outcome["error"]}}
+        row = outcome["result"]
+        statuses = case_statuses(row)
+        record.update(status="completed", error=None, reused=outcome["reused"], decided=decided(row),
+                      second_case_statuses=statuses,
+                      # A case the first collection passed and the second failed: for manual review.
+                      conflicting_cases=sorted(case for case, status in statuses.items() if {
+                          status, record["first_case_statuses"].get(case)} == {"PASS", "FAIL"}))
+        if not decided(row):
+            # Still no conclusion: the first evaluation stays the published one.
+            return {**part, "reacquisition": record}
+        return {**part, "directory": record["directory"], "reused": outcome["reused"], "result": row,
+                "evidence": outcome["evidence"],
+                "reacquisition": {**record, "adopted": True, "first_directory": part["directory"]}}
+
+    async def gather(jobs):
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(job) for job in jobs]
+        except BaseExceptionGroup as stopped:
+            # The first failure cancelled the other parents; report it as the single cause it is.
+            raise stopped.exceptions[0] from None
+        return [task.result() for task in tasks]
+
+    parts = await gather([first(number, parent_id) for number, parent_id in index.items()])
     attempted = [part for part in parts if part["status"] != "no_cases"]
     if attempted and not any(part["status"] == "completed" for part in attempted):
         # As at round level: an evaluation that measured nothing fails and leaves any earlier
         # published result in place, instead of replacing it with rows that say nothing.
         raise InvalidAttempt("no parent could be evaluated; first cause: " + attempted[0]["error"])
+    if settings["reacquisition"] == "undecided":
+        # Only after every parent had its first evaluation, so that none loses it to the budget.
+        parts = await gather([second(part) for part in parts])
+    if await asyncio.to_thread(digest_files, source) != source_hashes:
+        raise InvalidAttempt("original game changed during per-parent evaluation; no result published")
     rows = {part["criterion_id"]: part["result"] for part in parts}
     if len(rows) != len(criteria):
         # Criteria the decomposition did not publish: reported as specification unavailable.

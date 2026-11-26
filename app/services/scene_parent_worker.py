@@ -94,7 +94,9 @@ async def evaluate(request):
             harness_id=request["harness_id"], progress_harness=request["progress_harness"],
             timeout=request["timeout"], record_video=request["record_video"],
             rubric_specification=request["rubric_specification"],
-            evaluation_policy=request["evaluation_policy"])
+            evaluation_policy=request["evaluation_policy"],
+            **({"initial_repair_feedback": request["initial_repair_feedback"]}
+               if request.get("initial_repair_feedback") else {}))
         if evaluator is not None:
             require_loaded_evaluator(evaluator)
     rows = [row for row in results if row["criterion_id"] == request["parent_id"]]

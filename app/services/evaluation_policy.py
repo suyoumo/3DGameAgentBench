@@ -18,17 +18,20 @@ DEFAULT = "default"
 SOURCES = ("command_line", "package", "task_rule", "default")
 # The behaviour of a run that carries no policy.
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
-          "shared_trigger_scope": False, "evidence_unit": "round"}
+          "shared_trigger_scope": False, "evidence_unit": "round", "reacquisition": "never"}
 RANGES = {"advisory_model_rounds": range(1, 6)}
 CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation"),
            # "round": one plan, adapter and judgment for every parent of the round.
            # "parent": each parent is planned, captured and judged on its own (scene_by_parent).
-           "evidence_unit": ("round", "parent")}
+           "evidence_unit": ("round", "parent"),
+           # "undecided": a parent that was judged but not decided is evaluated once more, told which
+           # evidence was missing. Only with per-parent evidence; a decided parent is never repeated.
+           "reacquisition": ("never", "undecided")}
 FLAGS = ("shared_trigger_scope",)
 # Settings added after policies were first bound, with the behaviour that preceded each. A bound
 # policy names such a setting only when it departs from that behaviour, so every policy that
 # does not use it keeps the identity (and run IDs) it had before the setting existed.
-ADDED = {"evidence_unit": "round"}
+ADDED = {"evidence_unit": "round", "reacquisition": "never"}
 _ABSENT = object()
 
 
@@ -50,6 +53,8 @@ def _check_settings(settings):
     for name in FLAGS:
         if type(settings[name]) is not bool:
             raise ValueError(f"Evaluation policy {name} must be a boolean")
+    if settings["reacquisition"] != "never" and settings["evidence_unit"] != "parent":
+        raise ValueError("Evaluation policy reacquisition requires evidence_unit parent")
     return {name: copy.deepcopy(settings[name]) for name in LEGACY}
 
 

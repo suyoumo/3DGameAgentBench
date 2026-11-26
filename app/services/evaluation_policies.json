@@ -26,6 +26,13 @@
         "evidence_unit": "parent"
       }
     },
+    "per-parent-reacquire": {
+      "description": "在 per-parent 上加一次补采：第一次评估已判分但没判出的父条款，带着“缺哪项证据”再完整评估一次；第二次判出才采用，判出的父条款不重跑。",
+      "extends": "per-parent",
+      "settings": {
+        "reacquisition": "undecided"
+      }
+    },
     "shared-trigger-scope": {
       "description": "在默认策略上启用「共享触发范围」解读：同一父项的原子共用同一段触发流程时，每个原子只对自己 check 声明的观察项负责。用于 v5 导出时原子继承父项整段触发流程的题。",
       "extends": "default",

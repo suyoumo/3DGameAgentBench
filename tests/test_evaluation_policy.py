@@ -1,5 +1,6 @@
 """Evaluation-method policies: what one is, how a task gets one and how it reaches the Arena run."""
 import asyncio
+import copy
 import json
 from types import SimpleNamespace
 
@@ -190,7 +191,8 @@ def test_policies_that_keep_the_earlier_behaviour_keep_their_identity(name, roun
     assert bound == {"schema": evaluation_policy.SCHEMA, "name": name, "settings": settings}
     assert object_sha256(bound) == digest
     assert evaluation_policy.validate_policy(bound) == bound
-    assert evaluation_policy.policy_settings(bound) == {**settings, "evidence_unit": "round"}
+    assert evaluation_policy.policy_settings(bound) == {**settings, "evidence_unit": "round",
+                                                        "reacquisition": "never"}
 
 
 def test_a_bound_hardbench_run_carries_the_policy_it_carried_before(example):
@@ -231,6 +233,7 @@ def test_only_a_departing_added_setting_is_bound():
 @pytest.mark.parametrize("policy", [
     lambda: picked("T062"), lambda: picked("T009"), lambda: picked("T062", requested="legacy-v5"),
     lambda: picked("T149", requested="per-parent"), lambda: picked("T149", requested="per-parent", rounds=4),
+    lambda: picked("T149", requested="per-parent-reacquire"),
     lambda: {**picked("T062"), "settings": {**picked("T062")["settings"], "evidence_unit": "round"}},
 ])
 def test_validation_is_idempotent(policy):
@@ -244,13 +247,112 @@ def test_the_per_parent_policy_is_the_default_with_parent_evidence():
     resolved, _ = evaluation_policy._table()
     per_parent = evaluation_policy.resolve("T149", requested="per-parent")
     assert (per_parent["name"], per_parent["source"]) == ("per-parent", "command_line")
-    assert per_parent["settings"] == resolved["per-parent"] == {**resolved["default"], "evidence_unit": "parent"}
-    assert resolved["default"]["evidence_unit"] == "round"
+    assert resolved["per-parent"] == {**resolved["default"], "evidence_unit": "parent"}
+    assert (resolved["default"]["evidence_unit"], resolved["default"]["reacquisition"]) == ("round", "never")
+    # Bound, it names only the added setting it departs from.
+    assert per_parent["settings"] == {key: value for key, value in resolved["per-parent"].items()
+                                      if key != "reacquisition"}
     bound = evaluation_policy.bindable(per_parent)
-    assert evaluation_policy.policy_settings(bound)["evidence_unit"] == "parent"
+    assert evaluation_policy.policy_settings(bound) == resolved["per-parent"]
+    assert evaluation_policy.policy_settings(bound)["reacquisition"] == "never"
     # The per-run repair budget still applies on top of it.
     assert evaluation_policy.resolve("T149", requested="per-parent", rounds=3)["settings"] == {
         **per_parent["settings"], "advisory_model_rounds": 3}
+
+
+# --- re-acquisition of undecided parents ------------------------------------------------------------
+
+# The per-parent policy as commit 8e39252 bound it, before reacquisition existed.
+PER_PARENT_AT_8E39252 = {
+    None: ({"advisory_model_rounds": 2, "withhold_scope": "atom", "freeze_clock": "preparation",
+            "shared_trigger_scope": False, "evidence_unit": "parent"},
+           "f6e754b1e9d0b8d7ae8fd6da3da3e23a226c74aa170e6e1f09ffb50dceb5553d"),
+    3: ({"advisory_model_rounds": 3, "withhold_scope": "atom", "freeze_clock": "preparation",
+         "shared_trigger_scope": False, "evidence_unit": "parent"},
+        "571bac21aee2c54c1ee7c610d50e0c1954971c9b421a196afd2a08cb571fbf7c"),
+}
+
+
+@pytest.mark.parametrize("rounds", [None, 3])
+def test_the_per_parent_policy_keeps_the_identity_it_was_first_bound_with(rounds):
+    from app.services.judge_provenance import object_sha256
+    settings, digest = PER_PARENT_AT_8E39252[rounds]
+    bound = picked("T149", requested="per-parent", rounds=rounds)
+    assert bound == {"schema": evaluation_policy.SCHEMA, "name": "per-parent", "settings": settings}
+    assert list(bound["settings"]) == [*OLD_KEYS, "evidence_unit"]
+    assert object_sha256(bound) == digest
+    assert evaluation_policy.policy_settings(bound)["reacquisition"] == "never"
+    explicit = {**bound, "settings": {**bound["settings"], "reacquisition": "never"}}
+    assert evaluation_policy.validate_policy(explicit) == bound
+
+
+def test_the_reacquiring_policy_is_per_parent_with_undecided_reacquisition():
+    from app.services.judge_provenance import object_sha256
+    resolved, _ = evaluation_policy._table()
+    assert resolved["per-parent-reacquire"] == {**resolved["per-parent"], "reacquisition": "undecided"}
+    policy = evaluation_policy.resolve("T149", requested="per-parent-reacquire")
+    assert (policy["name"], policy["source"]) == ("per-parent-reacquire", "command_line")
+    assert list(policy["settings"]) == [*OLD_KEYS, "evidence_unit", "reacquisition"]
+    assert policy["settings"] == {**PER_PARENT_AT_8E39252[None][0], "reacquisition": "undecided"}
+    bound = evaluation_policy.bindable(policy)
+    assert object_sha256(bound) == "0f9d2d6a5d95c545668d0c0ba49ee170fbad27c4b119e2443eeba889d3bfe4a4"
+    assert evaluation_policy.validate_policy(bound) == bound
+    assert evaluation_policy.policy_settings(bound) == resolved["per-parent-reacquire"]
+    # A per-run repair budget composes with it.
+    assert evaluation_policy.resolve("T149", requested="per-parent-reacquire", rounds=4)["settings"] == {
+        **policy["settings"], "advisory_model_rounds": 4}
+
+
+def test_the_evaluation_rounds_override_composes_with_reacquisition_in_a_bound_run(example):
+    pack, result, workspace = example
+    work, _ = hb.bind(pack, result, None, workspace, policy="per-parent-reacquire", rounds=4)
+    bound = hb.read(work / "result-binding.json")["identity"]["evaluation_policy"]
+    assert bound["name"] == "per-parent-reacquire"
+    assert bound["settings"] == {**PER_PARENT_AT_8E39252[None][0], "advisory_model_rounds": 4,
+                                 "reacquisition": "undecided"}
+
+
+@pytest.mark.parametrize("settings", [
+    {"reacquisition": "undecided"},                                    # evidence_unit round by omission
+    {"reacquisition": "undecided", "evidence_unit": "round"},
+])
+def test_reacquisition_without_per_parent_evidence_is_rejected_everywhere(settings, monkeypatch, tmp_path):
+    base = picked("T062")
+    with pytest.raises(ValueError, match="reacquisition requires evidence_unit parent"):
+        evaluation_policy.validate_policy({**base, "settings": {**base["settings"], **settings}})
+    reacquiring = picked("T149", requested="per-parent-reacquire")
+    stored = {**reacquiring["settings"], **settings}
+    if "evidence_unit" not in settings:
+        del stored["evidence_unit"]
+    with pytest.raises(ValueError, match="reacquisition requires evidence_unit parent"):
+        evaluation_policy.validate_policy({**reacquiring, "settings": stored})
+    # In a package marker, on top of the default or as an override of the reacquiring policy.
+    for marker in ({"name": "default", "settings": settings},
+                   {"name": "per-parent-reacquire", "settings": {"evidence_unit": "round"}}):
+        with pytest.raises(ValueError, match="reacquisition requires evidence_unit parent"):
+            evaluation_policy.resolve("T062", package={"evaluation_policy": marker})
+    # In the policy table itself and in a task rule of it.
+    table = json.loads(evaluation_policy.TABLE.read_text(encoding="utf-8"))
+    bad_policy = copy.deepcopy(table)
+    bad_policy["policies"]["broken"] = {"description": "x", "extends": "default", "settings": settings}
+    bad_rule = copy.deepcopy(table)
+    bad_rule["task_rules"].append({"policy": "default", "tasks": ["T999"], "settings": settings})
+    for broken in (bad_policy, bad_rule):
+        path = tmp_path / f"{len(broken['task_rules'])}.json"
+        path.write_text(json.dumps(broken), encoding="utf-8")
+        monkeypatch.setattr(evaluation_policy, "TABLE", path)
+        with pytest.raises(ValueError, match="reacquisition requires evidence_unit parent"):
+            evaluation_policy._table()
+
+
+@pytest.mark.parametrize("value", ["Undecided", "always", "", None, 1, True, ["undecided"]])
+def test_an_invalid_reacquisition_is_rejected(value):
+    good = picked("T149", requested="per-parent-reacquire")
+    with pytest.raises(ValueError, match="reacquisition"):
+        evaluation_policy.validate_policy({**good, "settings": {**good["settings"], "reacquisition": value}})
+    with pytest.raises(ValueError, match="reacquisition"):
+        evaluation_policy.resolve("T062", package={"evaluation_policy": {
+            "name": "per-parent", "settings": {"reacquisition": value}}})
 
 
 @pytest.mark.parametrize("value", ["parents", "Round", "", None, 1, True, ["parent"]])

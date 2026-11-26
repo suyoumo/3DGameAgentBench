@@ -342,6 +342,37 @@ def test_main_requires_exactly_one_row_for_its_parent(tmp_path, monkeypatch, row
     assert calls[0]["evaluation_policy"] == {"name": "per-parent"}
     assert calls[0]["destination"] == tmp_path / "work" and calls[0]["source"] == tmp_path / "game"
     assert "model_call" not in calls[0] and "recovery_from" not in calls[0]
+    assert "initial_repair_feedback" not in calls[0]
+
+
+REPAIR_FEEDBACK = [{"source": "first_evidence_collection", "policy": "collect the missing evidence",
+                    "findings": [{"parent_id": "C1", "atom_id": "C1.a1", "case_id": "default"}]}]
+
+
+@pytest.mark.parametrize("values, forwarded", [
+    ({"initial_repair_feedback": REPAIR_FEEDBACK}, REPAIR_FEEDBACK),
+    ({}, None),
+    ({"initial_repair_feedback": []}, None),
+    ({"initial_repair_feedback": None}, None),
+])
+def test_the_worker_forwards_initial_repair_feedback_exactly_when_present(tmp_path, monkeypatch, values, forwarded):
+    calls = []
+
+    async def evaluate_scenes(**kwargs):
+        calls.append(kwargs)
+        return [{"criterion_id": "C1", "passed": True}], {"directory": "attempt-1"}
+
+    monkeypatch.setattr(scene_harness, "evaluate_scenes", evaluate_scenes)
+    request_path, outcome_path = full_request(tmp_path, **values)
+    assert worker.main([str(request_path), str(outcome_path)]) == 0
+    [arguments] = calls
+    if forwarded is None:
+        assert "initial_repair_feedback" not in arguments
+    else:
+        assert arguments["initial_repair_feedback"] == forwarded
+    assert {key for key in arguments if key != "initial_repair_feedback"} == {
+        "source", "entry", "criteria", "prompt", "destination", "harness_id", "progress_harness", "timeout",
+        "record_video", "rubric_specification", "evaluation_policy"}
 
 
 def test_the_worker_module_refuses_a_different_evaluator_before_any_model_call(tmp_path):

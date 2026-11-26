@@ -2506,6 +2506,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
 
     from app.services.evidence_contract import judge_identity
     from app.services.scene_repeat import fusion_repeat_judgments
+    judge_request = None
+    if evaluation_policy is not None:
+        from app.services.evaluation_policy import policy_settings
+        if policy_settings(evaluation_policy)["reacquisition"] != "never":
+            # A second evidence collection carries the first one's findings in request.json. A
+            # judge that can open files gets the request its prompt has, and not the auditor's
+            # request, so that nothing it can read says what earlier judges wrote.
+            judge_request = {key: value for key, value in json.loads((work / "request.json").read_text(
+                encoding="utf-8")).items() if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
     accepted, slots, slot_failures = [], [], []
     judgment_number, last_error = 0, None
     # Each slot starts from the same prompt, with no earlier verdict or repair
@@ -2533,8 +2542,12 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                     if (work / directory).is_dir():
                         shutil.copytree(work / directory, inputs / directory)
                 for path in protected + [work / "schema.json", work / "discovery.json"]:
-                    if path.is_file() and path.parent == work:
+                    if not path.is_file() or path.parent != work:
+                        continue
+                    if judge_request is None or path.name not in ("request.json", "review-request.json"):
                         shutil.copy2(path, inputs / path.name)
+                    elif path.name == "request.json":
+                        write_json(inputs / path.name, judge_request)
                 input_hashes = {p.relative_to(inputs).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                 for p in inputs.rglob("*") if p.is_file()}
                 write_json(archive / "input-bindings.json", input_hashes)

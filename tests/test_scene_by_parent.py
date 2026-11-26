@@ -1,6 +1,8 @@
 """Per-parent scene evaluation: scheduling, resume, budgets, failures and the Arena routing."""
 import asyncio
 import copy
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,8 @@ import sys
 import textwrap
 import time
 
+import subprocess
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -16,7 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.config import settings
 from app.database import Base
 from app.models import EvalTask, JudgeResult, ModelRun
-from app.services import evaluation_policy, scene_by_parent, scene_evaluation, scene_harness
+from app.services import deepseek_judge, evaluation_policy, scene_by_parent, scene_evaluation, scene_harness
 from app.services import scene_parent_worker as worker
 from app.services import trajectory_evaluator as identity
 from app.services.atomic_scene import atomic_cases
@@ -30,9 +34,9 @@ PARENTS = ("C1", "C2", "C3")
 ORIGINAL_EVALUATE_SCENES = scene_harness.evaluate_scenes
 
 
-def specification(parents=PARENTS):
+def specification(parents=PARENTS, cases=None):
     """test_atomic_scene's one-parent specification, advisory-authored, with cloned parents C2, C3."""
-    spec = fixtures["specification"]()
+    spec = fixtures["specification"](cases=cases)
     review = spec.pop("semantic_review")
     spec.update(assurance_mode="advisory_audit", semantic_audit=review,
                 joint_audit={"checked_original_ids": ["C1"], "checked_parent_ids": ["C1"],
@@ -61,9 +65,32 @@ def policy(name="per-parent", **options):
     return evaluation_policy.bindable(evaluation_policy.resolve("T149", requested=name, **options))
 
 
-def model_for(view):
-    """Build, review and judge one parent view exactly as test_atomic_scene's single scene."""
+def judge_reasoning(cid, evaluation, repeat, status):
+    return f"{cid} {evaluation} evaluation, judge {repeat}: {status.lower()} because of the sampled count"
+
+
+def verdict_for(view, status, evaluation, repeat):
+    """test_atomic_scene's verdict of one parent view, with every check given `status`."""
     cid = view["detailed_rubrics"]["rubrics"][0]["criterion_id"]
+    raw = fixtures["verdict"](view)
+    checks = raw["scenarios"][0]["checks"]
+    for index, (check, own) in enumerate(zip(checks, [status] * len(checks) if isinstance(status, str) else status,
+                                             strict=True)):
+        check["reasoning"] = judge_reasoning(cid, evaluation, repeat, own)
+        if own == "UNKNOWN":
+            check.update(status="UNKNOWN", unknown_reason="insufficient_evidence")
+        elif own == "FAIL":
+            check.update(status="FAIL", failure_evidence=fixtures["failure_evidence"](view, index))
+    return raw
+
+
+def model_for(view, verdicts="PASS", evaluation="first"):
+    """Build, review and judge one parent view exactly as test_atomic_scene's single scene.
+
+    `verdicts` is every judge's status, or one status per independent judgment.
+    """
+    cid = view["detailed_rubrics"]["rubrics"][0]["criterion_id"]
+    judgments = []
 
     async def model(work, prompt, name, *args, **kwargs):
         if name == "build":
@@ -73,15 +100,29 @@ def model_for(view):
         if name == "review":
             return {"checked_scenario_ids": ["shot"], "bridge_safety": "inert",
                     "bridge_reason": "source inspected", "issues": []}
-        return fixtures["verdict"](view)
+        judgments.append(name)
+        statuses = [verdicts] * 2 if isinstance(verdicts, str) else verdicts
+        return verdict_for(view, statuses[len(judgments) - 1], evaluation, len(judgments))
     return model
+
+
+def evaluation_of(destination):
+    return "second" if Path(destination).name == scene_by_parent.REACQUIRE else "first"
 
 
 @pytest.fixture
 def scenes(monkeypatch):
-    """The real evaluate_scenes of each parent view, with a fake model and a fake browser."""
+    """The real evaluate_scenes of each parent view, with a fake model and a fake browser.
+
+    Returns {(parent id, "first" | "second"): judge statuses}; unnamed evaluations PASS.
+    """
+    verdicts = {}
+
     async def evaluate_scenes(**kwargs):
-        return await ORIGINAL_EVALUATE_SCENES(**kwargs, model_call=model_for(kwargs["rubric_specification"]))
+        view = kwargs["rubric_specification"]
+        cid, evaluation = view["detailed_rubrics"]["rubrics"][0]["criterion_id"], evaluation_of(kwargs["destination"])
+        return await ORIGINAL_EVALUATE_SCENES(
+            **kwargs, model_call=model_for(view, verdicts.get((cid, evaluation), "PASS"), evaluation))
 
     async def execute_plan(source, entry, plan, work, record_video, **kwargs):
         runtime = fixtures["records"]()
@@ -90,39 +131,50 @@ def scenes(monkeypatch):
 
     monkeypatch.setattr(scene_harness, "evaluate_scenes", evaluate_scenes)
     monkeypatch.setattr(scene_harness, "execute_plan", execute_plan)
+    return verdicts
 
 
 class Workers:
-    """run_parent fake: the worker's own `evaluate` in-process, or a fabricated outcome per parent."""
+    """run_parent fake: the worker's own `evaluate` in-process, or a fabricated outcome per parent.
+
+    `outcomes` and `delays` are keyed by parent id (its first evaluation) or by (parent id,
+    "second"). A second evaluation is recorded in `calls` as "<id>:second" and in `returned`
+    under (id, "second").
+    """
 
     def __init__(self, outcomes=None, delays=None, before=None):
         self.outcomes, self.delays, self.before = outcomes or {}, delays or {}, before
         self.calls, self.timeouts, self.cancelled, self.returned, self.requests = [], [], [], {}, []
+        self.events = []
         self.active = self.peak = 0
 
     async def __call__(self, request, folder, timeout):
         cid = request["parent_id"]
-        self.calls.append(cid)
+        evaluation = evaluation_of(request["destination"])
+        key = cid if evaluation == "first" else (cid, "second")
+        self.calls.append(cid if evaluation == "first" else f"{cid}:second")
         self.requests.append(request)
         self.timeouts.append(timeout)
         assert folder == Path(request["destination"]) and folder.is_dir()
         self.active += 1
         self.peak = max(self.peak, self.active)
+        self.events.append(("start", key))
         try:
             if self.before is not None:
                 self.before(request)
-            await asyncio.sleep(self.delays.get(cid, 0))
-            if cid in self.outcomes:
-                outcome = copy.deepcopy(self.outcomes[cid])
+            await asyncio.sleep(self.delays.get(key, 0))
+            if key in self.outcomes:
+                outcome = copy.deepcopy(self.outcomes[key])
             else:
                 # One process per parent installs the gate once; in-process it would nest.
                 outcome = await worker.evaluate({**request, "browser_gate": None})
-            self.returned[cid] = outcome
+            self.returned[key] = outcome
             return outcome
         except asyncio.CancelledError:
             self.cancelled.append(cid)
             raise
         finally:
+            self.events.append(("end", key))
             self.active -= 1
 
 
@@ -492,6 +544,723 @@ def test_a_game_changed_during_evaluation_publishes_nothing(game, tmp_path, scen
     with pytest.raises(InvalidAttempt, match="original game changed"):
         evaluate(game, tmp_path / "attempts", Workers({"C2": FAILED}, before=tamper))
     assert not (tmp_path / "attempts/parents/result.json").exists()
+
+
+# --- re-acquisition of undecided parents ------------------------------------------------------------
+
+REACQUIRING = "per-parent-reacquire"
+
+
+def reacquire(game, destination, run_parent, spec=None, **options):
+    return evaluate(game, destination, run_parent, spec, evaluation_policy=policy(REACQUIRING), **options)
+
+
+def unknown_finding(cid, case="default", repeats=(1, 2)):
+    return {"parent_id": cid, "atom_id": f"{cid}.a1", "case_id": case, "status": "UNKNOWN",
+            "route": "evidence_or_contract_diagnosis", "unknown_reasons": ["insufficient_evidence"],
+            "reasons": [judge_reasoning(cid, "first", repeat, "UNKNOWN") for repeat in repeats],
+            "criterion_invalid_inferred": False}
+
+
+def feedback(*findings):
+    return [{"source": "first_evidence_collection", "policy": scene_by_parent.REACQUISITION_NOTE,
+             "findings": list(findings)}]
+
+
+def entry(evidence, cid):
+    return next(part for part in evidence["parents"] if part["criterion_id"] == cid)
+
+
+def reacquisition_record(**values):
+    """C2's re-acquisition record after a first evaluation that left its one case UNKNOWN."""
+    return {"directory": "parents/002/reacquire", "adopted": False, "status": None, "error": None,
+            "reused": False, "decided": None, "undecided_cases": ["C2.a1/default"],
+            "first_case_statuses": {"C2.a1/default": "UNKNOWN"}, "second_case_statuses": None,
+            "conflicting_cases": [], "first_directory": None, **values}
+
+
+@pytest.mark.parametrize("outcome", ["adopted", "not_adopted", "failed", "skipped"])
+def test_the_reacquisition_record_has_one_key_set_in_every_state(game, tmp_path, scenes, outcome):
+    scenes[("C2", "first")] = "UNKNOWN"
+    if outcome == "not_adopted":
+        scenes[("C2", "second")] = "UNKNOWN"
+    options, now = {}, [0.0]
+    if outcome == "skipped":
+        options = {"concurrency": 1, "wall_budget": 4000, "clock": lambda: now[0]}
+    workers = Workers({("C2", "second"): FAILED} if outcome == "failed" else None,
+                      before=lambda request: now.__setitem__(0, now[0] + 1000))
+    _, evidence = reacquire(game, tmp_path / "attempts", workers, **options)
+    record = entry(evidence, "C2")["reacquisition"]
+    assert record["status"] == {"adopted": "completed", "not_adopted": "completed"}.get(outcome, outcome)
+    assert record["adopted"] is (outcome == "adopted")
+    assert set(record) == set(reacquisition_record())
+
+
+def test_only_a_judged_undecided_parent_is_evaluated_a_second_time(game, tmp_path, scenes):
+    spec = without_cases(specification(("C1", "C2", "C3", "C4", "C5")), "C5")
+    scenes[("C2", "first")] = "FAIL"
+    scenes[("C3", "first")] = "UNKNOWN"
+    workers = Workers({"C4": FAILED})
+    destination = tmp_path / "attempts"
+    results, evidence = reacquire(game, destination, workers, spec)
+    assert sorted(workers.calls[:4]) == ["C1", "C2", "C3", "C4"] and workers.calls[4:] == ["C3:second"]
+    first, second = (next(r for r in workers.requests if r["parent_id"] == "C3" and evaluation_of(r["destination"]) == e)
+                     for e in ("first", "second"))
+    assert second["destination"] == str(destination.resolve() / "parents/003/reacquire")
+    assert first["destination"] == str(destination.resolve() / "parents/003")
+    assert "initial_repair_feedback" not in first
+    assert second["initial_repair_feedback"] == feedback(unknown_finding("C3"))
+    # Everything else is the first evaluation's request: view, policy, timeout, gate, identities.
+    assert ({key: value for key, value in second.items() if key not in {"destination", "initial_repair_feedback"}}
+            == {key: value for key, value in first.items() if key != "destination"})
+    assert [row["scene_status"] for row in results] == ["PASS", "FAIL", "PASS", "EVALUATION_BLOCKED", "UNKNOWN"]
+    for cid in ("C1", "C2", "C4", "C5"):
+        assert "reacquisition" not in entry(evidence, cid)
+        assert not (destination / "parents" / f"00{cid[1]}" / "reacquire").exists()
+    assert entry(evidence, "C3")["reacquisition"]["adopted"] is True
+
+
+def test_a_failed_parent_with_an_undecided_case_is_not_reacquired(game, tmp_path, scenes):
+    spec = specification(cases=["standing", "moving"])
+    scenes[("C2", "first")] = [["FAIL", "UNKNOWN"]] * 2
+    workers = Workers()
+    results, evidence = reacquire(game, tmp_path / "attempts", workers, spec)
+    assert results[1]["scene_status"] == "FAIL"
+    assert scene_by_parent.undecided_findings(results[1])
+    assert sorted(workers.calls) == sorted(PARENTS)
+    assert "reacquisition" not in entry(evidence, "C2")
+
+
+def test_a_parent_undecided_only_by_unresolved_requirements_is_not_reacquired(game, tmp_path, scenes):
+    spec = specification()
+    spec["detailed_rubrics"]["rubrics"][1]["unresolved"] = [
+        {"source_quote": "displays it", "reason": "C2.a2: Missing visual definition."}]
+    validate_rubric_specification(spec)
+    workers = Workers()
+    results, evidence = reacquire(game, tmp_path / "attempts", workers, spec)
+    assert results[1]["scene_status"] == "UNKNOWN"
+    assert sorted(workers.calls) == sorted(PARENTS)
+    assert "reacquisition" not in entry(evidence, "C2")
+
+
+def test_a_second_evaluation_that_decides_is_published_as_it_came(game, tmp_path, scenes):
+    scenes[("C2", "first")] = "UNKNOWN"
+    workers = Workers()
+    destination = tmp_path / "attempts"
+    spec = specification()
+    results, evidence = reacquire(game, destination, workers, spec)
+    second = workers.returned[("C2", "second")]
+    assert results[1] is second["result"] and results[1]["scene_status"] == "PASS"
+    assert results[0] is workers.returned["C1"]["result"] and results[2] is workers.returned["C3"]["result"]
+    published = entry(evidence, "C2")
+    assert published["directory"] == "parents/002/reacquire"
+    assert published["attempt_directory"] == f"parents/002/reacquire/{second['evidence']['directory']}"
+    assert published["attempt_directory"].startswith("parents/002/reacquire/attempt-")
+    assert published["status"] == "completed" and published["reused"] is False
+    assert published["plan_sha256"] == second["evidence"]["plan_sha256"]
+    assert published["reacquisition"] == reacquisition_record(
+        adopted=True, first_directory="parents/002", second_case_statuses={"C2.a1/default": "PASS"},
+        status="completed", decided=True)
+    # Merged judge records come from the published evaluation of each parent only.
+    slots = [slot for slot in evidence["repeat_slots"] if slot["criterion_id"] == "C2"]
+    assert slots == [{**slot, "criterion_id": "C2", "directory": published["attempt_directory"]}
+                     for slot in second["evidence"]["repeat_slots"]]
+    assert evidence["judgment_attempts"] == sum(
+        outcome["evidence"]["judgment_attempts"]
+        for outcome in (workers.returned["C1"], second, workers.returned["C3"]))
+    cases = [case for case in evidence["repeat_summary"]["cases"] if case["criterion_id"] == "C2"]
+    assert cases == second["evidence"]["repeat_summary"]["cases"]
+    # Both evaluations are kept where they ran.
+    parents = destination / "parents"
+    assert json.loads((parents / "002/parent-outcome.json").read_text())["result"] == workers.returned["C2"]["result"]
+    assert json.loads((parents / "002/reacquire/parent-outcome.json").read_text())["result"] == second["result"]
+    assert json.loads((parents / "result.json").read_text())["results"] == results
+    enforce_score_admission(results)
+    outcome, _ = score_run(fixtures["criteria"](spec), results, rubric_specification=spec)
+    assert outcome.score == 1 and outcome.evaluation_completed is True
+
+
+def test_a_second_evaluation_that_does_not_decide_changes_nothing_that_is_published(
+        game, tmp_path, scenes, monkeypatch):
+    scenes[("C2", "first")] = scenes[("C2", "second")] = "UNKNOWN"
+    merged = []
+    original_merge = scene_by_parent.merge_evidence
+
+    def recording_merge(specification, parts, **kwargs):
+        merged.append((specification, copy.deepcopy(parts), kwargs))
+        return original_merge(specification, parts, **kwargs)
+
+    monkeypatch.setattr(scene_by_parent, "merge_evidence", recording_merge)
+    workers = Workers()
+    spec = specification()
+    results, evidence = reacquire(game, tmp_path / "attempts", workers, spec)
+    assert results[1] is workers.returned["C2"]["result"]
+    published = entry(evidence, "C2")
+    assert (published["directory"], published["attempt_directory"]) == (
+        "parents/002", "parents/002/" + workers.returned["C2"]["evidence"]["directory"])
+    assert published["reacquisition"] == reacquisition_record(
+        second_case_statuses={"C2.a1/default": "UNKNOWN"}, status="completed", decided=False)
+    # The evidence is exactly the evidence of the same parts without the re-acquisition record.
+    [(merged_spec, parts, kwargs)] = merged
+    without = original_merge(merged_spec, [{key: value for key, value in part.items() if key != "reacquisition"}
+                                           for part in parts], **kwargs)
+    assert {key: value for key, value in evidence.items() if key not in {"parents", "evaluation_record"}} == {
+        key: value for key, value in without.items() if key not in {"parents", "evaluation_record"}}
+    assert [{key: value for key, value in part.items() if key != "reacquisition"} for part in evidence["parents"]] == (
+        without["parents"])
+    # ... and what a per-parent run of the same judges publishes.
+    plain_workers = Workers()
+    plain, plain_evidence = evaluate(game, tmp_path / "plain", plain_workers, spec)
+    assert sorted(plain_workers.calls) == sorted(PARENTS)
+    assert [(row["criterion_id"], row["scene_status"], [(d["id"], d["status"], d["reasoning"]) for d in row["diagnostics"]])
+            for row in results] == [
+        (row["criterion_id"], row["scene_status"], [(d["id"], d["status"], d["reasoning"]) for d in row["diagnostics"]])
+        for row in plain]
+    assert set(evidence) == set(plain_evidence)
+    assert [set(part) - {"reacquisition"} for part in evidence["parents"]] == [set(part) for part in plain_evidence["parents"]]
+    enforce_score_admission(results)
+    outcome, _ = score_run(fixtures["criteria"](spec), results, rubric_specification=spec)
+    plain_outcome, _ = score_run(fixtures["criteria"](spec), plain, rubric_specification=spec)
+    assert outcome.as_metrics() == plain_outcome.as_metrics()
+    assert outcome.score < 1 and outcome.judged == 2
+
+
+def test_a_failed_second_evaluation_keeps_the_first(game, tmp_path, scenes):
+    scenes[("C2", "first")] = "UNKNOWN"
+    workers = Workers({("C2", "second"): FAILED})
+    results, evidence = reacquire(game, tmp_path / "attempts", workers)
+    assert results[1] is workers.returned["C2"]["result"] and results[1]["scene_status"] == "UNKNOWN"
+    published = entry(evidence, "C2")
+    assert published["directory"] == "parents/002" and published["status"] == "completed"
+    assert published["reacquisition"] == reacquisition_record(status="failed", error=FAILED["error"])
+    assert not (tmp_path / "attempts/parents/002/reacquire/parent-outcome.json").exists()
+
+
+def test_an_infrastructure_failure_of_a_second_evaluation_publishes_nothing(game, tmp_path, scenes):
+    scenes[("C2", "first")] = "UNKNOWN"
+    auth = {"status": "failed", "infrastructure": True, "kind": "auth", "error": "JudgeUnmeasurable: auth: 401"}
+    destination = tmp_path / "attempts"
+    with pytest.raises(JudgeUnmeasurable) as stopped:
+        reacquire(game, destination, Workers({("C2", "second"): auth}))
+    assert stopped.value.kind == "auth"
+    assert not (destination / "parents/result.json").exists()
+    for number in ("001", "002", "003"):
+        assert json.loads((destination / "parents" / number / "parent-outcome.json").read_text())["status"] == "completed"
+    # Every first evaluation is reused; only the lost second evaluation runs again.
+    again = Workers()
+    _, evidence = reacquire(game, destination, again)
+    assert again.calls == ["C2:second"]
+    assert [part["reused"] for part in evidence["parents"]] == [True, False, True]
+    assert entry(evidence, "C2")["reacquisition"]["adopted"] is True
+
+
+def test_no_second_evaluation_starts_before_every_first_one_finished(game, tmp_path, scenes):
+    for cid in ("C1", "C3"):
+        scenes[(cid, "first")] = "UNKNOWN"
+    workers = Workers(delays={"C1": 0, "C2": 0.6, "C3": 0.2})
+    reacquire(game, tmp_path / "attempts", workers, concurrency=3)
+    seconds = [index for index, (event, key) in enumerate(workers.events) if event == "start" and isinstance(key, tuple)]
+    first_ends = [index for index, (event, key) in enumerate(workers.events) if event == "end" and isinstance(key, str)]
+    assert len(seconds) == 2 and len(first_ends) == 3
+    assert max(first_ends) < min(seconds)
+    assert workers.peak == 3
+
+
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_the_concurrency_limit_holds_across_both_evaluations(game, tmp_path, scenes, concurrency):
+    spec = specification(("C1", "C2", "C3", "C4"))
+    for cid in ("C1", "C2", "C3", "C4"):
+        scenes[(cid, "first")] = "UNKNOWN"
+    workers = Workers(delays={key: 0.05 for cid in ("C1", "C2", "C3", "C4") for key in (cid, (cid, "second"))})
+    reacquire(game, tmp_path / "attempts", workers, spec, concurrency=concurrency)
+    assert len(workers.calls) == 8
+    assert workers.peak == concurrency
+
+
+def test_second_evaluations_out_of_budget_are_skipped_and_keep_the_first_result(game, tmp_path, scenes):
+    scenes[("C2", "first")] = "UNKNOWN"
+    now = [0.0]
+    workers = Workers(before=lambda request: now.__setitem__(0, now[0] + 1000))
+    results, evidence = reacquire(game, tmp_path / "attempts", workers, concurrency=1,
+                                  wall_budget=4000, clock=lambda: now[0])
+    assert workers.calls == list(PARENTS)
+    assert results[1] is workers.returned["C2"]["result"]
+    assert [d["status"] for d in results[1]["diagnostics"]] == ["UNKNOWN"]   # judged, not unevaluated
+    assert [part["status"] for part in evidence["parents"]] == ["completed"] * 3
+    assert entry(evidence, "C2")["reacquisition"] == reacquisition_record(
+        status="skipped", error="wall budget exhausted")
+
+
+def test_a_parent_skipped_in_its_first_evaluation_is_not_reacquired(game, tmp_path, scenes):
+    scenes[("C1", "first")] = "UNKNOWN"
+    now = [0.0]
+    workers = Workers(before=lambda request: now.__setitem__(0, now[0] + 1000))
+    results, evidence = reacquire(game, tmp_path / "attempts", workers, concurrency=1,
+                                  wall_budget=3000, clock=lambda: now[0])
+    assert workers.calls == ["C1", "C2"]
+    assert [part["status"] for part in evidence["parents"]] == ["completed", "completed", "skipped"]
+    assert "reacquisition" not in entry(evidence, "C3")
+    assert entry(evidence, "C1")["reacquisition"]["status"] == "skipped"
+    assert_unevaluated(results[2], "C3")
+
+
+def test_a_rerun_reuses_both_evaluations_until_the_feedback_changes(game, tmp_path, scenes):
+    scenes[("C2", "first")] = "UNKNOWN"
+    destination = tmp_path / "attempts"
+    reacquire(game, destination, Workers())
+    again = Workers()
+    results, evidence = reacquire(game, destination, again)
+    assert again.calls == []
+    assert [part["reused"] for part in evidence["parents"]] == [True, True, True]
+    assert entry(evidence, "C2")["reacquisition"]["reused"] is True
+    assert entry(evidence, "C2")["directory"] == "parents/002/reacquire"
+    # The first evaluation runs again and finds the same gaps: the second is still reused.
+    (destination / "parents/002/parent-outcome.json").unlink()
+    same = Workers()
+    reacquire(game, destination, same)
+    assert same.calls == ["C2"]
+    # Now one of its judges decides: different findings, so a new second evaluation.
+    (destination / "parents/002/parent-outcome.json").unlink()
+    scenes[("C2", "first")] = ["UNKNOWN", "PASS"]
+    changed = Workers()
+    _, evidence = reacquire(game, destination, changed)
+    assert changed.calls == ["C2", "C2:second"]
+    assert changed.requests[1]["initial_repair_feedback"] == feedback(unknown_finding("C2", repeats=(1,)))
+    assert entry(evidence, "C2")["reacquisition"]["reused"] is False
+
+
+def test_a_case_that_passed_first_and_failed_second_is_flagged_and_the_deciding_row_published(
+        game, tmp_path, scenes):
+    spec = specification(cases=["standing", "moving"])
+    cases = [f"{row['atom_id']}/{row['case_id']}" for row in atomic_cases(spec) if row["criterion_id"] == "C2"]
+    assert len(cases) == 2
+    scenes[("C2", "first")] = [["PASS", "UNKNOWN"]] * 2
+    scenes[("C2", "second")] = [["FAIL", "PASS"]] * 2
+    workers = Workers()
+    results, evidence = reacquire(game, tmp_path / "attempts", workers, spec)
+    assert results[1] is workers.returned[("C2", "second")]["result"] and results[1]["scene_status"] == "FAIL"
+    record = entry(evidence, "C2")["reacquisition"]
+    assert record["undecided_cases"] == [cases[1]]
+    assert record["first_case_statuses"] == {cases[0]: "PASS", cases[1]: "UNKNOWN"}
+    assert record["second_case_statuses"] == {cases[0]: "FAIL", cases[1]: "PASS"}
+    assert record["conflicting_cases"] == [cases[0]] and record["adopted"] is True
+    # Told only about the open case: the passed case is not named in the feedback.
+    request = workers.requests[-1]
+    assert cases[0].split("/")[1] not in json.dumps(request["initial_repair_feedback"])
+    enforce_score_admission(results)
+    outcome, _ = score_run(fixtures["criteria"](spec), results, rubric_specification=spec)
+    assert outcome.evaluation_completed is True and outcome.score < 1
+
+
+def test_the_merge_passes_a_reacquisition_record_through_as_a_copy(game, tmp_path, scenes, monkeypatch):
+    merged = []
+    original_merge = scene_by_parent.merge_evidence
+    monkeypatch.setattr(scene_by_parent, "merge_evidence",
+                        lambda spec, parts, **kwargs: merged.append((spec, parts, kwargs)) or original_merge(
+                            spec, parts, **kwargs))
+    evaluate(game, tmp_path / "attempts", Workers({"C3": FAILED}))
+    [(spec, parts, kwargs)] = merged
+    assert all("reacquisition" not in part for part in parts)
+    record = {"directory": "parents/001/reacquire", "adopted": False, "nested": {"cases": ["C1.a1/default"]}}
+    failed = {"directory": "parents/003/reacquire", "adopted": False, "status": "failed", "error": "x"}
+    given = [{**parts[0], "reacquisition": record}, {**parts[1], "reacquisition": None},
+             {**parts[2], "reacquisition": failed}]
+    snapshot = copy.deepcopy(given)
+    evidence = original_merge(spec, given, **kwargs)
+    assert given == snapshot
+    first, second, third = evidence["parents"]
+    assert first["reacquisition"] == record and first["reacquisition"] is not record
+    assert first["reacquisition"]["nested"] is not record["nested"]
+    assert "reacquisition" not in second
+    assert third["status"] == "failed" and third["reacquisition"] == failed
+    record["nested"]["cases"].append("changed")
+    assert first["reacquisition"]["nested"]["cases"] == ["C1.a1/default"]
+    assert {key: value for key, value in evidence.items() if key != "parents"} == {
+        key: value for key, value in original_merge(spec, parts, **kwargs).items() if key != "parents"}
+
+
+# A 1x1 PNG: invoke_json attaches the screenshots a scenario's events name.
+PIXEL = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                      "0000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+
+
+AUDIT_OK = {"checked_scenario_ids": ["shot"], "bridge_safety": "inert", "bridge_reason": "source inspected",
+            "issues": []}
+REJECTION = "shot clicks the pause menu, not the weapon: bind the click to the weapon button"
+AUDIT_REJECTS = {**AUDIT_OK, "issues": [{"kind": "adapter", "scenario_ids": ["shot"], "reason": REJECTION}]}
+
+
+def fake_model(monkeypatch, module, view, evaluation, calls, statuses="PASS", audits=(), tamper=None):
+    """A model_call through `module`'s real invoke_json, whose provider answers as test_atomic_scene.
+
+    Every call records its stage and the prompt the provider received; a judgment call also
+    records the bytes of every file in its working directory, the files a CLI judge could open.
+    `audits` are the successive audit answers (then AUDIT_OK); `tamper(inputs)` runs once, inside
+    the first judgment call.
+    """
+    cid = view["detailed_rubrics"]["rubrics"][0]["criterion_id"]
+    judged, audited, pending = [], [], [tamper]
+
+    def provider(work, prompt, name, model, timeout, images, **_):
+        call = {"evaluation": evaluation, "parent_id": cid, "stage": name, "prompt": prompt}
+        if name.startswith("judgment"):
+            call["files"] = {path.relative_to(work).as_posix(): path.read_bytes()
+                             for path in sorted(Path(work).rglob("*")) if path.is_file()}
+            if pending[0] is not None:
+                pending.pop()(Path(work))
+                pending.append(None)
+        calls.append(call)
+        if name == "build":
+            raw = fixtures["candidate"](view)
+            raw["scenarios"][0]["criterion_id"] = cid
+            return raw
+        if name == "review":
+            audited.append(name)
+            return copy.deepcopy(audits[len(audited) - 1] if len(audited) <= len(audits) else AUDIT_OK)
+        judged.append(name)
+        per_judgment = [statuses] * 2 if isinstance(statuses, str) else statuses
+        return verdict_for(view, per_judgment[(len(judged) - 1) % len(per_judgment)], evaluation, len(judged))
+
+    async def model_call(work, prompt, name, harness_id, timeout, *args, **options):
+        monkeypatch.setattr(deepseek_judge, "invoke_deepseek_json", provider)
+        return await module.invoke_json(work, prompt, name, "deepseek-api+test", timeout, *args, **options)
+    return model_call
+
+
+def fake_capture(monkeypatch, module):
+    async def execute_plan(source, entry, plan, work, record_video, **kwargs):
+        runtime = fixtures["records"]()
+        runtime[0]["criterion_id"] = plan.scenarios[0].criterion_id
+        (Path(work) / "screenshots").mkdir(exist_ok=True)
+        for event in runtime[0]["events"]:
+            (Path(work) / event["screenshot"]).write_bytes(PIXEL)
+        return runtime
+
+    monkeypatch.setattr(module, "execute_plan", execute_plan)
+
+
+@pytest.fixture
+def transport(monkeypatch):
+    """The real evaluate_scenes and the real invoke_json of each parent, with a fake provider.
+
+    Returns (verdicts, audits, calls): judge statuses and audit answers keyed by (parent id,
+    "first" | "second"), and every recorded call (see fake_model). Run with concurrency 1.
+    """
+    verdicts, audits, calls = {}, {}, []
+
+    async def evaluate_scenes(**kwargs):
+        view = kwargs["rubric_specification"]
+        key = (view["detailed_rubrics"]["rubrics"][0]["criterion_id"], evaluation_of(kwargs["destination"]))
+        return await ORIGINAL_EVALUATE_SCENES(**kwargs, model_call=fake_model(
+            monkeypatch, scene_harness, view, key[1], calls, verdicts.get(key, "PASS"), audits.get(key, ())))
+
+    fake_capture(monkeypatch, scene_harness)
+    monkeypatch.setattr(scene_harness, "evaluate_scenes", evaluate_scenes)
+    return verdicts, audits, calls
+
+
+def judge_calls(calls):
+    return [call for call in calls if call["stage"].startswith("judgment")]
+
+
+def evaluation_root(destination, call):
+    """Where the evaluation that made `call` ran: a round, or one of a parent's two evaluations."""
+    destination = Path(destination)
+    if not (destination / "parents").is_dir():
+        return destination
+    folder = destination / "parents" / f"{int(call['parent_id'][1:]):03d}"
+    return folder / scene_by_parent.REACQUIRE if call["evaluation"] == "second" else folder
+
+
+def judged_work(destination, call):
+    """The attempt directory whose judgment archive bound exactly the files this judge was given.
+
+    Files invoke_json itself writes into the judge's directory (judgment*-request.json) come
+    after the binding and are not part of it.
+    """
+    given = {name: hashlib.sha256(data).hexdigest() for name, data in call["files"].items()
+             if not name.startswith("judgment")}
+    root = evaluation_root(destination, call)
+    works = {path.parents[2] for path in root.glob("attempt-*/judgment-attempts/*/input-bindings.json")
+             if json.loads(path.read_text()) == given}
+    assert len(works) == 1, works
+    return works.pop()
+
+
+def work_files(work, names):
+    return {name: hashlib.sha256((work / name).read_bytes()).hexdigest() for name in names}
+
+
+# Every file of the judge directory comes from its attempt directory, under the same name.
+JUDGE_INPUT_DIRECTORIES = ("source", "game", "screenshots")
+JUDGE_INPUT_FILES = ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json",
+                     "review-request.json", "cleanup.json", "actor-binding.json", "recovery.json",
+                     "blocked-adapter.json", "schema.json", "discovery.json")
+JUDGE_BLIND_MARKERS = ("first_evidence_collection", "repair_feedback", "previous_candidate", "targeted_repair")
+REQUEST_KEPT = ("rubric_specification", "atomic_cases", "entry", "criteria", "task_prompt")
+
+
+def expected_judge_files(work, *, filtered):
+    names = [path.relative_to(work).as_posix() for directory in JUDGE_INPUT_DIRECTORIES
+             for path in sorted((work / directory).rglob("*")) if path.is_file()]
+    names += [name for name in JUDGE_INPUT_FILES if (work / name).is_file()
+              and not (filtered and name == "review-request.json")]
+    return set(names)
+
+
+def assert_blind_judges(destination, calls, markers):
+    """Under re-acquisition no judge can open anything of the build history or the feedback."""
+    judgments = judge_calls(calls)
+    assert judgments
+    for call in judgments:
+        work = judged_work(destination, call)
+        files = {name: data for name, data in call["files"].items() if not name.startswith("judgment")}
+        assert set(files) == expected_judge_files(work, filtered=True)
+        assert "review-request.json" not in call["files"]
+        for name, data in call["files"].items():
+            for marker in markers:
+                assert marker.encode() not in data, (call["evaluation"], call["parent_id"], name, marker)
+        given, full = json.loads(files["request.json"]), json.loads((work / "request.json").read_text())
+        assert given == {key: value for key, value in full.items()
+                         if key not in scene_harness.JUDGE_EXCLUDED_REQUEST_KEYS}
+        assert set(full) - set(given) == set(full) & scene_harness.JUDGE_EXCLUDED_REQUEST_KEYS
+        assert "repair_feedback" in full and all(key in given for key in REQUEST_KEPT)
+        # Everything else is the attempt's own file, byte for byte.
+        assert {name: hashlib.sha256(data).hexdigest() for name, data in files.items() if name != "request.json"} == (
+            work_files(work, set(files) - {"request.json"}))
+        assert hashlib.sha256(files["request.json"]).hexdigest() != work_files(work, ["request.json"])["request.json"]
+
+
+def assert_unfiltered_judges(destination, calls):
+    """Every judge is given its attempt's own files, byte for byte, review-request.json included."""
+    judgments = judge_calls(calls)
+    assert judgments
+    for call in judgments:
+        work = judged_work(destination, call)
+        files = {name: data for name, data in call["files"].items() if not name.startswith("judgment")}
+        assert set(files) == expected_judge_files(work, filtered=False)
+        assert {"request.json", "review-request.json"} <= set(files)
+        assert {name: hashlib.sha256(data).hexdigest() for name, data in files.items()} == work_files(work, files)
+        assert "repair_feedback" in json.loads(files["request.json"])
+
+
+def feedback_markers(cid):
+    """Text only the re-acquisition feedback of `cid` carries."""
+    return [judge_reasoning(cid, "first", 1, "UNKNOWN"), judge_reasoning(cid, "first", 2, "UNKNOWN"),
+            "first_evidence_collection", scene_by_parent.REACQUISITION_NOTE[:80]]
+
+
+def reacquired_through_the_transport(game, tmp_path, transport, second_audits=()):
+    verdicts, audits, calls = transport
+    verdicts[("C2", "first")] = "UNKNOWN"
+    audits[("C2", "second")] = second_audits
+    workers = Workers()
+    destination = tmp_path / "attempts"
+    results, evidence = reacquire(game, destination, workers, concurrency=1)
+    assert entry(evidence, "C2")["reacquisition"]["adopted"] is True and results[1]["scene_status"] == "PASS"
+    second = [call for call in calls if call["evaluation"] == "second"]
+    assert {call["parent_id"] for call in second} == {"C2"}
+    first = [call for call in calls if call["evaluation"] == "first"]
+    assert [call["stage"] for call in first if call["parent_id"] == "C2"] == ["build", "review", "judgment", "judgment"]
+    assert [call["stage"] for call in second] == ["build", "review"] * (1 + len(second_audits)) + ["judgment"] * 2
+    return destination, entry(evidence, "C2"), second, first
+
+
+def test_the_second_build_is_told_what_evidence_was_missing(game, tmp_path, transport):
+    destination, published, second, first = reacquired_through_the_transport(game, tmp_path, transport)
+    request = json.loads((destination / published["attempt_directory"] / "request.json").read_text())
+    expected = feedback(unknown_finding("C2"))
+    assert request["repair_feedback"][:1] == expected
+    [build] = [call for call in second if call["stage"] == "build"]
+    for marker in feedback_markers("C2"):
+        assert marker in build["prompt"]
+    # Nothing of the kind reached any stage of a first evaluation.
+    for call in first:
+        assert not any(marker in call["prompt"] for marker in feedback_markers("C2")), call["stage"]
+
+
+def test_which_stages_of_the_second_evaluation_receive_the_feedback(game, tmp_path, transport):
+    _, _, second, _ = reacquired_through_the_transport(game, tmp_path, transport)
+    seen = {call["stage"] for call in second if all(marker in call["prompt"] for marker in feedback_markers("C2"))}
+    stages = {call["stage"] for call in second}
+    assert {"build", "review"} <= stages and any(stage.startswith("judgment") for stage in stages)
+    # The builder and the auditor of its plan are given the findings; no judge is.
+    assert seen == {"build", "review"}
+
+
+def test_no_judge_of_the_second_evaluation_is_prompted_with_the_feedback(game, tmp_path, transport):
+    _, _, second, _ = reacquired_through_the_transport(game, tmp_path, transport)
+    judgments = [call for call in second if call["stage"].startswith("judgment")]
+    assert len(judgments) == 2
+    for call in judgments:
+        for marker in feedback_markers("C2") + ["repair_feedback", "initial_repair_feedback"]:
+            assert marker not in call["prompt"]
+
+
+def test_no_file_any_judge_of_a_reacquiring_run_can_open_holds_feedback_or_build_history(
+        game, tmp_path, transport):
+    destination, published, second, first = reacquired_through_the_transport(game, tmp_path, transport)
+    # Both evaluations of every parent: the first ones have an empty repair_feedback, still withheld.
+    assert len(judge_calls(first)) == 6 and len(judge_calls(second)) == 2
+    assert_blind_judges(destination, first + second, feedback_markers("C2") + list(JUDGE_BLIND_MARKERS))
+    work = destination / published["attempt_directory"]
+    assert json.loads((work / "request.json").read_text())["repair_feedback"] == feedback(unknown_finding("C2"))
+
+
+def test_an_in_run_repair_of_the_second_evaluation_stays_out_of_its_judges_directory(game, tmp_path, transport):
+    destination, published, second, _ = reacquired_through_the_transport(
+        game, tmp_path, transport, second_audits=(AUDIT_REJECTS,))
+    work = destination / published["attempt_directory"]
+    request = json.loads((work / "request.json").read_text())
+    # The judged attempt is the targeted repair: its own request carries the whole build history.
+    assert request["repair_feedback"][:1] == feedback(unknown_finding("C2"))
+    [rejected] = request["repair_feedback"][1:]
+    assert rejected["review"] == AUDIT_REJECTS and REJECTION in json.dumps(rejected)
+    assert request["previous_candidate"]["scenarios"][0]["id"] == "shot"
+    assert request["targeted_repair"]["flagged_scenario_ids"] == ["shot"]
+    [build] = [call for call in second if call["stage"] == "build"][1:]
+    assert REJECTION in build["prompt"]
+    assert_blind_judges(destination, second,
+                        feedback_markers("C2") + list(JUDGE_BLIND_MARKERS) + [REJECTION])
+
+
+def round_level(game, destination, module, monkeypatch, calls, tamper=None, **options):
+    """One round-level evaluate_scenes of a one-parent specification through `module`."""
+    spec = specification(("C1",))
+    fake_capture(monkeypatch, module)
+    evaluate_scenes = module.evaluate_scenes if module is not scene_harness else ORIGINAL_EVALUATE_SCENES
+    return asyncio.run(evaluate_scenes(
+        source=game, entry="index.html", criteria=fixtures["criteria"](spec), prompt=spec["input"]["task_prompt"],
+        destination=destination, harness_id="mock", record_video=False, rubric_specification=spec,
+        model_call=fake_model(monkeypatch, module, spec, "first", calls, tamper=tamper), **options))
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_the_judgment_archive_binds_the_filtered_request_and_the_work_request_is_untouched(
+        game, tmp_path, monkeypatch):
+    calls, destination = [], tmp_path / "attempts"
+    _, evidence = round_level(game, destination, scene_harness, monkeypatch, calls,
+                              evaluation_policy=policy(REACQUIRING))
+    work = destination / evidence["directory"]
+    judgments = judge_calls(calls)
+    assert len(judgments) == 2 and {judged_work(destination, call) for call in judgments} == {work}
+    [given] = {call["files"]["request.json"] for call in judgments}
+    bindings = [json.loads(path.read_text()) for path in sorted(work.glob("judgment-attempts/*/input-bindings.json"))]
+    assert len(bindings) == 2
+    for bound in bindings:
+        assert bound["request.json"] == sha256(given) != sha256((work / "request.json").read_bytes())
+        assert "review-request.json" not in bound
+    # The attempt's own request keeps its full history; the archive and result hashes are of the files on disk.
+    assert json.loads((work / "request.json").read_text()) == {**json.loads(given), "repair_feedback": []}
+    result = json.loads((work / "result.json").read_text())
+    assert result["judgment_archive_sha256"] == evidence["judgment_archive_sha256"]
+    assert result["judgment_archive_sha256"] == {
+        path.relative_to(work).as_posix(): sha256(path.read_bytes())
+        for path in sorted((work / "judgment-attempts").rglob("*")) if path.is_file()}
+    for slot in result["repeat_slots"]:
+        assert slot["artifact_sha256"] == {
+            path.relative_to(work / slot["archive"]).as_posix(): sha256(path.read_bytes())
+            for path in sorted((work / slot["archive"]).rglob("*")) if path.is_file()}
+
+
+@pytest.mark.parametrize("change", ["modify", "delete"])
+def test_a_judge_that_changes_its_filtered_request_invalidates_the_attempt(game, tmp_path, monkeypatch, change):
+    def tamper(inputs):
+        path = inputs / "request.json"
+        if change == "delete":
+            path.unlink()
+        else:
+            path.write_text(path.read_text() + " ")
+
+    calls, destination = [], tmp_path / "attempts"
+    _, evidence = round_level(game, destination, scene_harness, monkeypatch, calls, tamper=tamper,
+                              evaluation_policy=policy(REACQUIRING))
+    [invalid] = destination.glob("*/invalid.json")
+    assert json.loads(invalid.read_text())["error"] == (
+        "invalid_scene_attempt: frozen judgment input changed during invocation")
+    assert not (invalid.parent / "result.json").exists()
+    # The work request was never touched; the attempt that published is a new one.
+    assert "repair_feedback" in json.loads((invalid.parent / "request.json").read_text())
+    assert evidence["directory"] != invalid.parent.name
+
+
+ROUND_POLICIES = {"no policy": None, "default": "default", "legacy-v5": "legacy-v5",
+                  "shared-trigger-scope": "shared-trigger-scope"}
+
+
+@pytest.mark.parametrize("name", list(ROUND_POLICIES))
+def test_round_level_judges_get_their_attempts_files_unchanged(game, tmp_path, monkeypatch, name):
+    calls = []
+    options = {} if ROUND_POLICIES[name] is None else {"evaluation_policy": policy(ROUND_POLICIES[name])}
+    round_level(game, tmp_path / "attempts", scene_harness, monkeypatch, calls, **options)
+    assert len(judge_calls(calls)) == 2
+    assert_unfiltered_judges(tmp_path / "attempts", calls)
+
+
+def test_per_parent_judges_get_their_attempts_files_unchanged(game, tmp_path, transport):
+    verdicts, _, calls = transport
+    verdicts[("C2", "first")] = "UNKNOWN"
+    evaluate(game, tmp_path / "attempts", Workers(), concurrency=1)
+    assert len(judge_calls(calls)) == 6
+    assert_unfiltered_judges(tmp_path / "attempts", calls)
+
+
+def harness_at(commit, tmp_path, monkeypatch):
+    try:
+        text = subprocess.run(["git", "show", f"{commit}:app/services/scene_harness.py"], cwd=Path(__file__).parents[1],
+                              capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip(f"commit {commit} is not available")
+    path = tmp_path / f"scene_harness_{commit}.py"
+    path.write_text(text)
+    name = f"scene_harness_at_{commit}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    # pydantic resolves the Plan models' annotations through sys.modules.
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def judge_directories(calls):
+    return [{name: hashlib.sha256(data).hexdigest() for name, data in call["files"].items()} for call in judge_calls(calls)]
+
+
+@pytest.mark.parametrize("name", ["no policy", "default", "per-parent"])
+def test_judge_directories_are_those_of_8e39252_without_reacquisition(game, tmp_path, monkeypatch, name):
+    options = {"evaluation_policy": policy(name)} if name != "no policy" else {}
+    old_module = harness_at("8e39252", tmp_path, monkeypatch)
+    old, new = [], []
+    round_level(game, tmp_path / "old" / "attempts", old_module, monkeypatch, old, **options)
+    round_level(game, tmp_path / "new" / "attempts", scene_harness, monkeypatch, new, **options)
+    assert len(judge_calls(new)) == 2
+    assert judge_directories(new) == judge_directories(old)
+
+
+def test_the_reacquiring_judge_directory_differs_from_8e39252_only_by_the_request(game, tmp_path, monkeypatch):
+    options = {"evaluation_policy": policy(REACQUIRING)}
+    old_module = harness_at("8e39252", tmp_path, monkeypatch)
+    old, new = [], []
+    round_level(game, tmp_path / "old" / "attempts", old_module, monkeypatch, old, **options)
+    round_level(game, tmp_path / "new" / "attempts", scene_harness, monkeypatch, new, **options)
+    for before, after in zip(judge_directories(old), judge_directories(new), strict=True):
+        assert set(before) - set(after) == {"review-request.json"} and set(after) <= set(before)
+        assert {name for name in after if after[name] != before[name]} == {"request.json"}
+
+
+def test_the_per_parent_policy_runs_no_second_evaluation(game, tmp_path, scenes):
+    scenes[("C2", "first")] = "UNKNOWN"
+    workers = Workers()
+    destination = tmp_path / "attempts"
+    results, evidence = evaluate(game, destination, workers)
+    assert sorted(workers.calls) == sorted(PARENTS)
+    assert all("initial_repair_feedback" not in request for request in workers.requests)
+    assert results[1] is workers.returned["C2"]["result"] and results[1]["scene_status"] == "UNKNOWN"
+    assert all("reacquisition" not in part for part in evidence["parents"])
+    assert not list((destination / "parents").glob("*/reacquire"))
 
 
 # --- run_worker: the real process boundary ----------------------------------------------------------
