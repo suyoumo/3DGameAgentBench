@@ -501,14 +501,6 @@ All selected evidence kinds remain required for ordinary FAIL. A point counterex
 does not need full temporal PASS coverage, but short/sparse non-occurrence is not a point
 counterexample. A finite capture cannot disprove an eventual response with no specified
 deadline. Do not turn a still-ready state into FAIL simply because the capture ended.
-A frozen contract that requires a terminal outcome (finishing a run, reaching a settlement
-or final-score screen) may be FAIL when the observation reaches the applicable terminal
-condition and the outcome is absent or contradicted: the run ended or ended in failure
-without reaching the goal, the stated deadline passed while the artifact still reported an
-in-play state, or the required settlement screen never replaced gameplay after completion
-was expected. Cite the concrete terminal observation and quote the contract clause that
-makes the outcome mandatory. This terminal rule does not apply to open-ended responses that
-carry no stated deadline, terminal condition or completion requirement; use UNKNOWN there.
 The current host has no verified complete-window absence route for ordinary FAIL;
 report UNKNOWN for such absence unless the narrow source_proven_missing route below
 actually proves a necessary implementation absent. Do not invent a deadline or causal
@@ -605,6 +597,17 @@ JUDGE_PROMPT = _PRE_CASE_POLARITY_JUDGE_PROMPT.replace(
     '"source_evidence":["original source path and location"]}] for EVERY errors entry.\n',
     '"source_evidence":["index.html:12"]}] for EVERY errors entry. Cite an original file as\n'
     "path:line (optionally path:first-last), or use the structured source reference above.\n",
+).replace(
+    "The current host has no verified complete-window absence route for ordinary FAIL;\n",
+    "A frozen contract that requires a terminal outcome (finishing a run, reaching a settlement\n"
+    "or final-score screen) may be FAIL when the observation reaches the applicable terminal\n"
+    "condition and the outcome is absent or contradicted: the run ended or ended in failure\n"
+    "without reaching the goal, the stated deadline passed while the artifact still reported an\n"
+    "in-play state, or the required settlement screen never replaced gameplay after completion\n"
+    "was expected. Cite the concrete terminal observation and quote the contract clause that\n"
+    "makes the outcome mandatory. This terminal rule does not apply to open-ended responses that\n"
+    "carry no stated deadline, terminal condition or completion requirement; use UNKNOWN there.\n"
+    "The current host has no verified complete-window absence route for ordinary FAIL;\n",
 )
 JUDGE_PROMPT_VERSIONS = (JUDGE_PROMPT, _PRE_CASE_POLARITY_JUDGE_PROMPT, LEGACY_JUDGE_PROMPT)
 

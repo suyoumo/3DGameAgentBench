@@ -139,6 +139,11 @@ def test_static_temporal_prompt_keeps_exact_legacy_protocol_and_shared_boundary(
         assert "Source-only checks must be non-temporal" not in prompt
     assert "For a runtime temporal/throughout PASS" in JUDGE_PROMPT
     assert "For runtime evidence obligations, when atom.template.throughout" in JUDGE_PROMPT
+    # The terminal-outcome FAIL rule belongs to the current prompt only: adding it to the shared
+    # body would silently rewrite both frozen historical versions.
+    assert "A frozen contract that requires a terminal outcome" in JUDGE_PROMPT
+    for historical in JUDGE_PROMPT_VERSIONS[1:]:
+        assert "A frozen contract that requires a terminal outcome" not in historical
 
 
 @pytest.mark.parametrize("prompt", JUDGE_PROMPT_VERSIONS, ids=("current", "pre_case_polarity", "legacy"))
