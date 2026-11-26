@@ -163,6 +163,10 @@ def _judgments_completed(row, verdict):
     """Read native sibling completion before turning a settled parent into a score."""
     if not row or row.get("evidence_type") == "spec_unavailable":
         return False
+    if (row.get("decided_by_required_failure") and verdict == "FAIL"
+            and not row.get("unresolved_requirement_count")):
+        # A failed required condition settles the clause; missing siblings cannot restore it.
+        return True
     if "required_case_count" in row or "completed_case_count" in row:
         required, completed = row.get("required_case_count"), row.get("completed_case_count")
         if not (type(required) is int and type(completed) is int and required > 0

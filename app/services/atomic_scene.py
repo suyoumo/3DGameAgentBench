@@ -281,10 +281,16 @@ suggestions into mandatory branches or narrow expected to the selected examples.
 [probe-2026-10-10 unplannable escape hatch] Only when no feasible permitted native-input
 route exists under driver_contract, considering both fixed and adaptive acquisition and
 any explicitly allowed local preparation, may you declare it in the top-level "unplannable" array as
-{"atom_id","case_id","reason"} with a concrete source-grounded reason. Declared cases are
+{"atom_id","case_id","reason","cause":"infeasible"} with a concrete source-grounded reason. Declared cases are
 judged UNKNOWN, never FAIL. Open-loop inputs being unable to guarantee success is not
 itself infeasibility: use bounded adaptive acquisition when observations can guide native
 inputs. Successful gameplay is not required for a valid test. Cover everything else.
+[capacity-2026-11-25] If the frozen case count exceeds what one planning pass can bind to
+reproducible native inputs, plan a meaningful subset and declare the rest with
+{"atom_id","case_id","reason","cause":"capacity"}. A capacity declaration means "not covered
+by this pass", never "infeasible" and never a PASS or FAIL; the reviewer audits it. It
+requires a reason naming the concrete limit. You must still plan at least one scenario:
+an empty scenario list stays invalid outside advisory_audit mode.
 An empty scenario list is allowed only in advisory_audit mode when every frozen case has
 a justified unplannable declaration; otherwise it is invalid. Do not use unplannable for inconvenience, long-but-feasible routes, or
 cases you merely did not finish analyzing — the reviewer audits every declaration.
@@ -306,7 +312,18 @@ one preparation step. Do not create evidence-only scenarios with empty atomic_ch
 duplicate a case, or use depends_on to share observations: evidence references are scoped
 to the current scenario. Individually identifiable targets may share a frame. Keep each
 fixed route within driver_contract.image_budget and the current action schema's
-action-count and hold/wait ms limits. Adaptive fragments use the stricter bounds declared by their schema and
+action-count and hold/wait ms limits. When the frozen contract requires a terminal outcome
+or is bounded by a stated time limit (finishing a run, exhausting a countdown, reaching a
+settlement or final-score screen), the owning scenario must actually play until that
+terminal condition or until the stated time limit is exhausted. A capture that stops while
+the artifact is still in play cannot support PASS or FAIL for such a case: budget the
+actions and waits needed to reach the terminal state instead of stopping mid-run.
+Planning mistakes that the host will reject outright, so avoid them: never place the player
+and another collider at the same position in a fixture; keep a held input held for the whole
+window the contract observes instead of releasing it early; never bind trigger_phase or
+per-action bindings on a source-mode scenario that has no native actions; and when a contract
+is bounded by game time rather than host time, sample or observe the artifact's own clock
+because a fixed host wait is not game time. Adaptive fragments use the stricter bounds declared by their schema and
 frozen policy. Both preserve all captured images.
 For necessary scoring prerequisites, use each atomic_check.prerequisites as a list of
 {"atom_id","case_id"} referencing checks owned by earlier scenarios. Select only the
@@ -484,6 +501,14 @@ All selected evidence kinds remain required for ordinary FAIL. A point counterex
 does not need full temporal PASS coverage, but short/sparse non-occurrence is not a point
 counterexample. A finite capture cannot disprove an eventual response with no specified
 deadline. Do not turn a still-ready state into FAIL simply because the capture ended.
+A frozen contract that requires a terminal outcome (finishing a run, reaching a settlement
+or final-score screen) may be FAIL when the observation reaches the applicable terminal
+condition and the outcome is absent or contradicted: the run ended or ended in failure
+without reaching the goal, the stated deadline passed while the artifact still reported an
+in-play state, or the required settlement screen never replaced gameplay after completion
+was expected. Cite the concrete terminal observation and quote the contract clause that
+makes the outcome mandatory. This terminal rule does not apply to open-ended responses that
+carry no stated deadline, terminal condition or completion requirement; use UNKNOWN there.
 The current host has no verified complete-window absence route for ordinary FAIL;
 report UNKNOWN for such absence unless the narrow source_proven_missing route below
 actually proves a necessary implementation absent. Do not invent a deadline or causal
@@ -661,10 +686,18 @@ def check_coverage(plan, specification, *, blocked_cases=None):
     if (not plan.scenarios and expected and not blocked
             and not (specification.get('assurance_mode') == 'advisory_audit'
                      and unplannable == set(expected))):
-        raise InvalidAttempt("plan has no scenarios; declare per-case unplannable only for cases "
-                             "whose native route is genuinely infeasible, never the whole plan")
+        raise InvalidAttempt("plan has no scenarios; if the frozen case count exceeds one "
+                             "planning pass, declare uncovered cases with cause=\"capacity\", "
+                             "otherwise declare per-case infeasibility; an empty plan is never accepted")
     if seen | unplannable | blocked != set(expected):
-        raise InvalidAttempt(f"plan omitted atom/cases: {sorted(set(expected) - seen - unplannable - blocked)}")
+        raise InvalidAttempt(f"plan omitted atom/cases: {sorted(set(expected) - seen - unplannable - blocked)}; "
+                             "cover them or declare each with unplannable (cause=\"capacity\" when the "
+                             "count exceeds one planning pass)")
+
+
+# Reasons a sibling was never testable. They are test-design gaps: a settled FAIL
+# elsewhere cannot hide them, so the run stays incomplete.
+_UNJUDGED_GAP_REASONS = {"unplannable_adapter_route", "unresolved_specification", "capability_unavailable"}
 
 
 def _status(parts):
@@ -1475,6 +1508,15 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                                 and not any(p["atom_id"] is None for p in parts)),
                         "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
                         "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
+                        # A required condition that already failed settles this parent's score:
+                        # an unjudged sibling can no longer earn credit for a clause that is lost.
+                        # A sibling that was never testable (unplannable route, unresolved spec,
+                        # missing capability) is a test-design gap, not an unjudged case: the run
+                        # still cannot be completed there.
+                        "decided_by_required_failure": (
+                            any(p["status"] == "FAIL" for p in required_cases)
+                            and not any(p["atom_id"] is None for p in parts)
+                            and not any(p.get("unknown_reason") in _UNJUDGED_GAP_REASONS for p in parts)),
                         "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
                         "diagnostics": parts, "atoms": atoms})
     return results

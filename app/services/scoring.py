@@ -258,6 +258,11 @@ def score_run(criteria: list[dict], results: list[dict], *,
                      for part in row.get("diagnostics", [])
                      if part.get("atom_id") and part.get("judgment_completed") is False])))
             def row_completed(row):
+                # A clause already lost to a failed required condition is settled: missing
+                # siblings can only have earned credit, they cannot restore the clause.
+                if (row.get("decided_by_required_failure") and row.get("passed") is False
+                        and not row.get("unresolved_requirement_count")):
+                    return True
                 if "required_case_count" in row or "completed_case_count" in row:
                     required, completed = row.get("required_case_count"), row.get("completed_case_count")
                     if not (type(required) is int and type(completed) is int and required > 0
