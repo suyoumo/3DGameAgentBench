@@ -294,10 +294,14 @@ class Scenario(StrictModel):
 
 
 class UnplannableCase(StrictModel):
-    """Builder-declared infeasible native route for one frozen case; judged UNKNOWN."""
+    """Builder-declared unplannable case for one frozen case; judged UNKNOWN."""
     atom_id: str = Field(min_length=1)
     case_id: str = Field(min_length=1)
     reason: str = Field(min_length=1)
+    # infeasible: no permitted native route exists (original semantics).
+    # capacity: the route may exist but this planning pass could not bind every
+    # case; the declared case is still UNKNOWN, never PASS or FAIL.
+    cause: Literal["infeasible", "capacity"] = "infeasible"
 
 
 class Plan(StrictModel):
@@ -2698,6 +2702,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
 
 ADVISORY_MODEL_ROUNDS = 2  # one complete build plus one targeted repair: the budget of a run without an evaluation policy
 ADVISORY_HOST_ROUNDS = 5   # re-executions of an accepted plan that need no new build (not waits)
+BRIDGE_REPLAN_ROUNDS = 1   # one rebuild after a refused shared bridge, spent or not by the model rounds
 ADVISORY_REVIEW_ATTEMPTS = 3  # audits asked for again when their shape or scenario ids are invalid
 
 POLICY_REPAIR_RULES = """
@@ -2785,8 +2790,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
     from app.services.atomic_scene import EVIDENCE_CAPABILITIES, NATIVE_ROUTE_RULES, SHARED_TRIGGER_SCOPE_RULES
     from app.services.evidence_contract import evaluator_fingerprint
     from app.services.model_call_retry import call_with_retry
-    from app.services.scene_advisory import (ATOM_WITHHOLD_RULES, AUDIT_PROMPT, audit_model, safe_subplan,
-                                             validate_scene_audit)
+    from app.services.scene_advisory import (ATOM_WITHHOLD_RULES, AUDIT_PROMPT, audit_model,
+                                             degrade_unsafe_bridge, safe_subplan, validate_scene_audit)
     from app.services import scene_targeted_repair as targeted
 
     settings = policy_module.policy_settings(evaluation_policy)
@@ -2813,10 +2818,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
     final = None         # {"plan", "audit", "reason", "source_attempt"}: run without a new build
     model_round = host_round = number = judgment_failures = 0
     capture_failures, transient_waits = {}, {}
+    bridge_replan_done = False  # at most one rebuild after a refused shared bridge
     last_request = None
     # Every iteration below counts a model round, a host round or a bounded transient wait; this
     # cap only guards against a defect in that accounting.
-    max_iterations = (model_rounds + ADVISORY_HOST_ROUNDS
+    max_iterations = (model_rounds + ADVISORY_HOST_ROUNDS + BRIDGE_REPLAN_ROUNDS
                       + len(model_call_retry.TRANSIENT_KINDS) * len(model_call_retry.BACKOFF_SECONDS)
                       + model_call_retry.USAGE_LIMIT_MAX_WAITS + model_call_retry.TIMEOUT_RETRIES
                       + model_call_retry.PROCESS_EXIT_RETRIES + 1)
@@ -3000,8 +3006,38 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     else:
                         audit_dump = combined
             audit = validate_scene_audit(audit_dump, plan, scope=withhold)
+            candidate_plan_dump = plan.model_dump()
+            plan, audit, degradation = degrade_unsafe_bridge(plan, audit, scope=withhold)
+            if degradation is not None:
+                # The refusal is final, but the plan need not be: one host-granted rebuild asks for
+                # the same cases observed through the original game alone. It runs even after the
+                # model rounds are spent, because a plan that leaned on the bridge never had a
+                # round without it. Only the attempt that really runs degraded records it.
+                if degradation["bridge_dependent_scenarios"] and not bridge_replan_done:
+                    bridge_replan_done = True
+                    previous_candidate, state = plan.model_dump(), None
+                    feedback.append({
+                        "attempt": number,
+                        "error": ("The independent review refused the shared bridge (" +
+                                  str(degradation["cause"]) + ": " +
+                                  str(degradation["bridge_reason"])[:600] + "). Every insertion was "
+                                  "removed and another one will be refused the same way. Re-plan the "
+                                  "withheld scenarios so they observe only state the original game "
+                                  "already exposes and need no insertion: " +
+                                  ", ".join(degradation["bridge_dependent_scenarios"]))})
+                    write_json(work / "invalid.json", {"error": "bridge_refused_replan",
+                                                       "bridge_degradation": degradation})
+                    await emit("scene_build", "The shared bridge was refused; rebuilding the withheld "
+                                              "scenarios for the original game without insertions")
+                    continue
+                write_json(work / "bridge-degradation.json", degradation)
+                await emit("scene_degrade", (
+                    f"The shared bridge was refused; every insertion is removed and "
+                    f"{len(plan.scenarios) - len(degradation['bridge_dependent_scenarios'])} "
+                    f"scene(s) run on the original game, "
+                    f"{len(degradation['bridge_dependent_scenarios'])} withheld as bridge-dependent"))
             safe_plan, blocked = safe_subplan(plan, audit, scope=withhold)
-            write_json(work / "candidate-plan.json", plan.model_dump())
+            write_json(work / "candidate-plan.json", candidate_plan_dump)
             write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
                 "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
             safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)
@@ -3379,7 +3415,15 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 if adapter_findings(audit) and number < attempt_budget:
                     raise AdvisoryRepairRequired(review)
                 safe_plan, blocked = safe_subplan(plan, audit)
-                write_json(work / "candidate-plan.json", plan.model_dump())
+                from app.services.scene_advisory import degrade_unsafe_bridge
+                candidate_dump = plan.model_dump()
+                plan, audit, degradation = degrade_unsafe_bridge(plan, audit)
+                if degradation is not None:
+                    write_json(work / "bridge-degradation.json", degradation)
+                    safe_plan, blocked = safe_subplan(plan, audit)
+                else:
+                    plan = Plan.model_validate(candidate_dump)
+                write_json(work / "candidate-plan.json", candidate_dump)
                 write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
                     "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
                 safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)

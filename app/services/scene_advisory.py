@@ -307,3 +307,69 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
     if global_reasons:
         payload["insertions"] = []  # Do not even install a known-unsafe shared bridge.
     return Plan.model_validate(payload), ledger
+
+
+BRIDGE_GLOBAL = "__evalHarness"
+BRIDGE_DEGRADATION_SCHEMA = "scene-bridge-degradation/v1"
+
+
+def _scene_reads_bridge(scenario):
+    """A scene depends on the shared bridge when any evaluated expression names it."""
+    expressions = [getattr(scenario, name, None) for name in
+                   ("boot_js", "prepare_js", "ready_js", "observe_js", "sample_observe_js")]
+    expressions += [action.until_js for action in scenario.actions]
+    return any(BRIDGE_GLOBAL in text for text in expressions if text)
+
+
+def degrade_unsafe_bridge(plan, audit, *, scope="scenario"):
+    """Run an accepted plan without a shared bridge the audit refused.
+
+    A refused bridge currently withholds every scene of the plan, so one bad patch costs the whole
+    evaluation. Here the host removes every insertion and runs the scenes that never name the
+    bridge on the original game; scenes that do name it are withheld with their own adapter
+    finding. Nothing the bridge would have observed can reach a verdict.
+
+    A global adapter finding (no scenario ids) in the same audit is treated as describing the
+    refused insertions too, because the insertions are the plan's only shared code; it is kept in
+    the record, never dropped silently. A finding that names scenarios is untouched.
+
+    Returns (plan, audit, record); record is None when nothing was degraded: an inert bridge or a
+    plan without insertions.
+    """
+    from app.services.scene_harness import Plan
+
+    if audit.bridge_safety == "inert" or not plan.insertions:
+        return plan, audit, None
+    # A scene that reads the bridge cannot run without it, whatever else the audit said about it:
+    # an atom-level finding leaves its other checks runnable, and its boot predicate may be the
+    # bridge itself.
+    dependent = [s.id for s in plan.scenarios if _scene_reads_bridge(s)]
+    global_findings = [issue.model_dump() for issue in audit.issues
+                       if issue.kind == "adapter" and not issue.scenario_ids]
+    payload = plan.model_dump()
+    payload["insertions"] = []
+    audit_payload = audit.model_dump()
+    audit_payload["bridge_safety"] = "inert"
+    audit_payload["bridge_reason"] = (
+        "Host removed every insertion after the audit refused the shared bridge; every scene "
+        "runs on the original game.")
+    audit_payload["issues"] = [issue for issue in audit_payload["issues"]
+                               if not (issue["kind"] == "adapter" and not issue["scenario_ids"])]
+    if dependent:
+        audit_payload["issues"].append({
+            "kind": "adapter", "scenario_ids": dependent,
+            "reason": (f"Shared bridge was refused ({audit.bridge_safety}: {audit.bridge_reason}). "
+                       "This scene names the bridge, so the original game cannot run it as designed; "
+                       "its checks are withheld, not judged.")})
+    record = {
+        "schema": BRIDGE_DEGRADATION_SCHEMA,
+        "cause": "bridge_safety=" + audit.bridge_safety,
+        "bridge_reason": audit.bridge_reason,
+        "dropped_insertions": [insertion.model_dump() for insertion in plan.insertions],
+        "assumed_insertion_findings": global_findings,
+        "bridge_dependent_scenarios": dependent,
+        "note": ("The refused shared bridge was removed and the plan re-runs on the original game. "
+                 "Scenes that name the bridge are withheld as evaluator errors; every other scene "
+                 "is judged only on the original game's own evidence."),
+    }
+    return Plan.model_validate(payload), audit_model(scope).model_validate(audit_payload), record
