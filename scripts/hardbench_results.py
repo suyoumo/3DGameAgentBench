@@ -32,6 +32,22 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _spec_integrity(package, task):
+    """交付的父条款与保留的原始证据对不上时，在花钱前报出来。
+
+    只查题包里已经存在的数据，不调用模型：转写时丢了字面值，或要求"逐字"却没给出
+    要比对什么，分解模型只能自行编一条无法满足的原子条款。
+    """
+    from app.services.spec_evidence_integrity import transcription_findings
+
+    path = package / str(task) / f"{task}.json"
+    if not path.is_file():
+        return []
+    findings = transcription_findings(read(path))
+    return [f"round {f['round']} {f['criterion_id']} {f['kind']}: {f.get('literal') or ''} "
+            f"{f['detail']}".strip() for f in findings]
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -590,6 +606,8 @@ def main():
             elif report.exists():
                 command.append("--resume")
             print(f"{run_id}: {work}", flush=True)
+            for finding in _spec_integrity(args.package, args.task):
+                print("Spec integrity: " + finding, file=sys.stderr, flush=True)
             status = subprocess.run(command, cwd=REPO, check=False).returncode
             if not status and not args.preflight_only:
                 saved = read(report)
