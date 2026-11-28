@@ -1,0 +1,401 @@
+"""Execute a lean state-assertion pass for one artifact and return atomic diagnostics.
+
+This is a *parallel* route, not a step inside the plan/build/audit/judge loop:
+
+    atoms --(one LLM call: keyboard script + assertion)--> host executes under the stepped clock
+          --> diagnostics in the same shape aggregate_atomic produces
+
+The caller merges by ``atom_id``: atoms this pass decided are removed from the general
+pipeline's workload, and the rest keep their existing route. Nothing here writes game state,
+takes screenshots or reads source, so its evidence claim is narrow and falsifiable: either the
+exported state satisfies the atom's own predicate after the scripted input, or it does not.
+
+Anything that needs another channel is reported ``not_planned`` with the channel it needs, so
+the caller can route it instead of buying an UNKNOWN.
+"""
+from __future__ import annotations
+
+import functools
+import json
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from app.services.lean_assertion import (EVAL_EXPR_JS, INFEASIBLE_ROUTES, STEPPED_CLOCK_JS,
+                                         classify_result, infeasible_route, plan_prompt)
+
+SNAPSHOT_JS = r"""
+(() => {
+  const clip = (v, d) => {
+    if (v === null) return null; const t = typeof v;
+    if (t === 'string') return v.slice(0, 80);
+    if (t === 'number') return Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : String(v);
+    if (t === 'boolean') return v;
+    if (t !== 'object') return undefined;
+    if (d >= 5) return Array.isArray(v) ? 'array(' + v.length + ')' : 'object(' + Object.keys(v).length + ')';
+    if (Array.isArray(v)) return v.slice(0, 4).map(x => clip(x, d + 1));
+    const o = {};
+    for (const k of Object.keys(v).slice(0, 80)) {
+      try { const c = clip(v[k], d + 1); if (c !== undefined) o[k] = c; } catch (e) { o[k] = 'getter-threw'; }
+    }
+    return o;
+  };
+  try { return clip(window.__arena_state, 0); } catch (e) { return {__error: String(e)}; }
+})()
+"""
+
+
+class _Handler(SimpleHTTPRequestHandler):
+    """Same asset-fallback rule as the scene harness."""
+
+    def __init__(self, *args, entry_directory=None, **kwargs):
+        self.entry_directory = Path(entry_directory).resolve() if entry_directory else None
+        super().__init__(*args, **kwargs)
+
+    def translate_path(self, path):
+        original = super().translate_path(path)
+        requested = unquote(urlsplit(path).path)
+        if self.entry_directory and requested.startswith("/assets/") and not Path(original).exists():
+            assets = (self.entry_directory / "assets").resolve()
+            bundled = (self.entry_directory / requested.lstrip("/")).resolve()
+            if bundled.is_relative_to(assets) and bundled.is_file():
+                return str(bundled)
+        return original
+
+    def log_message(self, *args):
+        pass
+
+
+def _serve(entry: Path):
+    entry = entry.resolve()
+    root = entry.parents[2] if len(entry.parents) > 2 else entry.parent
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+        _Handler, directory=str(root), entry_directory=str(entry.parent)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/{entry.relative_to(root).as_posix()}"
+    return server, url
+
+
+async def _press(page, key, hold_frames):
+    await page.keyboard.down(key)
+    await page.evaluate(f"window.__step({int(hold_frames)})")
+    await page.keyboard.up(key)
+
+
+async def _hold(page, keys, frames):
+    for key in keys:
+        await page.keyboard.down(key)
+    await page.evaluate(f"window.__step({int(frames)})")
+    for key in reversed(keys):
+        await page.keyboard.up(key)
+
+
+async def _eval(page, expression, arg_name=None, arg=None):
+    return await page.evaluate(EVAL_EXPR_JS, [expression, arg_name, arg])
+
+
+async def _run_plan(page, url, plan) -> dict:
+    """Execute one assertion plan in a fresh page; returns a raw verdict record."""
+    record = {"atom_id": plan.get("atom_id"), "trace": None, "error": None}
+    await page.goto(url, wait_until="load", timeout=30000)
+    await page.wait_for_timeout(700)
+    await page.evaluate("window.__step(20)")
+    # The precondition names the state the ATOM's action starts from, which is usually after the
+    # game has been started. Evaluate it in two places and accept either:
+    #   (a) before any step  -- for atoms whose precondition really is the ready screen;
+    #   (b) right after the leading start press(es) -- for atoms that need a running game.
+    # Evaluating only at (a) made every "phase === 'battle'" atom UNKNOWN even though the plan's
+    # own first step was the Enter that reaches battle (measured on T012/C5#1).
+    precondition = await _eval(page, plan.get("precondition_js") or "true")
+    if precondition.get("ok") and precondition.get("v") is not True:
+        start_keys = {"Enter", "NumpadEnter", "Space"}
+        consumed = 0
+        for step in plan.get("steps") or []:
+            key = step.get("press") if isinstance(step, dict) else None
+            if key in start_keys:
+                consumed += 1
+                await _press(page, key, int(step.get("hold_frames", 2)))
+                await page.evaluate("window.__step(2)")
+            elif "wait" in step and consumed:
+                await page.evaluate(f"window.__step({int(step['wait'])})")
+            else:
+                break
+        if consumed:
+            retry = await _eval(page, plan.get("precondition_js") or "true")
+            if retry.get("ok") and retry.get("v") is True:
+                precondition = {**retry, "evaluated_after_start": consumed}
+                record["steps_already_run"] = consumed
+    record["precondition"] = {"ok": precondition.get("ok"), "value": precondition.get("v"),
+                              "err": precondition.get("err")}
+    if not precondition.get("ok"):
+        record["verdict"] = "PRECONDITION_ERROR"
+        record["error"] = precondition.get("err")
+        record["final_state"] = await page.evaluate(SNAPSHOT_JS)
+        return record
+    if precondition.get("v") is not True:
+        record["verdict"] = "PRECONDITION_UNMET"
+        record["final_state"] = await page.evaluate(SNAPSHOT_JS)
+        return record
+    trace_error = None
+    already = int(record.get("steps_already_run") or 0)
+    for step in (plan.get("steps") or [])[already:]:
+        if "wait" in step:
+            await page.evaluate(f"window.__step({int(step['wait'])})")
+        elif "press" in step:
+            await _press(page, step["press"], int(step.get("hold_frames", 2)))
+        elif "hold" in step:
+            await _hold(page, list(step["hold"]), int(step.get("hold_frames", 30)))
+        elif "trace" in step:
+            # SNAPSHOT_JS is an already-invoked arrow, so embedding it directly would store the
+            # snapshot VALUE and calling it would throw "snap is not a function". Keep the arrow.
+            snapshot_body = SNAPSHOT_JS.strip()
+            if snapshot_body.endswith("()"):
+                snapshot_body = snapshot_body[:-2]
+            frames = await page.evaluate(
+                """([n, every]) => { const snap = %s; const out = [];
+                     for (let i = 0; i < n; i += every) {
+                       window.__step(every);
+                       out.push({t: window.__det ? window.__det.virt : i, S: snap()});
+                     } return out; }""" % snapshot_body,
+                [int(step["trace"]), max(1, int(step.get("every", 1)))])
+            if step.get("assert_trace_js"):
+                result = await _eval(page, step["assert_trace_js"], "frames", frames)
+                record["trace"] = {"ok": result.get("ok"), "value": result.get("v"),
+                                   "err": result.get("err"), "samples": len(frames)}
+                if not result.get("ok"):
+                    trace_error = result.get("err")
+    if trace_error:
+        record["verdict"] = "ASSERT_ERROR"
+        record["error"] = trace_error
+    elif record["trace"] is not None:
+        if not record["trace"]["ok"]:
+            record["verdict"] = "ASSERT_ERROR"
+            record["error"] = record["trace"]["err"]
+        else:
+            record["verdict"] = "PASS" if record["trace"]["value"] else "FAIL"
+    else:
+        assertion = await _eval(page, plan.get("assert_js") or "undefined")
+        record["assert"] = {"ok": assertion.get("ok"), "value": assertion.get("v"),
+                            "err": assertion.get("err")}
+        # eval_expr.js reports the value as "v"; using the wrong key here silently raised KeyError
+        # and every atom landed as runtime_error.
+        record["verdict"] = (("PASS" if assertion.get("v") else "FAIL")
+                             if assertion.get("ok") else "ASSERT_ERROR")
+        if not assertion.get("ok"):
+            record["error"] = assertion.get("err")
+    record["final_state"] = await page.evaluate(SNAPSHOT_JS)
+    return record
+
+
+def ensure_start_step(plan: dict) -> dict:
+    """Prepend the start key when the plan's own precondition needs a running game.
+
+    Measured failure: a plan declared feasible, wrote a precondition requiring phase 'battle',
+    and started with KeyT -- the game was still on its ready screen, so the precondition could
+    never hold and the atom became UNKNOWN for no reason. The fix is mechanical and conservative:
+    if the steps do not already press a start key and the precondition mentions a running phase,
+    add the start press in front. The precondition is still evaluated before anything runs.
+    """
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return plan
+    precondition = plan.get("precondition_js") or ""
+    running = ("battle" in precondition or "running" in precondition or "playing" in precondition
+               or "phase === " in precondition and "ready" not in precondition)
+    start_keys = {"Enter", "NumpadEnter", "Space"}
+    pressed = {step.get("press") for step in steps if isinstance(step, dict)}
+    if running and not (pressed & start_keys):
+        plan = dict(plan)
+        plan["steps"] = [{"press": "Enter", "hold_frames": 2}] + steps
+        plan["auto_start_added"] = True
+    return plan
+
+
+def _plan_sanity(record: dict) -> dict:
+    """Cheap self-check on a plan's assertion before trusting its verdict.
+
+    An LLM-written predicate can be wrong in ways that look like a game failure: a guard that
+    returns undefined, a comparison against a field that is null at that moment, an inverted
+    inequality. We cannot prove the predicate is right, but we can refuse the ones that are
+    obviously not measuring anything:
+      - the precondition must have evaluated (a false precondition is fine and is reported);
+      - a PASS/FAIL must have come from a real value, not from a thrown expression;
+      - the same state sampled twice must give the same answer (already guaranteed by the clock).
+    """
+    if record.get("verdict") in ("ASSERT_ERROR", "PRECONDITION_ERROR", "RUNTIME_ERROR"):
+        return {"ok": False, "why": record.get("error") or record["verdict"]}
+    precondition = record.get("precondition") or {}
+    if not precondition.get("ok"):
+        return {"ok": False, "why": "precondition threw: " + str(precondition.get("err"))}
+    if record.get("trace") is not None and not record["trace"].get("ok"):
+        return {"ok": False, "why": "trace predicate threw: " + str(record["trace"].get("err"))}
+    assertion = record.get("assert")
+    if assertion is not None and not assertion.get("ok"):
+        return {"ok": False, "why": "assertion threw: " + str(assertion.get("err"))}
+    return {"ok": True}
+
+
+def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
+    """One diagnostic in the shape aggregate_atomic emits for a single atom case."""
+    classified = classify_result(outcome["verdict"], feasible=outcome["feasible"],
+                                 precondition_met=outcome["verdict"] != "PRECONDITION_UNMET")
+    status = outcome["verdict"] if outcome["verdict"] in ("PASS", "FAIL") else "UNKNOWN"
+    reason = None
+    if status == "UNKNOWN":
+        reason = {"PRECONDITION_UNMET": "precondition_unreached",
+                  "ASSERT_ERROR": "assertion_error",
+                  "PLAN_DISAGREEMENT": "plan_disagreement",
+                  "RUNTIME_ERROR": "runtime_error"}.get(outcome["verdict"],
+                                                        outcome.get("not_planned_reason") or "state_route_not_plannable")
+    return {
+        "id": f"{atom.get('atom_id')}/state-assertion",
+        "scenario_id": "lean_state_assertion",
+        "criterion_id": atom.get("parent_id"),
+        "atom_id": atom.get("atom_id"),
+        "case_id": "state-assertion",
+        "case_text": atom.get("check"),
+        "status": status,
+        "reasoning": (outcome.get("error") or outcome.get("note") or
+                      f"state assertion route: {classified['reason']}"),
+        "judgment_completed": outcome["verdict"] in ("PASS", "FAIL"),
+        "unknown_reason": reason,
+        "evidence_refs": ([{"scenario_id": "lean_state_assertion", "kind": "state",
+                            "record": "lean-assertion-trace"}] if status in ("PASS", "FAIL") else []),
+        "evaluator_route": "lean_state_assertion",
+        "coverage": classified,
+        **({"lean_assertion": {"frames": (verdict_record or {}).get("final_state") is not None,
+                               "assertion": (verdict_record or {}).get("assert"),
+                               "precondition": (verdict_record or {}).get("precondition")}}
+           if verdict_record else {}),
+    }
+
+
+async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], task_prompt: str,
+                             model_call, harness_id: str, timeout: int = 600,
+                             batch_size: int = 14, plan_path: Path | None = None,
+                             progress=None, plan_calls=None) -> dict:
+    """Plan and execute the state-assertion route for ``atoms``.
+
+    Returns ``{"diagnostics": [...], "plans": [...], "stats": {...}}``. Diagnostics carry the same
+    keys ``aggregate_atomic`` writes, so a caller can merge them by ``atom_id``; atoms marked
+    ``not_planned`` are left for the general pipeline with the channel they need named.
+
+    ``plan_calls``: optional list of extra callables, each producing an INDEPENDENT plan for the
+    same atoms. When supplied, every plan is executed and an atom is only decided if all
+    executions agree; disagreement becomes UNKNOWN (``plan_disagreement``). A single LLM-written
+    predicate can be wrong in ways that look like a game failure -- measured on F2, the same atom
+    decided FAIL and then PASS on a rerun while the underlying state was bit-identical.
+    """
+    from playwright.async_api import async_playwright
+
+    entry_path = (Path(source) / entry).resolve()
+    if not entry_path.is_file():
+        raise ValueError(f"entry not found: {entry_path}")
+    server, url = _serve(entry_path)
+    diagnostics, plans, stats = [], [], {"planned": 0, "feasible": 0, "decisive": 0, "not_planned": 0}
+    try:
+        async with async_playwright() as pw:
+            from app.config import browser_launch_args
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            context = await browser.new_context(viewport={"width": 1280, "height": 720})
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            probe = await context.new_page()
+            await probe.goto(url, wait_until="load", timeout=30000)
+            await probe.wait_for_timeout(700)
+            await probe.evaluate("window.__step(20)")
+            snapshots = {"ready": await probe.evaluate(SNAPSHOT_JS)}
+            await _press(probe, "Enter", 2)
+            await probe.evaluate("window.__step(90)")
+            snapshots["after_enter"] = await probe.evaluate(SNAPSHOT_JS)
+            await probe.close()
+            if not isinstance(snapshots["ready"], dict) or "present" in (snapshots["ready"] or {}):
+                # No readable exported state: the whole route is unavailable for this artifact.
+                for atom in atoms:
+                    diagnostics.append(_diagnostic(atom, {
+                        "verdict": "NOT_PLANNED", "feasible": False,
+                        "not_planned_reason": "state_field_missing: no readable window.__arena_state"},
+                        None))
+                    stats["not_planned"] += 1
+                return {"diagnostics": diagnostics, "plans": [], "stats": stats}
+
+            for start in range(0, len(atoms), batch_size):
+                batch = atoms[start:start + batch_size]
+                prompt = plan_prompt(task_prompt=task_prompt, schema_snapshots=snapshots, atoms=batch)
+                reply = await model_call(
+                    {"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+                raw = reply if isinstance(reply, dict) else json.loads(reply)
+                by_id = {row.get("atom_id"): row for row in raw.get("plans") or [] if isinstance(row, dict)}
+                extra_maps = []
+                for extra in plan_calls or []:
+                    try:
+                        other = await extra({"messages": [{"role": "user", "content": prompt}]},
+                                            harness_id, timeout)
+                        other = other if isinstance(other, dict) else json.loads(other)
+                        extra_maps.append({row.get("atom_id"): row
+                                           for row in other.get("plans") or [] if isinstance(row, dict)})
+                    except Exception:  # noqa: BLE001 - a failed extra plan simply does not vote
+                        extra_maps.append({})
+                for atom in batch:
+                    plan = by_id.get(atom.get("atom_id")) or {}
+                    plans.append(plan)
+                    stats["planned"] += 1
+                    if not plan.get("feasible"):
+                        reason = plan.get("infeasible_reason") or "unclear: not planned"
+                        diagnostics.append(_diagnostic(atom, {
+                            "verdict": "NOT_PLANNED", "feasible": False,
+                            "not_planned_reason": reason,
+                            "note": f"needs {infeasible_route(reason)}"}, None))
+                        stats["not_planned"] += 1
+                        continue
+                    stats["feasible"] += 1
+                    planar = ensure_start_step(plan)
+                    page = await context.new_page()
+                    try:
+                        record = await _run_plan(page, url, planar)
+                    except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
+                        record = {"atom_id": atom.get("atom_id"), "verdict": "RUNTIME_ERROR",
+                                  "error": f"{type(error).__name__}: {error}"}
+                    finally:
+                        await page.close()
+                    sanity = _plan_sanity(record)
+                    if not sanity["ok"] and record["verdict"] in ("PASS", "FAIL"):
+                        record["verdict"] = "ASSERT_ERROR"
+                        record["error"] = "predicate self-check failed: " + sanity["why"]
+                    # Independent agreement: a second plan must produce the same decisive verdict.
+                    if extra_maps and record["verdict"] in ("PASS", "FAIL"):
+                        votes = [record["verdict"]]
+                        for extra_map in extra_maps:
+                            other_plan = extra_map.get(atom.get("atom_id"))
+                            if not other_plan or not other_plan.get("feasible"):
+                                continue
+                            other_page = await context.new_page()
+                            try:
+                                other_record = await _run_plan(other_page, url, other_plan)
+                            except Exception:  # noqa: BLE001
+                                other_record = {"verdict": "RUNTIME_ERROR"}
+                            finally:
+                                await other_page.close()
+                            if other_record["verdict"] in ("PASS", "FAIL"):
+                                votes.append(other_record["verdict"])
+                        if len(votes) > 1 and len(set(votes)) > 1:
+                            record["verdict"] = "PLAN_DISAGREEMENT"
+                            record["error"] = "independent plans disagreed: " + ", ".join(votes)
+                    diagnostics.append(_diagnostic(atom, {
+                        "verdict": record["verdict"], "feasible": True,
+                        "note": plan.get("note"), "error": record.get("error")}, record))
+                    if record["verdict"] in ("PASS", "FAIL"):
+                        stats["decisive"] += 1
+                    if progress is not None:
+                        await progress({"atom_id": atom.get("atom_id"), "verdict": record["verdict"]})
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    if plan_path is not None:
+        plan_path.write_text(json.dumps({"plans": plans, "stats": stats}, ensure_ascii=False, indent=1),
+                             encoding="utf-8")
+    return {"diagnostics": diagnostics, "plans": plans, "stats": stats}
+
+
+__all__ = ["evaluate_lean_atoms", "INFEASIBLE_ROUTES"]

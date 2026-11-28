@@ -42,8 +42,9 @@
   - `app/services/rubric_decomposition/schema.py`（`Contract.nonempty_evidence`）
   - `scripts/prepare_hardbench_v5.py`（`project_round`）
 - **核心机制**：
-  - 当原子契约**未声明 `hud`**，且在 `("state", "image", "geometry", "video")` 中同时声明了 2 个及以上运行时观测通道时，将其展开为单通道 `evidence_any_of` 可选路由；若同时声明了 `event`，则与事件路由 `[("event",), ("state",)]` 做笛卡尔合并并去重保序。
+  - 当原子契约**未声明 `hud`**、在 `("state", "image", "geometry", "video")` 中同时声明了 2 个及以上运行时观测通道，且 `check` + `expect` 文本**不命中**跨源一致性校验（`_CONSISTENCY`：`一致|相同|相符|对应|匹配|同步|同一|与.{0,8}相同的`）或纯视觉外观要求（`_APPEARANCE`：`显示|可见|画面|外观|颜色|模型|造型|高亮|叠加|文本|文案|字幕`）时，将其展开为单通道 `evidence_any_of` 可选路由；若同时声明了 `event`，则与事件路由 `[("event",), ("state",)]` 做笛卡尔合并并去重保序。
 - **防作弊边界**：
+  - 跨源一致性（如内部状态与画面文案核对）及视觉外观要求强制保留多通道 `AND`，杜绝仅凭内部 `state` 跳过画面核验产生假 `PASS`；
   - 含 `hud` 的契约仍强制保留 `image` / `video` 在公共必选 `evidence` 中（HUD 必须看画面，不得仅靠导出状态顶替）；
   - `code`（`source`）、`audio`、`console` 始终留在公共必选 `evidence` 中；
   - `app/services/evidence_contract.py` 的硬性门禁保持不变：**凡含运行时义务的原子，绝不允许仅凭静态源码引用（`evaluation_mode == "code"`）结案判 `PASS`**。
@@ -68,7 +69,7 @@
 
 - **涉及文件**：`app/services/atomic_scene.py`（`PARENT_ANCHORED_JUDGING_RULES`）
 - **核心机制**：
-  - 在 `PARENT_ANCHORED_JUDGING_RULES` 顶部明确要求判官在给出 `UNKNOWN` 前先行核对条文 A–D（父条款边界、默认数值读法、离散采样单调/守恒推演、60 Hz 确定性重放帧抖动）；
+  - 在 `PARENT_ANCHORED_JUDGING_RULES` 顶部明确要求判官在给出 `UNKNOWN` 前先行核对条文 A–D（父条款边界、默认数值读法、离散采样单调/守恒推演、60 Hz 确定性重放帧抖动），同时**明确不推翻** `"snapshots do not prove unobserved intervals"` 规则——凡要求全程/持续/静止/未变化的原子，仍必须具备覆盖窗口的连续/等间隔采样轨迹（`trace`），严禁仅凭端点快照判 `PASS`；
   - 明确当 `runtime.json` 未单独记录帧间隔时，浏览器标称单帧按 **`60 Hz`（`1/60 s ≈ 16.7 ms`）** 计算，消除确定性重放中亚帧级时间戳微差（如 `7 ms`）导致的误判；
   - 不触碰历史锁哈希的 `JUDGE_PROMPT` 与 `LEGACY_JUDGE_PROMPT`，仅对启用 `judging_clauses="parent_anchored"` 的策略生效。
 

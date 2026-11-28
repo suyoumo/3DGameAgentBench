@@ -86,6 +86,12 @@ def load_projections(path, source_ref):
     return projections, hashlib.sha256(raw).hexdigest()
 
 
+# Keep AND when the atom is a cross-source consistency check or a pure appearance requirement.
+# 1,994 atoms declare state+(image|hud); 775 of them (39%) must keep both sources.
+_CONSISTENCY = re.compile(r"一致|相同|相符|对应|匹配|同步|同一|与.{0,8}相同的")
+_APPEARANCE = re.compile(r"显示|可见|画面|外观|颜色|模型|造型|高亮|叠加|文本|文案|字幕")
+
+
 def project_round(row, request, projections):
     checkpoint = request["checkpoint"]
     audit, rubrics = [], []
@@ -134,7 +140,9 @@ def project_round(row, request, projections):
             for kind in ("state", "image", "geometry", "video"):
                 if kind in kinds and not (has_hud and kind in {"image", "video"}) and kind not in obs_channels:
                     obs_channels.append(kind)
-            expand_obs = len(obs_channels) >= 2
+            check_expect = f"{fields['check']}\n{fields['expect']}"
+            must_keep_and = bool(_CONSISTENCY.search(check_expect) or _APPEARANCE.search(check_expect))
+            expand_obs = len(obs_channels) >= 2 and not must_keep_and
             for kind in kinds:
                 if kind == "event":
                     continue  # Encoded as explicit alternative routes below.

@@ -214,6 +214,18 @@ class Settings(BaseSettings):
     plugin_origins: dict[str, str] = {}
     authoring_plugin_auto_start: bool = True
 
+    # A check whose evidence fails host validation becomes UNKNOWN for that check only,
+    # instead of voiding every sibling verdict in the same reply. Protocol violations
+    # (a PASS with no post-input evidence) are never isolated.
+    isolate_check_failures: bool = True
+    # An uncertain shared bridge is executed and labelled instead of withholding every scene.
+    # "unsafe" still blocks all scenes.
+    downgrade_uncertain_bridge: bool = True
+
+    # Earlier-round task prompts are context for requirement lineage, not evidence for the
+    # current contracts, and they are a large identical block in every judgment call.
+    drop_judgment_history: bool = True
+
     model_config = {"env_prefix": "ARENA_"}
 
 

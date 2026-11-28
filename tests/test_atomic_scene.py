@@ -1217,3 +1217,53 @@ def test_readonly_baseline_selection_and_source_citation_requires_current_checkp
     # When non-baseline material nearly fills the 950k budget, baseline is omitted rather than overflowing.
     tight = _attach_readonly_baselines(base_material, source_dir, prefix_len=935_000, limit=950_000)
     assert "readonly_baseline_sources" not in tight
+
+
+def test_broken_sibling_check_is_isolated_when_requested():
+    """One check with unusable evidence no longer voids its siblings' verdicts."""
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    # The VISUAL check cites an out-of-range event index: host validation rejects it.
+    raw["scenarios"][0]["checks"][1]["evidence_refs"] = [{"kind": "image", "event_index": 99}]
+    plan = Plan.model_validate(candidate(spec))
+
+    with pytest.raises(InvalidAttempt):
+        aggregate_atomic(plan, raw, criteria(spec), spec, records())
+
+    result = aggregate_atomic(plan, raw, criteria(spec), spec, records(),
+                              isolate_check_failures=True)[0]
+    statuses = {part["atom_id"]: part["status"] for part in result["diagnostics"]}
+    reasons = {part["atom_id"]: part["unknown_reason"] for part in result["diagnostics"]}
+    assert statuses == {"C1.a1": "PASS", "C1.a2": "UNKNOWN"}
+    assert reasons["C1.a2"] == "host_validation_rejected"
+    rejected = next(part for part in result["diagnostics"] if part["atom_id"] == "C1.a2")
+    assert rejected["judgment_completed"] is False
+    assert "Host validation rejected this judgment" in rejected["reasoning"]
+    assert result["scene_status"] == "UNKNOWN"
+
+
+def test_isolation_does_not_rescue_a_missing_check_list():
+    """Structural defects still invalidate the whole reply even with isolation on."""
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    raw["scenarios"][0]["checks"] = raw["scenarios"][0]["checks"][:1]
+    with pytest.raises(InvalidAttempt):
+        aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records(),
+                         isolate_check_failures=True)
+
+
+def test_host_flags_mutating_reads_and_writes_in_evidence_expressions():
+    """Purity is checked by the host, not left to the reviewer's memory of three.js internals."""
+    from app.services.scene_syntax import readonly_violations
+    spec = specification()
+    raw = candidate(spec)
+    raw["scenarios"][0]["observe_js"] = "({ count: camera.getWorldDirection(new THREE.Vector3()) })"
+    # until_js is only legal on hold/wait; keep the action legal and put the write in the hold.
+    raw["scenarios"][0]["actions"] = [{"kind": "hold", "key": "KeyA", "ms": 200,
+                                       "until_js": "window.localStorage.getItem('x')"}]
+    findings = readonly_violations(Plan.model_validate(raw))
+    tokens = {(f["field"], f["token"]) for f in findings}
+    assert ("observe_js", "getWorldDirection") in tokens
+    assert any(f["kind"] == "write" and f["field"].startswith("actions[0]") for f in findings)
+    clean = readonly_violations(Plan.model_validate(candidate(spec)))
+    assert clean == []

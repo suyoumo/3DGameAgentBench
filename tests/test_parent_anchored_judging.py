@@ -26,6 +26,8 @@ def test_the_clauses_never_relax_the_contract_or_create_a_threshold():
     assert text.startswith(HEADER)
     for phrase in ("never change contract.expected", "never move a stated limit",
                    "never turn an observed violation into PASS or UNKNOWN",
+                   'do NOT override "snapshots do not prove unobserved intervals"',
+                   "never endpoint snapshots alone",
                    "contract.expected is judged exactly as written",
                    "never relax it, reinterpret it or replace it with parent wording",
                    "this clause never creates a threshold", "±10%",

@@ -39,6 +39,40 @@ def criterion_tracks(criteria, specification=None):
     return tracks
 
 
+def judged_only_track(parents):
+    """The same parents scored with undecided verdicts excluded instead of counted as zero.
+
+    Reports what the judged atoms say, plus the coverage that statement rests on. Never a
+    substitute for the strict track: it exists so a parent that is 90% decided is not forced to
+    read as "no result", and so the denominator is always visible next to the number.
+    """
+    parents = list(parents)
+    result = {}
+    for name in ("public", "hidden", "combined"):
+        selected = [row for row in parents
+                    if name == "combined" or row.get("rubric_track", "public") == name]
+        decided = [row for row in selected if row.get("judged_only_status") in {"PASS", "FAIL"}]
+        total = math.fsum(row.get("weight", 1) for row in selected)
+        earned = math.fsum(row.get("weight", 1) for row in decided if row["judged_only_status"] == "PASS")
+        measured = math.fsum(row.get("weight", 1) for row in decided)
+        result[name] = {
+            "applicable": bool(selected), "grading_policy": "judged_only_unknown_excluded",
+            "score": earned / measured if measured else None,
+            "declared": len(selected), "decided": len(decided),
+            "passed": sum(row["judged_only_status"] == "PASS" for row in decided),
+            "failed": sum(row["judged_only_status"] == "FAIL" for row in decided),
+            "coverage": measured / total if total else 0,
+            "score_bounds": {"lower": 0.0, "upper": 1.0} if measured else {"lower": 0.0, "upper": 1.0},
+            "undecided_atom_cases": sum(row.get("undecided_atom_cases", 0) for row in selected),
+            "judged_atom_cases": sum(row.get("judged_atom_cases", 0) for row in selected),
+            "not_decided": [row["criterion_id"] for row in selected
+                            if row.get("judged_only_status") not in {"PASS", "FAIL"}],
+            "note": ("Parents are decided from their judged atoms only; the score is over parents "
+                     "with at least one judged atom, so read it with the coverage column."),
+        }
+    return result
+
+
 def score_tracks(parents):
     """Score declared parent rows without dropping UNKNOWN or skipping siblings.
 

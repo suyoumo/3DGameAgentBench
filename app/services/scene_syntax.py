@@ -95,3 +95,48 @@ def check_inserted_javascript(original_root, game_root, paths):
                                  f'original parsed successfully: {error}')
         records.append({'path': name, 'status': 'parsed', 'script_count': len(after)})
     return {'status': 'checked', 'files': records}
+
+
+# Reads that look inert but mutate state in three.js and friends. A reviewer cannot be expected
+# to know every one, so the host flags them instead of leaving purity to the model's memory.
+SIDE_EFFECTFUL_READS = {
+    'getWorldDirection': 'updates the object quaternion/matrix world',
+    'getWorldPosition': 'updates matrix world before reporting',
+    'getWorldQuaternion': 'updates matrix world before reporting',
+    'getWorldScale': 'updates matrix world before reporting',
+    'updateMatrixWorld': 'writes transforms',
+    'updateMatrix': 'writes the local matrix',
+    'getMatrixWorld': 'may force a matrix update',
+}
+WRITE_MARKERS = (
+    'localStorage.', 'sessionStorage.', 'document.cookie', '.dispatchEvent(', 'window.location',
+    'document.body.appendChild', 'document.head.appendChild', '.removeChild(',
+)
+
+_EVIDENCE_READ_FIELDS = ('observe_js', 'sample_observe_js')
+
+
+def readonly_violations(plan) -> list[dict]:
+    """Flag declared read-only expressions that are known to mutate state.
+
+    This is a host-side, deterministic check with a deliberately small rule set: it never
+    proves purity, it only names reads that are known to write. Each finding is advisory data
+    for the audit and for the withhold decision, not a silent rewrite.
+    """
+    findings = []
+    for scenario in plan.scenarios:
+        expressions = [(name, getattr(scenario, name)) for name in _EVIDENCE_READ_FIELDS]
+        expressions += [(f'actions[{index}].until_js', action.until_js)
+                        for index, action in enumerate(scenario.actions)]
+        for name, source in expressions:
+            if not isinstance(source, str):
+                continue
+            for method, why in SIDE_EFFECTFUL_READS.items():
+                if f'.{method}(' in source:
+                    findings.append({'scenario_id': scenario.id, 'field': name, 'kind': 'mutating_read',
+                                     'token': method, 'reason': why})
+            for marker in WRITE_MARKERS:
+                if marker in source:
+                    findings.append({'scenario_id': scenario.id, 'field': name, 'kind': 'write',
+                                     'token': marker, 'reason': 'writes browser or page state from a read expression'})
+    return findings

@@ -202,3 +202,16 @@ def test_repeat_cli_forwards_default_astra_and_explicit_harness(tmp_path, monkey
     monkeypatch.setattr(script, 'repeat_judgment', repeat)
     monkeypatch.setattr('sys.argv', argv)
     script.main()
+
+
+def test_majority_arbitration_recovers_a_split_check():
+    """PASS / FAIL split plus a third PASS becomes PASS by majority; ties stay UNKNOWN."""
+    from app.services.scene_repeat import _majority
+
+    slot = lambda status: {"status": status}
+    assert _majority([slot("PASS"), slot("FAIL"), slot("PASS")]) == "PASS"
+    assert _majority([slot("PASS"), slot("FAIL"), slot("FAIL")]) == "FAIL"
+    assert _majority([slot("PASS"), slot("FAIL")]) is None           # no third vote, no majority
+    assert _majority([slot("PASS"), slot("FAIL"), None]) is None     # lost slot is not a vote
+    assert _majority([slot("PASS"), slot("UNKNOWN"), slot("UNKNOWN")]) == "UNKNOWN"
+    assert _majority([slot("PASS"), slot("PASS")]) == "PASS"         # plain agreement still works

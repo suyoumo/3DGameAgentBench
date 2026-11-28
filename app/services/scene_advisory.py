@@ -149,9 +149,11 @@ _UNSAFE_EXECUTION_RE = re.compile(
 )
 
 
-def _is_pure_coverage_omission(issue, plan, audit) -> bool:
+def _is_pure_coverage_omission(issue, plan, audit, *, allow_uncertain_bridge=False) -> bool:
     """True when an adapter-labeled finding only asks for an extra trial on a clean native scene."""
-    if audit.bridge_safety != "inert" or issue.kind != "adapter" or not issue.scenario_ids:
+    bridge_ok = audit.bridge_safety == "inert" or (
+        audit.bridge_safety == "uncertain" and allow_uncertain_bridge)
+    if not bridge_ok or issue.kind != "adapter" or not issue.scenario_ids:
         return False
     if getattr(issue, "affected_checks", None):
         return False
@@ -186,6 +188,20 @@ def validate_scene_audit(raw, plan, *, scope="scenario"):
                     or any(key not in owners or owners[key] not in issue.scenario_ids for key in keys)):
                 raise ValueError("scene advisory affected_checks must name distinct checks of the finding's adapter scenes")
     return audit
+
+
+def bridge_downgrade(audit, *, allow_uncertain_bridge=False):
+    """Describe how an uncertain shared bridge was handled, for the attempt's own metadata.
+
+    Returns None when the bridge is inert or was withheld. A returned dict means the attempt
+    ran with a bridge the reviewer declined to certify; a strict analysis can exclude it.
+    """
+    if audit.bridge_safety != "uncertain" or not allow_uncertain_bridge:
+        return None
+    return {"bridge_safety": "uncertain", "executed_with_uncertain_bridge": True,
+            "reason": audit.bridge_reason,
+            "note": ("The reviewer did not certify the shared bridge. The attempt executed with it "
+                     "installed; treat its evidence as lower assurance if the bridge is implicated.")}
 
 
 def adapter_findings(audit):
@@ -249,7 +265,8 @@ def prepare_missing_overlap_recovery(plan, criteria, specification):
     return binding
 
 
-def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"):
+def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario",
+                 allow_uncertain_bridge=False):
     """Host-only filtering: preserve every withheld atom/case in an explicit error ledger.
 
     Every check of a named scene is withheld, except under the atom scope when the finding names
@@ -270,8 +287,13 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
         validate_scene_audit(audit.model_dump(mode="json"), plan, scope=scope)
         overlap_scenes.update(missing_overlap_recovery["scenario_ids"])
     global_reasons = [i.reason for i in audit.issues if i.kind == "adapter" and not i.scenario_ids]
-    if audit.bridge_safety != "inert":
-        global_reasons.append("Shared bridge safety is " + audit.bridge_safety + ": " + audit.bridge_reason)
+    # "unsafe" is a positive finding: never execute it. "uncertain" is the reviewer declining to
+    # certify; when the policy downgrades it we execute with the bridge installed and label the
+    # attempt, instead of withholding every scene on an unproven suspicion.
+    if audit.bridge_safety == "unsafe":
+        global_reasons.append("Shared bridge safety is unsafe: " + audit.bridge_reason)
+    elif audit.bridge_safety == "uncertain" and not allow_uncertain_bridge:
+        global_reasons.append("Shared bridge safety is uncertain: " + audit.bridge_reason)
     blocked = {}    # scene id -> why none of its checks may run
     withheld = {}   # (atom_id, case_id) -> why this check alone may not run
     for scenario in plan.scenarios:
@@ -279,7 +301,8 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
         for issue in audit.issues:
             if issue.kind != "adapter" or scenario.id not in issue.scenario_ids:
                 continue
-            if _is_pure_coverage_omission(issue, plan, audit):
+            if _is_pure_coverage_omission(issue, plan, audit,
+                                          allow_uncertain_bridge=allow_uncertain_bridge):
                 continue
             checks = getattr(issue, "affected_checks", None)
             own = {(c.atom_id, c.case_id) for c in scenario.atomic_checks}
@@ -378,7 +401,7 @@ def _scene_reads_bridge(scenario):
     return any(BRIDGE_GLOBAL in text for text in expressions if text)
 
 
-def degrade_unsafe_bridge(plan, audit, *, scope="scenario"):
+def degrade_unsafe_bridge(plan, audit, *, scope="scenario", allow_uncertain_bridge=False):
     """Run an accepted plan without a shared bridge the audit refused.
 
     A refused bridge currently withholds every scene of the plan, so one bad patch costs the whole
@@ -390,12 +413,14 @@ def degrade_unsafe_bridge(plan, audit, *, scope="scenario"):
     refused insertions too, because the insertions are the plan's only shared code; it is kept in
     the record, never dropped silently. A finding that names scenarios is untouched.
 
-    Returns (plan, audit, record); record is None when nothing was degraded: an inert bridge or a
-    plan without insertions.
+    Returns (plan, audit, record); record is None when nothing was degraded: an inert bridge, an
+    uncertain bridge accepted under allow_uncertain_bridge, or a plan without insertions.
     """
     from app.services.scene_harness import Plan
 
-    if audit.bridge_safety == "inert" or not plan.insertions:
+    if (audit.bridge_safety == "inert"
+            or (audit.bridge_safety == "uncertain" and allow_uncertain_bridge)
+            or not plan.insertions):
         return plan, audit, None
     # A scene that reads the bridge cannot run without it, whatever else the audit said about it:
     # an atom-level finding leaves its other checks runnable, and its boot predicate may be the

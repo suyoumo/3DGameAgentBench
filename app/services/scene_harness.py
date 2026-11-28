@@ -31,11 +31,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
-from app.config import browser_launch_args, get_harness_spec
+from app.config import browser_launch_args, get_harness_spec, settings
+from app.services.scene_advisory import bridge_downgrade
 from app.services.folder_eval import snapshot, web_files
 from app.services import terra_judge
 from app.services.scoring import JudgeUnmeasurable
-from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript
+from app.services.scene_syntax import check_inserted_javascript, check_plan_javascript, readonly_violations
 from app.services.scene_payload import (
     compact_judgment_material, compact_request_material, compact_source_inventory,
     fit_judgment_samples, judgment_image_material, label_judgment_events, project_native_evidence_material,
@@ -104,6 +105,23 @@ class JudgeRejectedAttempt(InvalidAttempt):
 
 class TaskCaptureFailure(InvalidAttempt):
     """A task-local acquisition failed without evidence of an integrity or infrastructure stop."""
+
+
+# A capture failure that repeats identically on the same accepted plan: the entry is absent or
+# never loads, boot readiness times out, or the prepared (frozen-clock) state fails validation.
+# Re-running the same plan cannot change any of these, so it only buys another judge call.
+DETERMINISTIC_CAPTURE_MARKERS = (
+    "game entry is missing",
+    "game entry did not load",
+    "game boot readiness timed out",
+    "prepared state failed validation",
+)
+
+
+def deterministic_capture_failure(error) -> bool:
+    """True when re-executing the accepted plan cannot plausibly change this outcome."""
+    text = str(getattr(error, "detail", None) or error)
+    return any(marker in text for marker in DETERMINISTIC_CAPTURE_MARKERS)
 
 
 class StrictModel(BaseModel):
@@ -821,7 +839,7 @@ def _attach_readonly_baselines(material: dict, source_dir: Path, prefix_len: int
         source_dir, request.get("rubric_specification"), in_scope_atoms)
     if not selected_baselines:
         return material
-    packed = compact_judgment_material(material)
+    packed = compact_judgment_material(material, drop_history=_drop_judgment_history())
     base_chars = prefix_len + len(json.dumps(packed, ensure_ascii=False, separators=(",", ":")))
     available_chars = (limit - READONLY_BASELINE_SAFETY_MARGIN) - base_chars
     readonly_sources, extra_hashes, skipped_baselines = {}, {}, []
@@ -1014,7 +1032,7 @@ def _encode_judgment(material, prefix, *, labeled=False, allow_fit=False):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
     budget = 950_000 - len(prefix)
-    packed = finish(compact_judgment_material(material))
+    packed = finish(compact_judgment_material(material, drop_history=_drop_judgment_history()))
     encoded = encode(packed)
     if len(encoded) > budget:
         encoded = encode(remove_source_display_labels(packed))
@@ -1200,7 +1218,8 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
         single_material = ({**material, **image_material} if data_only else
                            _attach_readonly_baselines({**material, **image_material}, source_dir, len(prompt)))
-        full_material = compact_judgment_material(single_material)
+        full_material = compact_judgment_material(single_material,
+                                                  drop_history=_drop_judgment_history())
         full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
         if full_chars > 950_000:
             full_material = remove_source_display_labels(full_material)
@@ -2581,7 +2600,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                                source_hashes, game_hashes, harness_id, progress_harness,
                                timeout, model_call, number, emit, max_judgment_attempts=None,
                                frozen_evaluator_code=None, independent_repeats=2,
-                               raise_transient_partial=False, evaluation_policy=None):
+                               raise_transient_partial=False, evaluation_policy=None,
+                               strict_validation=None):
     """Shared judgment/publication artifacts for new captures and verified recovery.
 
     raise_transient_partial (targeted advisory loop only): when one independent judgment is lost
@@ -2593,6 +2613,11 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     from app.services.evaluation_policy import policy_settings
     from app.services.rubric_specification import specification_hash
 
+    # strict_validation=None follows the host setting. The repeatability pilot sets True to
+    # keep measuring raw host-validation strictness (isolation would mask the failure rate
+    # that pilot exists to report).
+    isolate_failures = (not strict_validation) and _isolate_check_failures()
+
     atomic_mode = rubric_specification is not None
     default_attempts = 3 if atomic_mode else 1
     if max_judgment_attempts is None:
@@ -2601,6 +2626,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         raise ValueError(f"max_judgment_attempts must be an integer in 1..{default_attempts}")
     if type(independent_repeats) is not int or independent_repeats not in (1, 2):
         raise ValueError("independent_repeats must be 1 (external repeat driver) or 2")
+    # A disagreement between the two judgments is arbitrated by a third one (majority),
+    # instead of being published as UNKNOWN on the spot.
+    arbitration_repeats = 1 if independent_repeats == 2 else 0
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
     if evaluation_policy is not None:
         # The builder and the audit already read the same rule; the judge must share their reading.
@@ -2719,7 +2747,10 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     judgment_number, last_error = 0, None
     # Each slot starts from the same prompt, with no earlier verdict or repair
     # feedback. Sequential slots preserve invoke_json's existing batch limit.
-    for repeat_index in range(1, independent_repeats + 1) if plan.scenarios else []:
+    for repeat_index in range(1, independent_repeats + arbitration_repeats + 1) if plan.scenarios else []:
+        if repeat_index > independent_repeats and not _slots_disagree(accepted):
+            # The first two judgments agree on every check: no arbitration needed.
+            break
         invocation_prompt = judge_prompt
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
@@ -2795,7 +2826,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 if not isinstance(verdict, dict):
                     raise InvalidAttempt("judge must return an object")
                 checked = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
-                                            blocked_cases=blocked_cases)
+                                            blocked_cases=blocked_cases,
+                                            isolate_check_failures=isolate_failures)
                            if atomic_mode else aggregate(plan, verdict, criteria))
             except InvalidAttempt as error:
                 check_integrity()
@@ -2874,15 +2906,17 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             # Do not turn each of its observations into an already-fused pair.
             verdict, results, repeat_summary = accepted[0], checked, None
         else:
-            accepted += [None] * (2 - len(accepted))
-            slots += [{"accepted_attempt": None, "first_valid": False}] * (2 - len(slots))
+            if len(accepted) < independent_repeats:
+                accepted += [None] * (independent_repeats - len(accepted))
+                slots += [{"accepted_attempt": None, "first_valid": False}] * (independent_repeats - len(slots))
             results, verdict, repeat_summary = fusion_repeat_judgments(
                 plan, accepted, criteria, rubric_specification, runtime, work,
                 blocked_cases=blocked_cases, attempts=slots)
     else:
         verdict = {"valid": True, "issues": [], "scenarios": []}
         results = aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
-                                   blocked_cases=blocked_cases)
+                                   blocked_cases=blocked_cases,
+                                   isolate_check_failures=isolate_failures)
         from app.services.judge_repeat_metrics import summarize_atoms
         repeat_summary = summarize_atoms([])
     write_json(work / "judgment.json", verdict)
@@ -2911,6 +2945,39 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                      "progress_harness": progress_harness, "judge_harness": harness_id,
                      "judge_prompt_hash": hashlib.sha1(prompt_identity.encode()).hexdigest()[:12],
                      **metadata}
+
+
+def _slots_disagree(accepted) -> bool:
+    """True when two completed judgments differ on at least one check.
+
+    A lost slot is NOT a disagreement: arbitration cannot recover a judgment that never
+    completed, and buying a third call there only burns quota (the host already reports
+    missing_judgment). Arbitration is reserved for two valid judgments that conflict.
+    """
+    if len(accepted) < 2 or any(verdict is None for verdict in accepted[:2]):
+        return False
+    first, second = accepted[0], accepted[1]
+    def flat(verdict):
+        out = {}
+        for scenario in verdict.get("scenarios") or []:
+            checks = scenario.get("checks")
+            if isinstance(checks, list):
+                for check in checks:
+                    out[(scenario.get("id"), check.get("atom_id"), check.get("case_id"))] = check.get("status")
+            else:
+                out[(scenario.get("id"), None, None)] = scenario.get("status")
+        return out
+    return flat(first) != flat(second)
+
+
+def _drop_judgment_history() -> bool:
+    """Judgments do not need earlier-round task prompts; the audit still does."""
+    return bool(getattr(settings, "drop_judgment_history", True))
+
+
+def _isolate_check_failures() -> bool:
+    """A host-rejected check turns itself UNKNOWN instead of voiding every sibling check."""
+    return bool(getattr(settings, "isolate_check_failures", True))
 
 
 ADVISORY_MODEL_ROUNDS = 2  # one complete build plus one targeted repair: the budget of a run without an evaluation policy
@@ -3070,6 +3137,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 await on_step({"action": action, "detail": detail, "scene_attempt": number})
 
         candidate, waits, capture, executed = None, [], None, None
+        # Bound per attempt: the build branch can return/skip before the audit call, and the
+        # re-execution branch assigns it from `final`. Leaving it implicit produced
+        # "cannot access local variable 'audit_dump'" on those paths.
+        audit_dump = None
+        audit = None
         patch = final is None and state is not None
         # Count the round before anything can fail, so a failure that repeats (e.g. the source
         # snapshot) still exhausts the budget instead of looping.
@@ -3180,6 +3252,12 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     plan = Plan.model_validate(candidate)
                     scope_ids = [s.id for s in plan.scenarios]
                 check_plan_javascript(plan)
+            # Host-side purity check: known-mutating reads in declared evidence expressions are
+            # recorded so the withhold decision rests on a fact, not on the model remembering
+            # that getWorldDirection() writes a matrix.
+                purity = readonly_violations(plan)
+                if purity:
+                    write_json(work / "readonly-violations.json", {"findings": purity})
                 actor_changes = bind_plan_actor(plan, request)
                 if actor_changes:
                     write_json(work / "actor-binding.json", plan_actor_binding_record(candidate, actor_changes))
@@ -3254,9 +3332,17 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         plan_dump, audit_dump, plan = state["plan"], state["audit"], state_plan
                     else:
                         audit_dump = combined
-            audit = validate_scene_audit(audit_dump, plan, scope=withhold)
+            if audit is None:
+                if audit_dump is None:
+                    raise InvalidAttempt(
+                        f"{plan and len(plan.scenarios)} scenario(s) reached execution with neither an "
+                        "audit nor a prior accepted audit; refusing to run an unaudited plan")
+                audit = validate_scene_audit(audit_dump, plan, scope=withhold)
+            from app.config import settings as _settings
+            allow_uncertain = bool(getattr(_settings, "downgrade_uncertain_bridge", True))
             candidate_plan_dump = plan.model_dump()
-            plan, audit, degradation = degrade_unsafe_bridge(plan, audit, scope=withhold)
+            plan, audit, degradation = degrade_unsafe_bridge(
+                plan, audit, scope=withhold, allow_uncertain_bridge=allow_uncertain)
             if degradation is not None:
                 # The refusal is final, but the plan need not be: one host-granted rebuild asks for
                 # the same cases observed through the original game alone. It runs even after the
@@ -3285,7 +3371,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     f"{len(plan.scenarios) - len(degradation['bridge_dependent_scenarios'])} "
                     f"scene(s) run on the original game, "
                     f"{len(degradation['bridge_dependent_scenarios'])} withheld as bridge-dependent"))
-            safe_plan, blocked = safe_subplan(plan, audit, scope=withhold)
+            safe_plan, blocked = safe_subplan(plan, audit, scope=withhold,
+                                              allow_uncertain_bridge=allow_uncertain)
+            downgrade = bridge_downgrade(audit, allow_uncertain_bridge=allow_uncertain)
+            if downgrade is not None:
+                write_json(work / "bridge-safety.json", downgrade)
             write_json(work / "candidate-plan.json", candidate_plan_dump)
             write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
                 "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
@@ -3383,7 +3473,25 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 record["capture_failure"] = feedback_entry["capture_failure"] = {
                     "scenario_id": failed, "occurrence": count, "host_interruption": interruption is not None,
                     "detail": reason}
-                if count == 1 or (interruption is not None and count <= 2):
+                if deterministic_capture_failure(error):
+                    # Same plan, same frozen clock, same entry: a second run reproduces this exactly.
+                    # Spend the remaining budget on a repair that can change the plan instead.
+                    record["deterministic_capture_failure"] = True
+                    if model_round < model_rounds and failed is not None:
+                        try:
+                            state = targeted.capture_failure_state(executed["plan"], executed["audit"], failed)
+                        except ValueError:
+                            pass
+                        else:
+                            write_json(work / "invalid.json", record)
+                            feedback.append(feedback_entry)
+                            final = None
+                            continue
+                    next_final = {"plan": executed["plan"], "source_attempt": work.name,
+                                  "audit": targeted.withhold(executed["audit"], failed) if failed else executed["audit"],
+                                  "reason": f"deterministic acquisition failure"
+                                            f"{' in ' + failed if failed else ''}; not re-executed: {reason[:300]}"}
+                elif count == 1 or (interruption is not None and count <= 2):
                     # A first failure, or a host stall, may not recur: run the same plan again.
                     next_final = {**executed, "source_attempt": work.name,
                                   "reason": f"re-executing after an acquisition failure"

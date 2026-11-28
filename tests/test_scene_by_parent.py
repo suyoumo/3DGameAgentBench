@@ -819,9 +819,9 @@ def test_a_rerun_reuses_both_evaluations_until_the_feedback_changes(game, tmp_pa
     same = Workers()
     reacquire(game, destination, same)
     assert same.calls == ["C2"]
-    # Now one of its judges decides: different findings, so a new second evaluation.
+    # Now only one judge stays UNKNOWN (3-way split under majority arbitration): different findings, so a new second evaluation.
     (destination / "parents/002/parent-outcome.json").unlink()
-    scenes[("C2", "first")] = ["UNKNOWN", "PASS"]
+    scenes[("C2", "first")] = ["UNKNOWN", "PASS", "FAIL"]
     changed = Workers()
     _, evidence = reacquire(game, destination, changed)
     assert changed.calls == ["C2", "C2:second"]

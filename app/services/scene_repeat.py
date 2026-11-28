@@ -34,29 +34,49 @@ def _repeat_rows(checks, attempts):
     return rows
 
 
+def _majority(rows):
+    """Return the status that a strict majority of completed judgments agreed on, else None.
+
+    Only explicit statuses count; an incomplete slot contributes nothing. A tie (e.g.
+    PASS/FAIL with a lost third slot) deliberately returns None: no majority, keep UNKNOWN.
+    """
+    values = [row.get("status") for row in rows if row is not None]
+    for status in ("PASS", "FAIL", "UNKNOWN"):
+        if values.count(status) * 2 > len(rows) and values.count(status) > len(values) - values.count(status):
+            return status
+    return None
+
+
 def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, work=None, *,
-                           blocked_cases=None, attempts=None):
+                           blocked_cases=None, attempts=None, arbitrate=None):
     """Return results, a host-derived verdict and per-case repeat metrics.
 
     Each slot is a complete validated verdict or None. Repairs belong to their
     original slot, and attempts optionally records accepted_attempt and first_valid.
     Raw judgments remain untouched. This helper does not establish provider
     identity, independent invocations or permission for formal ranking.
+
+    arbitrate: optional callable(criteria, disagreement) -> extra accepted verdict, used
+    when the first two judgments disagree. Its verdict is a third independent slot and
+    the final per-check decision is the majority; without it (or when the majority is
+    still not reached) the check stays UNKNOWN with repeat_disagreement.
     """
     from app.services.atomic_scene import aggregate_atomic
     from app.services.scene_harness import InvalidAttempt, aggregate
 
-    if len(accepted) != 2:
-        raise ValueError("scene consensus requires exactly two independent slots")
+    if len(accepted) < 2:
+        raise ValueError("scene consensus requires at least two independent slots")
     if attempts is None:
-        attempts = [{}, {}]
-    if len(attempts) != 2 or any(not isinstance(attempt, dict) for attempt in attempts):
-        raise ValueError("attempts must describe both independent slots")
+        attempts = [{} for _ in accepted]
+    if len(attempts) != len(accepted) or any(not isinstance(attempt, dict) for attempt in attempts):
+        raise ValueError("attempts must describe every independent slot")
     atomic = specification is not None
 
     def aggregate_verdict(verdict):
+        from app.config import settings
         return (aggregate_atomic(plan, verdict, criteria, specification, runtime, work,
-                                 blocked_cases=blocked_cases)
+                                 blocked_cases=blocked_cases,
+                                 isolate_check_failures=bool(getattr(settings, "isolate_check_failures", True)))
                 if atomic else aggregate(plan, verdict, criteria))
 
     valid = [verdict for verdict in accepted if verdict is not None]
@@ -66,7 +86,9 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
         aggregate_verdict(verdict)
     indexed = [_checks(verdict, atomic) for verdict in accepted]
     merged = deepcopy(valid[0])
-    merged["host_fusion"] = {"policy": "two_independent_judgments", "expected_repeats": 2}
+    expected = len(accepted)
+    merged["host_fusion"] = {"policy": "majority_of_independent_judgments" if expected > 2 else "two_independent_judgments",
+                             "expected_repeats": expected}
     metrics, records = {}, {}
     for scenario in merged["scenarios"]:
         targets = scenario["checks"] if atomic else [scenario]
@@ -74,9 +96,16 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
             key = (scenario["id"], check["atom_id"], check["case_id"]) if atomic else (scenario["id"], None, None)
             raw = [checks.get(key) for checks in indexed]
             rows = _repeat_rows(raw, attempts)
-            summary = summarize_repeats(rows, expected_repeats=2)
+            summary = summarize_repeats(rows, expected_repeats=expected)
+            majority = _majority(raw)
+            summary["majority"] = majority
             metrics[key], records[key] = summary, rows
-            if not summary["all_state_agreement"]:
+            if majority is not None:
+                # A strict majority of independent judgments agrees: use its evidence.
+                winner = next(row for row in raw if row is not None and row.get("status") == majority)
+                if atomic:
+                    targets[position] = deepcopy(winner)
+            elif not summary["all_state_agreement"]:
                 reason = "missing_judgment" if not summary["judgments_completed"] else "repeat_disagreement"
                 replacement = {
                     "status": "UNKNOWN" if atomic else "UNDISCOVER",

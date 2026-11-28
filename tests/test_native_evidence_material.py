@@ -26,7 +26,7 @@ def test_native_source_projection_preserves_every_observation_and_full_contract(
     before = deepcopy(value)
     projected = project_native_evidence_material(value)
     assert projected is not value and value == before
-    assert projected['evidence_projection']['schema'] == 'single-native-evidence-source-transport/v1'
+    assert projected['evidence_projection']['schema'] == 'batch-native-evidence-source-transport/v1'
     assert projected['runtime.json'] == value['runtime.json']
     for field in ('request.json', 'plan.json', 'source_file_sha256', 'screenshot_files', 'screenshot_aliases'):
         assert projected[field] == value[field]
@@ -155,3 +155,21 @@ def test_event_labels_compose_with_lossless_sample_blocks():
     label = labeled['runtime_event_indices']['label_key']
     assert restored[0]['events'][0].pop(label) == 0
     assert json.dumps(restored) == json.dumps(original['runtime.json'])
+
+
+def test_judgment_history_is_dropped_only_in_the_transport_copy():
+    from app.services.scene_payload import drop_judgment_history
+    value = native()
+    value['request.json']['rubric_specification']['input']['history'] = [
+        {"checkpoint": 1, "task_prompt": "round one prompt", "rubrics": []},
+        {"checkpoint": 2, "task_prompt": "round two prompt", "rubrics": []}]
+    before = deepcopy(value)
+    dropped = drop_judgment_history(value)
+    assert value == before                                            # frozen input untouched
+    assert dropped['request.json']['rubric_specification']['input']['history'] == []
+    assert dropped['judgment_history_omitted']['rounds'] == [1, 2]
+    # Nothing to drop -> the same object comes back, so callers can skip the work.
+    # No history at all -> the same object comes back, so callers can skip the work.
+    clean = native()
+    clean['request.json']['rubric_specification']['input']['history'] = []
+    assert drop_judgment_history(clean) is clean
