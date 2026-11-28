@@ -185,6 +185,9 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
                          const fire = (t, code) => (document.body || document).dispatchEvent(
                            new KeyboardEvent(t, {code, key: keyName(code), bubbles: true}));
                          const held = new Set(), mem = {}; let error = null, reached = false, used = 0;
+                         let stalledSince = null, stallFrames = 0, endPhase = null;
+                         const signature = S => { try { return JSON.stringify(S); } catch (e) { return null; } };
+                         let last = null;
                          for (let f = 0; f < maxFrames; f++) {
                            used = f;
                            const S = window.__arena_state;
@@ -197,9 +200,25 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
                            window.__step(1);
                            try { if (arrived(window.__arena_state)) { reached = true;
                                    for (const k of held) fire('keyup', k); break; } } catch (e) {}
+                           // A terminal phase or a frozen state means no further keypress can
+                           // help. Measured on T026: after ~96 s of game time the game entered
+                           // phase 'blocked' and every field stopped changing, yet the controller
+                           // kept pressing for the full 3600 frames -- 20 s of blocked browser
+                           // time per atom that could never succeed.
+                           const now = window.__arena_state;
+                           endPhase = (now && typeof now.phase === 'string') ? String(now.phase).toLowerCase() : null;
+                           if (endPhase && (endPhase === 'blocked' || endPhase === 'gameover'
+                                            || endPhase === 'game_over' || endPhase === 'failed')) break;
+                           const sig = signature(now);
+                           if (sig !== null && sig === last) { stallFrames++; }
+                           else { stallFrames = 0; last = sig; }
+                           // 900 unchanged frames at 60 fps is 15 s of game time with no change in
+                           // ANY exported field: nothing the controller does is taking effect.
+                           if (stallFrames >= 900) break;
                          }
                          for (const k of held) fire('keyup', k);
-                         return {reached, error, frames_used: used};
+                         return {reached, error, frames_used: used, end_phase: endPhase,
+                                 stalled_frames: stallFrames};
                        }""",
                     [arrival["controller"], arrival["arrive_when"], int(arrival.get("max_frames", 3600))])
                 record["trace"].append(await page.evaluate(body))

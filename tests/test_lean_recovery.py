@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -292,3 +293,170 @@ def test_a_compound_reason_reports_every_channel_it_names():
     # An unknown single reason still reports what it is, not an empty channel list.
     unknown = route_for({"feasible": False, "infeasible_reason": "some_new_reason: details"})
     assert unknown["channel"] == "unclassified" and unknown["channels"][0]["channel"] == "unclassified"
+
+
+def test_arrival_only_offers_unreached_atoms_that_need_a_controller():
+    """arrival is for reachability gaps only: it drives the game, so it must not be handed an
+    atom a scripted plan could decide."""
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "unmet_completion_precondition"
+    rows[0]["diagnostics"][1]["unknown_reason"] = "insufficient_evidence"
+    found = recovery.arrival_candidates(rows)
+    assert [row[1] for row in found] == ["C1.a1"]
+    assert found[0][4]["channel"] == "arrival"
+    # A deciding-only gap is not an arrival matter.
+    rows[0]["diagnostics"][1]["unknown_reason"] = "repeat_disagreement"
+    assert [row[1] for row in recovery.arrival_candidates(rows)] == ["C1.a1"]
+
+
+def test_an_arrived_atom_replaces_the_case_and_a_missed_one_does_not():
+    """The whole point: an atom the pipeline could not reach becomes decidable when a controller
+    reaches it, and stays untouched when the controller does not."""
+    import asyncio
+    from unittest.mock import patch
+
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    for part in rows[0]["diagnostics"]:
+        part["unknown_reason"] = "unmet_completion_precondition"
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+
+    async def model_call(messages, harness_id, timeout):
+        return {"controller": "function control(S){return [];}",
+                "arrive_when": "(S) => S.phase === 'ready'", "max_frames": 60,
+                "state_assert_js": "S.phase === 'ready'"}
+
+    reached = {"shots": {}, "trace": [{"phase": "ready"}], "final": {"phase": "ready"},
+               "capture_failed": [], "arrival": {"reached": True, "frames_used": 12}}
+    missed = {"shots": {}, "trace": [{"phase": "ready"}], "final": {"phase": "ready"},
+              "capture_failed": [],
+              "arrival": {"reached": False, "frames_used": 60, "error": "never got there"}}
+
+    with patch("app.services.lean_assertion.combined.run_combined",
+               side_effect=[reached, missed]):
+        merged, summary = asyncio.run(recovery.recover_arrival(
+            results=rows, specification=spec, criteria=criteria(spec),
+            source=Path("/tmp"), entry="index.html", task_prompt="go",
+            model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
+
+    statuses = {r["atom_id"]: r["status"] for r in merged[0]["diagnostics"]}
+    reports = {r["atom_id"]: r for r in summary["arrival_reports"]}
+    # The first atom's controller reached the state, so its case is decided; the second's did
+    # not, so it keeps the pipeline's diagnostic and its reason is recorded.
+    assert reports["C1.a1"]["status"] == "PASS"
+    assert statuses["C1.a1"] == "PASS"
+    assert reports["C1.a2"]["status"] == "NOT_REACHED"
+    assert statuses["C1.a2"] == "UNKNOWN"
+    assert summary["arrival_attempted"] == 2
+
+
+def tmp_path_for():
+    import tempfile
+    return Path(tempfile.mkdtemp(prefix="arrival-test-"))
+
+
+def test_a_controller_that_never_arrives_changes_nothing():
+    import asyncio
+    from unittest.mock import patch
+
+    spec = specification(cases=["only"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "unmet_completion_precondition"
+    before = copy.deepcopy(rows)
+
+    async def model_call(messages, harness_id, timeout):
+        return {"controller": "function control(){return [];}", "arrive_when": "(S) => false",
+                "max_frames": 30}
+
+    missed = {"shots": {}, "trace": [], "final": {}, "capture_failed": [],
+              "arrival": {"reached": False, "frames_used": 30, "error": "no"}}
+    with patch("app.services.lean_assertion.combined.run_combined", return_value=missed):
+        merged, summary = asyncio.run(recovery.recover_arrival(
+            results=rows, specification=spec, criteria=criteria(spec),
+            source=Path("/tmp"), entry="index.html", task_prompt="go",
+            model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
+    assert merged == before
+    assert summary["decisive"] == 0 and summary["arrival_attempted"] == 1
+
+
+def test_an_infeasible_arrival_reply_costs_no_browser_run():
+    """A planner that says "not reachable" must be believed without paying for a browser."""
+    import asyncio
+    from unittest.mock import patch
+
+    spec = specification(cases=["only"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "unmet_completion_precondition"
+
+    async def model_call(messages, harness_id, timeout):
+        return {"feasible": False, "infeasible_reason": "precondition_unreachable: needs skill"}
+
+    def forbidden(*a, **kw):
+        raise AssertionError("no controller means no browser run")
+
+    with patch("app.services.lean_assertion.combined.run_combined", forbidden):
+        merged, summary = asyncio.run(recovery.recover_arrival(
+            results=rows, specification=spec, criteria=criteria(spec),
+            source=Path("/tmp"), entry="index.html", task_prompt="go",
+            model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
+    assert summary["arrival_reports"][0]["status"] == "FEASIBLE_FALSE"
+
+
+@pytest.mark.parametrize("written,should_wrap", [
+    ("S.phase === 'ready'", True),
+    ("S.nightNumber >= 2 && S.phase === 'ready'", True),
+    ("function check(S, trace) { return S.phase === 'ready'; }", False),
+    ("(S) => S.phase === 'ready'", False),
+    ("(S, trace) => trace.length > 10", False),
+    ("", False),
+])
+def test_a_bare_assertion_expression_is_wrapped_into_the_function_shape(written, should_wrap):
+    """The prompt asks for a function; measured on the real T026 run the planner wrote a bare
+    expression instead.
+
+    The predicate runner treats a non-function literal as a constant, so `S.phase === 'ready'`
+    threw "ReferenceError: S is not defined" and every arrived atom came back UNKNOWN. Wrapping
+    preserves the meaning exactly, so the plan is accepted rather than rejected.
+    """
+    from app.services.lean_assertion.recovery import normalize_assertion
+
+    plan = normalize_assertion({"state_assert_js": written})
+    wrapped = plan.get("assertion_wrapped") is True
+    assert wrapped is should_wrap
+    if should_wrap:
+        assert plan["state_assert_js"].startswith("function check(S, trace)")
+        assert written in plan["state_assert_js"]
+    else:
+        assert plan["state_assert_js"] == written
+
+
+def test_a_plan_that_cannot_assert_is_refused_before_driving():
+    """Arriving is only half the job; a controller with no assertion decides nothing.
+
+    Measured on the first real T026 arrival attempt: both atoms came back with
+    state_assert_js=None, so even a successful arrival would have produced an unexplained
+    UNKNOWN after paying for the whole browser run.
+    """
+    import asyncio
+    from unittest.mock import patch
+
+    spec = specification(cases=["only"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "unmet_completion_precondition"
+
+    async def model_call(messages, harness_id, timeout):
+        return {"controller": "function control(){return ['Enter'];}",
+                "arrive_when": "(S) => S.phase === 'ready'", "max_frames": 60}
+
+    def forbidden(*a, **kw):
+        raise AssertionError("a plan with nothing to check must not drive the game")
+
+    with patch("app.services.lean_assertion.combined.run_combined", forbidden), \
+         patch.object(recovery, "probe_state", return_value={"phase": "ready"}):
+        merged, summary = asyncio.run(recovery.recover_arrival(
+            results=rows, specification=spec, criteria=criteria(spec),
+            source=Path("/tmp"), entry="index.html", task_prompt="go",
+            model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
+    assert summary["arrival_reports"][0]["status"] == "NO_ASSERTION"
+    assert merged == rows

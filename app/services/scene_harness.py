@@ -2716,11 +2716,23 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # Cases the general flow withheld, whose reason names a lean channel this package already
         # implements. Only a channel that actually reaches PASS/FAIL replaces a case; everything
         # else keeps the pipeline's diagnostic, and the attempt's summary is published either way.
+        #
+        # Two channels run in sequence, cheapest first: a scripted state assertion, then a
+        # state-feedback controller for the atoms a script cannot reach. The second exists because
+        # precondition_unreachable is 59% of every infeasible reason measured, and in the 8-atom
+        # T026 real run EVERY infeasible atom was that class.
         from app.services.lean_assertion import recovery as lean_recovery
         results, recovery_summary = await lean_recovery.recover(
             results=results, specification=rubric_specification, criteria=criteria,
             source=source, entry=entry, task_prompt=task_prompt,
             model_call=model_call, harness_id=harness_id, timeout=timeout)
+        if lean_recovery.arrival_candidates(results):
+            results, arrival_summary = await lean_recovery.recover_arrival(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-arrival")
+            recovery_summary = {**recovery_summary, "arrival": arrival_summary}
         metadata["lean_route_recovery"] = recovery_summary
         write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:

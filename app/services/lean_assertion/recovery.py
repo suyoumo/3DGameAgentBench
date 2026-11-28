@@ -21,6 +21,7 @@ required game state, leaves the original diagnostic exactly as it was and record
 """
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 
 # Reasons whose atom the state-assertion channel may be able to decide after all: the builder
@@ -190,4 +191,217 @@ async def recover(*, results, specification, criteria, source, entry, task_promp
     return merged, summary
 
 
-__all__ = ["STATE_ROUTE_REASONS", "candidates", "atoms_for", "merge", "recover", "recovery_summary"]
+# --------------------------------------------------------------------------------------------
+# The arrival channel: drive the game into the state the atom needs, then assert from there.
+#
+# This is the largest gap measured anywhere in this work: precondition_unreachable is 59% of the
+# planner's infeasible reasons, and in the 8-atom T026 real run every one of the 4 infeasible
+# atoms was this class. A scripted plan cannot reach "night 2", "boss phase 3" or "score 500";
+# a state-feedback controller can, because it reads the exported state every frame and decides
+# what to press from what it sees.
+# --------------------------------------------------------------------------------------------
+ARRIVAL_REASONS = frozenset({"unmet_completion_precondition", "precondition_unreachable"})
+
+
+def arrival_candidates(results, *, reasons=ARRIVAL_REASONS):
+    """Atom cases whose reachability gap the arrival channel can address."""
+    from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
+
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN":
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason in NOT_A_CHANNEL_GAP or reason not in reasons:
+                continue
+            route = route_for({"feasible": False, "infeasible_reason": reason})
+            if route["channel"] != "arrival" or not route["available"]:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, route))
+    return out
+
+
+async def recover_arrival(*, results, specification, criteria, source, entry, task_prompt,
+                          model_call, harness_id, timeout=600, shot_root=None,
+                          max_atoms=None, reasons=ARRIVAL_REASONS):
+    """Drive each unreached atom to its pre-state, then assert from there.
+
+    Two model calls per atom: one writes the controller + the assertion, one is not needed for
+    the assertion because the controller plan carries its own `state_assert_js`.
+
+    Discipline, the same as the state channel:
+      * a controller that never arrives produces NOTHING -- the original diagnostic stands;
+      * an unprojectable / missing-field predicate is refused before the browser runs;
+      * a crash leaves the judgment untouched and is reported in the summary.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from app.services.lean_assertion.combined import (arrival_fields_missing, arrival_usable,
+                                                     combined_prompt, run_combined,
+                                                     verdict_from_shots)
+
+    todo = arrival_candidates(results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "arrival_attempted": 0}
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _, _ in todo])
+    by_id = {atom["atom_id"]: atom for atom in atoms}
+    decided, reports = {}, []
+    shot_root = Path(shot_root) if shot_root else Path(tempfile.mkdtemp(prefix="lean-arrival-"))
+    # One shallow visit buys the real field names for every atom in this batch. Without it the
+    # planner invents them and the pre-flight check rejects the whole attempt (measured twice,
+    # most recently inventing awaitingEnter/readyCard/currentNight on T026).
+    snapshots = None
+    try:
+        snapshot = await probe_state(Path(source) / entry)
+        if isinstance(snapshot, dict) and snapshot:
+            snapshots = {"initial": snapshot}
+    except Exception as error:  # noqa: BLE001 - a failed probe only costs field names
+        reports.append({"atom_id": None, "status": "PROBE_FAILED",
+                        "error": f"{type(error).__name__}: {error}"[:300]})
+    try:
+        for criterion_id, atom_id, case_id, part, route in todo:
+            atom = by_id[atom_id]
+            try:
+                plan = await _plan_arrival(atom, task_prompt, model_call, harness_id, timeout,
+                                           snapshots=snapshots)
+            except Exception as error:  # noqa: BLE001
+                reports.append({"atom_id": atom_id, "status": "PLAN_ERROR",
+                                "error": f"{type(error).__name__}: {error}"[:400]})
+                continue
+            if not arrival_usable(plan):
+                reports.append({"atom_id": atom_id, "status": "FEASIBLE_FALSE",
+                                "reason": plan.get("infeasible_reason") or "no controller returned"})
+                continue
+            if not (plan.get("state_assert_js") or plan.get("shot_checks")):
+                # Arriving is only half the job. A controller with no assertion would drive the
+                # game into the target state and then have nothing to check, and the atom would
+                # come back as an unexplained UNKNOWN after paying for the whole run. Measured on
+                # the first real T026 arrival attempt: both atoms returned state_assert_js=None.
+                reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
+                                "reason": "the plan arrived with neither state_assert_js nor "
+                                          "shot_checks, so arriving would decide nothing"})
+                continue
+            record = await run_combined(entry=Path(source) / entry, plan=plan,
+                                        shot_dir=shot_root / atom_id.replace("/", "_"),
+                                        arrival=plan)
+            arrival = record.get("arrival") or {}
+            if not arrival.get("reached"):
+                reports.append({"atom_id": atom_id, "status": "NOT_REACHED",
+                                "frames_used": arrival.get("frames_used"),
+                                "end_phase": arrival.get("end_phase"),
+                                "stalled_frames": arrival.get("stalled_frames"),
+                                "fields_missing": arrival.get("fields_missing"),
+                                "controller_error": arrival.get("error")})
+                continue
+            # Arrived: the assertion now runs on the state the atom actually names.
+            verdict = verdict_from_shots(plan, record, {})
+            reports.append({"atom_id": atom_id, "status": verdict["status"],
+                            "reasoning": str(verdict.get("reasoning"))[:300],
+                            "frames_used": arrival.get("frames_used")})
+            if verdict["status"] in {"PASS", "FAIL"}:
+                decided[atom_id] = {
+                    "id": f"{atom_id}/arrival", "scenario_id": "lean_arrival",
+                    "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "arrival",
+                    "case_text": atom.get("check"), "status": verdict["status"],
+                    "reasoning": str(verdict.get("reasoning"))[:1000],
+                    "judgment_completed": True, "unknown_reason": None,
+                    "evidence_refs": [{"scenario_id": "lean_arrival", "kind": "state",
+                                       "record": "lean-arrival-trace"}],
+                    "evaluator_route": "lean_state_assertion",
+                    "arrival": {"reached": True, "frames_used": arrival.get("frames_used")},
+                }
+    finally:
+        pass
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "arrival_attempted": len(todo),
+               "arrival_reports": reports}
+    return merged, summary
+
+
+async def _plan_arrival(atom, task_prompt, model_call, harness_id, timeout, snapshots=None):
+    """One model call that writes the controller and the assertion for this atom.
+
+    ``snapshots`` must carry the artifact's REAL exported state. Measured twice: without it the
+    planner invented `battleStarted` / `gameState` / `allShips`, and on the real T026 run it
+    invented `awaitingEnter` / `readyCard` / `currentNight`, so `arrive_when` could never be true
+    and the pre-flight check rejected every atom with "field(s) this artifact does not export".
+    """
+    import json
+
+    from app.services.lean_assertion.combined import arrival_prompt
+
+    prompt = arrival_prompt(atom, task_prompt, schema_snapshots=snapshots)
+    reply = await model_call({"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+    plan = reply if isinstance(reply, dict) else json.loads(reply)
+    return normalize_assertion(plan)
+
+
+async def probe_state(entry, *, steps: int = 20):
+    """One shallow browser visit that returns the artifact's exported state.
+
+    Separate from the driving run because the planner call happens before any controller exists,
+    and the planner cannot name fields it has not seen.
+    """
+    from pathlib import Path as _Path
+
+    from playwright.async_api import async_playwright
+
+    from app.config import browser_launch_args
+    from app.services.lean_assertion import STEPPED_CLOCK_JS
+    from app.services.lean_assertion.state_pass import SNAPSHOT_JS, _serve, settle
+
+    server, url = _serve(_Path(entry).resolve())
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            context = await browser.new_context(viewport={"width": 1280, "height": 720})
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            page = await context.new_page()
+            try:
+                await page.goto(url, wait_until="load", timeout=30000)
+                await settle(page)
+                await page.evaluate(f"window.__step({int(steps)})")
+                return await page.evaluate(SNAPSHOT_JS)
+            finally:
+                await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def normalize_assertion(plan: dict) -> dict:
+    """Accept the two shapes a planner actually writes for `state_assert_js`.
+
+    The prompt asks for ``function check(S, trace) { ... }``, but measured on the real T026 run
+    the planner wrote the bare expression ``S.phase === 'ready'``. The predicate runner treats a
+    non-function literal as a constant, so a bare expression referencing S threw
+    "ReferenceError: S is not defined" and every arrived atom came back UNKNOWN. This wraps the
+    expression shape into the function shape rather than rejecting the plan: the meaning is
+    unambiguous and identical.
+    """
+    if not isinstance(plan, dict):
+        return plan
+    expression = plan.get("state_assert_js")
+    if not isinstance(expression, str) or not expression.strip():
+        return plan
+    body = expression.strip()
+    if re.match(r"^(function\b|\(?\s*[\w$,\s\[\]{}]*\)?\s*=>)", body):
+        return plan  # already a function
+    plan = dict(plan)
+    plan["state_assert_js"] = ("function check(S, trace) { return (" + body + "); }")
+    plan["assertion_wrapped"] = True
+    return plan
+
+
+__all__ = ["STATE_ROUTE_REASONS", "ARRIVAL_REASONS", "candidates", "arrival_candidates",
+           "atoms_for", "merge", "normalize_assertion", "recover", "recover_arrival",
+           "recovery_summary"]
