@@ -702,7 +702,7 @@ def test_usage_limit_reset_formats(message, expected):
 
 def test_an_unparseable_or_distant_usage_limit_stops_instead_of_waiting():
     for message in ("You've hit your usage limit. Please try again later.",
-                    "You've hit your usage limit. Try again at Nov 24th, 2026 5:12 PM."):
+                    "You've hit your usage limit. Try again at Nov 24th, 2030 5:12 PM."):
         with pytest.raises(JudgeUnmeasurable) as caught:
             model_call_retry.retry_delay(JudgeUnmeasurable('usage_limit', message), 0)
         assert caught.value.kind == 'quota'
