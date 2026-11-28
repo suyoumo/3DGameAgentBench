@@ -37,20 +37,44 @@ LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
 
 @dataclass
 class Entry:
-    """One host-recorded observation. `frame` is game time, not wall time."""
+    """One host-recorded observation. `frame` is game time, not wall time.
+
+    ``sha256`` fixes the evidence: it hashes the recorded values, or the bytes of the image file,
+    so a citation points at content rather than at a path that could later change. ``verify()``
+    re-hashes and reports a mismatch, which is what makes "the agent cited frame N" checkable
+    after the fact instead of merely asserted.
+    """
     id: str
     kind: str            # "read" | "screenshot" | "action"
     frame: int
     payload: dict | str  # values for a read, path for a screenshot, description for an action
+    sha256: str = ""
     ts: float = field(default_factory=time.time)
+
+    def verify(self) -> bool:
+        """Does the recorded content still hash to what was recorded?"""
+        return bool(self.sha256) and self.sha256 == _digest(self.kind, self.payload)
 
     def public(self) -> dict:
         """What the agent is told about its own action -- no hidden state."""
-        return {"id": self.id, "kind": self.kind, "frame": self.frame,
+        return {"id": self.id, "kind": self.kind, "frame": self.frame, "sha256": self.sha256,
                 **({"path": self.payload} if self.kind == "screenshot" else
                    {"values": self.payload} if self.kind == "read" else
                    {"did": self.payload})}
 
+
+def _digest(kind: str, payload) -> str:
+    """A content hash for one ledger entry: file bytes for an image, canonical JSON otherwise."""
+    import hashlib
+
+    if kind == "screenshot":
+        path = Path(payload if isinstance(payload, str) else (payload or {}).get("path", ""))
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return ""
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                                     default=str).encode()).hexdigest()
 
 class Ledger:
     """Append-only record of what the host observed, and the only thing a verdict may cite."""
@@ -59,7 +83,8 @@ class Ledger:
         self.entries: list[Entry] = []
 
     def add(self, kind: str, frame: int, payload) -> Entry:
-        entry = Entry(id=f"L{len(self.entries) + 1}", kind=kind, frame=frame, payload=payload)
+        entry = Entry(id=f"L{len(self.entries) + 1}", kind=kind, frame=frame, payload=payload,
+                      sha256=_digest(kind, payload))
         self.entries.append(entry)
         return entry
 
@@ -73,30 +98,79 @@ class Ledger:
         return {"entries": [asdict(e) for e in self.entries]}
 
 
-def check_citations(ledger: Ledger, cites, required_kinds) -> dict:
+def required_evidence_routes(atom: dict) -> list[set[str]]:
+    """The evidence this atom demands, read from its FROZEN contract, as complete routes.
+
+    Returns a list of routes, where satisfying ANY route is enough and every kind inside the
+    chosen route must be present. An atom declaring {state, image} with no alternatives therefore
+    yields [{state, image}]: a state reading alone is not enough, which is the same rule the
+    fixed pipeline enforces and the same hole this function exists to close.
+
+    Reading the contract rather than taking a caller-supplied list matters: passing
+    required_kinds=["state"] by hand let the experiment answer a state+image atom with a state
+    read, reproducing exactly the false-PASS shape fixed in recovery.merge() earlier.
+    """
+    contract = atom.get("contract") or {}
+    common = {LEDGER_KIND.get(_kind(e), _kind(e))
+              for e in (contract.get("evidence") or []) if _kind(e)}
+    alternatives = contract.get("evidence_any_of") or []
+    if not alternatives:
+        return [common] if common else []
+    routes = []
+    for route in alternatives:
+        kinds = {LEDGER_KIND.get(_kind(e), _kind(e)) for e in (route or []) if _kind(e)}
+        if kinds:
+            routes.append(kinds | common)
+    return routes or ([common] if common else [])
+
+
+def _kind(entry):
+    if isinstance(entry, dict):
+        return entry.get("kind")
+    return entry if isinstance(entry, str) else None
+
+
+def check_citations(ledger: Ledger, cites, atom: dict | None = None,
+                    required_kinds=None) -> dict:
     """Is this answer supported by host-recorded evidence the atom actually demands?
 
-    Returns {"ok": bool, "why": str}. Deliberately mechanical: no model is asked whether the
-    citation supports the claim. The claim's *content* still needs a judge; this only establishes
-    that there is something real to judge, of the right kind, at a recorded moment.
+    Mechanical on purpose: no model is asked whether the citation supports the claim. The claim's
+    CONTENT still needs a judge; this only establishes that there is something real to judge, of
+    the right kind, at a recorded moment.
+
+    The atom's own contract decides what "the right kind" means. A citation set must cover one
+    complete route -- every kind in it, not merely one of them -- and every cited entry must still
+    hash to the content recorded at the time.
     """
     if not isinstance(cites, list) or not cites:
         return {"ok": False, "why": "no citations: an answer without a ledger entry is a narrative"}
-    kinds = {LEDGER_KIND.get(k, k) for k in (required_kinds or [])}
-    resolved = []
+    resolved, tampered = [], []
     for raw in cites:
         entry_id = raw.get("id") if isinstance(raw, dict) else raw
         entry = ledger.get(str(entry_id))
         if entry is None:
             return {"ok": False, "why": f"citation {entry_id!r} does not exist in the ledger"}
+        if not entry.verify():
+            tampered.append(entry.id)
         resolved.append(entry)
-    if not kinds:
-        return {"ok": True, "why": "no evidence kind declared by the atom"}
+    if tampered:
+        return {"ok": False, "why": f"cited evidence changed after it was recorded: {tampered}"}
+    routes = required_evidence_routes(atom) if atom is not None else (
+        [{LEDGER_KIND.get(k, k) for k in (required_kinds or [])}] if required_kinds else [])
+    if not routes:
+        # Nothing is declared, so nothing specific can be demanded -- but an ACTION entry is still
+        # not evidence: "I pressed a key" says nothing about the game. At least one observation
+        # (a read or a screenshot) must be cited even for an undeclared atom.
+        have_observation = {entry.kind for entry in resolved} & {"read", "screenshot"}
+        if not have_observation:
+            return {"ok": False, "why": "cited only actions; an action is not an observation"}
+        return {"ok": True, "why": "no evidence kind declared; an observation was cited"}
     have = {entry.kind for entry in resolved}
-    if not (have & kinds):
-        return {"ok": False,
-                "why": f"cited {sorted(have)} but the atom requires {sorted(kinds)}"}
-    return {"ok": True, "why": f"cited {sorted(have)}"}
+    if any(route <= have for route in routes):
+        return {"ok": True, "why": f"cited {sorted(have)} covering {sorted(routes[0])}"}
+    return {"ok": False,
+            "why": f"cited {sorted(have)} but the atom requires a complete route of "
+                   + " or ".join(str(sorted(r)) for r in routes)}
 
 
 AGENT_SYSTEM_PROMPT = """You drive a browser game to reach a target state, then answer whether a
@@ -459,7 +533,9 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         server.shutdown()
         server.server_close()
 
-    check = check_citations(ledger, answer["cites"], required_kinds)
+    # The atom's frozen contract decides what evidence is required; `required_kinds` remains for
+    # callers that have an atom-free budget probe.
+    check = check_citations(ledger, answer["cites"], atom=atom, required_kinds=required_kinds)
     return {"status": answer["status"] if check["ok"] else "UNKNOWN",
             "claim": answer["claim"], "cites": answer["cites"],
             "substantiated": check["ok"], "unsubstantiated_because": None if check["ok"] else check["why"],

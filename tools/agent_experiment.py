@@ -60,7 +60,10 @@ async def main():
         calls["s"] += time.time() - started
         return reply.get("text") or ""
 
-    atom = {"atom_id": "experiment", "check": args.atom, "expect": args.expect}
+    # A real atom carries a frozen contract; the experiment should exercise the strict path
+    # rather than the "nothing declared" fallback.
+    atom = {"atom_id": "experiment", "check": args.atom, "expect": args.expect,
+            "contract": {"evidence": [{"kind": "state"}], "expected": args.expect}}
     print(f"game    : {args.game}")
     print(f"target  : {args.target}")
     print(f"provider: {args.provider}")
@@ -68,7 +71,7 @@ async def main():
     result = await run_agent(entry=args.game / "index.html", atom=atom, target=args.target,
                              model_call=model_call, harness_id="agent-experiment",
                              budget={"max_turns": args.turns, "max_frames": 3000, "max_screenshots": 6},
-                             required_kinds=["state"])
+                             required_kinds=None)  # the atom's contract decides
     elapsed = time.time() - started
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print()
