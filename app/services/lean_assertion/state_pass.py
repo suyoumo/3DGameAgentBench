@@ -173,7 +173,8 @@ _KEY_ALIASES = {
 
 def normalise_key(raw) -> str:
     """Map the many ways a key gets written onto the one spelling Playwright accepts."""
-    text = str(raw).strip()
+    # A bare space IS the spacebar: stripping it would turn a legitimate key into nothing.
+    text = " " if str(raw) == " " else str(raw).strip()
     if not text:
         return text
     low = text.lower().replace("-", "").replace("_", "").replace(" ", "")
