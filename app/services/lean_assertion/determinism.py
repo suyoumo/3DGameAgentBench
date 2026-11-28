@@ -127,7 +127,8 @@ def apply_static_search(verdict: dict, source_text: str) -> dict:
 
 def judge_static(atom: dict, facts: dict) -> dict:
     """Decide a static atom from the facts, or say why it cannot be decided this way."""
-    check = (atom.get("check") or "").lower()
+    from app.services.lean_assertion import atom_text
+    check = atom_text(atom).lower()
     status, reason = "UNKNOWN", "no static rule matches this atom"
     if "math.random" in check:
         # The requirement is about the game's own source, so a hit anywhere is decisive only

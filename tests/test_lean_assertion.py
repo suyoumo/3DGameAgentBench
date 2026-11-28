@@ -229,3 +229,40 @@ def test_a_predicate_that_cannot_be_satisfied_is_refused_not_scored():
     assert _self_consistency(unsatisfiable, frames) is not None
     per_frame = "frames => frames.every((f,i,a) => i===0 || Math.abs(f.S.y - a[i-1].S.y) < 1e-4)"
     assert _self_consistency(per_frame, frames) is None
+
+
+def test_a_frozen_v5_atom_reaches_the_planner_with_its_contract_text():
+    """The real production atom shape has no check/when/do/expect keys.
+
+    scripts/prepare_hardbench_v5.py stores all five inside `contract`, so a planner reading only
+    the top-level keys saw five nulls and could only guess. Measured on the real T026 package.
+    """
+    from app.services.lean_assertion import _prompt_atom, atom_text
+
+    frozen = {"id": "T026.cp7.C7#1.a01", "atom_id": "T026.cp7.C7#1.a01", "parent_id": "C7#1",
+              "template": {"observable": "战役首夜 Ready 卡片内容"},
+              "contract": {"target": {"description": "Night1 Ready", "identity_rule": "战役首夜 Ready 卡片内容"},
+                           "conditions": ["第7轮首次打开战役，尚未按 Enter 或 R"],
+                           "input_or_trigger": "完整读取首屏夜名",
+                           "expected": "首屏为 Night 1 — First Watch",
+                           "observation": {"start": "打开战役"},
+                           "tolerance": {"value": None, "basis": "允许英文标题排版变化"}}}
+    shown = _prompt_atom(1, frozen)
+    assert shown["check"] == "战役首夜 Ready 卡片内容"
+    assert shown["when"] == "第7轮首次打开战役，尚未按 Enter 或 R"
+    assert shown["do"] == "完整读取首屏夜名"
+    assert shown["expect"] == "首屏为 Night 1 — First Watch"
+    assert shown["tolerance"] == "允许英文标题排版变化"
+    assert shown["fields_from_contract"] == ["check", "do", "expect", "tolerance", "when"]
+    assert atom_text(frozen) == "战役首夜 Ready 卡片内容"
+
+
+def test_a_lean_side_atom_keeps_its_own_top_level_text():
+    from app.services.lean_assertion import _prompt_atom, atom_text
+
+    atom = {"atom_id": "a1", "check": "hud shows the order", "do": "press E",
+            "expect": "order line appears", "contract": {"expected": "something else"}}
+    assert atom_text(atom) == "hud shows the order"
+    shown = _prompt_atom(1, atom)
+    assert shown["check"] == "hud shows the order" and shown["do"] == "press E"
+    assert shown["fields_from_contract"] == ["tolerance", "when"]

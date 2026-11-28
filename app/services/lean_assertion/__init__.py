@@ -97,14 +97,63 @@ def plan_prompt(*, task_prompt: str, schema_snapshots: dict, atoms: list[dict]) 
         lines.append(f"{name}: " + json.dumps(snapshot, ensure_ascii=False)[:6000])
     lines += ["", "=== ATOMS ==="]
     for index, atom in enumerate(atoms, 1):
-        lines.append(json.dumps({
-            "i": index, "atom_id": atom.get("atom_id"), "track": atom.get("track"),
-            "parent_id": atom.get("parent_id"), "parent_name": atom.get("parent_name"),
-            "parent_text": (atom.get("parent_text") or "")[:600], "check": atom.get("check"),
-            "when": atom.get("when"), "do": atom.get("do"), "expect": atom.get("expect"),
-            "tolerance": (atom.get("tolerance") or "")[:300],
-        }, ensure_ascii=False))
+        lines.append(json.dumps(_prompt_atom(index, atom), ensure_ascii=False))
     return "\n".join(lines)
+
+
+def _prompt_atom(index: int, atom: dict) -> dict:
+    """The atom as the planner sees it, with a fallback to the frozen contract.
+
+    A frozen v5 atom (scripts/prepare_hardbench_v5.py) keeps its text in ``contract`` and has NO
+    ``check``/``when``/``do``/``expect``/``tolerance`` keys at all -- measured on the real T026
+    package, where all five read as None. A planner shown five nulls can only guess, so each field
+    falls back to the contract field that carries the same information, and the fallback is
+    labelled so nobody mistakes it for a top-level field that was present.
+    """
+    contract = atom.get("contract") or {}
+    tolerance = contract.get("tolerance") or {}
+    conditions = contract.get("conditions") or []
+    target = contract.get("target") or {}
+
+    def pick(name, fallback):
+        value = atom.get(name)
+        return value if value not in (None, "", []) else fallback
+
+    facts = {
+        "check": pick("check", target.get("identity_rule") or (atom.get("template") or {}).get("observable")),
+        "when": pick("when", "; ".join(str(c) for c in conditions) or
+                     (contract.get("observation") or {}).get("start")),
+        "do": pick("do", contract.get("input_or_trigger")),
+        "expect": pick("expect", contract.get("expected")),
+        "tolerance": pick("tolerance", tolerance.get("basis") if isinstance(tolerance, dict)
+                          else tolerance),
+    }
+    from_contract = sorted(name for name in facts if atom.get(name) in (None, "", []))
+    return {
+        "i": index, "atom_id": atom.get("atom_id"), "track": atom.get("track"),
+        "parent_id": atom.get("parent_id"), "parent_name": atom.get("parent_name"),
+        "parent_text": (atom.get("parent_text") or "")[:600],
+        **{name: (value if not isinstance(value, str) else value[:300]) for name, value in facts.items()},
+        "fields_from_contract": from_contract,
+    }
+
+
+def atom_text(atom: dict) -> str:
+    """The atom's checkable statement, whichever shape the atom came in.
+
+    A lean-side atom carries ``check``; a frozen v5 atom (the real production shape) does not and
+    keeps the same information in ``contract.target.identity_rule``. Reading only ``check`` made
+    every frozen atom look empty to the planner and to the static rules -- measured on the real
+    T026 package.
+    """
+    direct = atom.get("check")
+    if direct:
+        return str(direct)
+    contract = atom.get("contract") or {}
+    target = contract.get("target") or {}
+    return str(target.get("identity_rule")
+               or (atom.get("template") or {}).get("observable")
+               or contract.get("expected") or "")
 
 
 def infeasible_route(reason: str) -> str:
@@ -131,5 +180,5 @@ def classify_result(verdict: str, *, feasible: bool, precondition_met: bool) -> 
     return {"covered": True, "decisive": False, "reason": verdict.lower()}
 
 
-__all__ = ["EVAL_EXPR_JS", "STEPPED_CLOCK_JS", "INFEASIBLE_ROUTES", "plan_prompt", "infeasible_route",
-           "classify_result"]
+__all__ = ["EVAL_EXPR_JS", "STEPPED_CLOCK_JS", "INFEASIBLE_ROUTES", "plan_prompt", "atom_text",
+           "infeasible_route", "classify_result"]
