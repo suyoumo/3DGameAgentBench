@@ -154,13 +154,48 @@ def _serve(entry: Path):
     return server, url
 
 
+# Playwright accepts exactly one spelling per key ("Enter", not "ENTER"/"enter"/"Return") and
+# raises "Unknown key" otherwise. The planner writes the natural spelling, so every plan that said
+# ENTER or Return silently pressed nothing. Measured while building the agent loop: a controller
+# pressed ENTER seventeen times and the game never left its ready screen, with the failure reported
+# only as "Unknown key" inside a per-step error.
+_KEY_ALIASES = {
+    "enter": "Enter", "return": "Enter", "numpadenter": "Enter",
+    "space": " ", "spacebar": " ", " ": " ",
+    "shift": "Shift", "shiftleft": "Shift", "shiftright": "Shift",
+    "control": "Control", "ctrl": "Control", "alt": "Alt", "tab": "Tab", "escape": "Escape",
+    "esc": "Escape", "backspace": "Backspace",
+    "arrowup": "ArrowUp", "arrowdown": "ArrowDown", "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown",
+    "left": "ArrowLeft", "right": "ArrowRight",
+}
+
+
+def normalise_key(raw) -> str:
+    """Map the many ways a key gets written onto the one spelling Playwright accepts."""
+    text = str(raw).strip()
+    if not text:
+        return text
+    low = text.lower().replace("-", "").replace("_", "").replace(" ", "")
+    if low in _KEY_ALIASES:
+        return _KEY_ALIASES[low]
+    if len(text) == 1:
+        return text
+    if low.startswith("key") and len(text) == 4:
+        return text[3].lower()
+    if low.startswith("digit") and len(text) == 6:
+        return text[5]
+    return text
+
 async def _press(page, key, hold_frames):
+    key = normalise_key(key)
     await page.keyboard.down(key)
     await page.evaluate(f"window.__step({int(hold_frames)})")
     await page.keyboard.up(key)
 
 
 async def _hold(page, keys, frames):
+    keys = [normalise_key(k) for k in keys]
     for key in keys:
         await page.keyboard.down(key)
     await page.evaluate(f"window.__step({int(frames)})")

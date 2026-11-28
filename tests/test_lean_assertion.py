@@ -392,3 +392,22 @@ def test_settle_polls_for_exported_state_and_still_falls_back_to_a_sleep():
     slow = Page(ready=False)
     # The fallback is the exact previous behaviour, so no game gets less waiting than before.
     assert asyncio.run(settle(slow)) == "fixed_sleep" and slow.slept == 700
+
+
+@pytest.mark.parametrize("written,expected", [
+    ("ENTER", "Enter"), ("enter", "Enter"), ("Enter", "Enter"), ("Return", "Enter"),
+    ("SPACE", " "), ("space", " "), (" ", " "),
+    ("KeyK", "k"), ("k", "k"), ("Digit1", "1"),
+    ("ArrowUp", "ArrowUp"), ("arrowup", "ArrowUp"), ("up", "ArrowUp"),
+    ("ShiftLeft", "Shift"), ("shift", "Shift"), ("escape", "Escape"),
+])
+def test_a_planner_key_spelling_is_normalised_to_the_one_playwright_accepts(written, expected):
+    """Playwright accepts exactly one spelling per key and raises "Unknown key" otherwise.
+
+    Measured while building the agent loop: a controller wrote ENTER, every press threw, and the
+    game never left its ready screen for seventeen turns. The fixed pipeline had the same latent
+    bug -- it worked only because the plans happened to say "Enter".
+    """
+    from app.services.lean_assertion.state_pass import normalise_key
+
+    assert normalise_key(written) == expected

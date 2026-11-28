@@ -1,0 +1,481 @@
+"""An observing agent: it decides what to do next, the host decides what the evidence is.
+
+Why this exists
+---------------
+The fixed pipeline writes one script, runs it blind, and hands the transcript to a judge. Three
+measured failures share that shape: a controller latched the wrong key for 7,170 frames, a run
+reached a terminal phase and kept pressing for the rest of its budget, and a screenshot plan
+guessed the wrong frame. In all three the planner never saw what its own run did.
+
+This module closes that loop -- but only the search half of it. The agent may decide the next
+action; it may NOT decide what counts as evidence. Every observation is recorded by the host in a
+ledger, and the agent's answer is accepted only if it cites ledger entries that exist AND whose
+frames carry the evidence kind the atom demands. That split is the whole point: an agent that
+"looks at the screen" is a narrative, while an agent that cites a host-recorded frame is evidence.
+
+The primitives it may use, and nothing else:
+    step(n)              advance n frames under the stepped clock
+    keys(list, frames)   hold these keys for frames frames, then release
+    screenshot(label)    capture a PNG; the host stores it and returns the ledger id
+    read(fields)         read exported state; the host records the values it returned
+
+Every call returns a ledger id. A citation that does not resolve, or whose frame does not satisfy
+the atom's required evidence kinds, is refused -- see `check_citations`.
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+
+# What the host accepts as evidence, per kind. An atom declares one or more kinds; a citation is
+# only usable for a kind the ledger entry actually carries.
+LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
+               "geometry": "read", "video": "screenshot", "audio": "screenshot"}
+
+
+@dataclass
+class Entry:
+    """One host-recorded observation. `frame` is game time, not wall time."""
+    id: str
+    kind: str            # "read" | "screenshot" | "action"
+    frame: int
+    payload: dict | str  # values for a read, path for a screenshot, description for an action
+    ts: float = field(default_factory=time.time)
+
+    def public(self) -> dict:
+        """What the agent is told about its own action -- no hidden state."""
+        return {"id": self.id, "kind": self.kind, "frame": self.frame,
+                **({"path": self.payload} if self.kind == "screenshot" else
+                   {"values": self.payload} if self.kind == "read" else
+                   {"did": self.payload})}
+
+
+class Ledger:
+    """Append-only record of what the host observed, and the only thing a verdict may cite."""
+
+    def __init__(self):
+        self.entries: list[Entry] = []
+
+    def add(self, kind: str, frame: int, payload) -> Entry:
+        entry = Entry(id=f"L{len(self.entries) + 1}", kind=kind, frame=frame, payload=payload)
+        self.entries.append(entry)
+        return entry
+
+    def get(self, entry_id: str) -> Entry | None:
+        for entry in self.entries:
+            if entry.id == entry_id:
+                return entry
+        return None
+
+    def to_json(self) -> dict:
+        return {"entries": [asdict(e) for e in self.entries]}
+
+
+def check_citations(ledger: Ledger, cites, required_kinds) -> dict:
+    """Is this answer supported by host-recorded evidence the atom actually demands?
+
+    Returns {"ok": bool, "why": str}. Deliberately mechanical: no model is asked whether the
+    citation supports the claim. The claim's *content* still needs a judge; this only establishes
+    that there is something real to judge, of the right kind, at a recorded moment.
+    """
+    if not isinstance(cites, list) or not cites:
+        return {"ok": False, "why": "no citations: an answer without a ledger entry is a narrative"}
+    kinds = {LEDGER_KIND.get(k, k) for k in (required_kinds or [])}
+    resolved = []
+    for raw in cites:
+        entry_id = raw.get("id") if isinstance(raw, dict) else raw
+        entry = ledger.get(str(entry_id))
+        if entry is None:
+            return {"ok": False, "why": f"citation {entry_id!r} does not exist in the ledger"}
+        resolved.append(entry)
+    if not kinds:
+        return {"ok": True, "why": "no evidence kind declared by the atom"}
+    have = {entry.kind for entry in resolved}
+    if not (have & kinds):
+        return {"ok": False,
+                "why": f"cited {sorted(have)} but the atom requires {sorted(kinds)}"}
+    return {"ok": True, "why": f"cited {sorted(have)}"}
+
+
+AGENT_SYSTEM_PROMPT = """You drive a browser game to reach a target state, then answer whether a
+specific condition holds there. You act in small steps and SEE the result of every step.
+
+You have exactly four tools. Each returns a ledger id and what the host observed:
+
+  step(n)               advance n frames (the host owns the clock; the game only moves when you do)
+  keys([...], frames)   hold these keys for that many frames, then release
+  screenshot(label)     capture the screen; the host stores it and tells you the ledger id
+  read([fields...])     read exported state; the host tells you the values
+
+Reply with ONE JSON action per turn:
+
+  {"tool": "read", "fields": ["phase"]}
+  {"tool": "keys", "keys": ["k"], "frames": 60}       hold k for 60 frames, then release
+  {"tool": "hold", "keys": ["k"]}                      press and KEEP holding (until unhold)
+  {"tool": "unhold", "keys": ["k"]}                    release held keys
+  {"tool": "unhold"}                                   release everything held
+  {"tool": "step", "frames": 30}
+  {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
+  {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
+  {"tool": "hints"}                                    the key prompts the game displays on screen
+  {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
+   "claim": "one sentence", "cites": ["L3", "L7"]}
+
+Rules that decide whether your answer is accepted:
+- Every answer MUST cite ledger ids. The host rejects an answer with no citations, with an
+  unknown id, or whose cited entries are the wrong kind (an atom that needs a picture cannot be
+  answered with a state reading).
+- If you cannot reach the target state, answer UNKNOWN and cite what you DID observe. Do not
+  invent a verdict, and do not claim to have seen something you did not.
+- Look before you conclude: one read or one look early saves ten wasted frames.
+- `hints` first if you do not know the controls. Games usually print their own key legend on
+  screen ("K", "SHIFT K", "SPACE"). Guessing keys costs turns; the legend costs one.
+- The keys are whatever THIS game listens for. If a key does nothing, try another; say so in your
+  next read rather than pressing it again.
+- HOW TO TELL "nothing happened": compare the values a read returned before and after your action.
+  If the field you care about is identical, the action had no effect and repeating it will not help.
+  Measured failure: an agent pressed SPACE twelve times, saw `phase` stay `ready` every time, and
+  never tried another key. A game that has not started does not respond to gameplay keys: look for
+  a start/confirm key first (Enter is the common one) and only then use the gameplay keys.
+- The host re-evaluates the goal after every action and reports `target_reached` (true/false/null).
+  Trust it: when it turns true, stop exploring and answer. When it stays false while your action
+  clearly did nothing, change the action.
+- You have a limited number of turns. Reading the same field repeatedly wastes them. Change one
+  thing per turn, then look.
+- SOME ACTIONS NEED TO BE HELD. A charge meter, a power bar, a wind-up, a jump: pressing for 2
+  frames and releasing does nothing, and the state will look identical each time. Before concluding
+  "that key does nothing", hold it for a few dozen frames and read the meter that should move.
+  `keys` with a large `frames` holds for that long; `hold`latch keeps it down across turns.
+- A value that moves (a charge from 0 to 0.4 to 1) is proof the key IS the right one, even if the
+  phase has not changed yet. Read the meter, not only the phase.
+"""
+
+
+def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dict,
+                       last_results: list[dict]) -> str:
+    """The per-turn user message: the goal, the budget, and what the last actions produced."""
+    parts = ["=== ATOM (what must be established) ===",
+             json.dumps({k: atom.get(k) for k in
+                         ("atom_id", "check", "do", "expect", "when", "tolerance")},
+                        ensure_ascii=False),
+             "", "=== TARGET STATE ===", target or "(none declared)",
+             "", "=== BUDGET LEFT ===", json.dumps(budget_left),
+             ""]
+    if last_results:
+        parts.append("=== RESULTS OF YOUR LAST ACTIONS ===")
+        for row in last_results:
+            parts.append(json.dumps(row, ensure_ascii=False)[:1200])
+        # Spell out whether anything moved: an agent that has to infer "still nothing" from two
+        # JSON blobs tends to keep doing the same thing, which is exactly what happened.
+        seen = [e.payload for e in ledger.entries if e.kind == "read"]
+        if len(seen) >= 2 and seen[-1] == seen[-2]:
+            parts.append("NOTE: the exported state did not change at all since your previous "
+                         "read. Whatever you just did had no effect; try a DIFFERENT key.")
+        parts.append("")
+    recent = ledger.entries[-8:]
+    if recent:
+        parts.append("=== RECENT LEDGER ENTRIES (cite these ids) ===")
+        for entry in recent:
+            parts.append(json.dumps(entry.public(), ensure_ascii=False)[:600])
+    parts += ["", "Reply with ONE JSON action."]
+    return "\n".join(parts)
+
+
+__all__ = ["Entry", "Ledger", "check_citations", "render_observation", "AGENT_SYSTEM_PROMPT",
+           "LEDGER_KIND"]
+
+
+# --------------------------------------------------------------------------------------------
+# The executor. One page, hard budgets, every action through the ledger.
+# --------------------------------------------------------------------------------------------
+VISIBLE_HINTS_JS = r"""
+(() => {
+  const out = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.children.length) continue;
+    const txt = (el.textContent || '').trim();
+    if (!txt || txt.length > 60) continue;
+    if (/^(shift\s*)?(k|j|r|space|enter|w|a|s|d)$/i.test(txt) || /press|按/i.test(txt)) out.push(txt);
+  }
+  return [...new Set(out)].slice(0, 20);
+})()
+"""
+
+
+async def _visible_hints(page):
+    try:
+        return await page.evaluate(VISIBLE_HINTS_JS)
+    except Exception:  # noqa: BLE001 - a page that cannot report hints is not an error
+        return []
+
+
+async def _goal_reached(page, target):
+    """Evaluate the goal predicate in the page; None when it cannot be evaluated."""
+    if not target:
+        return None
+    try:
+        return await page.evaluate("(expr) => { try { return !!(new Function('S', "
+                                   "'return (' + expr + ')')(window.__arena_state)); } "
+                                   "catch (e) { return null; } }", target)
+    except Exception:  # noqa: BLE001
+        return None
+
+def _watch_fields(target: str, action: dict) -> list[str]:
+    """The fields worth reading after an action: those the goal names, plus a phase-like field."""
+    import re as _re
+    found = _re.findall(r"S[.]([A-Za-z_$][0-9A-Za-z_$]*)", target or "")
+    fields = []
+    for name in found + ["phase", "rally_state"]:
+        if name not in fields:
+            fields.append(name)
+    return fields[:8]
+
+# Playwright accepts exactly one spelling per key ("Enter", not "ENTER"/"enter"/"Return") and
+# raises "Unknown key" otherwise. Measured: an agent wrote ENTER, every press threw, and because
+# the failure was reported as a generic error it kept writing ENTER for seventeen turns.
+_KEY_ALIASES = {
+    "enter": "Enter", "return": "Enter", "numpadenter": "Enter",
+    "space": " ", "spacebar": " ", " ": " ",
+    "shift": "Shift", "shiftleft": "Shift", "shiftright": "Shift",
+    "control": "Control", "ctrl": "Control", "alt": "Alt", "tab": "Tab", "escape": "Escape",
+    "esc": "Escape", "backspace": "Backspace",
+    "arrowup": "ArrowUp", "arrowdown": "ArrowDown", "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown",
+    "left": "ArrowLeft", "right": "ArrowRight",
+}
+
+
+def normalise_key(raw: str) -> str:
+    """Map the many ways a key gets written onto the one spelling Playwright accepts."""
+    text = str(raw).strip()
+    if not text:
+        return text
+    low = text.lower().replace("-", "").replace("_", "").replace(" ", "")
+    if low in _KEY_ALIASES:
+        return _KEY_ALIASES[low]
+    if len(text) == 1:
+        return text            # a bare character: 'k', 'j', 's'
+    if low.startswith("key") and len(text) == 4:
+        return text[3].lower()  # KeyK -> k
+    if low.startswith("digit") and len(text) == 6:
+        return text[5]          # Digit1 -> 1
+    return text
+
+DEFAULT_BUDGET = {"max_turns": 20, "max_frames": 3000, "max_screenshots": 6}
+
+
+async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
+                    shot_dir=None, budget=None, required_kinds=None, log=None):
+    """Let the agent act, then validate its answer against the host's own record.
+
+    Returns ``{"status", "claim", "cites", "ledger", "budget_used", "turns", "error",
+    "transcript"}``. ``status`` is UNKNOWN whenever the host cannot substantiate the answer, which
+    is the only safe default: an agent that says PASS with no record gets nothing.
+    """
+    import tempfile
+
+    from playwright.async_api import async_playwright
+
+    from app.config import browser_launch_args
+    from app.services.lean_assertion import STEPPED_CLOCK_JS
+    from app.services.lean_assertion.state_pass import PROJECTED_SNAPSHOT_JS, _serve, settle
+
+    budget = {**DEFAULT_BUDGET, **(budget or {})}
+    shot_dir = Path(shot_dir) if shot_dir else Path(tempfile.mkdtemp(prefix="agent-shots-"))
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    ledger = Ledger()
+    held: set[str] = set()   # latched keys, survive across turns
+    used = {"turns": 0, "frames": 0, "screenshots": 0}
+    transcript, last_results = [], []
+    answer = {"status": "UNKNOWN", "claim": "the agent never answered", "cites": []}
+    error = None
+
+    entry_path = Path(entry).resolve()
+    server, url = _serve(entry_path)
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            context = await browser.new_context(viewport={"width": 1280, "height": 720})
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            page = await context.new_page()
+            await page.goto(url, wait_until="load", timeout=30000)
+            await settle(page)
+            await page.evaluate("window.__step(20)")
+            frame = 20
+
+            async def do_read(fields):
+                nonlocal frame
+                values = await page.evaluate(PROJECTED_SNAPSHOT_JS.strip() + "([%s])" %
+                                             ",".join(json.dumps(f) for f in fields))
+                entry = ledger.add("read", frame, values or {})
+                return entry
+
+            while used["turns"] < budget["max_turns"]:
+                used["turns"] += 1
+                left = {"turns": budget["max_turns"] - used["turns"],
+                        "frames": budget["max_frames"] - used["frames"],
+                        "screenshots": budget["max_screenshots"] - used["screenshots"]}
+                # The host evaluates the goal itself and shows the answer every turn. An agent
+                # that has to remember to read the goal field, and to interpret it, spends its
+                # turns guessing: measured, a run pressed Enter six times and never read
+                # rally_state once, then answered from a stale impression.
+                arrived = await _goal_reached(page, target)
+                if arrived is not None:
+                    left["target_reached"] = arrived
+                prompt = render_observation(atom, target, ledger, left, last_results)
+                try:
+                    reply = await model_call(
+                        {"system": AGENT_SYSTEM_PROMPT,
+                         "messages": [{"role": "user", "content": prompt}]},
+                        harness_id, timeout)
+                except Exception as exc:  # noqa: BLE001
+                    error = f"{type(exc).__name__}: {exc}"[:400]
+                    break
+                try:
+                    action = reply if isinstance(reply, dict) else _loads(reply)
+                except Exception as exc:  # noqa: BLE001 - an unusable reply is a turn, not a crash
+                    error = f"{type(exc).__name__}: {exc}"[:400]
+                    transcript.append({"turn": used["turns"], "action": {"tool": "(unparseable)",
+                                                                        "error": error}})
+                    last_results = [{"rejected": "your last reply was not a JSON action: "
+                                                 + error[:200]}]
+                    continue
+                transcript.append({"turn": used["turns"], "action": action})
+                tool = str(action.get("tool") or "")
+
+                if tool == "answer":
+                    answer = {"status": str(action.get("status") or "UNKNOWN").upper(),
+                              "claim": str(action.get("claim") or "")[:1000],
+                              "cites": action.get("cites") or []}
+                    break
+                last_results = []
+                try:
+                    if tool == "read":
+                        fields = [str(f) for f in (action.get("fields") or [])][:20]
+                        entry = await do_read(fields)
+                        last_results.append(entry.public())
+                    elif tool == "step":
+                        frames = min(int(action.get("frames") or 1), max(0, left["frames"]))
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                        used["frames"] += frames
+                        entry = ledger.add("action", frame, {"step": frames})
+                        last_results.append(entry.public())
+                    elif tool == "keys":
+                        keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                        frames = min(int(action.get("frames") or 2), max(0, left["frames"]))
+                        for key in keys:
+                            if key not in held:
+                                await page.keyboard.down(key)
+                        await page.evaluate(f"window.__step({frames})")
+                        for key in reversed(keys):
+                            if key not in held:
+                                await page.keyboard.up(key)
+                        frame += frames
+                        used["frames"] += frames
+                        entry = ledger.add("action", frame, {"keys": keys, "frames": frames})
+                        last_results.append(entry.public())
+                    elif tool == "hold":
+                        keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                        for key in keys:
+                            if key not in held:
+                                await page.keyboard.down(key)
+                                held.add(key)
+                        entry = ledger.add("action", frame, {"holding": sorted(held)})
+                        last_results.append(entry.public())
+                    elif tool == "unhold":
+                        keys = ([normalise_key(k) for k in action.get("keys")] if action.get("keys")
+                                else list(held))
+                        for key in keys:
+                            if key in held:
+                                await page.keyboard.up(key)
+                                held.discard(key)
+                        entry = ledger.add("action", frame, {"holding": sorted(held)})
+                        last_results.append(entry.public())
+                    elif tool == "hints":
+                        hints = await _visible_hints(page)
+                        entry = ledger.add("read", frame, {"visible_key_hints": hints})
+                        last_results.append(entry.public())
+                    elif tool == "look":
+                        if used["screenshots"] >= budget["max_screenshots"]:
+                            last_results.append({"rejected": "screenshot budget exhausted"})
+                        else:
+                            label = str(action.get("label") or f"look{used['screenshots']}")
+                            path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}.png"
+                            await page.screenshot(path=str(path), type="png")
+                            used["screenshots"] += 1
+                            captioned = {"caption": None}
+                            try:
+                                # The agent has no eyes of its own; the model must be shown the
+                                # frame. Without this the agent was blind to the key legend the
+                                # game prints on screen ("K", "SHIFT K", "SPACE") and guessed keys
+                                # for twenty turns.
+                                described = await model_call(
+                                    {"system": "Describe only what is visible in this screenshot, "
+                                               "including any key prompts or instructions printed "
+                                               "on screen. One short paragraph, no guesses.",
+                                     "messages": [{"role": "user", "content": "What is on screen?"}]},
+                                    harness_id, timeout, images=[str(path)])
+                                captioned["caption"] = str(described)[:800]
+                            except Exception as exc:  # noqa: BLE001
+                                captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]
+                            entry = ledger.add("screenshot", frame, {**captioned, "path": str(path)})
+                            last_results.append(entry.public())
+                    elif tool == "screenshot":
+                        if used["screenshots"] >= budget["max_screenshots"]:
+                            last_results.append({"rejected": "screenshot budget exhausted"})
+                        else:
+                            label = str(action.get("label") or f"shot{used['screenshots']}")
+                            path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}.png"
+                            await page.screenshot(path=str(path), type="png")
+                            used["screenshots"] += 1
+                            entry = ledger.add("screenshot", frame, str(path))
+                            last_results.append(entry.public())
+                    else:
+                        last_results.append({"rejected": f"unknown tool {tool!r}; "
+                                                        f"use read/step/keys/screenshot/answer"})
+                except Exception as exc:  # noqa: BLE001 - a bad action is a data point
+                    last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
+                if tool != "answer":
+                    # Every action's result includes what the state looks like now. An agent that
+                    # must remember to ask will not ask: measured, it pressed Enter twenty times
+                    # with no visible feedback between presses.
+                    try:
+                        probe_fields = _watch_fields(target, action)
+                        observed = await do_read(probe_fields)
+                        last_results.append({"after_action": observed.public()})
+                    except Exception as exc:  # noqa: BLE001
+                        last_results.append({"after_action_error": f"{type(exc).__name__}: {exc}"[:200]})
+            for key in list(held):
+                try:
+                    await page.keyboard.up(key)
+                except Exception:  # noqa: BLE001 - a page that is already gone is fine
+                    pass
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    check = check_citations(ledger, answer["cites"], required_kinds)
+    return {"status": answer["status"] if check["ok"] else "UNKNOWN",
+            "claim": answer["claim"], "cites": answer["cites"],
+            "substantiated": check["ok"], "unsubstantiated_because": None if check["ok"] else check["why"],
+            "ledger": ledger.to_json(), "budget_used": used, "budget": budget,
+            "turns": used["turns"], "error": error, "transcript": transcript,
+            "screenshots": [e.payload for e in ledger.entries if e.kind == "screenshot"]}
+
+
+def _safe(label: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in label)[:40]
+
+
+def _loads(text):
+    if isinstance(text, str) and not text.strip():
+        raise ValueError("the agent returned an empty reply; a truncated output budget is the "
+                         "usual cause")
+    return json.loads(text)
+
+
+__all__ += ["run_agent", "DEFAULT_BUDGET"]
