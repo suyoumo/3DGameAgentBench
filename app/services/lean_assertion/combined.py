@@ -142,7 +142,7 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
     """Drive one session, sampling state every N frames and saving the planned screenshots."""
     from playwright.async_api import async_playwright
     from app.config import browser_launch_args
-    from app.services.lean_assertion.state_pass import SNAPSHOT_JS, _press, _hold, _serve
+    from app.services.lean_assertion.state_pass import settle, SNAPSHOT_JS, _press, _hold, _serve
 
     entry = Path(entry).resolve()
     shot_dir.mkdir(parents=True, exist_ok=True)
@@ -155,7 +155,7 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
             await page.goto(url, wait_until="load", timeout=30000)
-            await page.wait_for_timeout(700)
+            await settle(page)
             await page.evaluate("window.__step(20)")
             trace_cfg = plan.get("trace") or {}
             every = max(1, int(trace_cfg.get("every", 6)))

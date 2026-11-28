@@ -172,6 +172,28 @@ async def _eval(page, expression, arg_name=None, arg=None):
     return await page.evaluate(EVAL_EXPR_JS, [expression, arg_name, arg])
 
 
+async def settle(page, timeout_ms=2500, fallback_ms=700):
+    """Wait until the artifact has exported its state, instead of sleeping a fixed 700 ms.
+
+    The fixed sleep was inherited from free-running pages, where the game keeps playing while the
+    host waits. Under the stepped clock the game CANNOT advance during a sleep -- nothing runs
+    until __step is called -- so the only thing the sleep ever waited for is the load, and
+    ``wait_until="load"`` already awaited that. Measured on T026: __arena_state exists 10 ms after
+    goto returns, so a 700 ms sleep was 70x longer than needed, paid once per atom.
+
+    Games that publish their state only after some frames are not left behind: the poll times out,
+    the old fixed sleep runs, and the caller's own "__step(20)" follows either way.
+    """
+    try:
+        await page.wait_for_function(
+            "() => window.__arena_state && typeof window.__arena_state === 'object'",
+            timeout=timeout_ms, polling=25)
+        return "exported_state"
+    except Exception:  # noqa: BLE001 - any failure falls back to the previous behaviour
+        await page.wait_for_timeout(fallback_ms)
+        return "fixed_sleep"
+
+
 async def _run_plan(page, url, plan) -> dict:
     """Execute one assertion plan in a fresh page; returns a raw verdict record."""
     record = {"atom_id": plan.get("atom_id"), "trace": None, "error": None,
@@ -180,7 +202,7 @@ async def _run_plan(page, url, plan) -> dict:
               # scored the same way. Missing means "final_state" (the historical reading).
               "_assertion_kind": (plan.get("assertion_kind") or "final_state")}
     await page.goto(url, wait_until="load", timeout=30000)
-    await page.wait_for_timeout(700)
+    record["settle"] = await settle(page)
     await page.evaluate("window.__step(20)")
     # The precondition names the state the ATOM's action starts from, which is usually after the
     # game has been started. Evaluate it in two places and accept either:
@@ -539,7 +561,7 @@ async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], ta
             await context.add_init_script(STEPPED_CLOCK_JS)
             probe = await context.new_page()
             await probe.goto(url, wait_until="load", timeout=30000)
-            await probe.wait_for_timeout(700)
+            await settle(probe)
             await probe.evaluate("window.__step(20)")
             snapshots = {"ready": await probe.evaluate(SNAPSHOT_JS)}
             await _press(probe, "Enter", 2)

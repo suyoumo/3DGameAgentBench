@@ -365,3 +365,30 @@ def test_projection_is_recorded_so_a_reader_knows_what_the_trace_held():
     plan = {"atom_id": "a", "steps": [{"trace": 10, "assert_trace_js": "frames => frames.length > 0"}]}
     # frames.length alone reads no field, so there is nothing to project and the full snapshot runs.
     assert projected_fields(plan) is None
+
+
+def test_settle_polls_for_exported_state_and_still_falls_back_to_a_sleep():
+    """Under the stepped clock a fixed sleep waits for nothing: the game cannot advance.
+
+    Measured on T026: __arena_state exists 10 ms after goto returns, so the inherited 700 ms
+    sleep was 70x longer than needed and was paid once per atom (0.76 s of a 4.05 s atom).
+    A game that publishes its state later must not be left behind, so the poll falls back.
+    """
+    import asyncio
+
+    from app.services.lean_assertion.state_pass import settle
+
+    class Page:
+        def __init__(self, ready):
+            self.ready, self.slept = ready, None
+        async def wait_for_function(self, *a, **kw):
+            if not self.ready:
+                raise TimeoutError("state never appeared")
+        async def wait_for_timeout(self, ms):
+            self.slept = ms
+
+    fast = Page(ready=True)
+    assert asyncio.run(settle(fast)) == "exported_state" and fast.slept is None
+    slow = Page(ready=False)
+    # The fallback is the exact previous behaviour, so no game gets less waiting than before.
+    assert asyncio.run(settle(slow)) == "fixed_sleep" and slow.slept == 700

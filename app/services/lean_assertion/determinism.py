@@ -172,7 +172,7 @@ async def _sample(context, url, snapshot_js):
     page = await context.new_page()
     try:
         await page.goto(url, wait_until="load", timeout=30000)
-        await page.wait_for_timeout(700)
+        await settle(page)
         await page.evaluate("window.__step(20)")
         for frames, event in SCRIPT:
             if event:
@@ -204,7 +204,7 @@ async def evaluate_determinism(*, entry: Path, snapshot_js: str) -> dict:
     """Same seed twice must agree; a different seed must not change the exported state."""
     from playwright.async_api import async_playwright
     from app.config import browser_launch_args
-    from app.services.lean_assertion.state_pass import _serve
+    from app.services.lean_assertion.state_pass import settle, _serve
 
     server, url = _serve(entry)
     try:
