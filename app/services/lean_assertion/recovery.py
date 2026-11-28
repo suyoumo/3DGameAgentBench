@@ -125,10 +125,25 @@ def merge(results, decided, *, criteria):
 
 
 def recovery_summary(before, after, decided):
-    """What the pass changed, in the terms the coverage report uses."""
+    """What the pass changed, in the terms the coverage report uses.
+
+    ``routed`` is the part that matters for the next round: atoms the channel itself declined,
+    carrying the channel that owns them and the reason, so a gap is never just "UNKNOWN" again.
+    """
+    from app.services.lean_assertion.router import route_for
+
     def decided_parents(rows):
         return sum(1 for row in rows if row.get("scene_status") in {"PASS", "FAIL"})
 
+    routed = {}
+    for atom_id, part in decided.items():
+        if part.get("status") in {"PASS", "FAIL"}:
+            continue
+        reason = (part.get("unknown_reason") or part.get("not_planned_reason") or "unclear")
+        route = route_for({"feasible": False, "infeasible_reason": reason})
+        if route["channel"] in {"F1_state_assertion", "unclassified"}:
+            continue  # it already had its turn, or nothing owns it
+        routed.setdefault(route["channel"], []).append(atom_id)
     return {
         "attempted": len(decided),
         "decisive": sum(1 for part in decided.values() if part.get("status") in {"PASS", "FAIL"}),
@@ -137,6 +152,7 @@ def recovery_summary(before, after, decided):
         "parents_decided_after": decided_parents(after),
         "by_status": {status: sum(1 for part in decided.values() if part.get("status") == status)
                       for status in ("PASS", "FAIL", "UNKNOWN", "NOT_PLANNED")},
+        "routed": {channel: sorted(atom_ids) for channel, atom_ids in sorted(routed.items())},
     }
 
 

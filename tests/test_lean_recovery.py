@@ -183,3 +183,19 @@ def test_a_broken_channel_leaves_the_judgment_alone_and_reports_the_error(monkey
         task_prompt="click", model_call=explode, harness_id="mock"))
     assert merged == before
     assert "channel crashed" in summary["error"]
+
+
+def test_a_declined_atom_is_reported_with_the_channel_that_owns_it():
+    """A gap must stop being just "UNKNOWN": the next round reads which channel should take it."""
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    decided = {"C1.a1": {**lean_pass("C1.a1"), "status": "NOT_PLANNED",
+                         "unknown_reason": "needs_visual: the HUD text is the requirement"},
+               "C1.a2": {**lean_pass("C1.a2"), "status": "NOT_PLANNED",
+                         "unknown_reason": "precondition_unreachable: needs the boss phase"},
+               "C1.a1x": {**lean_pass("C1.a1x"), "status": "PASS"}}
+    summary = recovery.recovery_summary(rows, rows, decided)
+    assert summary["routed"]["F3_visual"] == ["C1.a1"]
+    assert summary["routed"]["arrival"] == ["C1.a2"]
+    # A decided atom is not "routed"; it is done.
+    assert all("C1.a1x" not in ids for ids in summary["routed"].values())
