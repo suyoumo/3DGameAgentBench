@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -163,6 +164,7 @@ async def _run_plan(page, url, plan) -> dict:
                 result = await _eval(page, step["assert_trace_js"], "frames", frames)
                 record["trace"] = {"ok": result.get("ok"), "value": result.get("v"),
                                    "err": result.get("err"), "samples": len(frames)}
+                record["_trace_expression"] = step.get("assert_trace_js")
                 if not result.get("ok"):
                     trace_error = result.get("err")
     if trace_error:
@@ -212,6 +214,27 @@ def ensure_start_step(plan: dict) -> dict:
     return plan
 
 
+
+# A predicate that compares a SPATIAL spread against a temporal tolerance can never pass:
+# `mx-mn` over all particle coordinates includes the object's own length (x from -5 to 5), so
+# `max - min < 1e-4` is false no matter how still the object is. Measured on T149, where three
+# atoms came out FAIL for exactly this reason while the sampled positions were bit-identical
+# frame after frame -- the evaluator's bug would have been recorded as the game's failure.
+_SPATIAL_UNDER_TEMPORAL = re.compile(
+    r"\(?\s*(mx\s*-\s*mn|max\s*-\s*min|spread)\s*\)?\s*<\s*(1e-\d|[0-9.]+)")
+_GEOM_BOUNDS = re.compile(r"(mx|mn|min|max)\s*=\s*Math\.(min|max)\([^)]*\bp\.[xyz]")
+
+
+def _geometry_vs_tolerance(expression: str) -> str | None:
+    """Detect a stillness predicate that measures spatial extent instead of change over time."""
+    if not expression or not _SPATIAL_UNDER_TEMPORAL.search(expression):
+        return None
+    if not _GEOM_BOUNDS.search(expression):
+        return None
+    return ("this predicate compares a spatial extent (max-min over all coordinates) against a "
+            "tolerance, which includes the object's own size and can never hold; a stillness "
+            "requirement must compare each sample against the previous one")
+
 def _plan_sanity(record: dict) -> dict:
     """Cheap self-check on a plan's assertion before trusting its verdict.
 
@@ -230,6 +253,10 @@ def _plan_sanity(record: dict) -> dict:
         return {"ok": False, "why": "precondition threw: " + str(precondition.get("err"))}
     if record.get("trace") is not None and not record["trace"].get("ok"):
         return {"ok": False, "why": "trace predicate threw: " + str(record["trace"].get("err"))}
+    if record.get("trace") is not None and record["trace"].get("value") is False:
+        bad = _geometry_vs_tolerance(str(record.get("_trace_expression") or ""))
+        if bad:
+            return {"ok": False, "why": bad}
     assertion = record.get("assert")
     if assertion is not None and not assertion.get("ok"):
         return {"ok": False, "why": "assertion threw: " + str(assertion.get("err"))}

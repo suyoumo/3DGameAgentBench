@@ -199,3 +199,17 @@ def test_atoms_the_state_route_declines_are_routed_not_dropped():
                              {"feasible": False, "infeasible_reason": "needs_visual: x"},
                              {"feasible": False, "infeasible_reason": "needs_geometry: y"}])
     assert summary["F1_state_assertion"] == 1 and summary["F3_visual"] == 1
+
+
+def test_stillness_predicates_that_measure_spatial_extent_are_rejected():
+    """Measured on T149: `(mx-mn) < 1e-4` includes the object's own size, so it is never true.
+
+    Three atoms came out FAIL for exactly this while the sampled positions were bit-identical
+    frame after frame. The evaluator's own bug would have been recorded as the game's failure.
+    """
+    from app.services.lean_assertion.state_pass import _geometry_vs_tolerance
+    spatial = ("let mn=Infinity,mx=-Infinity; for(const p of ps){ mn=Math.min(mn,p.x); "
+               "mx=Math.max(mx,p.y);} return ((mx-mn)<1e-4 && maxStep<1e-4);")
+    assert _geometry_vs_tolerance(spatial) is not None
+    temporal = "frames.every((f,i,a) => i === 0 || Math.abs(f.S.y - a[i-1].S.y) < 1e-4)"
+    assert _geometry_vs_tolerance(temporal) is None
