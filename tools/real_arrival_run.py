@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path("/Users/yuanhang.xiao/Desktop/游戏bench评估优�
                             "评估点类型分析与评估器优化_20261127/tools")))
 
 
-def load_atoms(directory: Path, wanted: list[str] | None, limit: int):
-    candidate = json.loads((directory / "inputs" / "cp07.candidate.json").read_text(encoding="utf-8"))
+def load_atoms(directory: Path, wanted: list[str] | None, limit: int, checkpoint: str = "cp07"):
+    candidate = json.loads((directory / "inputs" / f"{checkpoint}.candidate.json").read_text(encoding="utf-8"))
     parents = candidate["detailed_rubrics"]["rubrics"]
     atoms = []
     for parent in parents:
@@ -28,7 +28,7 @@ def load_atoms(directory: Path, wanted: list[str] | None, limit: int):
             if wanted and not any(w in atom["id"] for w in wanted):
                 continue
             atoms.append(item)
-    return candidate, directory / "game" / "cp07", atoms[:limit] if limit else atoms
+    return candidate, directory / "game" / checkpoint, atoms[:limit] if limit else atoms
 
 
 async def main():
@@ -38,13 +38,14 @@ async def main():
     ap.add_argument("--atoms", default="", help="substrings of atom ids to attempt")
     ap.add_argument("--limit", type=int, default=4)
     ap.add_argument("--out", type=Path, default=Path("/tmp/real_arrival.json"))
+    ap.add_argument("--checkpoint", default="cp07")
     args = ap.parse_args()
 
     from llm import chat
     from app.services.lean_assertion import recovery
 
     specification, game, atoms = load_atoms(args.package, args.atoms.split(",") if args.atoms else None,
-                                            args.limit)
+                                            args.limit, args.checkpoint)
     prompt_file = args.package / "inputs" / "trajectory.json"
     task_prompt = ""
     if prompt_file.is_file():
@@ -59,10 +60,20 @@ async def main():
     async def model_call(messages, harness_id, timeout):
         calls["n"] += 1
         t = time.time()
-        reply = await asyncio.to_thread(chat, args.provider, messages, max_tokens=8000)
+        # 8000 was not enough: on T021 the model spent 7998 of them on reasoning and returned an
+        # empty string with finish_reason=length, which looked like "the model has no answer".
+        # state_pass has always used 40000 for the same class of call.
+        reply = await asyncio.to_thread(chat, args.provider, messages, max_tokens=40000)
         calls["s"] += time.time() - t
         text = reply.get("text") or ""
-        print(f"  plan call {calls['n']}: {len(text)} chars, {reply.get('seconds')}s")
+        finish = reply.get("finish_reason")
+        used = (reply.get("usage") or {}).get("completion_tokens")
+        print(f"  plan call {calls['n']}: {len(text)} chars, {reply.get('seconds')}s, "
+              f"finish={finish}, completion_tokens={used}")
+        if not text.strip():
+            raise RuntimeError(f"the model returned nothing (finish_reason={finish}, "
+                               f"completion_tokens={used}); a truncated reasoning budget is the "
+                               f"usual cause")
         return text
 
     print(f"package : {args.package}")
@@ -87,8 +98,11 @@ async def main():
             plan = await recovery._plan_arrival(atom, task_prompt, model_call, "lean-arrival", 900,
                                                 snapshots=snapshots)
         except Exception as error:  # noqa: BLE001
+            # The message is the whole value of this report: a PLAN_ERROR with error=None told me
+            # nothing on the first T021 run and cost a debugging round.
             results.append({"atom_id": atom["atom_id"], "status": "PLAN_ERROR",
-                            "error": f"{type(error).__name__}: {error}"[:300]})
+                            "error": f"{type(error).__name__}: {error}"[:500]})
+            print(f"  -> PLAN_ERROR {type(error).__name__}: {str(error)[:200]}")
             continue
         from app.services.lean_assertion.combined import arrival_usable, run_combined, verdict_from_shots
         if not arrival_usable(plan):

@@ -341,6 +341,13 @@ async def _plan_arrival(atom, task_prompt, model_call, harness_id, timeout, snap
 
     prompt = arrival_prompt(atom, task_prompt, schema_snapshots=snapshots)
     reply = await model_call({"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+    text = reply if isinstance(reply, str) else reply
+    if isinstance(text, str) and not text.strip():
+        # Measured on T021: 8000 output tokens were entirely consumed by reasoning, so the call
+        # returned an empty string with finish_reason=length and looked like "no answer". An
+        # empty reply must name itself, not surface as a JSON decode error two frames later.
+        raise ValueError("the planner returned an empty reply; a truncated output budget "
+                         "(reasoning_tokens == max_tokens) is the usual cause")
     plan = reply if isinstance(reply, dict) else json.loads(reply)
     return normalize_assertion(plan)
 
