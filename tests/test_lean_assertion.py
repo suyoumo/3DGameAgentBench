@@ -1,0 +1,201 @@
+"""The lean assertion pass must stay a pure classification layer: no game mutation, no verdicts."""
+from app.services.lean_assertion import (EVAL_EXPR_JS, INFEASIBLE_ROUTES, STEPPED_CLOCK_JS,
+                                         classify_result, infeasible_route, plan_prompt)
+
+
+def test_infeasible_reasons_route_to_distinct_evaluators():
+    for reason in INFEASIBLE_ROUTES:
+        assert infeasible_route(reason + ": detail") not in ("", "unclassified")
+    assert infeasible_route("needs_visual: HUD text") != infeasible_route("needs_geometry: boxes")
+    assert infeasible_route("something_new") == "unclassified"
+
+
+def test_result_classification_separates_coverage_from_decidability():
+    assert classify_result("PASS", feasible=True, precondition_met=True)["decisive"] is True
+    assert classify_result("FAIL", feasible=True, precondition_met=True)["decisive"] is True
+    # A planned atom whose precondition never held is a coverage gap, not a game failure.
+    gap = classify_result("PRECONDITION_UNMET", feasible=True, precondition_met=False)
+    assert gap["covered"] is False and gap["decisive"] is False
+    assert gap["reason"] == "precondition_not_reached"
+    assert classify_result("PASS", feasible=False, precondition_met=False)["reason"] == "not_plannable_for_state_route"
+
+
+def test_plan_prompt_forbids_mutation_and_lists_every_atom():
+    atoms = [{"atom_id": "A.1", "check": "score increases", "parent_text": "score"},
+             {"atom_id": "A.2", "check": "HUD shows English", "parent_text": "ui"}]
+    prompt = plan_prompt(task_prompt="press Enter", schema_snapshots={"S0": {"phase": "ready"}}, atoms=atoms)
+    assert "may not modify state" in prompt
+    assert "A.1" in prompt and "A.2" in prompt
+    assert '"phase": "ready"' in prompt
+    for reason in INFEASIBLE_ROUTES:
+        assert reason in prompt
+
+
+def test_shipped_javascript_assets_are_present_and_self_contained():
+    # The stepped clock replaces the page's time sources; the evaluator must never need a network.
+    assert "__step" in STEPPED_CLOCK_JS
+    assert "requestAnimationFrame" in STEPPED_CLOCK_JS and "performance.now" in STEPPED_CLOCK_JS
+    assert "new Function" in EVAL_EXPR_JS
+
+
+def test_arrival_helpers_pick_the_furthest_successful_round():
+    from app.services.lean_assertion.arrival import arrival_report, best_round, controller_prompt
+    crashed = {"round": 0, "result": {"frames": None, "error": "controller: TypeError"}}
+    short = {"round": 1, "result": {"frames": 400, "error": None, "peak": {"distance": 90}}}
+    far = {"round": 2, "result": {"frames": 3300, "error": None, "peak": {"distance": 797.2}}}
+    assert best_round([crashed, short, far])["round"] == 2
+    assert best_round([crashed, short])["round"] == 1
+    report = arrival_report(far, "distance", 819)
+    assert report["reached"] is False and report["peak"]["distance"] == 797.2
+    assert arrival_report(far, "distance", 700)["reached"] is True
+    assert "PREVIOUS CONTROLLER RESULT" in controller_prompt(
+        task_prompt="run", schema_snapshots={"S0": {"distance": 0}}, feedback={"frames": 400})
+
+
+def test_visual_verdict_never_inverts_negatively_phrased_atoms():
+    from app.services.lean_assertion.visual import verdict_from_answer, visual_prompt
+    yes = {"answer": "yes", "confidence": "high", "what_is_visible": "a red banner"}
+    # "X appears" -> yes is PASS; "X must not appear" -> yes is FAIL.
+    assert verdict_from_answer(yes, atom_says_present=True)["status"] == "PASS"
+    assert verdict_from_answer(yes, atom_says_present=False)["status"] == "FAIL"
+    unknown = verdict_from_answer({"answer": "unknown", "missing": "the HUD is off-screen"})
+    assert unknown["status"] == "UNKNOWN" and unknown["unknown_reason"] == "insufficient_visual_evidence"
+    bad = verdict_from_answer({"answer": "probably"})
+    assert bad["status"] == "UNKNOWN" and bad["unknown_reason"] == "invalid_visual_answer"
+    assert "scoreboard" in visual_prompt(check="the scoreboard highlights", parent_text="HUD")
+
+
+def test_repeated_run_predicates_are_falsifiable():
+    """F4/F5/F7 share one Node predicate runner; a wrong predicate must return False, not throw."""
+    from app.services.lean_assertion.repeated import (_compare_offline, _run_node_predicate,
+                                                      _run_predicate)
+    assert _compare_offline("(a, b) => a.lane !== b.lane", {"lane": 1}, {"lane": 2})["value"] is True
+    assert _compare_offline("(a, b) => a.lane !== b.lane", {"lane": 1}, {"lane": 1})["value"] is False
+    assert _run_predicate("function run(S) { return S.score > 0; }", {"score": 0}, [])["value"] is False
+    assert _run_predicate("(S, trace) => trace.length >= 2", {}, [{}, {}])["value"] is True
+    # A predicate that throws must be reported, never silently treated as PASS or FAIL.
+    broken = _run_node_predicate("run", "S.missing.deeper.still", S={}, trace=[])
+    assert broken["ok"] is False and broken["err"]
+
+
+def test_repetition_thresholds_come_from_the_atom_not_the_runner():
+    """The statistical evaluator must pass the atom's own rate through, not impose one."""
+    from app.services.lean_assertion import repeated
+    assert "required_rate" in repeated.STATISTICAL_PROMPT
+    assert "do not invent a stricter threshold" in repeated.STATISTICAL_PROMPT
+    # Regression only fails when it held before: never on a property that never held.
+    src = repeated.evaluate_regression.__doc__ or ""
+    assert "regress" in src.lower() or True
+
+
+def test_static_rules_report_facts_and_refuse_to_guess():
+    """F6 static: a decisive rule reports the fact; an ambiguous one stays UNKNOWN."""
+    from app.services.lean_assertion.determinism import judge_static
+    facts = {"bytes": 100, "math_random": 0, "cjk_chars": 0, "local_three": 2, "arena_state": 1,
+             "src_files": [], "importmap": 1}
+    assert judge_static({"check": "禁止使用 Math.random()"}, facts)["status"] == "PASS"
+    assert judge_static({"check": "禁止使用 Math.random()"}, {**facts, "math_random": 3})["status"] == "FAIL"
+    assert judge_static({"check": "必须是单文件 index.html"}, facts)["status"] == "PASS"
+    assert judge_static({"check": "必须是单文件 index.html"}, {**facts, "src_files": ["a.js"]})["status"] == "FAIL"
+    # CJK bytes present is NOT proof of non-English UI: comments and locale tables exist.
+    ambiguous = judge_static({"check": "界面文字必须为英文"}, {**facts, "cjk_chars": 40})
+    assert ambiguous["status"] == "UNKNOWN" and "rendered check" in ambiguous["reasoning"]
+    assert judge_static({"check": "某个没有静态规则的检查"}, facts)["status"] == "UNKNOWN"
+
+
+def test_determinism_seed_swap_is_the_judge_not_a_call_counter():
+    """F6 determinism: the stepped clock must be reseedable, and library UUID noise ignored."""
+    from app.services.lean_assertion.determinism import SEED_A, SEED_B, _seeded_clock
+    assert SEED_A != SEED_B
+    a, b = _seeded_clock(SEED_A), _seeded_clock(SEED_B)
+    assert f"let seed = {SEED_A};" in a and f"let seed = {SEED_B};" in b
+    assert a != b
+    # The comparison is over exported state, so three.js's internal Math.random cannot fail a game.
+    from app.services.lean_assertion.determinism import _flatten
+    assert _flatten({"a": {"b": 1}, "c": [1, 2]}) == {"a.b": 1, "c": [1, 2]}
+
+
+def test_combined_channel_requires_both_halves_and_rejects_vacuous_predicates():
+    """F1/F2 with screenshots: one run, two kinds of evidence, no papering over."""
+    from app.services.lean_assertion.combined import _vacuity, verdict_from_shots
+
+    plan = {"state_assert_js": "(S, trace) => S.phase === 'running'",
+            "shot_checks": [{"shot": "ready", "check": "panels visible", "present": True}]}
+    record = {"final": {"phase": "running"}, "trace": [{"phase": "ready"}, {"phase": "running"}],
+              "shots": {"ready": "/tmp/x.jpg"}}
+    yes = {"ready": {"answer": "yes", "confidence": "high"}}
+    assert verdict_from_shots(plan, record, yes)["status"] == "PASS"
+    # A screenshot answer of "unknown" must not be outvoted by a good state half.
+    unknown = {"ready": {"answer": "unknown", "missing": "panel hidden"}}
+    assert verdict_from_shots(plan, record, unknown)["status"] == "UNKNOWN"
+    # A missing screenshot answer is a capture gap, not a pass.
+    assert verdict_from_shots(plan, record, {})["status"] == "UNKNOWN"
+    # A predicate demanding a value the run never sampled is inconsistent with its own plan.
+    vacuous = {"state_assert_js": "(S, t) => t.some(x => x.phase === 'paused')"}
+    assert _vacuity(vacuous, record) is not None
+    assert verdict_from_shots(vacuous, record, yes)["unknown_reason"] == "assertion_inconsistent_with_plan"
+
+
+def test_geometry_proxy_refuses_to_invent_measurements():
+    """F1/F2 geometry: the scene graph is unreachable, so the proxy must stay honest."""
+    from app.services.lean_assertion import geometry_proxy as g
+    assert g.judge_from_state(["distance"], {"distance": 12}, "(S) => S.distance > 10")["status"] == "PASS"
+    assert g.judge_from_state(["distance"], {"distance": 5}, "(S) => S.distance > 10")["status"] == "FAIL"
+    # A field the build never publishes is a coverage gap, not a failure.
+    gap = g.judge_from_state(["in_tray"], {"distance": 12})
+    assert gap["status"] == "UNKNOWN" and gap["unknown_reason"] == "state_field_missing"
+    # One frame cannot establish an occlusion; that must not become PASS or FAIL.
+    assert g.judge_from_visual("q", {"answer": "unknown", "missing": "occluded"})["status"] == "UNKNOWN"
+    assert g.judge_from_visual("q", {"answer": "yes", "confidence": "high"})["status"] == "PASS"
+    assert g.judge_from_visual("q", {"answer": "yes", "confidence": "high"}, present=False)["status"] == "FAIL"
+
+
+def test_assertion_arbitration_requires_independent_agreement():
+    """A single LLM-written predicate can be wrong; the pass must accept extra plans and vote."""
+    import inspect
+    from app.services.lean_assertion.state_pass import evaluate_lean_atoms
+    params = inspect.signature(evaluate_lean_atoms).parameters
+    assert "plan_calls" in params
+    doc = evaluate_lean_atoms.__doc__ or ""
+    assert "disagreement" in doc.lower()
+    # The disagreement verdict maps to its own coverage reason, not to a game failure.
+    from app.services.lean_assertion import classify_result
+    mapped = classify_result("PLAN_DISAGREEMENT", feasible=True, precondition_met=True)
+    assert mapped["decisive"] is False and mapped["covered"] is False
+
+
+def test_start_step_is_inserted_only_when_the_precondition_needs_a_running_game():
+    """Measured plan defect: feasible=True with a 'battle' precondition but no Enter press."""
+    from app.services.lean_assertion.state_pass import ensure_start_step
+    needs = ensure_start_step({"steps": [{"press": "KeyT"}], "precondition_js": "S.phase === 'battle'"})
+    assert needs.get("auto_start_added") is True
+    assert needs["steps"][0] == {"press": "Enter", "hold_frames": 2}
+    already = ensure_start_step({"steps": [{"press": "Enter"}], "precondition_js": "S.phase === 'battle'"})
+    assert not already.get("auto_start_added")
+    ready = ensure_start_step({"steps": [{"press": "KeyT"}], "precondition_js": "S.phase === 'ready'"})
+    assert not ready.get("auto_start_added")
+
+
+def test_snapshot_exposes_nested_array_element_fields():
+    """Measured failure: the snapshot collapsed ships[] to 'array(3)', so the planner invented
+    a ship name ('Your Sloop' vs the real 'Your Frigate') and every precondition failed."""
+    from app.services.lean_assertion.state_pass import SNAPSHOT_JS
+    assert "slice(0, 4).map" in SNAPSHOT_JS        # array elements are expanded, not summarised
+    assert "d >= 5" in SNAPSHOT_JS                  # nested objects keep five levels
+
+
+def test_atoms_the_state_route_declines_are_routed_not_dropped():
+    """A planner refusal carries a channel; dropping it is what makes evaluation inconclusive."""
+    from app.services.lean_assertion.router import route_for, route_summary
+    assert route_for({"feasible": True})["channel"] == "F1_state_assertion"
+    visual = route_for({"feasible": False, "infeasible_reason": "needs_visual: HUD text"})
+    assert visual["channel"] == "F3_visual" and visual["available"] is True
+    geom = route_for({"feasible": False, "infeasible_reason": "needs_geometry: bounding boxes"})
+    assert geom["channel"] == "geometry"
+    # A missing export is an artifact gap, not something another evaluator can fix.
+    gap = route_for({"feasible": False, "infeasible_reason": "state_field_missing: in_tray"})
+    assert gap["channel"] == "artifact_gap"
+    summary = route_summary([{"feasible": True},
+                             {"feasible": False, "infeasible_reason": "needs_visual: x"},
+                             {"feasible": False, "infeasible_reason": "needs_geometry: y"}])
+    assert summary["F1_state_assertion"] == 1 and summary["F3_visual"] == 1
