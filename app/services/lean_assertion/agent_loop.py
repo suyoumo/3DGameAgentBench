@@ -197,6 +197,10 @@ Reply with ONE JSON action per turn:
   {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
    "claim": "one sentence", "cites": ["L3", "L7"]}
 
+The atom below declares which kinds of evidence it needs. Your citations must cover ALL of them
+in one route: an atom that needs a state reading AND a visible confirmation cannot be answered
+with a state reading alone, however true it is. Read the contract before you plan your turns.
+
 Rules that decide whether your answer is accepted:
 - Every answer MUST cite ledger ids. The host rejects an answer with no citations, with an
   unknown id, or whose cited entries are the wrong kind (an atom that needs a picture cannot be
@@ -230,7 +234,10 @@ Rules that decide whether your answer is accepted:
 def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dict,
                        last_results: list[dict]) -> str:
     """The per-turn user message: the goal, the budget, and what the last actions produced."""
-    parts = ["=== ATOM (what must be established) ===",
+    routes = required_evidence_routes(atom) if atom else []
+    needed = " or ".join(" + ".join(sorted(r)) for r in routes) if routes else "(any observation)"
+    parts = [f"=== EVIDENCE YOU MUST CITE: {needed} ===",
+             "=== ATOM (what must be established) ===",
              json.dumps({k: atom.get(k) for k in
                          ("atom_id", "check", "do", "expect", "when", "tolerance")},
                         ensure_ascii=False),

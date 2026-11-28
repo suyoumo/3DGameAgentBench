@@ -34,7 +34,7 @@ async def run_case(case, provider, repeats, turns, model_factory):
         model_call = model_factory()
         started = time.time()
         try:
-            result = await run_agent(entry=Path(case["game"]) / "index.html",
+            result = await run_agent(entry=Path(case["entry"]),
                                      atom={"atom_id": case["atom_id"], "check": case["check"],
                                            "expect": case["expect"],
                                            "contract": case["contract"]},
@@ -62,6 +62,25 @@ async def run_case(case, provider, repeats, turns, model_factory):
               f"substantiated={runs[-1]['substantiated']} turns={runs[-1]['turns']} "
               f"{runs[-1]['seconds']}s")
     return runs
+
+
+def resolve_case(case: dict, cases_path: Path) -> dict:
+    """Make the game path absolute and verify it, before any model call is spent."""
+    raw = Path(case["game"])
+    if raw.is_absolute():
+        candidates = [raw]
+    else:
+        # Walk up from the case file looking for the path: a case file may live beside the corpus,
+        # inside it, or one level below it, and a guess about which is which is exactly how the
+        # first run turned every page into a 404.
+        candidates = [base / raw for base in [cases_path.parent, *cases_path.parent.parents]]
+        candidates.append(Path.cwd() / raw)
+    for candidate in candidates:
+        entry = (candidate / "index.html").resolve()
+        if entry.is_file():
+            return {**case, "game": str(candidate.resolve()), "entry": str(entry)}
+    raise SystemExit(f"{case['task']}: no index.html under {raw} (tried "
+                     f"{[str(c.resolve()) for c in candidates]})")
 
 
 def summarise(case, runs, repeats):
@@ -112,7 +131,11 @@ async def main():
             return reply.get("text") or ""
         return model_call
 
-    cases = json.loads(args.cases.read_text(encoding="utf-8"))
+    cases = [resolve_case(case, args.cases)
+             for case in json.loads(args.cases.read_text(encoding="utf-8"))]
+    print(f"{len(cases)} cases resolved:")
+    for case in cases:
+        print(f"  {case['task']:6} {case['entry']}")
     report = []
     for case in cases:
         print(f"\n=== {case['task']} {case['atom_id']} ===")
