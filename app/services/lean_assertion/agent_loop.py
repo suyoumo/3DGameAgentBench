@@ -555,4 +555,146 @@ def _loads(text):
     return json.loads(text)
 
 
-__all__ += ["run_agent", "DEFAULT_BUDGET"]
+# --------------------------------------------------------------------------------------------
+# Freeze and replay: the agent runs once, the verdict is reproduced without it.
+#
+# This is what makes an uncertain search usable inside a benchmark that demands repeatability.
+# The agent's ledger already records every action WITH the frame it happened at, so the transcript
+# is itself a deterministic plan: replaying it under the stepped clock touches no random source
+# and calls no model. The only thing kept from the exploration is the action sequence -- the
+# verdict is re-derived from fresh observations each time, so a replay cannot inherit a
+# foregone conclusion.
+# --------------------------------------------------------------------------------------------
+def freeze(transcript: list[dict], *, meta: dict | None = None) -> dict:
+    """Turn an agent transcript into a deterministic replayable plan.
+
+    Only actions are kept. Reads and screenshots are dropped because replay re-observes; keeping
+    them would let a stale payload stand in for a fresh measurement.
+    """
+    steps = []
+    for row in transcript or []:
+        action = row.get("action") or {}
+        tool = str(action.get("tool") or "")
+        if tool == "step":
+            steps.append({"tool": "step", "frames": int(action.get("frames") or 1)})
+        elif tool == "keys":
+            steps.append({"tool": "keys", "keys": list(action.get("keys") or []),
+                          "frames": int(action.get("frames") or 2)})
+        elif tool == "hold":
+            steps.append({"tool": "hold", "keys": list(action.get("keys") or [])})
+        elif tool == "unhold":
+            steps.append({"tool": "unhold", "keys": list(action.get("keys") or [])})
+        # screenshot / look / hints / read / answer contribute nothing to a replayable plan:
+        # they are observations, and a replay takes its own.
+    return {"version": 1, "steps": steps, **(meta or {})}
+
+
+async def replay(*, entry, plan: dict, check, repeats: int = 3, shot_dir=None,
+                 budget=None, fields=None, shot_every: int = 0) -> dict:
+    """Execute a frozen plan `repeats` times and report whether the observations agree.
+
+    ``check`` receives each run's observations ({"reads": [...], "screenshots": [...]}) and returns
+    the verdict for that run, so the caller decides what "same conclusion" means. The result
+    reports every run and whether they all agree; a disagreement is reported, never averaged.
+
+    Determinism is the whole point: the stepped clock, real keyboard events, host-captured PNGs.
+    If two runs disagree, either the artifact reads something external (network, wall clock) or
+    the plan's timing is not actually pinned -- both are worth knowing before publishing.
+    """
+    import tempfile
+
+    from playwright.async_api import async_playwright
+
+    from app.config import browser_launch_args
+    from app.services.lean_assertion import STEPPED_CLOCK_JS
+    from app.services.lean_assertion.state_pass import (PROJECTED_SNAPSHOT_JS, _serve,
+                                                       normalise_key, settle)
+
+    shot_dir = Path(shot_dir) if shot_dir else Path(tempfile.mkdtemp(prefix="replay-shots-"))
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    budget = {**DEFAULT_BUDGET, **(budget or {})}
+    runs = []
+    entry_path = Path(entry).resolve()
+    server, url = _serve(entry_path)
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            for attempt in range(repeats):
+                context = await browser.new_context(viewport={"width": 1280, "height": 720})
+                await context.add_init_script(STEPPED_CLOCK_JS)
+                page = await context.new_page()
+                await page.goto(url, wait_until="load", timeout=30000)
+                await settle(page)
+                await page.evaluate("window.__step(20)")
+                frame, held = 20, set()
+                reads, shots = [], []
+                counter = {"frames": 0, "screenshots": 0}
+                try:
+                    for step in plan.get("steps") or []:
+                        tool = step.get("tool")
+                        frames = int(step.get("frames") or 0)
+                        room = max(0, budget["max_frames"] - counter["frames"])
+                        frames = min(frames, room)
+                        if tool == "step":
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                            counter["frames"] += frames
+                        elif tool == "keys":
+                            keys = [normalise_key(k) for k in (step.get("keys") or [])][:4]
+                            for key in keys:
+                                if key not in held:
+                                    await page.keyboard.down(key)
+                            await page.evaluate(f"window.__step({frames})")
+                            for key in reversed(keys):
+                                if key not in held:
+                                    await page.keyboard.up(key)
+                            frame += frames
+                            counter["frames"] += frames
+                        elif tool == "hold":
+                            for key in [normalise_key(k) for k in (step.get("keys") or [])][:4]:
+                                if key not in held:
+                                    await page.keyboard.down(key)
+                                    held.add(key)
+                        elif tool == "unhold":
+                            targets = ([normalise_key(k) for k in step["keys"]]
+                                       if step.get("keys") else list(held))
+                            for key in targets:
+                                if key in held:
+                                    await page.keyboard.up(key)
+                                    held.discard(key)
+                        if fields:
+                            reads.append({"frame": frame,
+                                          "values": await page.evaluate(
+                                              PROJECTED_SNAPSHOT_JS.strip() + "([%s])"
+                                              % ",".join(json.dumps(f) for f in fields))})
+                        if shot_every and counter["screenshots"] < budget["max_screenshots"]:
+                            path = shot_dir / f"r{attempt:02d}-{counter['screenshots']:02d}.png"
+                            await page.screenshot(path=str(path), type="png")
+                            counter["screenshots"] += 1
+                            shots.append({"frame": frame, "path": str(path),
+                                          "sha256": _digest("screenshot", str(path))})
+                    verdict = check({"reads": reads, "screenshots": shots, "frame": frame})
+                except Exception as error:  # noqa: BLE001 - a broken replay is a data point
+                    verdict = {"status": "ERROR", "error": f"{type(error).__name__}: {error}"[:300]}
+                finally:
+                    await context.close()
+                runs.append({"attempt": attempt + 1, "verdict": verdict,
+                             "frames": counter["frames"],
+                             "screenshots": counter["screenshots"],
+                             "final_read": reads[-1]["values"] if reads else None})
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    signatures = [json.dumps(run["verdict"], sort_keys=True, ensure_ascii=False) for run in runs]
+    finals = [json.dumps(run["final_read"], sort_keys=True, ensure_ascii=False) for run in runs]
+    return {"repeats": repeats, "runs": runs,
+            "verdicts": [run["verdict"].get("status") for run in runs],
+            "verdict_agreement": len(set(signatures)) == 1,
+            "final_state_agreement": len(set(finals)) == 1,
+            "plan": plan}
+
+
+__all__ += ["freeze", "replay"]
+

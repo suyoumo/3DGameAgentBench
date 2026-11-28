@@ -100,3 +100,41 @@ def test_an_action_entry_is_not_evidence():
     assert check_citations(ledger, [action.id], atom=None)["ok"] is False
     read = ledger.add("read", 40, {"phase": "point"})
     assert check_citations(ledger, [read.id], atom=None)["ok"] is True
+
+
+# --- Freeze and replay: the mechanism that makes an uncertain search repeatable -----------
+
+
+def test_a_transcript_freezes_into_actions_only():
+    """Observations are dropped, because a replay takes its own.
+
+    Keeping a read's payload would let a stale measurement stand in for a fresh one, which is how
+    a replay could inherit the original run's conclusion instead of re-deriving it.
+    """
+    from app.services.lean_assertion.agent_loop import freeze
+
+    transcript = [
+        {"turn": 1, "action": {"tool": "hints"}},
+        {"turn": 2, "action": {"tool": "look", "label": "a"}},
+        {"turn": 3, "action": {"tool": "keys", "keys": ["Enter"], "frames": 3}},
+        {"turn": 4, "action": {"tool": "read", "fields": ["phase"]}},
+        {"turn": 5, "action": {"tool": "hold", "keys": ["k"]}},
+        {"turn": 6, "action": {"tool": "step", "frames": 60}},
+        {"turn": 7, "action": {"tool": "unhold", "keys": ["k"]}},
+        {"turn": 8, "action": {"tool": "answer", "status": "PASS", "cites": ["L1"]}},
+    ]
+    plan = freeze(transcript, meta={"target": "S.x > 0"})
+    assert [s["tool"] for s in plan["steps"]] == ["keys", "hold", "step", "unhold"]
+    assert plan["steps"][0] == {"tool": "keys", "keys": ["Enter"], "frames": 3}
+    assert plan["target"] == "S.x > 0"
+    # No observation survives into the plan.
+    assert "read" not in json.dumps(plan) and "answer" not in json.dumps(plan)
+
+
+def test_freezing_is_stable_so_the_same_transcript_always_plans_the_same_way():
+    from app.services.lean_assertion.agent_loop import freeze
+
+    transcript = [{"action": {"tool": "step", "frames": 5}},
+                  {"action": {"tool": "keys", "keys": ["k"], "frames": 30}}]
+    first, second = freeze(transcript), freeze(transcript)
+    assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
