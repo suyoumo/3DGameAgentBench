@@ -140,6 +140,7 @@ class ScoreOutcome:
     completed_cases: int | None = None
     score_tracks: dict | None = None
     grading_policy: str | None = None
+    judged_only_tracks: dict | None = None   # parallel reading: undecided parents excluded
 
     @property
     def coverage(self) -> float:
@@ -170,6 +171,8 @@ class ScoreOutcome:
             )
         if self.score_tracks is not None:
             metrics["score_tracks"] = self.score_tracks
+        if self.judged_only_tracks is not None:
+            metrics["judged_only_tracks"] = self.judged_only_tracks
         if self.grading_policy is not None:
             metrics["grading_policy"] = self.grading_policy
         return metrics
@@ -274,6 +277,19 @@ def score_run(criteria: list[dict], results: list[dict], *,
                         and (row.get("evidence_type") == evaluator or row.get("judgments_completed") is True))
 
             case_counts = all("required_case_count" in row and "completed_case_count" in row for row in rows)
+            judged_only = None
+            try:
+                from app.services.score_statistics import judged_only_track
+                _tracks_for_judged = criterion_tracks(criteria, rubric_specification)
+                judged_only = judged_only_track([{
+                    "criterion_id": row["criterion_id"], "weight": weights[row["criterion_id"]],
+                    "rubric_track": _tracks_for_judged[row["criterion_id"]],
+                    "judged_only_status": row.get("judged_only_status"),
+                    "judged_atom_cases": row.get("judged_atom_cases", 0),
+                    "undecided_atom_cases": row.get("undecided_atom_cases", 0),
+                } for row in rows])
+            except ValueError:
+                judged_only = None
             try:
                 tracks = criterion_tracks(criteria, rubric_specification)
                 statistics = score_tracks([{
@@ -295,6 +311,7 @@ def score_run(criteria: list[dict], results: list[dict], *,
                 score_lower=combined["score_lower"], score_upper=combined["score_upper"],
                 score_exact=combined["score_exact"],
                 score_available=combined["score_available"],
+                judged_only_tracks=judged_only,
                 evaluation_completed=combined["processing_completed"], missing_case_ids=missing_cases,
                 required_cases=sum(row["required_case_count"] for row in rows) if case_counts else None,
                 completed_cases=sum(row["completed_case_count"] for row in rows) if case_counts else None,
