@@ -199,3 +199,43 @@ def test_a_declined_atom_is_reported_with_the_channel_that_owns_it():
     assert summary["routed"]["arrival"] == ["C1.a2"]
     # A decided atom is not "routed"; it is done.
     assert all("C1.a1x" not in ids for ids in summary["routed"].values())
+
+
+def test_a_lean_verdict_publishes_under_its_own_evidence_method(tmp_path):
+    """A lean decision is real browser evidence, but not scene-plan evidence.
+
+    It must not claim the scene plan/runtime it never used, and a scene judgment must not be able
+    to borrow a lean trace name to skip the event/sample index requirement.
+    """
+    from app.services.evidence_contract import (LEAN_TRACE_RECORDS, attach_evidence_contracts,
+                                                validate_evidence_contract)
+    from app.services.lean_assertion.state_pass import _diagnostic as lean_diagnostic
+
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    atom = spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]
+    lean = lean_diagnostic({**atom, "atom_id": atom["id"], "parent_id": "C1"},
+                           {"verdict": "PASS", "feasible": True, "note": "ok"},
+                           {"final_state": {"count": 1}, "assert": "count===1"})
+    merged, _ = recovery.merge(rows, {atom["id"]: lean}, criteria=criteria(spec))
+    (tmp_path / "plan.json").write_text("{}")
+    (tmp_path / "runtime.json").write_text("[]")
+    attach_evidence_contracts(merged, work=tmp_path, harness_id="mock", spec_sha256="a" * 64,
+                              source_hashes={"index.html": "b" * 64},
+                              plan_path=tmp_path / "plan.json", runtime_path=tmp_path / "runtime.json")
+    lean_contract = merged[0]["diagnostics"][0]["evidence_contract"]
+    assert lean_contract["evidence_method"] == "lean_channel"
+    assert lean_contract["evaluation_mode"] == "scene"
+    assert lean_contract["plan_sha256"] is None and lean_contract["runtime_sha256"] is None
+    assert lean_contract["admission_status"] == "accepted"
+    # The sibling still reports the scene method.
+    assert merged[0]["diagnostics"][1]["evidence_contract"]["evidence_method"] == "native_scene"
+
+    # A scene-contract judgment cannot use a lean trace name in place of an evidence index.
+    scene = copy.deepcopy(merged[0]["diagnostics"][1]["evidence_contract"])
+    scene["evidence_refs"] = [{"kind": "state", "record": sorted(LEAN_TRACE_RECORDS)[0]}]
+    with pytest.raises(ValueError, match="invalid host evidence record"):
+        validate_evidence_contract(scene)
+    # A scene reply may still cite its own host record of kind event.
+    scene["evidence_refs"] = [{"kind": "event", "record": "navigation"}]
+    validate_evidence_contract(scene)
