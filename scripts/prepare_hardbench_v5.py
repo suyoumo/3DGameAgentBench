@@ -86,10 +86,48 @@ def load_projections(path, source_ref):
     return projections, hashlib.sha256(raw).hexdigest()
 
 
-# An author opts a specific atom into "either observation channel is enough" by writing this
-# marker in the atom's notes (or tolerance). Imports never infer it.
+# An author opts an atom into "either observation channel is enough" by writing one of these
+# SENTENCES in its notes (or tolerance). Imports never infer it.
+#
+# The literal token "evidence_any_of" is deliberately NOT a marker. Measured over the corpus:
+# ~10% of atom notes are machine-generated JSON blobs carrying the projection of the native
+# contract, so the key NAME "evidence_any_of" appears in them whenever the native contract had
+# alternative routes. Matching it as a marker hit 104 atoms in T122/T145 alone, none of which was
+# an author writing a sentence -- 45 final-round atoms then expanded into PASS bundles that
+# contradicted the contract embedded in the very note that triggered them.
 ALTERNATIVE_EVIDENCE_MARKER = re.compile(r"either\s+(?:one|channel|source)\s+is\s+enough|"
-                                         r"\bevidence_any_of\b|任一(?:通道|证据)即可")
+                                         r"任一(?:通道|证据)即可")
+
+
+def _declared_alternative_routes(source):
+    """The author's own alternative evidence routes, shape-validated, or [] when absent.
+
+    A declaration is a list of routes; each route is a non-empty list of evidence kinds (or
+    {"kind": ...} objects). Anything else -- a string, a dict, a malformed entry -- is refused
+    loudly rather than coerced: a silent truthiness read is what let a serialised contract's key
+    name act as an authorial sentence.
+    """
+    declared = source.get("evidence_any_of")
+    if declared is None:
+        return []
+    if not isinstance(declared, list) or not declared:
+        raise ValueError(f"{source.get('atom_id')}: evidence_any_of must be a non-empty list of routes")
+    routes = []
+    for route in declared:
+        if not isinstance(route, list) or not route:
+            raise ValueError(f"{source.get('atom_id')}: each evidence_any_of route must be a non-empty list")
+        entries = []
+        for entry in route:
+            kind = entry.get("kind") if isinstance(entry, dict) else entry
+            if not isinstance(kind, str) or kind not in EVIDENCE:
+                raise ValueError(f"{source.get('atom_id')}: unsupported evidence kind in "
+                                 f"evidence_any_of: {kind!r}")
+            entries.append({"kind": EVIDENCE[kind],
+                            "requirement": (entry.get("requirement") if isinstance(entry, dict) else None)
+                            or EVIDENCE_REQUIREMENTS.get(kind)
+                            or f"Collect the declared {kind} evidence for this check."})
+        routes.append(entries)
+    return routes
 
 
 def project_round(row, request, projections):
@@ -157,11 +195,18 @@ def project_round(row, request, projections):
             #
             # An author who means "either channel is fine" declares it explicitly, either in the
             # atom itself (evidence_any_of) or in its notes with the marker above.
-            author_allows_alternatives = bool(
-                source.get("evidence_any_of")
-                or ALTERNATIVE_EVIDENCE_MARKER.search(str(source.get("notes") or ""))
+            # An author's STRUCTURED declaration is data, not a flag: use its routes verbatim.
+            # Reading it only for truthiness and then synthesising [[state],[image],...] from
+            # scratch would split an authored AND-branch into independent OR branches and invent
+            # image-only / video-only PASS routes the author never wrote (verified on synthetic
+            # input: declared [[state,image],[video]] imported as [[state],[image],[video]]).
+            declared_routes = _declared_alternative_routes(source)
+            prose_marker = bool(
+                ALTERNATIVE_EVIDENCE_MARKER.search(str(source.get("notes") or ""))
                 or ALTERNATIVE_EVIDENCE_MARKER.search(str(source.get("tolerance") or "")))
-            expand_obs = len(obs_channels) >= 2 and author_allows_alternatives
+            # A prose opt-in still has to say which channels are interchangeable; the atom's own
+            # observation channels are the only candidates, and it needs at least two of them.
+            expand_obs = (bool(declared_routes) or prose_marker) and len(obs_channels) >= 2
             for kind in kinds:
                 if kind == "event":
                     continue  # Encoded as explicit alternative routes below.
@@ -173,15 +218,22 @@ def project_round(row, request, projections):
                 requirement = EVIDENCE_REQUIREMENTS.get(kind)
                 if requirement or native not in evidence:
                     evidence[native] = requirement or f"Collect the declared {kind} evidence for this check."
-            channel_routes = (
-                [[{"kind": EVIDENCE[k], "requirement": f"Collect the declared {k} evidence for this check."}]
-                 for k in obs_channels]
-                if expand_obs else []
-            )
-            if expand_obs:
+            if declared_routes:
+                channel_routes = declared_routes
+            elif expand_obs:
+                channel_routes = (
+                    [[{"kind": EVIDENCE[k],
+                       "requirement": f"Collect the declared {k} evidence for this check."}]
+                     for k in obs_channels])
+            else:
+                channel_routes = []
+            if channel_routes:
                 record["channel_alternatives"] = {
-                    "declared": obs_channels,
-                    "routes": [EVIDENCE[k] for k in obs_channels],
+                    "declared": [route[0]["kind"] for route in channel_routes],
+                    "source": "author_routes" if declared_routes else "prose_marker",
+                    # The routes that were ACTUALLY emitted, so the audit describes the artifact
+                    # rather than an intermediate list (a compound event branch multiplies them).
+                    "routes": [route[0]["kind"] for route in channel_routes],
                 }
             routes = []
             if "event" in kinds:
