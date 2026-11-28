@@ -135,10 +135,16 @@ _COVERAGE_OMISSION_RE = re.compile(
     re.IGNORECASE,
 )
 _UNSAFE_EXECUTION_RE = re.compile(
-    r"\b(?:unsafe\w*|mutat\w*|fabricat\w*|assign\w*|overrid\w*|monkey-?patch\w*|hook\w*|replace\w*|"
+    r"(?<![A-Za-z])(?:unsafe\w*|mutat\w*|fabricat\w*|mock\w*|inject\w*|spoof\w*|"
+    r"forg(?:e[sd]?|ing|er(?:y|ies))(?![A-Za-z])|stub\w*|bypass\w*|teleport\w*|"
+    r"hardcod\w*|fak(?:e[sd]?|ing)(?![A-Za-z])|tamper\w*|cheat\w*|overwrit\w*|patch\w*|manufactur\w*|"
+    r"assign\w*|overrid\w*|monkey-?patch\w*|hook\w*|replace\w*|"
+    r"set(?:s|ting)?\s+(?:(?:the|tested|game|target)\s+|[\w$]+\.)*(?:win|grade|completion|pass|score|result|flag)\w*|"
+    r"writ(?:e|es|ing|ten)\s+(?:to\s+)?(?:(?:the|tested|game|target)\s+|[\w$]+\.)*(?:result|score|state|flag|win|grade)\w*|"
     r"exception\w*|syntax\w*|invalid\s+preparation\w*|wrong\s+(?:source\s+|native\s+|observation\s+)?(?:binding|expression)\w*|"
-    r"until_js|fail(?:s|ed|ure)?\s+to\s+hold|calling\s+tested|writes?\s+(?:the\s+)?(?:tested\s+)?result\w*)|"
-    r"伪造|篡改|直接写|注入结果|非法准备",
+    r"until_js|fail(?:s|ed|ure)?\s+to\s+hold|calling\s+(?:the\s+)?tested)|"
+    r"伪造|篡改|直接写|注入|绕过|非法准备|改写|伪装|硬编码|作弊|"
+    r"(?:设置|写入)[^\n，。；]{0,8}(?:标志|分数|胜负|等级|结果|状态)",
     re.IGNORECASE,
 )
 

@@ -62,7 +62,7 @@
     1. 增补 `prepare_js` **ALLOWED vs FORBIDDEN** 对照清单：把玩家/镜头摆到待测位置或切换到待测关卡阶段属于合法起点准备，不得因“跳过了前序跑图”打成 `adapter`；但直接写入待测结果状态、改写胜负/分数/物理常量或伪造事件仍严厉禁止。
     2. 明确区分覆盖不全与场景污染：干净场景少测一个分支/子用例（尤其兄弟场景已覆盖时）归类为 `kind="measurement"`，而非 `kind="adapter"`。
   - **宿主侧安全守卫（`_is_pure_coverage_omission`）**：
-    - 在 `safe_subplan()` 中增加宿主级校验：仅当场景同时满足 `bridge_safety == "inert"`、`prepare_js == "null"`、审查文本匹配纯漏测模式（`_PURE_COVERAGE_OMISSION_RE`）且**完全不含**任何状态篡改/伪造/注入高危词根（`_UNSAFE_EXECUTION_RE`：`mutat\w*`、`fabricat\w*`、`spoof\w*`、`forged?`、`mock\w*`、`override\w*`、`inject\w*` 等）时，豁免整场 `BLOCKED_ADAPTER` 连坐扣留，交由判分阶段对未覆盖原子如实判 `UNKNOWN`。任何真实污染仍立即扣留。
+    - 在 `safe_subplan()` 中增加宿主级校验：仅当场景同时满足 `bridge_safety == "inert"`、`prepare_js == "null"`、审查文本匹配纯漏测模式（`_COVERAGE_OMISSION_RE`）且**完全不含**任何状态篡改/伪造/注入高危词根（`_UNSAFE_EXECUTION_RE`，采用 `(?<![A-Za-z])` 兼容中英混排，覆盖 `mutat\w*`、`fabricat\w*`、`mock\w*`、`inject\w*`、`spoof\w*`、`forg(?:e[sd]?|ing|er(?:y|ies))`、`stub\w*`、`bypass\w*`、`teleport\w*`、`hardcod\w*`、`fak(?:e[sd]?|ing)`、`tamper\w*`、`overwrit\w*`、`patch\w*`、`manufactur\w*`、`overrid\w*`、`set/write` 结果字段、`calling (the) tested` 及中文 `伪造|篡改|改写|注入|绕过|设置…标志/分数` 等；命中 `teleport`/`bypass`/`hook`/`replace` 等潜在双义词根时一律按 fail-closed 保守扣留）时，豁免整场 `BLOCKED_ADAPTER` 连坐扣留，交由判分阶段对未覆盖原子如实判 `UNKNOWN`。任何真实污染仍立即扣留。
 
 ### 4. 父条款锚定条文优先级与 60 Hz 帧抖动基准
 

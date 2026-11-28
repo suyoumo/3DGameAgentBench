@@ -392,18 +392,41 @@ def test_only_the_atom_scope_shows_affected_checks_to_the_auditor():
     assert audit_model('scenario') is SceneAdvisoryAudit and audit_model('atom') is ScopedSceneAdvisoryAudit
 
 
-def test_pure_coverage_omission_on_clean_native_scene_is_not_withheld_whole():
+@pytest.mark.parametrize('scope', ['scenario', 'atom'])
+def test_pure_coverage_omission_on_clean_native_scene_is_not_withheld_whole(scope):
     _, plan = two_parent_spec()
     scene = plan.scenarios[0]
     omission_reason = (
         "The grade_mapping trials omit the feasible ordinary-only score case needed to test "
-        "the C4 B-grade semantics; add a bounded native trial collecting five ordinary reports."
+        "the C4 B-grade semantics; do not forget native key dispatch when adding a bounded trial."
     )
-    audit = validate_scene_audit(finding(plan, scene.id, reason=omission_reason), plan, scope='atom')
-    safe, blocked = safe_subplan(plan, audit, scope='atom')
+    audit = validate_scene_audit(finding(plan, scene.id, reason=omission_reason), plan, scope=scope)
+    safe, blocked = safe_subplan(plan, audit, scope=scope)
     assert len(safe.scenarios) == 1 and not blocked
 
-    unsafe_reason = omission_reason + " Also prepare_js mutates the tested score field."
-    unsafe_audit = validate_scene_audit(finding(plan, scene.id, reason=unsafe_reason), plan, scope='atom')
-    safe_unsafe, blocked_unsafe = safe_subplan(plan, unsafe_audit, scope='atom')
-    assert not safe_unsafe.scenarios and len(blocked_unsafe) == 4
+    for unsafe_reason in (
+        "Missing a feasible scoring case. Also prepare_js mutates the tested score field.",
+        "Missing a feasible scoring case. mock window.score = 100 before observation.",
+        "Missing a feasible scoring case. inject a completion flag after input.",
+        "Missing a feasible scoring case. spoofed native input event.",
+        "Missing a feasible scoring case. forged completion state in observation.",
+        "Missing a feasible scoring case. forgery of grade outcome.",
+        "Missing a feasible scoring case. stubbed timer callback during trial.",
+        "Missing a feasible scoring case. bypass collision check to reach target.",
+        "Missing a feasible scoring case. teleport player directly onto the goal trigger.",
+        "Missing a feasible scoring case. setting win/grade or completion flags directly.",
+        "Missing a feasible scoring case. calling the tested updater to manufacture the outcome.",
+        "Missing a feasible scoring case. writes window.score = 100.",
+        "Missing a feasible scoring case. writing the tested result directly.",
+        "Missing a feasible scoring case. hardcodes 100 into window.score.",
+        "Missing a feasible scoring case. fakes the completion event.",
+        "Missing a feasible scoring case. patches window.update to return PASS.",
+        "Missing a feasible case; preparation teleports the player to a valid starting deck.",
+        "Missing a feasible case; the earlier scenario bypasses the tutorial by design.",
+        "漏测可行计分分支，且直接改写胜负/分数。",
+        "漏测可行计分分支，并在观测前直接设置完成标志。",
+        "漏测可行计分分支，准备阶段mock分数并inject完成标志。",
+    ):
+        unsafe_audit = validate_scene_audit(finding(plan, scene.id, reason=unsafe_reason), plan, scope=scope)
+        safe_unsafe, blocked_unsafe = safe_subplan(plan, unsafe_audit, scope=scope)
+        assert not safe_unsafe.scenarios and len(blocked_unsafe) == 4, unsafe_reason
