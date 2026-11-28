@@ -26,6 +26,13 @@ from urllib.parse import unquote, urlsplit
 from app.services.lean_assertion import (EVAL_EXPR_JS, INFEASIBLE_ROUTES, STEPPED_CLOCK_JS,
                                          classify_result, infeasible_route, plan_prompt)
 
+# Bounds on what one plan may ask the browser to do. A plan is untrusted code and its
+# frame counts are unbounded; these are generous next to a real reachability script
+# (60 s at 60 fps = 3,600 frames) and are reported when they bite.
+STEP_FRAME_BUDGET = 9000
+STEP_SAMPLE_BUDGET = 240
+
+
 SNAPSHOT_JS = r"""
 (() => {
   const clip = (v, d) => {
@@ -144,26 +151,58 @@ async def _run_plan(page, url, plan) -> dict:
         return record
     trace_error = None
     already = int(record.get("steps_already_run") or 0)
+    # A plan is untrusted code and its frame counts are unbounded. Measured on T026 (914 exported
+    # fields): one snapshot is 21.4 KB and the game costs 3.5 ms per stepped frame, so the plan
+    # below -- 12,240 wait frames plus a 4,200-frame trace at every=6 -- meant 55 s of blocked
+    # browser work and 15 MB of samples for ONE atom. Twelve atoms then looked like a hang.
+    # These caps are generous relative to what a reachability script actually needs (a 60 s
+    # window at 60 fps is 3,600 frames) and are reported when they bite, never silently applied.
+    budget = {"max_frames": STEP_FRAME_BUDGET, "max_samples": STEP_SAMPLE_BUDGET,
+              "frames": 0, "truncated": []}
+
+    def remaining():
+        return max(0, budget["max_frames"] - budget["frames"])
+
+    def take(asked, what):
+        """The frames this step may actually run, recording what was cut."""
+        ran = min(int(asked), remaining())
+        budget["frames"] += ran
+        if ran < int(asked):
+            budget["truncated"].append({"step": what, "asked": int(asked), "ran": ran,
+                                        "reason": f"the plan's total stepped frames would exceed "
+                                                  f"{budget['max_frames']}"})
+        return ran
+
     for step in (plan.get("steps") or [])[already:]:
         if "wait" in step:
-            await page.evaluate(f"window.__step({int(step['wait'])})")
+            # A wait is charged like any other step: measured on T026 a plan asked for 12,240 wait
+            # frames, which is 36 s of stepping for a state it never reached. Truncating only the
+            # trace let the waits eat the whole budget and left the predicate zero samples.
+            await page.evaluate(f"window.__step({take(step['wait'], 'wait')})")
         elif "press" in step:
             await _press(page, step["press"], int(step.get("hold_frames", 2)))
+            take(step.get("hold_frames") or 0, "press")
         elif "hold" in step:
             await _hold(page, list(step["hold"]), int(step.get("hold_frames", 30)))
+            take(step.get("hold_frames") or 0, "hold")
         elif "trace" in step:
             # SNAPSHOT_JS is an already-invoked arrow, so embedding it directly would store the
             # snapshot VALUE and calling it would throw "snap is not a function". Keep the arrow.
             snapshot_body = SNAPSHOT_JS.strip()
             if snapshot_body.endswith("()"):
                 snapshot_body = snapshot_body[:-2]
+            frames_n = take(step["trace"], "trace")
+            every = max(1, int(step.get("every", 1)))
+            # Keep the sample count bounded too: with 21 KB per sample, `every` decides whether a
+            # trace is 1.5 MB or 15 MB, and the predicate only needs enough points to see motion.
+            every = max(every, -(-frames_n // budget["max_samples"]))
             frames = await page.evaluate(
                 """([n, every]) => { const snap = %s; const out = [];
                      for (let i = 0; i < n; i += every) {
                        window.__step(every);
                        out.push({t: window.__det ? window.__det.virt : i, S: snap()});
                      } return out; }""" % snapshot_body,
-                [int(step["trace"]), max(1, int(step.get("every", 1)))])
+                [frames_n, every])
             if step.get("assert_trace_js"):
                 result = await _eval(page, step["assert_trace_js"], "frames", frames)
                 record["trace"] = {"ok": result.get("ok"), "value": result.get("v"),
@@ -172,6 +211,10 @@ async def _run_plan(page, url, plan) -> dict:
                 record["_trace_frames"] = frames[-3:]
                 if not result.get("ok"):
                     trace_error = result.get("err")
+    if budget["truncated"]:
+        # Published, never silent: a truncated plan measures less than it asked for, and a
+        # reader deciding whether FAIL means anything needs to know which window actually ran.
+        record["budget_truncated"] = budget["truncated"]
     if trace_error:
         record["verdict"] = "ASSERT_ERROR"
         record["error"] = trace_error

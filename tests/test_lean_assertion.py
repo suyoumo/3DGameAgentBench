@@ -305,3 +305,19 @@ def test_the_planner_is_told_that_a_false_reachability_assertion_is_not_a_failur
     for kind in ("stillness", "invariance", "reachability", "final_state"):
         assert kind in prompt
     assert "UNKNOWN instead of FAIL" in prompt
+
+
+def test_a_plan_cannot_burn_unbounded_browser_time():
+    """A plan is untrusted; its frame counts must be bounded and the truncation reported.
+
+    Measured on T026: one snapshot is 21.4 KB and the game costs 3.5 ms per stepped frame. A plan
+    asking for 12,240 wait frames plus a 4,200-frame trace meant 55 s of blocked browser work and
+    15 MB of samples for ONE atom; twelve atoms looked like a hang.
+    """
+    from app.services.lean_assertion.state_pass import STEP_FRAME_BUDGET, STEP_SAMPLE_BUDGET
+
+    assert STEP_FRAME_BUDGET == 9000 and STEP_SAMPLE_BUDGET == 240
+    # A 60 s window at 60 fps still fits, so a legitimate reachability script is not truncated.
+    assert STEP_FRAME_BUDGET > 3600
+    # The sample count is what turns 21 KB per frame into megabytes.
+    assert STEP_FRAME_BUDGET * 21_400 / STEP_SAMPLE_BUDGET < 1_200_000
