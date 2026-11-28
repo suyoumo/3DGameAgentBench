@@ -157,7 +157,7 @@ def shot_prompt(check: str) -> str:
 
 
 async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn=None,
-                       arrival: dict | None = None) -> dict:
+                       arrival: dict | None = None, image_format: str = "jpeg") -> dict:
     """Drive one session, sampling state every N frames and saving the planned screenshots."""
     from playwright.async_api import async_playwright
     from app.config import browser_launch_args
@@ -280,9 +280,16 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
             for index, step in enumerate(plan.get("steps") or []):
                 if "screenshot" in step:
                     label = str(step["screenshot"])
-                    path = shot_dir / f"{index:02d}-{label}.jpg"
+                    path = shot_dir / f"{index:02d}-{label}.{image_format}"
                     try:
-                        await page.screenshot(path=str(path), type="jpeg", quality=72)
+                        # The production worker accepts images only as PNG, so a caller that will
+                        # send these to the judge must ask for PNG here. JPEG is the default
+                        # because it is much smaller and the visual verdict does not need lossless.
+                        if image_format == "png":
+                            path = path.with_suffix(".png")
+                            await page.screenshot(path=str(path), type="png")
+                        else:
+                            await page.screenshot(path=str(path), type="jpeg", quality=72)
                         record["shots"][label] = str(path)
                     except Exception as error:  # noqa: BLE001 - record, never substitute
                         record["capture_failed"].append({"label": label, "error": str(error)[:200]})

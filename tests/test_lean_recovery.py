@@ -523,3 +523,75 @@ def test_a_lean_row_cannot_select_its_own_evidence_method():
     # The arrival channel names its own trace; it must be an accepted lean record.
     assert "lean-arrival-trace" in LEAN_TRACE_RECORDS
     assert "lean_state_assertion" in LEAN_ROUTES
+
+
+# --- The visual channel: the largest bucket the static triage found -----------------------
+
+
+def test_the_visual_channel_needs_a_screenshot_and_never_outvotes_a_missing_one():
+    """40.9% of atoms measured require a state reading AND a screenshot from the same run.
+
+    A state-only route cannot decide them, and a separate screenshot pass would land in a
+    different state. The answer must therefore come from one drive, and an "unknown" answer must
+    not be papered over by a good state half.
+    """
+    from app.services.lean_assertion.combined import verdict_from_shots
+
+    plan = {"state_assert_js": "function check(S) { return S.phase === 'ready'; }",
+            "shot_checks": [{"shot": "banner", "check": "the banner reads CLEAR", "present": True}]}
+    record = {"final": {"phase": "ready"}, "trace": [{"phase": "ready"}], "shots": {"banner": "x.png"}}
+    yes = {"banner": {"answer": "yes", "confidence": "high"}}
+    assert verdict_from_shots(plan, record, yes)["status"] == "PASS"
+    unknown = {"banner": {"answer": "unknown", "missing": "banner off screen"}}
+    assert verdict_from_shots(plan, record, unknown)["status"] == "UNKNOWN"
+    # A screenshot the plan asked for but never captured decides nothing.
+    assert verdict_from_shots(plan, record, {})["status"] == "UNKNOWN"
+
+
+def test_the_visual_channel_is_offered_only_atoms_that_declare_rendered_evidence():
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    for part in rows[0]["diagnostics"]:
+        part["unknown_reason"] = "needs_visual"
+    found = recovery.visual_candidates(rows)
+    assert [row[1] for row in found] == ["C1.a1", "C1.a2"]
+    # A gap that no screenshot can close is not this channel's business.
+    for part in rows[0]["diagnostics"]:
+        part["unknown_reason"] = "unmet_prerequisite"
+    assert recovery.visual_candidates(rows) == []
+
+
+def test_the_visual_channel_refuses_a_plan_with_nothing_to_check():
+    import asyncio
+    from unittest.mock import patch
+
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "needs_visual"
+
+    async def model_call(messages, harness_id, timeout, images=None):
+        return {"feasible": True, "steps": [{"press": "Enter"}]}
+
+    def forbidden(*a, **kw):
+        raise AssertionError("a plan with neither screenshot nor assertion must not drive")
+
+    with patch("app.services.lean_assertion.combined.run_combined", forbidden):
+        merged, summary = asyncio.run(recovery.recover_visual(
+            results=rows, specification=spec, criteria=criteria(spec),
+            source=Path("/tmp"), entry="index.html", task_prompt="go",
+            model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
+    assert summary["visual_reports"][0]["status"] == "NO_ASSERTION"
+    assert merged == rows
+
+
+def test_a_lean_visual_verdict_publishes_no_fabricated_evidence_refs():
+    """A visual verdict must not cite a trace record the contract cannot resolve.
+
+    The two other channels cite a named record; the visual channel publishes with no refs at all,
+    because its evidence is the screenshots it already archived, not a trace file. A record name
+    that nothing writes would be an unresolvable pointer dressed up as evidence.
+    """
+    from app.services.evidence_contract import LEAN_TRACE_RECORDS
+
+    # Nothing in the visual path may invent one of these names as its evidence.
+    assert "lean-visual-trace" not in LEAN_TRACE_RECORDS

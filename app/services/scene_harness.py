@@ -2724,8 +2724,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # T026 real run EVERY infeasible atom was that class.
         from app.services.lean_assertion import recovery as lean_recovery
 
-        async def lean_model_call(messages, lean_harness, lean_timeout):
-            """Adapt the production worker to the message-list shape the lean channels use.
+        async def lean_model_call(messages, lean_harness, lean_timeout, images=None):
+            """Adapt the production worker to the shape the lean channels use.
 
             The channels call ``model_call(messages, harness_id, timeout)`` because their own tests
             and tools pass a three-argument closure. The production default is
@@ -2733,10 +2733,31 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             channel's shape raised "missing 2 required positional arguments" and every lean call
             silently became a no-op (state channel) or a PLAN_ERROR (arrival channel). Measured by
             calling invoke_json with the old shape.
+
+            ``images`` carries screenshot paths for the visual channel. The production worker
+            accepts images only on a data-only authoring call, and only PNG files inside the
+            attempt directory, so this path checks those rules here rather than discovering them
+            as an exception after the model call has already been composed.
             """
             prompt = ("\n\n".join(m.get("content") or "" for m in messages)
                       if isinstance(messages, list) else str(messages))
-            return await model_call(work, prompt, "lean", lean_harness, lean_timeout)
+            if not images:
+                return await model_call(work, prompt, "lean", lean_harness, lean_timeout)
+            root = Path(work).resolve()
+            resolved = []
+            for raw in images:
+                path = Path(raw).resolve()
+                if not path.is_file():
+                    raise InvalidAttempt(f"lean visual evidence is missing: {path.name}")
+                if not path.is_relative_to(root):
+                    raise InvalidAttempt("lean visual evidence must live inside the attempt directory")
+                if path.suffix.lower() != ".png":
+                    raise InvalidAttempt("lean visual evidence must be PNG")
+                resolved.append(str(path))
+            if len(resolved) > 20:
+                raise InvalidAttempt("lean visual evidence supports at most 20 images per call")
+            return await model_call(work, prompt, "lean", lean_harness, lean_timeout,
+                                    data_only=True, data_images=resolved)
 
         # Kept so a lean row that the evidence contract cannot describe is dropped instead of
         # discarding a judgment the judge already produced.
@@ -2752,6 +2773,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
                 shot_root=work / "lean-arrival")
             recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+        # Last, because it is the most expensive (one drive + one VLM call per atom) and because
+        # the two cheaper channels may already have decided some of its candidates.
+        if lean_recovery.visual_candidates(results):
+            results, visual_summary = await lean_recovery.recover_visual(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-visual")
+            recovery_summary = {**recovery_summary, "visual": visual_summary}
         metadata["lean_route_recovery"] = recovery_summary
         write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:

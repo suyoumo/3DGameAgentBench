@@ -452,3 +452,143 @@ def normalize_assertion(plan: dict) -> dict:
 __all__ = ["STATE_ROUTE_REASONS", "ARRIVAL_REASONS", "candidates", "arrival_candidates",
            "atoms_for", "merge", "normalize_assertion", "recover", "recover_arrival",
            "recovery_summary"]
+
+
+# --------------------------------------------------------------------------------------------
+# The visual channel: drive once, screenshot at the moment the atom names, ask a VLM.
+#
+# This is the largest bucket measured by static triage: 1,896 of 4,639 atoms (40.9%) require a
+# state reading AND a screenshot from the SAME run. A state-only route cannot decide them and a
+# screenshot pass afterwards would land in a different state, so they need combined.py -- which
+# existed but was never called from production.
+# --------------------------------------------------------------------------------------------
+VISUAL_REASONS = frozenset({"needs_visual", "insufficient_evidence", "unplannable_adapter_route",
+                            "target_state_not_reached", "unmet_completion_precondition"})
+
+
+def visual_candidates(results, *, reasons=VISUAL_REASONS):
+    """Atom cases whose evidence demand includes a rendered frame."""
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN":
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason and reason not in reasons:
+                continue
+            out.append((row["criterion_id"], atom_id, case_id, part))
+            seen.add((atom_id, case_id))
+    return out
+
+
+async def recover_visual(*, results, specification, criteria, source, entry, task_prompt,
+                         model_call, harness_id, timeout=600, shot_root=None,
+                         max_atoms=None, reasons=VISUAL_REASONS):
+    """Drive once per atom, capture the screenshot it names, and judge state + frame together.
+
+    Discipline, unchanged from the other two channels:
+      * a missing screenshot is ``capture_failed`` and decides nothing;
+      * an "unknown" VLM answer decides nothing, and is never outvoted by a good state half;
+      * a crash leaves the judgment untouched and is reported.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from app.services.lean_assertion.combined import (combined_prompt, run_combined,
+                                                     shot_prompt, verdict_from_shots)
+    from app.services.lean_assertion.visual import verdict_from_answer
+
+    todo = visual_candidates(results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "visual_attempted": 0}
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
+    by_id = {atom["atom_id"]: atom for atom in atoms}
+    shot_root = Path(shot_root) if shot_root else Path(tempfile.mkdtemp(prefix="lean-visual-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part in todo:
+        atom = by_id[atom_id]
+        try:
+            prompt = combined_prompt(atom, task_prompt)
+            reply = await model_call({"messages": [{"role": "user", "content": prompt}]},
+                                     harness_id, timeout)
+            plan = reply if isinstance(reply, dict) else _json_loads(reply, "visual plan")
+        except Exception as error:  # noqa: BLE001
+            reports.append({"atom_id": atom_id, "status": "PLAN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        if plan.get("feasible") is False:
+            reports.append({"atom_id": atom_id, "status": "NOT_FEASIBLE",
+                            "reason": plan.get("infeasible_reason")})
+            continue
+        if not (plan.get("shot_checks") or plan.get("state_assert_js")):
+            reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
+                            "reason": "the plan neither screenshots nor asserts"})
+            continue
+        try:
+            record = await run_combined(entry=Path(source) / entry, plan=plan,
+                                        shot_dir=shot_root / atom_id.replace("/", "_"),
+                                        image_format="png")
+        except Exception as error:  # noqa: BLE001
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        if record.get("capture_failed"):
+            reports.append({"atom_id": atom_id, "status": "CAPTURE_FAILED",
+                            "failures": record["capture_failed"][:3]})
+            continue
+        # One VLM question per planned screenshot, carrying the image itself.
+        answers = {}
+        for spec in plan.get("shot_checks") or []:
+            label = spec.get("shot")
+            image = (record.get("shots") or {}).get(label)
+            if not image:
+                answers[label] = None
+                continue
+            try:
+                answer_reply = await model_call(
+                    {"messages": [{"role": "user", "content": shot_prompt(spec.get("check") or "")}]},
+                    harness_id, timeout, images=[image])
+                answers[label] = (answer_reply if isinstance(answer_reply, dict)
+                                  else _json_loads(answer_reply, "visual answer"))
+            except Exception as error:  # noqa: BLE001
+                answers[label] = None
+                reports.append({"atom_id": atom_id, "status": "VLM_ERROR",
+                                "error": f"{type(error).__name__}: {error}"[:300]})
+        verdict = verdict_from_shots(plan, record, answers)
+        reports.append({"atom_id": atom_id, "status": verdict["status"],
+                        "reasoning": str(verdict.get("reasoning"))[:300]})
+        if verdict["status"] in {"PASS", "FAIL"}:
+            decided[atom_id] = {
+                "id": f"{atom_id}/visual", "scenario_id": "lean_visual",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual",
+                "case_text": atom.get("check"), "status": verdict["status"],
+                "reasoning": str(verdict.get("reasoning"))[:1000],
+                "judgment_completed": True, "unknown_reason": None,
+                "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "visual": {"shots": sorted((record.get("shots") or {})),
+                           "state_half": verdict.get("state_half")},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "visual_attempted": len(todo), "visual_reports": reports}
+    return merged, summary
+
+
+def _json_loads(reply, what):
+    import json
+
+    if isinstance(reply, str) and not reply.strip():
+        raise ValueError(f"the {what} call returned an empty reply; a truncated output budget "
+                         f"(reasoning_tokens == max_tokens) is the usual cause")
+    return json.loads(reply)
+
+
+__all__ = [name for name in __all__ if name not in ("__all__",)] + ["VISUAL_REASONS",
+                                                                   "visual_candidates",
+                                                                   "recover_visual"]
