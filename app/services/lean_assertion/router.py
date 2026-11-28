@@ -60,14 +60,31 @@ AVAILABLE = {"F1_state_assertion", "F3_visual", "F6_static", "F5_statistical", "
 
 
 def route_for(plan: dict) -> dict:
-    """Return the channel that should own an atom the state route declined."""
+    """Return the channel that should own an atom the state route declined.
+
+    A judge may publish a CONJUNCTION of reasons ("unmet_completion_precondition_and_ambiguous_
+    specification"), because one atom can be blocked for more than one cause. Splitting on
+    "_and_" and routing each part reports every channel that could help, instead of falling to
+    "unclassified" -- which is what happens when only the whole string is looked up.
+    """
     if plan.get("feasible"):
         return {"channel": "F1_state_assertion", "available": True, "reason": "planned feasible"}
     reason = plan.get("infeasible_reason") or "unclear: not planned"
     head = reason.split(":", 1)[0].strip()
-    channel, need = ROUTES.get(head, ("unclassified", reason[:120]))
-    return {"channel": channel, "available": channel in AVAILABLE,
-            "reason": reason, "channel_needs": need}
+    parts = [part.strip() for part in head.split("_and_") if part.strip()]
+    channels = []
+    for part in parts:
+        channel, _ = ROUTES.get(part, (None, None))
+        if channel and channel not in channels:
+            channels.append(channel)
+    if not channels:
+        channels = ["unclassified"]
+    channel, need = ROUTES.get(head) or (channels[0], ROUTES.get(channels[0], (None, reason[:120]))[1])
+    return {"channel": channel, "available": channel in AVAILABLE, "reason": reason,
+            "channel_needs": need,
+            # Every channel a compound reason names, so a report never hides the second cause.
+            "channels": [{"channel": name, "available": name in AVAILABLE,
+                          "needs": ROUTES.get(name, (None, None))[1]} for name in channels]}
 
 
 def route_summary(plans: list) -> dict:

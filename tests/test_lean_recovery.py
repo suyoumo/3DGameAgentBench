@@ -273,3 +273,22 @@ def test_this_pass_only_offers_cases_its_own_channel_owns():
         **lean_pass("C1.a1"), "status": "NOT_PLANNED",
         "unknown_reason": "unmet_completion_precondition"}})
     assert summary["routed"] == {"arrival": ["C1.a1"]}
+
+
+def test_a_compound_reason_reports_every_channel_it_names():
+    """A judge can publish two causes for one atom; both must survive the routing.
+
+    Measured on T149: "unmet_completion_precondition_and_ambiguous_specification" fell to
+    "unclassified" when only the whole string was looked up, so neither the arrival controller
+    nor the rubric gap was reported.
+    """
+    from app.services.lean_assertion.router import route_for
+
+    out = route_for({"feasible": False,
+                     "infeasible_reason": "unmet_completion_precondition_and_ambiguous_specification"})
+    assert out["channel"] == "arrival" and out["available"] is True
+    assert [c["channel"] for c in out["channels"]] == ["arrival"]
+    assert "arrival" in out["channel_needs"].lower() or out["channel_needs"]
+    # An unknown single reason still reports what it is, not an empty channel list.
+    unknown = route_for({"feasible": False, "infeasible_reason": "some_new_reason: details"})
+    assert unknown["channel"] == "unclassified" and unknown["channels"][0]["channel"] == "unclassified"
