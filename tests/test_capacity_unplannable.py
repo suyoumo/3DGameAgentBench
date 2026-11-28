@@ -1,7 +1,4 @@
-"""容量型未覆盖声明：规划量超出单次能力时，允许部分覆盖并把其余记为 UNKNOWN。
-
-背景见仓库根目录《评估器死结修改计划_20261125.md》。
-"""
+"""容量型未覆盖声明：规划量超出单次能力时，允许部分覆盖并把其余记为 UNKNOWN。"""
 import pytest
 
 from app.services.atomic_scene import atomic_cases
