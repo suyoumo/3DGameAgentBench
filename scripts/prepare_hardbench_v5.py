@@ -86,10 +86,10 @@ def load_projections(path, source_ref):
     return projections, hashlib.sha256(raw).hexdigest()
 
 
-# Keep AND when the atom is a cross-source consistency check or a pure appearance requirement.
-# 1,994 atoms declare state+(image|hud); 775 of them (39%) must keep both sources.
-_CONSISTENCY = re.compile(r"一致|相同|相符|对应|匹配|同步|同一|与.{0,8}相同的")
-_APPEARANCE = re.compile(r"显示|可见|画面|外观|颜色|模型|造型|高亮|叠加|文本|文案|字幕")
+# An author opts a specific atom into "either observation channel is enough" by writing this
+# marker in the atom's notes (or tolerance). Imports never infer it.
+ALTERNATIVE_EVIDENCE_MARKER = re.compile(r"either\s+(?:one|channel|source)\s+is\s+enough|"
+                                         r"\bevidence_any_of\b|任一(?:通道|证据)即可")
 
 
 def project_round(row, request, projections):
@@ -140,9 +140,28 @@ def project_round(row, request, projections):
             for kind in ("state", "image", "geometry", "video"):
                 if kind in kinds and not (has_hud and kind in {"image", "video"}) and kind not in obs_channels:
                     obs_channels.append(kind)
-            check_expect = f"{fields['check']}\n{fields['expect']}"
-            must_keep_and = bool(_CONSISTENCY.search(check_expect) or _APPEARANCE.search(check_expect))
-            expand_obs = len(obs_channels) >= 2 and not must_keep_and
+            # Whether two declared observation channels may satisfy the atom ALTERNATIVELY
+            # (either one is enough) or must BOTH be present.
+            #
+            # Default is both. Measured against the 4,895 labelled final-round atoms, 1,994 declare
+            # state + (image|hud); 775 of them (39%) must keep both sources and no mechanical rule
+            # separates them from the 1,208 that need only one:
+            #   * 296 visual_appearance       -- the requirement is what the screen shows
+            #   * 191 consistency_crosscheck  -- the requirement is that state and screen AGREE,
+            #                                    so accepting one source is exactly how
+            #                                    "display does not match the value" passes
+            #   * 288 comparative / input_mapping / statistical / determinism / ai / static / perf
+            # Text regexes reached 58% recall at 19% false positives (an earlier revision of this
+            # file tried exactly that); the instrument list reached 42% at 44%. The distinction is
+            # semantic ("what relation must be proven"), not lexical, so the import must not guess.
+            #
+            # An author who means "either channel is fine" declares it explicitly, either in the
+            # atom itself (evidence_any_of) or in its notes with the marker above.
+            author_allows_alternatives = bool(
+                source.get("evidence_any_of")
+                or ALTERNATIVE_EVIDENCE_MARKER.search(str(source.get("notes") or ""))
+                or ALTERNATIVE_EVIDENCE_MARKER.search(str(source.get("tolerance") or "")))
+            expand_obs = len(obs_channels) >= 2 and author_allows_alternatives
             for kind in kinds:
                 if kind == "event":
                     continue  # Encoded as explicit alternative routes below.

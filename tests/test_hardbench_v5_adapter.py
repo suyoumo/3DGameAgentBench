@@ -301,6 +301,33 @@ def test_dataset_event_is_decidable_by_native_log_or_timed_state_route(tmp_path,
         assert _evidence_gap(converted, [prepared, after], "PASS", evidence_route=1, runtime=unsafe_runtime)
 
 
+def test_equivalent_channels_need_an_explicit_author_opt_in(tmp_path, package):
+    """Default is BOTH channels; only an explicit author marker makes them alternatives.
+
+    Measured: 1,994 final-round atoms declare state+(image|hud) and 775 of them must keep both,
+    with no mechanical rule separating the two groups (text regex 58% recall / 19% false
+    positives; instrument list 42% / 44%). So the import must not infer it.
+    """
+    source, _, bindings = package
+    original = json.loads(source.read_text(encoding="utf-8"))
+    base_atom = deepcopy(original["rounds"][0]["parents"][0]["atoms"][0])
+    original["rounds"][0]["parents"][0]["atoms"] = [
+        {**deepcopy(base_atom), "atom_id": "a_default", "evidence": ["state", "image"]},
+        {**deepcopy(base_atom), "atom_id": "a_opted_in", "evidence": ["state", "image"],
+         "notes": "either channel is enough for this atom"},
+    ]
+    write_json(source, original)
+    output = tmp_path / "inputs"
+    manifest = json.loads(prepare_trajectory(source, write_json(tmp_path / "bindings.json", bindings),
+                                             output).read_text(encoding="utf-8"))
+    candidate = json.loads((output / manifest["rounds"][0]["rubric_candidate_file"]).read_text(encoding="utf-8"))
+    atoms = {a["id"]: a for a in candidate["detailed_rubrics"]["rubrics"][0]["atoms"]}
+    # No marker: both channels stay required, and there are no alternatives.
+    assert not atoms["a_default"]["contract"].get("evidence_any_of")
+    # Marker present: the channels become alternative routes.
+    assert atoms["a_opted_in"]["contract"].get("evidence_any_of")
+
+
 def test_equivalent_runtime_channels_expand_to_any_of_without_making_source_or_hud_optional(tmp_path, package):
     source, _, bindings = package
     original = json.loads(source.read_text(encoding="utf-8"))
@@ -318,8 +345,9 @@ def test_equivalent_runtime_channels_expand_to_any_of_without_making_source_or_h
          ["state", "image"], []),
     ]
     original["rounds"][0]["parents"][0]["atoms"] = [
-        {**deepcopy(base_atom), "atom_id": aid, "evidence": declared, **overrides}
-        for aid, declared, overrides, _, _ in specs
+        {**deepcopy(base_atom), "atom_id": aid, "evidence": declared, **overrides,
+         **({"notes": "either channel is enough for this atom"} if exp_routes else {})}
+        for aid, declared, overrides, _, exp_routes in specs
     ]
     write_json(source, original)
     output = tmp_path / "inputs"
