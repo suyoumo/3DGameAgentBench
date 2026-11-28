@@ -8,23 +8,44 @@ Measured motivation: on F1/F2, 79% of atoms were not plannable for the state rou
 reasons were concrete and channel-specific. Sending them all back to the general pipeline is what
 makes an evaluation expensive and inconclusive; routing them by reason is what makes each channel
 do the work it is good at.
+
+Two vocabularies, one table
+---------------------------
+The planner speaks ``infeasible_reason`` ("needs_visual: ..."), while ``aggregate_atomic``
+publishes ``unknown_reason`` for a case the general pipeline could not decide
+("unplannable_adapter_route", "insufficient_evidence", ...). They are different strings for the
+same question. Keying the table on only one of them sent every pipeline gap to ``unclassified``,
+so no channel was ever offered for the cases that actually exist -- the exact "everything stays
+UNKNOWN" failure this module was written to undo. Both namespaces are listed here.
 """
 from __future__ import annotations
 
 # reason prefix -> (channel, what that channel must provide)
 ROUTES = {
+    # Planner vocabulary (LeanAssertionPlan.infeasible_reason).
     "needs_visual": ("F3_visual", "a screenshot taken at the moment the atom names"),
     "needs_geometry": ("geometry", "a scene-graph measurement, or exported numbers that stand in for it"),
     "needs_source": ("F6_static", "the source text plus a literal search"),
     "needs_many_trials": ("F5_statistical", "N scripted runs under the stepped clock"),
-    "state_field_missing": ("artifact_gap", "the product must export this field; not an evaluator problem"),
     "precondition_unreachable": ("arrival", "a controller that drives the game into the required state"),
     "needs_fixture": ("artifact_gap", "the atom requires state injection the harness does not authorize"),
     "unclear": ("rubric_gap", "the atom text does not pin down a checkable outcome"),
+    # Pipeline vocabulary (diagnostic.unknown_reason of a case the general flow withheld).
+    # The builder declined its own native-input route; the stepped-clock state route is another
+    # way to write one, so it is worth trying before the case is written off.
+    "unplannable_adapter_route": ("F1_state_assertion",
+                                  "a keyboard script under the stepped clock that reaches the state"),
+    "unplannable_capacity": ("F1_state_assertion",
+                             "a longer script: the declared route exceeded the plan's capacity"),
+    # The samples were too sparse or too short to prove it. A stepped-frame trace has no such
+    # gap: it reads every Nth frame, including velocity history.
+    "insufficient_evidence": ("F1_state_assertion", "a stepped-frame trace, not sparse timed samples"),
+    # Not an evaluator problem in either vocabulary: the artifact must export the quantity.
+    "state_field_missing": ("artifact_gap", "the product must export this field; not an evaluator problem"),
 }
 
 # Which channels are actually implemented today, so a route can be marked actionable or not.
-AVAILABLE = {"F3_visual", "F6_static", "F5_statistical", "geometry", "arrival"}
+AVAILABLE = {"F1_state_assertion", "F3_visual", "F6_static", "F5_statistical", "geometry", "arrival"}
 
 
 def route_for(plan: dict) -> dict:

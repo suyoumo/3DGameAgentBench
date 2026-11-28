@@ -2406,7 +2406,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                                timeout, model_call, number, emit, max_judgment_attempts=None,
                                frozen_evaluator_code=None, independent_repeats=2,
                                raise_transient_partial=False, evaluation_policy=None,
-                               strict_validation=None):
+                               strict_validation=None, entry=None, task_prompt=""):
     """Shared judgment/publication artifacts for new captures and verified recovery.
 
     raise_transient_partial (targeted advisory loop only): when one independent judgment is lost
@@ -2712,6 +2712,17 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     metadata["judgment_archive_sha256"] = {
         p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted((work / "judgment-attempts").rglob("*")) if p.is_file()}
+    if atomic_mode and entry is not None and lean_recovery_enabled():
+        # Cases the general flow withheld, whose reason names a lean channel this package already
+        # implements. Only a channel that actually reaches PASS/FAIL replaces a case; everything
+        # else keeps the pipeline's diagnostic, and the attempt's summary is published either way.
+        from app.services.lean_assertion import recovery as lean_recovery
+        results, recovery_summary = await lean_recovery.recover(
+            results=results, specification=rubric_specification, criteria=criteria,
+            source=source, entry=entry, task_prompt=task_prompt,
+            model_call=model_call, harness_id=harness_id, timeout=timeout)
+        metadata["lean_route_recovery"] = recovery_summary
+        write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
@@ -2761,6 +2772,11 @@ def _drop_judgment_history() -> bool:
 def _isolate_check_failures() -> bool:
     """A host-rejected check turns itself UNKNOWN instead of voiding every sibling check."""
     return bool(getattr(settings, "isolate_check_failures", True))
+
+
+def lean_recovery_enabled() -> bool:
+    """Route withheld cases through the lean channels after the general flow has judged."""
+    return bool(getattr(settings, "lean_route_recovery", False))
 
 
 ADVISORY_MODEL_ROUNDS = 2  # one complete build plus one targeted repair: the budget of a run without an evaluation policy
@@ -3133,7 +3149,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
                 timeout=timeout, model_call=model_call, number=number, emit=emit,
                 frozen_evaluator_code=frozen_evaluator_code, raise_transient_partial=True,
-                evaluation_policy=evaluation_policy)
+                evaluation_policy=evaluation_policy, entry=entry, task_prompt=prompt)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -3382,7 +3398,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 source_hashes=original_hashes, game_hashes=digest_files(work / "game"),
                 harness_id=harness_id, progress_harness=progress_harness, timeout=timeout,
                 model_call=model_call, number=1, emit=emit_recovery,
-                frozen_evaluator_code=frozen_evaluator_code, evaluation_policy=evaluation_policy)
+                frozen_evaluator_code=frozen_evaluator_code, evaluation_policy=evaluation_policy,
+                entry=entry, task_prompt=prompt)
         except Exception as error:
             write_json(work / "invalid.json", {"error": str(error), "result_updated": False})
             raise
@@ -3532,7 +3549,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 work=work, source=source, plan=plan, criteria=criteria, rubric_specification=rubric_specification,
                 source_hashes=original_hashes, game_hashes=frozen, harness_id=harness_id,
                 progress_harness=progress_harness, timeout=timeout, model_call=model_call,
-                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code)
+                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code,
+                entry=entry, task_prompt=prompt)
         except asyncio.CancelledError:
             raise
         except Exception as error:

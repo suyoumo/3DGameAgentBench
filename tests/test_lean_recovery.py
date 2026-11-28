@@ -1,0 +1,185 @@
+"""Recovery connects the lean channels to the production result rows.
+
+What these tests protect
+------------------------
+1. A channel that decides a case replaces the pipeline's UNKNOWN and the parent is re-aggregated
+   by the same rules (strict status recomputed, judged_only fields refreshed).
+2. A channel that does NOT decide changes nothing: UNKNOWN from a channel is a named gap, never
+   a small improvement over the gap the pipeline already named.
+3. An atom one of whose cases the pipeline already judged is never overwritten, because that
+   would silently drop a real FAIL.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+
+import pytest
+
+from app.services.atomic_scene import aggregate_atomic
+from app.services.lean_assertion import recovery
+from app.services.scene_harness import Plan
+
+from test_atomic_scene import (candidate, criteria, failure_evidence, records, specification,
+                               verdict)
+
+
+def unknown_case(spec, index=0, reason="unplannable_adapter_route"):
+    """The pipeline's own withholding form for one case, as aggregate_atomic publishes it."""
+    spec = copy.deepcopy(spec)
+    parent = spec["detailed_rubrics"]["rubrics"][0]
+    atom = parent["atoms"][index]
+    case = atom["contract"]["cases"][0]
+    return {"atom_id": atom["id"], "case_id": case["id"], "status": "UNKNOWN",
+            "judgment_completed": False, "unknown_reason": reason,
+            "reasoning": "builder declined the route", "evidence_refs": []}
+
+
+def lean_pass(atom_id, status="PASS"):
+    return {"id": f"{atom_id}/state-assertion", "scenario_id": "lean_state_assertion",
+            "criterion_id": "C1", "atom_id": atom_id, "case_id": "state-assertion",
+            "case_text": "x", "status": status, "reasoning": "state assertion passed",
+            "judgment_completed": status in {"PASS", "FAIL"}, "unknown_reason": None,
+            "evidence_refs": [{"scenario_id": "lean_state_assertion", "kind": "state",
+                               "record": "lean-assertion-trace"}]}
+
+
+def judged_rows(spec, statuses):
+    """A real aggregate_atomic result with the given per-atom statuses."""
+    raw = verdict(spec)
+    for index, (check, status) in enumerate(zip(raw["scenarios"][0]["checks"], statuses, strict=True)):
+        check.update(status=status, reasoning=f"observed {status}",
+                     unknown_reason="insufficient_evidence" if status == "UNKNOWN" else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec, index)
+    return aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+
+
+@pytest.mark.parametrize("lean_status,parent_status", [("PASS", "UNKNOWN"), ("FAIL", "FAIL")])
+def test_a_decided_case_replaces_the_unknown_and_moves_the_parent(lean_status, parent_status):
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    assert rows[0]["scene_status"] == "UNKNOWN"
+    merged, notes = recovery.merge(rows, {"C1.a1": lean_pass("C1.a1", lean_status)},
+                                   criteria=criteria(spec))
+    # A PASS on one of two atoms leaves the parent undecided (the sibling is still UNKNOWN); a
+    # FAIL settles it, because any failed atom fails the parent. Both keep the channel's verdict
+    # in the diagnostics and refresh the judged_only reading.
+    assert merged[0]["scene_status"] == parent_status
+    assert merged[0]["judged_atom_cases"] == 1
+    assert merged[0]["judged_only_status"] == lean_status
+    assert notes == {"C1": ["C1.a1"]}
+
+
+def test_a_parent_is_decided_when_the_channel_settles_its_last_unknown():
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["PASS", "UNKNOWN"])
+    assert rows[0]["scene_status"] == "UNKNOWN"
+    merged, _ = recovery.merge(rows, {"C1.a2": lean_pass("C1.a2")}, criteria=criteria(spec))
+    assert merged[0]["scene_status"] == "PASS" and merged[0]["passed"] is True
+
+
+def test_an_unknown_from_a_channel_never_replaces_the_pipelines_diagnostic():
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    before = copy.deepcopy(rows)
+    merged, notes = recovery.merge(rows, {"C1.a1": {**lean_pass("C1.a1"), "status": "UNKNOWN"}},
+                                   criteria=criteria(spec))
+    assert merged == before and notes == {}
+
+
+def test_a_case_set_the_pipeline_already_judged_is_not_overwritten():
+    """A FAIL already recorded must not vanish because another channel re-ran the atom."""
+    spec = specification(cases=["only"], visual=True)
+    raw = verdict(spec)
+    raw["scenarios"][0]["checks"][0].update(status="FAIL", reasoning="count was wrong",
+                                            unknown_reason=None,
+                                            failure_evidence=failure_evidence(spec))
+    rows = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())
+    assert rows[0]["diagnostics"][0]["status"] == "FAIL"
+    merged, notes = recovery.merge(rows, {"C1.a1": lean_pass("C1.a1", "PASS")},
+                                   criteria=criteria(spec))
+    assert merged[0]["diagnostics"][0]["status"] == "FAIL"
+    # The already-recorded FAIL settles the parent; the channel's PASS on the same atom must not
+    # have removed it.
+    assert merged[0]["scene_status"] == "FAIL"
+    assert notes.get("not_replaced") == ["C1.a1"]
+
+
+def test_candidates_only_offers_cases_a_channel_can_own():
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "PASS"])
+    found = recovery.candidates(rows)
+    assert [row[1] for row in found] == ["C1.a1"]
+    route = found[0][4]
+    # insufficient_evidence is a pipeline reason: the samples were too sparse for the general
+    # flow, and a stepped-frame trace is the channel that has no such gap.
+    assert route["channel"] == "F1_state_assertion" and route["available"] is True
+    # A reason no channel owns is not offered at all.
+    rows[0]["diagnostics"][0]["unknown_reason"] = "unclear: the text pins nothing down"
+    assert recovery.candidates(rows) == []
+
+
+def test_atoms_for_returns_frozen_atoms_with_their_parent():
+    spec = specification(cases=["only"], visual=True)
+    atoms = recovery.atoms_for(spec, ["C1.a2"])
+    assert atoms[0]["id"] == "C1.a2" and atoms[0]["parent_id"] == "C1"
+    with pytest.raises(ValueError, match="not in the frozen specification"):
+        recovery.atoms_for(spec, ["C9.a9"])
+
+
+def test_recovery_summary_reports_the_coverage_move_it_caused():
+    spec = specification(cases=["only"], visual=True)
+    before = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    after, _ = recovery.merge(before, {"C1.a1": lean_pass("C1.a1")}, criteria=criteria(spec))
+    decided = {"C1.a1": lean_pass("C1.a1"),
+               "C1.a2": {**lean_pass("C1.a2"), "status": "NOT_PLANNED"}}
+    summary = recovery.recovery_summary(before, after, decided)
+    assert summary["attempted"] == 2 and summary["decisive"] == 1
+    assert (summary["parents_decided_before"], summary["parents_decided_after"]) == (0, 0)
+    assert summary["by_status"]["PASS"] == 1 and summary["by_status"]["NOT_PLANNED"] == 1
+
+
+def test_the_recovery_switch_is_off_by_default_and_never_runs_hidden(monkeypatch):
+    """The pass spends a plan call per batch, so it must be an explicit opt-in."""
+    from app.config import settings
+    from app.services import scene_harness
+
+    monkeypatch.setattr(settings, "lean_route_recovery", False, raising=False)
+    assert scene_harness.lean_recovery_enabled() is False
+    monkeypatch.setattr(settings, "lean_route_recovery", True, raising=False)
+    assert scene_harness.lean_recovery_enabled() is True
+
+
+def test_recover_returns_the_input_untouched_when_nothing_is_recoverable(monkeypatch):
+    """No recoverable case must mean no browser, no plan call, and byte-identical rows."""
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["PASS", "PASS"])
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("nothing is recoverable; the channel must not be started")
+
+    monkeypatch.setattr("app.services.lean_assertion.state_pass.evaluate_lean_atoms", forbidden)
+    before = copy.deepcopy(rows)
+    merged, summary = asyncio.run(recovery.recover(
+        results=rows, specification=spec, criteria=criteria(spec), source=None, entry="index.html",
+        task_prompt="click", model_call=forbidden, harness_id="mock"))
+    assert merged == before
+    assert summary["attempted"] == 0 and summary["decisive"] == 0
+
+
+def test_a_broken_channel_leaves_the_judgment_alone_and_reports_the_error(monkeypatch):
+    """A recovery defect must not void a judgment that already passed host validation."""
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "PASS"])
+    before = copy.deepcopy(rows)
+
+    async def explode(*args, **kwargs):
+        raise RuntimeError("channel crashed")
+
+    monkeypatch.setattr("app.services.lean_assertion.state_pass.evaluate_lean_atoms", explode)
+    merged, summary = asyncio.run(recovery.recover(
+        results=rows, specification=spec, criteria=criteria(spec), source=None, entry="index.html",
+        task_prompt="click", model_call=explode, harness_id="mock"))
+    assert merged == before
+    assert "channel crashed" in summary["error"]

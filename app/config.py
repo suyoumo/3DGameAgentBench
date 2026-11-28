@@ -226,6 +226,12 @@ class Settings(BaseSettings):
     # current contracts, and they are a large identical block in every judgment call.
     drop_judgment_history: bool = True
 
+    # After the general pipeline publishes UNKNOWN cases, route the ones a lean channel can own
+    # (unplannable_adapter_route, insufficient_evidence, ...) through that channel and re-aggregate
+    # their parents. Off by default: it spends an extra plan call per recoverable atom batch and
+    # only replaces a case when the channel actually reaches a PASS/FAIL.
+    lean_route_recovery: bool = False
+
     model_config = {"env_prefix": "ARENA_"}
 
 

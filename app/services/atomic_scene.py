@@ -1516,46 +1516,59 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             if criterion["id"] not in spec_parents:
                 # [probe-2026-10-10 P0] Partially published spec: this criterion has
                 # no frozen specification; report SPEC_UNAVAILABLE instead of failing.
-                results.append({"criterion_id": criterion["id"], "passed": False,
-                                "evidence_type": "spec_unavailable",
-                                "failure_category": "spec_unavailable",
-                                "judge_reasoning": "No published specification for this criterion "
-                                                   "(parent not published by decomposition); not evaluated.",
-                                "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": [],
-                                "judged_only_status": None, "judged_atom_cases": 0,
-                                "undecided_atom_cases": 0})
+                results.append(spec_unavailable_row(criterion))
                 continue
             raise InvalidAttempt("parent rubric has no atomic or unresolved diagnostics")
-        status = _status(parts)
-        # Parallel reading over judged cases only; the strict status above stays authoritative.
-        judged_only, judged_cases, undecided_cases = judged_only_status(parts)
-        atoms = []
-        for atom_id in dict.fromkeys(p["atom_id"] for p in parts if p["atom_id"] is not None):
-            cases = [p for p in parts if p["atom_id"] == atom_id]
-            atoms.append({"atom_id": atom_id, "status": _status(cases),
-                          "dimension": cases[0]["dimension"], "category": cases[0]["category"],
-                          "role": cases[0]["role"], "cases": cases})
-        adapter_blocked = status == "BLOCKED_ADAPTER"
-        required_cases = [p for p in parts if p["atom_id"] is not None]
-        incomplete = [p["id"] for p in required_cases if not p["judgment_completed"]]
-        results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
-                        "evidence_type": ("spec_unavailable" if adapter_blocked else
-                                          "undiscover" if status == "UNKNOWN" else "scene_harness"),
-                        "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
-                        "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
-                        "scene_status": "EVALUATION_BLOCKED" if adapter_blocked else status,
-                        "required_case_count": len(required_cases),
-                        "completed_case_count": len(required_cases) - len(incomplete),
-                        "missing_case_ids": incomplete,
-                        "judgments_completed": (bool(required_cases) and not incomplete
-                                                and not any(p["atom_id"] is None for p in parts)),
-                        "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
-                        # Published ALONGSIDE the strict scene_status, never instead of it. A None
-                        # status means no case was judged and this parent contributes no reading.
-                        "judged_only_status": judged_only,
-                        "judged_atom_cases": judged_cases,
-                        "undecided_atom_cases": undecided_cases,
-                        "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
-                        "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
-                        "diagnostics": parts, "atoms": atoms})
+        results.append(parent_row(criterion, parts))
     return results
+
+
+def spec_unavailable_row(criterion):
+    return {"criterion_id": criterion["id"], "passed": False,
+            "evidence_type": "spec_unavailable",
+            "failure_category": "spec_unavailable",
+            "judge_reasoning": "No published specification for this criterion "
+                               "(parent not published by decomposition); not evaluated.",
+            "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": [],
+            "judged_only_status": None, "judged_atom_cases": 0, "undecided_atom_cases": 0}
+
+
+def parent_row(criterion, parts):
+    """One original parent's published row, derived entirely from its atom-case diagnostics.
+
+    Shared by ``aggregate_atomic`` and by any later pass that replaces a diagnostic (the lean
+    channel recovery in lean_assertion.recovery), so a replaced case is re-aggregated by the
+    same rules instead of by a second implementation that could drift.
+    """
+    status = _status(parts)
+    # Parallel reading over judged cases only; the strict status above stays authoritative.
+    judged_only, judged_cases, undecided_cases = judged_only_status(parts)
+    atoms = []
+    for atom_id in dict.fromkeys(p["atom_id"] for p in parts if p["atom_id"] is not None):
+        cases = [p for p in parts if p["atom_id"] == atom_id]
+        atoms.append({"atom_id": atom_id, "status": _status(cases),
+                      "dimension": cases[0]["dimension"], "category": cases[0]["category"],
+                      "role": cases[0]["role"], "cases": cases})
+    adapter_blocked = status == "BLOCKED_ADAPTER"
+    required_cases = [p for p in parts if p["atom_id"] is not None]
+    incomplete = [p["id"] for p in required_cases if not p["judgment_completed"]]
+    return {"criterion_id": criterion["id"], "passed": status == "PASS",
+            "evidence_type": ("spec_unavailable" if adapter_blocked else
+                              "undiscover" if status == "UNKNOWN" else "scene_harness"),
+            "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
+            "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
+            "scene_status": "EVALUATION_BLOCKED" if adapter_blocked else status,
+            "required_case_count": len(required_cases),
+            "completed_case_count": len(required_cases) - len(incomplete),
+            "missing_case_ids": incomplete,
+            "judgments_completed": (bool(required_cases) and not incomplete
+                                    and not any(p["atom_id"] is None for p in parts)),
+            "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
+            # Published ALONGSIDE the strict scene_status, never instead of it. A None
+            # status means no case was judged and this parent contributes no reading.
+            "judged_only_status": judged_only,
+            "judged_atom_cases": judged_cases,
+            "undecided_atom_cases": undecided_cases,
+            "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
+            "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
+            "diagnostics": parts, "atoms": atoms}
