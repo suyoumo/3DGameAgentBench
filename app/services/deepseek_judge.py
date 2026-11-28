@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -24,7 +25,7 @@ import urllib.request
 from uuid import uuid4
 
 from app.services.judge_provenance import (InvocationResult, anthropic_response_text, atomic_write_bytes, atomic_write_json,
-                                           object_sha256)
+                                           object_sha256, openai_stream_envelope)
 from app.services.judge_request_parameters import generation_parameters
 from app.services.model_json_envelope import parse_model_object
 from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
@@ -345,6 +346,23 @@ def _retain_transport_diagnostics(record, response):
         record["transport_diagnostics_status"] = response.transport_diagnostics_status
 
 
+def _read_openai_stream(response, timeout):
+    deadline = time.monotonic() + timeout
+    buffer = io.BytesIO()
+    while time.monotonic() < deadline:
+        line = response.readline()
+        if not line:
+            break
+        buffer.write(line)
+        if line.rstrip(b"\r\n") in (b"data: [DONE]", b"data:[DONE]"):
+            # Read the rest as sent rather than inventing an SSE separator.
+            buffer.write(response.read())
+            break
+    else:
+        raise JudgeUnmeasurable("service", "Judge stream exceeded the time limit")
+    return buffer.getvalue()
+
+
 def _curl_response(url: str, body: bytes, api_key: str, timeout: int):
     marker = ("arena-curl-" + uuid4().hex).encode("ascii")
     write_out = ("\n" + marker.decode() + "\n%{http_code}\n{"
@@ -499,7 +517,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     protocol = "openai" if direct else api_protocol()
     base_url = direct.url if direct else (
         os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL))
-    if direct and (model != terra_judge.MODEL or _OUTPUT_TOKEN_BUDGET.get() not in (None, direct.budget)):
+    if direct and (model != direct.model or _OUTPUT_TOKEN_BUDGET.get() not in (None, direct.budget)):
         raise ValueError("Direct judge model and output budget are frozen")
     token_capacity = supports_minimax_token_capacity(model, protocol=protocol, base_url=base_url)
     use_curl = not direct and os.environ.get("JUDGE_USE_CURL") == "1"
@@ -518,6 +536,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                        if protocol == "anthropic" else
                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})
     parameters = direct.identity["request_parameters"] if direct else generation_request_parameters(model)
+    streaming = direct is not None and parameters["stream"]
     if protocol == "anthropic":
         payload = {"model": model, "system": SYSTEM_PROMPT,
                    "messages": [{"role": "user", "content": content}], **parameters}
@@ -545,7 +564,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                                       else payload["output_config"]["effort"] if protocol == "anthropic"
                                       else payload.get("reasoning_effort", "not_applicable")),
                "temperature": payload.get("temperature"),
-               "max_output_tokens": payload["max_completion_tokens" if direct else "max_tokens"],
+               "max_output_tokens": payload[terra_judge.output_token_field(model) if direct else "max_tokens"],
                "request_parameters": generation_parameters(payload, source="api_request"),
                "status": "running", "started_at": started,
                "request_bytes": len(body),
@@ -585,9 +604,12 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     atomic_write_bytes(invocation / "request.json", body)
     atomic_write_bytes(invocation / "prompt.txt", prompt.encode())
     save_json("process", process)
-    request = urllib.request.Request(_request_url(base_url, protocol), data=body,
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, method="POST")
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if streaming:
+        headers["Accept"] = "text/event-stream"
+    request = urllib.request.Request(_request_url(base_url, protocol), data=body, headers=headers, method="POST")
     try:
+        document = None
         if token_capacity and len(prompt) > 950_000:
             _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process)
             save_json("process", process)
@@ -601,12 +623,27 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open
                       if direct else urllib.request.urlopen)
             with opener(request, timeout=timeout) as response:
-                raw_response = retain_response(response.read(), getattr(response, "status", 200),
-                                               getattr(response, "headers", {}))
-        try:
-            document = json.loads(raw_response)
-        except (ValueError, UnicodeDecodeError) as error:
-            raise JudgeUnmeasurable("service", "Judge 2xx response is not JSON") from error
+                response_headers = getattr(response, "headers", {})
+                if streaming:
+                    try:
+                        if _safe_headers(response_headers).get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
+                            raise ValueError("not an SSE response")
+                        wire = _read_openai_stream(response, timeout)
+                        document = openai_stream_envelope(wire)
+                    except (ValueError, http.client.HTTPException) as error:
+                        # Do not persist incomplete streams: a credential can span multiple deltas.
+                        raise JudgeUnmeasurable("service", "Judge 2xx response is not a complete SSE stream") from error
+                    message = document["choices"][0]["message"]
+                    if any(_redact_key(text, api_key) != text for text in message.values()):
+                        raise JudgeUnmeasurable("auth", "Provider echoed a credential; response not retained")
+                else:
+                    wire = response.read()
+                raw_response = retain_response(wire, getattr(response, "status", 200), response_headers)
+        if document is None:
+            try:
+                document = json.loads(raw_response)
+            except (ValueError, UnicodeDecodeError) as error:
+                raise JudgeUnmeasurable("service", "Judge 2xx response is not JSON") from error
         save_json("api-response", document)
         if not isinstance(document, dict):
             raise JudgeUnmeasurable("service", "Judge 2xx response is not a JSON object")

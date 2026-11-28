@@ -133,6 +133,20 @@ def validate_scene_audit(raw, plan, *, scope="scenario"):
     return audit
 
 
+def bridge_downgrade(audit, *, allow_uncertain_bridge=False):
+    """Describe how an uncertain shared bridge was handled, for the attempt's own metadata.
+
+    Returns None when the bridge is inert or was withheld. A returned dict means the attempt
+    ran with a bridge the reviewer declined to certify; a strict analysis can exclude it.
+    """
+    if audit.bridge_safety != "uncertain" or not allow_uncertain_bridge:
+        return None
+    return {"bridge_safety": "uncertain", "executed_with_uncertain_bridge": True,
+            "reason": audit.bridge_reason,
+            "note": ("The reviewer did not certify the shared bridge. The attempt executed with it "
+                     "installed; treat its evidence as lower assurance if the bridge is implicated.")}
+
+
 def adapter_findings(audit):
     return audit.bridge_safety != "inert" or any(i.kind == "adapter" for i in audit.issues)
 
@@ -194,7 +208,8 @@ def prepare_missing_overlap_recovery(plan, criteria, specification):
     return binding
 
 
-def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"):
+def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario",
+                 allow_uncertain_bridge=False):
     """Host-only filtering: preserve every withheld atom/case in an explicit error ledger.
 
     Every check of a named scene is withheld, except under the atom scope when the finding names
@@ -215,8 +230,13 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
         validate_scene_audit(audit.model_dump(mode="json"), plan, scope=scope)
         overlap_scenes.update(missing_overlap_recovery["scenario_ids"])
     global_reasons = [i.reason for i in audit.issues if i.kind == "adapter" and not i.scenario_ids]
-    if audit.bridge_safety != "inert":
-        global_reasons.append("Shared bridge safety is " + audit.bridge_safety + ": " + audit.bridge_reason)
+    # "unsafe" is a positive finding: never execute it. "uncertain" is the reviewer declining to
+    # certify; when the policy downgrades it we execute with the bridge installed and label the
+    # attempt, instead of withholding every scene on an unproven suspicion.
+    if audit.bridge_safety == "unsafe":
+        global_reasons.append("Shared bridge safety is unsafe: " + audit.bridge_reason)
+    elif audit.bridge_safety == "uncertain" and not allow_uncertain_bridge:
+        global_reasons.append("Shared bridge safety is uncertain: " + audit.bridge_reason)
     blocked = {}    # scene id -> why none of its checks may run
     withheld = {}   # (atom_id, case_id) -> why this check alone may not run
     for scenario in plan.scenarios:

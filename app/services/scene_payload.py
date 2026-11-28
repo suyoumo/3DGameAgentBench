@@ -176,36 +176,78 @@ def label_judgment_events(material):
     return result
 
 
+def _atom_by_id(request, atom_id):
+    for parent in request.get('rubric_specification', {}).get('detailed_rubrics', {}).get('rubrics', []):
+        for atom in parent.get('atoms', []):
+            if atom.get('id') == atom_id:
+                return atom
+    return None
+
+
+def _declares_source_evidence(atom):
+    contract = (atom or {}).get('contract') or {}
+    groups = [contract.get('evidence') or []] + (contract.get('evidence_any_of') or [])
+    return any(isinstance(group, list) and any(
+        isinstance(entry, dict) and entry.get('kind') in {'code', 'source'} for entry in group)
+        for group in groups)
+
+
 def project_native_evidence_material(material):
-    """Withhold implementation only when all declared evidence is native observations."""
+    """Withhold implementation source when no check in this judgment batch needs it.
+
+    Source text in the judgment prompt is a known false-PASS channel: a judge that can read the
+    code can accept "the code looks right" without any runtime observation. The original gate only
+    applied to a single-scenario, single-check, injection-free batch, so the main path never hit it.
+    The safe generalisation is evidence-driven: if every atom in the batch is contracted against
+    image/state/event observations only, the source cannot be required evidence, so withholding it
+    cannot violate any contract. Any atom that says otherwise keeps the material untouched.
+    """
     if any(key in material for key in ('evidence_projection', 'runtime_value_pool',
                                       'runtime_sample_tables', 'runtime_row_tables', 'runtime_observation_blocks')):
         return material
     request, plan = material.get('request.json') or {}, material.get('plan.json') or {}
-    scenarios, runtime = plan.get('scenarios', []), material.get('runtime.json', [])
-    if len(scenarios) != 1 or len(runtime) != 1:
+    scenarios = plan.get('scenarios', [])
+    runtime = material.get('runtime.json', [])
+    if not scenarios or len(scenarios) != len(runtime):
         return material
-    scenario, row = scenarios[0], runtime[0]
-    checks = scenario.get('atomic_checks', [])
-    if (len(checks) != 1 or row.get('id') != scenario.get('id') or plan.get('insertions')
-            or material.get('interventions.json') or request.get('atomic_plugin')
-            or scenario.get('depends_on') or row.get('depends_on') or scenario.get('missing_reason')
-            or scenario.get('prepare_js') != 'null' or checks[0].get('action_response') is not None
-            or any(row.get(key) for key in ('plugin_preparation', 'plugin_epoch_allocations', 'errors',
-                                           'error_events', 'console_errors', 'acquisition_failure'))):
+    if plan.get('insertions') or material.get('interventions.json') or request.get('atomic_plugin'):
         return material
-    preparation = row.get('preparation') or {}
-    if preparation.get('validated') is not True or preparation.get('expression') != 'null':
-        return material
-    atoms = [atom for parent in request.get('rubric_specification', {}).get('detailed_rubrics', {}).get('rubrics', [])
-             for atom in parent.get('atoms', []) if atom.get('id') == checks[0].get('atom_id')]
-    if len(atoms) != 1 or _image_only_point(atoms[0]):
-        return material
-    contract = atoms[0].get('contract') or {}
-    groups = [contract.get('evidence') or []] + (contract.get('evidence_any_of') or [])
-    if (not any(groups) or any(not isinstance(group, list) for group in groups)
-            or any(not isinstance(entry, dict) or entry.get('kind') not in {'image', 'state', 'event'}
-                   for group in groups for entry in group)):
+    rows = {row.get('id'): row for row in runtime}
+    atom_ids, contracts_ok = [], True
+    for scenario in scenarios:
+        row = rows.get(scenario.get('id')) or {}
+        preparation = row.get('preparation') or {}
+        # Preparation and dependency machinery can fabricate the very observation under test, so a
+        # batch that uses them keeps the source: only a purely native capture is projected.
+        if (row.get('id') != scenario.get('id') or scenario.get('missing_reason')
+                or scenario.get('prepare_js') not in (None, 'null')
+                or preparation.get('expression') not in (None, 'null')
+                or preparation.get('validated') is False
+                or scenario.get('depends_on') or row.get('depends_on')
+                or any(check.get('action_response') is not None
+                       for check in scenario.get('atomic_checks') or [])
+                or any(row.get(key) for key in ('plugin_preparation', 'plugin_epoch_allocations',
+                                                'errors', 'error_events', 'console_errors',
+                                                'acquisition_failure'))):
+            return material
+        for check in scenario.get('atomic_checks') or []:
+            atom = _atom_by_id(request, check.get('atom_id'))
+            if atom is None:
+                return material
+            contract = atom.get('contract') or {}
+            groups = [contract.get('evidence') or []] + (contract.get('evidence_any_of') or [])
+            if (not any(groups) or any(not isinstance(group, list) for group in groups)
+                    or any(not isinstance(entry, dict) or entry.get('kind') not in {'image', 'state', 'event'}
+                           for group in groups for entry in group)):
+                contracts_ok = False
+                break
+            if _declares_source_evidence(atom):
+                contracts_ok = False
+                break
+            atom_ids.append(check.get('atom_id'))
+        if not contracts_ok:
+            break
+    if not contracts_ok or not atom_ids:
         return material
     removed = [key for key in ('source_files', 'source_line_references', 'source_projections') if key in material]
     if not removed:
@@ -217,17 +259,18 @@ def project_native_evidence_material(material):
                 entry['omission'] = 'native_evidence_transport'
             entry['source_text_supplied'] = False
     result['evidence_projection'] = {
-        'schema': 'single-native-evidence-source-transport/v1', 'atom_id': checks[0]['atom_id'],
-        'case_id': checks[0].get('case_id'), 'removed_fields': removed,
-        'input_material_sha256': _judgment_material_digest(material), 'projected_material_sha256': _judgment_material_digest(result),
-        'notice': 'Only implementation source text and its display line/projection tables are withheld. '
-            'The selected contract and every alternative require only image/state/event observations, '
-            'not code evidence. Full source remains archived with inventory/hashes; those are identity '
+        'schema': 'single-native-evidence-source-transport/v1', 'atom_ids': sorted(set(atom_ids)),
+        'removed_fields': removed,
+        'input_material_sha256': _judgment_material_digest(material),
+        'projected_material_sha256': _judgment_material_digest(result),
+        'notice': 'Only implementation source text and its display line/projection tables are withheld, '
+            'because every contracted atom in this batch requires image/state/event observations and none '
+            'requires code evidence. Full source remains archived with inventory/hashes; those are identity '
             'metadata, not supplied code. The complete task/specification/plan, original event states, '
-            'samples, images, actions, input edges, capture bounds and errors are unchanged. Judge '
-            'the exact atom_snapshot using actual native observations. Never infer a missing observation '
-            'from source labels or constants. This transport projection neither relaxes the contract '
-            'nor asserts evidence sufficiency; retain UNKNOWN for its actual unresolved gaps.'}
+            'samples, images, actions, input edges, capture bounds and errors are unchanged. Judge the '
+            'exact contracts using actual runtime observations. Never infer a missing observation from '
+            'source labels or constants. This transport projection neither relaxes a contract nor asserts '
+            'evidence sufficiency; retain UNKNOWN for its actual unresolved gaps.'}
     return result
 
 
@@ -252,6 +295,31 @@ def judgment_image_material(work, images):
             "and original evidence_ref index. Identical images do not prove continuous coverage "
             "or simultaneous state/image capture. Original files remain archived."))
     return material, unique
+
+
+def drop_judgment_history(material):
+    """Withhold earlier-round prompts from the judgment prompt.
+
+    ``rubric_specification.input.history`` carries the task prompt of every earlier round. A
+    judgment is about the current checkpoint's contracts and observations; the older prompts are
+    context the audit needs (to check requirement lineage) but the judge does not, and they are a
+    large, identical block in every judgment call. The frozen specification is untouched: this
+    returns a copy for transport only, and the omission is declared in the payload.
+    """
+    request = material.get("request.json")
+    specification = (request or {}).get("rubric_specification")
+    source = specification.get("input") if isinstance(specification, dict) else None
+    history = (source or {}).get("history")
+    if not isinstance(history, list) or not history:
+        return material
+    copied = deepcopy(material)
+    copied["request.json"]["rubric_specification"]["input"]["history"] = []
+    copied["judgment_history_omitted"] = {
+        "rounds": [row.get("checkpoint") for row in history if isinstance(row, dict)],
+        "notice": ("Earlier-round task prompts were removed from this judgment payload only. They are "
+                   "context for requirement lineage, not evidence for the current contracts; the frozen "
+                   "specification and the full history remain archived unchanged.")}
+    return copied
 
 
 def _compact_request_text(material):
@@ -767,8 +835,10 @@ def _compact_readable_runtime(material):
     return candidate if len(serialized(candidate)) < len(serialized(material)) else material
 
 
-def compact_judgment_material(material):
+def compact_judgment_material(material, *, drop_history=False):
     """Choose a smaller reversible transport; original request/runtime are never mutated."""
+    if drop_history:
+        material = drop_judgment_history(material)
     material = compact_request_material(material)
     material = compact_source_inventory(material)
     if not material.get('runtime.json') or any(
@@ -779,7 +849,8 @@ def compact_judgment_material(material):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
     if (material.get('judgment_atomic_scope') or material.get('judgment_check_scope')
-            or material.get('evidence_projection', {}).get('schema') == 'single-native-evidence-source-transport/v1'):
+            or material.get('evidence_projection', {}).get('schema')
+            == 'single-native-evidence-source-transport/v1'):
         return _compact_readable_runtime(material)
 
     best = _compact_runtime_subtrees(material)
