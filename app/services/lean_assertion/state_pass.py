@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -163,6 +164,8 @@ async def _run_plan(page, url, plan) -> dict:
                 result = await _eval(page, step["assert_trace_js"], "frames", frames)
                 record["trace"] = {"ok": result.get("ok"), "value": result.get("v"),
                                    "err": result.get("err"), "samples": len(frames)}
+                record["_trace_expression"] = step.get("assert_trace_js")
+                record["_trace_frames"] = frames[-3:]
                 if not result.get("ok"):
                     trace_error = result.get("err")
     if trace_error:
@@ -212,6 +215,71 @@ def ensure_start_step(plan: dict) -> dict:
     return plan
 
 
+
+# A predicate that compares a SPATIAL spread against a temporal tolerance can never pass:
+# `mx-mn` over all particle coordinates includes the object's own length (x from -5 to 5), so
+# `max - min < 1e-4` is false no matter how still the object is. Measured on T149, where three
+# atoms came out FAIL for exactly this reason while the sampled positions were bit-identical
+# frame after frame -- the evaluator's bug would have been recorded as the game's failure.
+_SPATIAL_UNDER_TEMPORAL = re.compile(
+    r"\(?\s*(mx\s*-\s*mn|max\s*-\s*min|spread)\s*\)?\s*<\s*(1e-\d|[0-9.]+)")
+_GEOM_BOUNDS = re.compile(r"(mx|mn|min|max)\s*=\s*Math\.(min|max)\([^)]*\bp\.[xyz]")
+
+
+def _geometry_vs_tolerance(expression: str) -> str | None:
+    """Detect a stillness predicate that measures spatial extent instead of change over time."""
+    if not expression or not _SPATIAL_UNDER_TEMPORAL.search(expression):
+        return None
+    if not _GEOM_BOUNDS.search(expression):
+        return None
+    return ("this predicate compares a spatial extent (max-min over all coordinates) against a "
+            "tolerance, which includes the object's own size and can never hold; a stillness "
+            "requirement must compare each sample against the previous one")
+
+
+def _self_consistency(trace_expression: str, frames: list) -> str | None:
+    """Run the predicate on a trivially satisfied reference shape and see if it can ever be true.
+
+    A predicate that cannot return true even when handed a hand-built, obviously-correct sample is
+    broken by construction. This is the direct answer to the T149 case: the assertion compared a
+    spatial extent against a tolerance, so no input could satisfy it -- but only a positive control
+    catches that shape generically, because the error is not a text pattern.
+
+    We do not try to decide the atom this way. We only refuse to publish a FAIL that the predicate
+    would produce for *any* input.
+    """
+    if not trace_expression or not frames:
+        return None
+    import json as _json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        return None
+    # A reference sample: every frame identical to the last real one. Nothing moves, nothing
+    # changes -- the weakest possible input. If the predicate returns false here too, it cannot be
+    # telling "still" from "moving"; if it returns true, it at least admits a still world, and a
+    # real FAIL then means "the world moved".
+    frozen = [{"t": 0, "S": frames[-1].get("S") if isinstance(frames[-1], dict) else frames[-1]}]
+    program = ("let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>{"
+               "const {frames,expr}=JSON.parse(s);"
+               "try{const f=new Function('return ('+expr+')')();"
+               "process.stdout.write(JSON.stringify({ok:true,value:f(frames)===true}))}"
+               "catch(e){process.stdout.write(JSON.stringify({ok:false,err:String(e).slice(0,150)}))}});")
+    try:
+        done = subprocess.run([node, "-e", program], input=_json.dumps({"frames": frozen, "expr": trace_expression}),
+                              text=True, capture_output=True, timeout=20)
+        result = _json.loads(done.stdout)
+    except Exception:
+        return None
+    if not result.get("ok"):
+        return None
+    if result.get("value") is True:
+        return None
+    return ("the predicate returns false even for a fully frozen sample (every frame identical), so "
+            "it cannot distinguish a still world from a moving one; a FAIL from it says nothing "
+            "about the game")
+
 def _plan_sanity(record: dict) -> dict:
     """Cheap self-check on a plan's assertion before trusting its verdict.
 
@@ -230,6 +298,14 @@ def _plan_sanity(record: dict) -> dict:
         return {"ok": False, "why": "precondition threw: " + str(precondition.get("err"))}
     if record.get("trace") is not None and not record["trace"].get("ok"):
         return {"ok": False, "why": "trace predicate threw: " + str(record["trace"].get("err"))}
+    if record.get("trace") is not None and record["trace"].get("value") is False:
+        expression = str(record.get("_trace_expression") or "")
+        bad = _geometry_vs_tolerance(expression)
+        if bad:
+            return {"ok": False, "why": bad}
+        vacuous = _self_consistency(expression, record.get("_trace_frames") or [])
+        if vacuous:
+            return {"ok": False, "why": vacuous}
     assertion = record.get("assert")
     if assertion is not None and not assertion.get("ok"):
         return {"ok": False, "why": "assertion threw: " + str(assertion.get("err"))}
