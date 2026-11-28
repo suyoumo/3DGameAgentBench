@@ -259,7 +259,7 @@ def project_native_evidence_material(material):
                 entry['omission'] = 'native_evidence_transport'
             entry['source_text_supplied'] = False
     result['evidence_projection'] = {
-        'schema': 'single-native-evidence-source-transport/v1', 'atom_ids': sorted(set(atom_ids)),
+        'schema': 'batch-native-evidence-source-transport/v1', 'atom_ids': sorted(set(atom_ids)),
         'removed_fields': removed,
         'input_material_sha256': _judgment_material_digest(material),
         'projected_material_sha256': _judgment_material_digest(result),
@@ -849,8 +849,9 @@ def compact_judgment_material(material, *, drop_history=False):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
     if (material.get('judgment_atomic_scope') or material.get('judgment_check_scope')
-            or material.get('evidence_projection', {}).get('schema')
-            == 'single-native-evidence-source-transport/v1'):
+            or material.get('evidence_projection', {}).get('schema') in (
+                'single-native-evidence-source-transport/v1',
+                'batch-native-evidence-source-transport/v1')):
         return _compact_readable_runtime(material)
 
     best = _compact_runtime_subtrees(material)

@@ -222,6 +222,10 @@ class Settings(BaseSettings):
     # "unsafe" still blocks all scenes.
     downgrade_uncertain_bridge: bool = True
 
+    # Earlier-round task prompts are context for requirement lineage, not evidence for the
+    # current contracts, and they are a large identical block in every judgment call.
+    drop_judgment_history: bool = True
+
     model_config = {"env_prefix": "ARENA_"}
 
 
