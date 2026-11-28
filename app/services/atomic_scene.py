@@ -684,6 +684,25 @@ def _status(parts):
             else "UNKNOWN" if "UNKNOWN" in statuses else "PASS")
 
 
+def judged_only_status(parts):
+    """The parent's status from its JUDGED atom cases only, plus what that reading rests on.
+
+    Parallel reading to ``_status``, never a replacement. ``_status`` requires every atom to be
+    decided, which makes a 166-atom regression parent almost always UNKNOWN; this reading says
+    what the decided atoms already establish and reports how much of the parent that covers.
+
+    Returns ``(status, judged, undecided)`` where status is PASS only when every judged case
+    passed AND at least one case was judged. No judged case returns None: a parent nobody could
+    measure must never read as PASS.
+    """
+    statuses = [p.get("score_status", p["status"]) for p in parts if p.get("atom_id") is not None]
+    judged = [s for s in statuses if s in {"PASS", "FAIL"}]
+    undecided = len(statuses) - len(judged)
+    if not judged:
+        return None, 0, undecided
+    return ("FAIL" if "FAIL" in judged else "PASS"), len(judged), undecided
+
+
 def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
     """Reject fabricated pointers. Evidence absence is handled separately as UNKNOWN."""
     if not isinstance(refs, list):
@@ -1502,10 +1521,14 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                 "failure_category": "spec_unavailable",
                                 "judge_reasoning": "No published specification for this criterion "
                                                    "(parent not published by decomposition); not evaluated.",
-                                "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": []})
+                                "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": [],
+                                "judged_only_status": None, "judged_atom_cases": 0,
+                                "undecided_atom_cases": 0})
                 continue
             raise InvalidAttempt("parent rubric has no atomic or unresolved diagnostics")
         status = _status(parts)
+        # Parallel reading over judged cases only; the strict status above stays authoritative.
+        judged_only, judged_cases, undecided_cases = judged_only_status(parts)
         atoms = []
         for atom_id in dict.fromkeys(p["atom_id"] for p in parts if p["atom_id"] is not None):
             cases = [p for p in parts if p["atom_id"] == atom_id]
@@ -1527,6 +1550,11 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                         "judgments_completed": (bool(required_cases) and not incomplete
                                                 and not any(p["atom_id"] is None for p in parts)),
                         "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
+                        # Published ALONGSIDE the strict scene_status, never instead of it. A None
+                        # status means no case was judged and this parent contributes no reading.
+                        "judged_only_status": judged_only,
+                        "judged_atom_cases": judged_cases,
+                        "undecided_atom_cases": undecided_cases,
                         "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
                         "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
                         "diagnostics": parts, "atoms": atoms})

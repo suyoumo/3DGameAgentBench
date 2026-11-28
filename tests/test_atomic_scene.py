@@ -128,6 +128,32 @@ def test_shared_scene_has_independent_atom_results_and_preserves_metadata(status
         {"scenario_id": "shot", "kind": "image", "event_index": 1}]
 
 
+@pytest.mark.parametrize("statuses,strict,judged_only,judged_count", [
+    (["PASS", "PASS"], "PASS", "PASS", 2),
+    (["PASS", "UNKNOWN"], "UNKNOWN", "PASS", 1),
+    (["FAIL", "UNKNOWN"], "FAIL", "FAIL", 1),
+    (["FAIL", "PASS"], "FAIL", "FAIL", 2),
+    (["UNKNOWN", "UNKNOWN"], "UNKNOWN", None, 0),
+])
+def test_judged_only_reads_judged_cases_beside_the_strict_status(statuses, strict, judged_only, judged_count):
+    """The parallel reading exists so a 166-atom regression parent is not silently "no result".
+
+    It must never manufacture a PASS: no judged case yields None, not PASS, and every row keeps
+    the strict status it would have had.
+    """
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    for check, status in zip(raw['scenarios'][0]['checks'], statuses, strict=True):
+        check.update(status=status, reasoning=f'Observed child result: {status}',
+                     unknown_reason='Insufficient observation coverage' if status == 'UNKNOWN' else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec, statuses.index(status))
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
+    assert result["scene_status"] == strict
+    assert result["judged_only_status"] == judged_only
+    assert result["judged_atom_cases"] == judged_count
+    assert result["undecided_atom_cases"] == 2 - judged_count
+
 @pytest.mark.parametrize("defect", ["missing", "duplicate", "unknown_case"])
 def test_judge_must_return_each_atomic_case_once(defect):
     spec = specification(cases=["standing", "moving"])

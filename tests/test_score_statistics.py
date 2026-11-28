@@ -232,3 +232,40 @@ def test_round_identity_validation():
         summarize_round_scores([row, row], 1)
     with pytest.raises(ValueError, match="exceeds"):
         summarize_round_scores([{**row, "checkpoint": 2}], 1)
+
+
+def judged(cid, status, weight=1, track="public", judged_cases=1, undecided=0):
+    return {"criterion_id": cid, "weight": weight, "rubric_track": track,
+            "judged_only_status": status, "judged_atom_cases": judged_cases,
+            "undecided_atom_cases": undecided}
+
+
+def test_judged_only_excludes_undecided_parents_instead_of_scoring_them_zero():
+    """A parent with 160 undecided atoms must not read as "no result" when 3 were judged.
+
+    The strict reading of the same set is 0: the point of the parallel track is to say what the
+    judged atoms establish, and to report the coverage that statement rests on.
+    """
+    from app.services.score_statistics import judged_only_track
+    result = judged_only_track([judged("p1", "PASS", weight=3, judged_cases=3, undecided=160),
+                                judged("p2", None, weight=1, judged_cases=0, undecided=5)])["public"]
+    assert result["score"] == 1.0
+    assert (result["declared"], result["decided"]) == (2, 1)
+    assert result["coverage"] == 0.75
+    assert result["not_decided"] == ["p2"]
+    assert result["undecided_atom_cases"] == 165 and result["judged_atom_cases"] == 3
+
+
+def test_judged_only_never_turns_an_unjudged_parent_into_a_pass():
+    from app.services.score_statistics import judged_only_track
+    result = judged_only_track([judged("p", None, judged_cases=0, undecided=9)])["public"]
+    assert result["score"] is None and result["decided"] == 0 and result["coverage"] == 0
+    assert result["not_decided"] == ["p"]
+
+
+def test_judged_only_counts_a_failure_as_failure_with_the_failed_parent_weight():
+    from app.services.score_statistics import judged_only_track
+    result = judged_only_track([judged("p", "FAIL", weight=3, judged_cases=2, undecided=1),
+                                judged("q", "PASS", weight=1)])["combined"]
+    assert result["score"] == 0.25 and (result["passed"], result["failed"]) == (1, 1)
+    assert result["coverage"] == 1.0
