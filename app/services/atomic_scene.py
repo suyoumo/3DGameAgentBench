@@ -684,6 +684,36 @@ def _status(parts):
             else "UNKNOWN" if "UNKNOWN" in statuses else "PASS")
 
 
+# Host-validation failures that MAY be isolated to the one check that caused them. A reply whose
+# evidence points at the wrong slot is a formatting defect in that check: its siblings are still
+# usable, and voiding the whole reply only costs coverage.
+ISOLATABLE_VALIDATION_ERRORS = frozenset({
+    "atomic evidence reference is out of range",
+    "evidence reference needs exactly one event_index or sample_index",
+    "invalid host evidence record",
+    "evidence refs must be an array",
+    "evidence reference is out of range",
+})
+# Violations that must void the whole reply, never be isolated. A PASS whose only support comes
+# from a PREPARED page claims the game behaves a certain way without ever exercising it; isolating
+# that would silently accept exactly the fake PASS the guard exists to stop. Measured: with
+# isolation swallowing every error, tests/test_atomic_plugin_runtime.py::
+# test_prepared_state_cannot_supply_atomic_PASS_evidence went from raising to returning a result.
+PROTOCOL_VIOLATION_MARKERS = ("no evidence from the original game",
+                              "state alone is insufficient",
+                              "require genuine observations",
+                              "require rendered evidence",
+                              "prepared")
+
+
+def isolatable_validation_error(error) -> bool:
+    """True only for a per-check formatting defect, never for a protocol violation."""
+    text = str(getattr(error, "detail", error)).lower()
+    if any(marker in text for marker in PROTOCOL_VIOLATION_MARKERS):
+        return False
+    return any(kind in text for kind in ISOLATABLE_VALIDATION_ERRORS)
+
+
 def judged_only_status(parts):
     """The parent's status from its JUDGED atom cases only, plus what that reading rests on.
 
@@ -1399,7 +1429,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 resolved = _runtime_refs(refs, records[scenario.id], work,
                                          allow_navigation=bindings[key].trigger_phase == "navigation")
             except InvalidAttempt as error:
-                if isolate_check_failures and key not in isolated:
+                if isolate_check_failures and key not in isolated and isolatable_validation_error(error):
                     isolated[key] = str(error.detail)
                     continue
                 raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: {error.detail}") from error
@@ -1408,7 +1438,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
                                          runtime=records[scenario.id], work=work)
             except InvalidAttempt as error:
-                if isolate_check_failures and key not in isolated:
+                if isolate_check_failures and key not in isolated and isolatable_validation_error(error):
                     isolated[key] = str(error.detail)
                     continue
                 raise

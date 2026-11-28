@@ -1187,3 +1187,31 @@ def test_host_flags_mutating_reads_and_writes_in_evidence_expressions():
     assert any(f["kind"] == "write" and f["field"].startswith("actions[0]") for f in findings)
     clean = readonly_violations(Plan.model_validate(candidate(spec)))
     assert clean == []
+
+
+def test_isolation_never_swallows_a_protocol_violation():
+    """Per-check isolation exists to save sibling verdicts from a formatting defect.
+
+    It must not rescue a PASS whose support comes from a prepared page: that is the fake-PASS
+    shape the guard exists to stop. Measured: with isolation swallowing every validation error,
+    test_atomic_plugin_runtime::test_prepared_state_cannot_supply_atomic_PASS_evidence went from
+    raising to returning a result.
+    """
+    from app.services.atomic_scene import isolatable_validation_error
+    from app.services.scene_harness import InvalidAttempt
+
+    def reject(detail):
+        return InvalidAttempt(detail)
+
+    # A per-check formatting defect is isolatable.
+    assert isolatable_validation_error(reject("atomic evidence reference is out of range"))
+    assert isolatable_validation_error(
+        reject("evidence reference needs exactly one event_index or sample_index"))
+    # A protocol violation is not, however it is phrased.
+    for detail in ("No evidence from the original game after an actual input/time action.",
+                   "Image/video obligations require rendered evidence after input/time; state alone is insufficient.",
+                   "Runtime obligations require genuine observations or contract-required rendered measurements.",
+                   "prepared state failed validation"):
+        assert not isolatable_validation_error(reject(detail)), detail
+    # An unrecognized error is not isolatable either: silence is not a default.
+    assert not isolatable_validation_error(reject("something nobody has seen before"))
