@@ -80,10 +80,20 @@ def plan_prompt(*, task_prompt: str, schema_snapshots: dict, atoms: list[dict]) 
         "it must not throw. Reference only fields that appear in the snapshots below, using their",
         "observed types.",
         "",
+        "Every feasible plan MUST also declare assertion_kind, because a false assertion means",
+        "different things and only you know which one you wrote:",
+        '  "stillness"    the world must stay put. False = it moved. (positive control applies)',
+        '  "invariance"   a quantity must not change across samples. False = it drifted. (same)',
+        '  "reachability" a LATER state must be reached (night 2, a score, a phase). False most',
+        "                 often means your steps never got there, which is not a game failure, so",
+        "                 the host reports UNKNOWN instead of FAIL. Use this whenever the assertion",
+        "                 names a state that is not already true at the start.",
+        '  "final_state"  the end state is wrong. False = FAIL.',
+        "",
         "Reply with JSON only:",
-        '{"plans": [{"atom_id": "...", "feasible": true, "steps": [...],',
-        '            "precondition_js": "...", "assert_js": "...", "record": ["field.path"],',
-        '            "note": "one sentence"},',
+        '{"plans": [{"atom_id": "...", "feasible": true, "assertion_kind": "final_state",',
+        '            "steps": [...], "precondition_js": "...", "assert_js": "...",',
+        '            "record": ["field.path"], "note": "one sentence"},',
         '           {"atom_id": "...", "feasible": false, "infeasible_reason": "needs_visual: ..."}]}',
         "Exactly one entry per input atom. feasible=false must start its reason with one of: "
         + ", ".join(sorted(INFEASIBLE_ROUTES)) + ".",
@@ -170,6 +180,10 @@ def classify_result(verdict: str, *, feasible: bool, precondition_met: bool) -> 
         return {"covered": True, "decisive": True, "reason": "state_assertion"}
     if verdict == "PRECONDITION_UNMET":
         return {"covered": False, "decisive": False, "reason": "precondition_not_reached"}
+    if verdict == "TARGET_NOT_REACHED":
+        # The scripted run never arrived at the state the assertion names. The game may be fine;
+        # the plan gave up. This is the arrival channel's problem, not a violation.
+        return {"covered": False, "decisive": False, "reason": "target_state_not_reached"}
     if verdict == "ASSERT_ERROR":
         return {"covered": False, "decisive": False, "reason": "assertion_error"}
     if verdict == "RUNTIME_ERROR":

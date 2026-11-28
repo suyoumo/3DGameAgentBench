@@ -266,3 +266,42 @@ def test_a_lean_side_atom_keeps_its_own_top_level_text():
     shown = _prompt_atom(1, atom)
     assert shown["check"] == "hud shows the order" and shown["do"] == "press E"
     assert shown["fields_from_contract"] == ["tolerance", "when"]
+
+
+def test_a_reachability_predicate_is_not_scored_as_the_games_failure():
+    """Measured on T026: three atoms asserted "now at night 2/3 ready" and the scripted run
+    never got there.
+
+    Before this, a false reachability assertion became FAIL (a game defect the game did not
+    have) and the positive control turned it into assertion_error (a predicate defect it did not
+    have). It is neither: the plan gave up. The channel must say so and hand the atom to the
+    arrival route.
+    """
+    from app.services.lean_assertion import classify_result
+    from app.services.lean_assertion.state_pass import _self_consistency
+
+    frames = [{"t": 0, "S": {"phase": "ready", "nightNumber": 1}}]
+    reached_later = ("frames => frames.some(f => f.S && f.S.nightNumber === 2 "
+                     "&& f.S.phase === 'ready')")
+    # The positive control must not fire: being false at the start is the whole point.
+    assert _self_consistency(reached_later, frames, assertion_kind="reachability") is None
+    # But it still fires for a stillness predicate, which is what it exists for.
+    still = "frames => frames.every(f => f.S.phase === 'frozen-never')"
+    assert _self_consistency(still, frames, assertion_kind="stillness") is not None
+    # And it keeps firing when the kind is not declared, for backward compatibility.
+    assert _self_consistency(still, frames) is not None
+
+    classified = classify_result("TARGET_NOT_REACHED", feasible=True, precondition_met=True)
+    assert classified == {"covered": False, "decisive": False,
+                          "reason": "target_state_not_reached"}
+
+
+def test_the_planner_is_told_that_a_false_reachability_assertion_is_not_a_failure():
+    from app.services.lean_assertion import plan_prompt
+
+    prompt = plan_prompt(task_prompt="t", schema_snapshots={"ready": {"phase": "ready"}},
+                         atoms=[{"atom_id": "a1", "check": "night 2 starts"}])
+    assert '"assertion_kind"' in prompt
+    for kind in ("stillness", "invariance", "reachability", "final_state"):
+        assert kind in prompt
+    assert "UNKNOWN instead of FAIL" in prompt

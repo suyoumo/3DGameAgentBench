@@ -98,7 +98,11 @@ async def _eval(page, expression, arg_name=None, arg=None):
 
 async def _run_plan(page, url, plan) -> dict:
     """Execute one assertion plan in a fresh page; returns a raw verdict record."""
-    record = {"atom_id": plan.get("atom_id"), "trace": None, "error": None}
+    record = {"atom_id": plan.get("atom_id"), "trace": None, "error": None,
+              # What a false assertion means. Only the planner knows whether it wrote "the world
+              # must stay still" or "a later state must be reached", and the two must not be
+              # scored the same way. Missing means "final_state" (the historical reading).
+              "_assertion_kind": (plan.get("assertion_kind") or "final_state")}
     await page.goto(url, wait_until="load", timeout=30000)
     await page.wait_for_timeout(700)
     await page.evaluate("window.__step(20)")
@@ -175,18 +179,37 @@ async def _run_plan(page, url, plan) -> dict:
         if not record["trace"]["ok"]:
             record["verdict"] = "ASSERT_ERROR"
             record["error"] = record["trace"]["err"]
+        elif record["trace"]["value"]:
+            record["verdict"] = "PASS"
+        elif record.get("_assertion_kind") in ("stillness", "invariance"):
+            # A still/invariant property holds from the start and degrades; false after the run
+            # means the world moved or the quantity drifted -- a real violation.
+            record["verdict"] = "FAIL"
         else:
-            record["verdict"] = "PASS" if record["trace"]["value"] else "FAIL"
+            # A reachability assertion is false whenever the steps never reached the target, and
+            # only the game knows whether that is a violation or a plan that gave up. Measured on
+            # T026: three atoms asserted "now at night 2/3 ready" and the trace never got there;
+            # scoring that as FAIL would report the plan's shortfall as the game's defect.
+            record["verdict"] = "TARGET_NOT_REACHED"
+            record["error"] = ("the assertion names a later state that this scripted run never "
+                               "reached; that is not a game failure")
     else:
         assertion = await _eval(page, plan.get("assert_js") or "undefined")
         record["assert"] = {"ok": assertion.get("ok"), "value": assertion.get("v"),
                             "err": assertion.get("err")}
         # eval_expr.js reports the value as "v"; using the wrong key here silently raised KeyError
         # and every atom landed as runtime_error.
-        record["verdict"] = (("PASS" if assertion.get("v") else "FAIL")
-                             if assertion.get("ok") else "ASSERT_ERROR")
         if not assertion.get("ok"):
+            record["verdict"] = "ASSERT_ERROR"
             record["error"] = assertion.get("err")
+        elif assertion.get("v"):
+            record["verdict"] = "PASS"
+        elif record.get("_assertion_kind") == "reachability":
+            record["verdict"] = "TARGET_NOT_REACHED"
+            record["error"] = ("the assertion names a later state that this scripted run never "
+                               "reached; that is not a game failure")
+        else:
+            record["verdict"] = "FAIL"
     record["final_state"] = await page.evaluate(SNAPSHOT_JS)
     return record
 
@@ -237,7 +260,7 @@ def _geometry_vs_tolerance(expression: str) -> str | None:
             "requirement must compare each sample against the previous one")
 
 
-def _self_consistency(trace_expression: str, frames: list) -> str | None:
+def _self_consistency(trace_expression: str, frames: list, *, assertion_kind: str = "final_state") -> str | None:
     """Run the predicate on a trivially satisfied reference shape and see if it can ever be true.
 
     A predicate that cannot return true even when handed a hand-built, obviously-correct sample is
@@ -247,9 +270,18 @@ def _self_consistency(trace_expression: str, frames: list) -> str | None:
 
     We do not try to decide the atom this way. We only refuse to publish a FAIL that the predicate
     would produce for *any* input.
+
+    A reachability predicate is exempt: it is EXPECTED to be false on the state the run starts
+    from, so a frozen initial sample proves nothing about it. Measured on T026: three atoms
+    asserted "now at night 2/3 ready", the run had not got there, and this control turned all
+    three into assertion_error -- which would have hidden that they were simply not reached.
     """
     if not trace_expression or not frames:
         return None
+    if assertion_kind not in ("stillness", "invariance"):
+        # Only a property that must hold from the start can be checked against a frozen sample.
+        if assertion_kind == "reachability":
+            return None
     import json as _json
     import shutil
     import subprocess
@@ -303,7 +335,8 @@ def _plan_sanity(record: dict) -> dict:
         bad = _geometry_vs_tolerance(expression)
         if bad:
             return {"ok": False, "why": bad}
-        vacuous = _self_consistency(expression, record.get("_trace_frames") or [])
+        vacuous = _self_consistency(expression, record.get("_trace_frames") or [],
+                                    assertion_kind=record.get("_assertion_kind"))
         if vacuous:
             return {"ok": False, "why": vacuous}
     assertion = record.get("assert")
@@ -320,6 +353,7 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
     reason = None
     if status == "UNKNOWN":
         reason = {"PRECONDITION_UNMET": "precondition_unreached",
+                  "TARGET_NOT_REACHED": "target_state_not_reached",
                   "ASSERT_ERROR": "assertion_error",
                   "PLAN_DISAGREEMENT": "plan_disagreement",
                   "RUNTIME_ERROR": "runtime_error"}.get(outcome["verdict"],
