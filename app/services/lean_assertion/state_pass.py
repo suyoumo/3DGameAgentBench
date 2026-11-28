@@ -328,6 +328,14 @@ async def _run_plan(page, url, plan) -> dict:
         if not record["trace"]["ok"]:
             record["verdict"] = "ASSERT_ERROR"
             record["error"] = record["trace"]["err"]
+        elif not record["trace"].get("samples"):
+            # An empty window satisfies every `frames.every(...)` predicate in JS, so a trace the
+            # frame budget left with zero samples would publish PASS ("nothing moved" -- because
+            # nothing was looked at). Measured with steps [{wait:12000},{trace:600}]: verdict PASS,
+            # samples 0. No samples means nothing was measured, which is UNKNOWN.
+            record["verdict"] = "NO_SAMPLES"
+            record["error"] = ("the trace collected no samples (the frame budget was already "
+                               "spent), so the predicate was evaluated against an empty window")
         elif record["trace"]["value"]:
             record["verdict"] = "PASS"
         elif record.get("_assertion_kind") in ("stillness", "invariance"):
@@ -503,6 +511,7 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
     if status == "UNKNOWN":
         reason = {"PRECONDITION_UNMET": "precondition_unreached",
                   "TARGET_NOT_REACHED": "target_state_not_reached",
+                  "NO_SAMPLES": "trace_window_empty",
                   "ASSERT_ERROR": "assertion_error",
                   "PLAN_DISAGREEMENT": "plan_disagreement",
                   "RUNTIME_ERROR": "runtime_error"}.get(outcome["verdict"],

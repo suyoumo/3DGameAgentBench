@@ -23,6 +23,7 @@ asserted. A run that could not produce a state snapshot is UNKNOWN, not PASS.
 """
 from __future__ import annotations
 
+from app.services.lean_assertion.state_pass import settle
 import hashlib
 import json
 import re
@@ -204,7 +205,7 @@ async def evaluate_determinism(*, entry: Path, snapshot_js: str) -> dict:
     """Same seed twice must agree; a different seed must not change the exported state."""
     from playwright.async_api import async_playwright
     from app.config import browser_launch_args
-    from app.services.lean_assertion.state_pass import settle, _serve
+    from app.services.lean_assertion.state_pass import _serve
 
     server, url = _serve(entry)
     try:

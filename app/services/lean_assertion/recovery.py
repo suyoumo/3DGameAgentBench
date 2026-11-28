@@ -96,19 +96,47 @@ def merge(results, decided, *, criteria):
               if part.get("status") in {"PASS", "FAIL"}}
     if not wanted:
         return results, {}
-    out, notes, refused = [], {}, set()
+    out, notes, refused, blocked_reason = [], {}, set(), {}
     for row in results:
         criterion_id = row["criterion_id"]
         parts = row.get("diagnostics") or []
         if not any(part.get("atom_id") in wanted for part in parts):
             out.append(row)
             continue
-        atom_statuses = {}
+        # An atom is replaceable only when EVERY case of it was UNKNOWN and nothing else stands
+        # in the way. Three separate refusals, each measured as a false-PASS route:
+        #
+        #  * more than one frozen case: the channel decides ONE case (its own id), so replacing a
+        #    two-case atom would drop the other case and shrink required_case_count from 2 to 1 --
+        #    measured turning an UNKNOWN/UNKNOWN atom into PASS with coverage 1.0. In the golden20
+        #    corpus 80% of atoms with cases have more than one.
+        #  * score_status present: aggregate_atomic sets score_status="UNKNOWN" +
+        #    score_exclusion_reason="unmet_prerequisite" when a prerequisite did not PASS. Such an
+        #    atom is UNKNOWN only because something it depends on failed, so a channel verdict on
+        #    it would report a PASS behind a failed prerequisite -- measured score 0.0 -> 0.25.
+        #  * a non-UNKNOWN status anywhere: an already-decided case must never be overwritten.
+        by_atom = {}
         for part in parts:
-            atom_statuses.setdefault(part.get("atom_id"), set()).add(part.get("status"))
-        replaceable = {atom_id for atom_id in wanted
-                       if atom_id in atom_statuses and atom_statuses[atom_id] == {"UNKNOWN"}}
-        refused |= {atom_id for atom_id in wanted if atom_id in atom_statuses} - replaceable
+            atom_id = part.get("atom_id")
+            if atom_id is None:
+                continue
+            by_atom.setdefault(atom_id, []).append(part)
+        replaceable = set()
+        for atom_id in wanted:
+            cases = by_atom.get(atom_id)
+            if not cases:
+                continue
+            statuses = {part.get("status") for part in cases}
+            if statuses != {"UNKNOWN"}:
+                blocked_reason[atom_id] = "a case of this atom is already decided"
+            elif len(cases) > 1:
+                blocked_reason[atom_id] = f"{len(cases)} frozen cases; the channel decides one"
+            elif any(part.get("score_status") or part.get("score_exclusion_reason")
+                     or part.get("prerequisite_cases") for part in cases):
+                blocked_reason[atom_id] = "the atom is UNKNOWN only because a prerequisite failed"
+            else:
+                replaceable.add(atom_id)
+        refused |= set(blocked_reason)
         if not replaceable:
             out.append(row)
             continue
@@ -120,14 +148,26 @@ def merge(results, decided, *, criteria):
                 # dimension/category/role come from the specification's diagnostic, not from the
                 # channel: a channel that names its own metadata could relabel the atom.
                 if not any(m.get("atom_id") == atom_id for m in merged if isinstance(m, dict)):
-                    meta = {key: part.get(key) for key in ("dimension", "category", "role", "case_text")}
-                    merged.append({**meta, **decided[atom_id], "criterion_id": criterion_id})
+                    # `contract` decides required_evidence at publication; dropping it
+                    # published required_evidence=[] for atoms whose frozen contract demands
+                    # rendered evidence. `case_text` is the frozen text, not the channel's None.
+                    # parent_row() reads dimension/category/role unconditionally, so those keys
+                    # must be present even when their value is None. Only case_text and contract
+                    # are taken from the frozen diagnostic when it has something to add.
+                    meta = {key: part.get(key) for key in ("dimension", "category", "role")}
+                    if part.get("case_text"):
+                        meta["case_text"] = part["case_text"]
+                    if part.get("contract"):
+                        meta["contract"] = part["contract"]
+                    merged.append({**decided[atom_id], **meta, "criterion_id": criterion_id})
                     notes.setdefault(criterion_id, []).append(atom_id)
             else:
                 merged.append(part)
         out.append(parent_row(by_criterion[criterion_id], merged))
     if refused:
         notes["not_replaced"] = sorted(refused)
+    if blocked_reason:
+        notes["not_replaced_reasons"] = blocked_reason
     return out, notes
 
 

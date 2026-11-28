@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import math
@@ -2722,15 +2723,33 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # precondition_unreachable is 59% of every infeasible reason measured, and in the 8-atom
         # T026 real run EVERY infeasible atom was that class.
         from app.services.lean_assertion import recovery as lean_recovery
+
+        async def lean_model_call(messages, lean_harness, lean_timeout):
+            """Adapt the production worker to the message-list shape the lean channels use.
+
+            The channels call ``model_call(messages, harness_id, timeout)`` because their own tests
+            and tools pass a three-argument closure. The production default is
+            ``invoke_json(work, prompt, name, harness_id, timeout, ...)``, so calling it with the
+            channel's shape raised "missing 2 required positional arguments" and every lean call
+            silently became a no-op (state channel) or a PLAN_ERROR (arrival channel). Measured by
+            calling invoke_json with the old shape.
+            """
+            prompt = ("\n\n".join(m.get("content") or "" for m in messages)
+                      if isinstance(messages, list) else str(messages))
+            return await model_call(work, prompt, "lean", lean_harness, lean_timeout)
+
+        # Kept so a lean row that the evidence contract cannot describe is dropped instead of
+        # discarding a judgment the judge already produced.
+        judged_results = copy.deepcopy(results)
         results, recovery_summary = await lean_recovery.recover(
             results=results, specification=rubric_specification, criteria=criteria,
             source=source, entry=entry, task_prompt=task_prompt,
-            model_call=model_call, harness_id=harness_id, timeout=timeout)
+            model_call=lean_model_call, harness_id=harness_id, timeout=timeout)
         if lean_recovery.arrival_candidates(results):
             results, arrival_summary = await lean_recovery.recover_arrival(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
-                model_call=model_call, harness_id=harness_id, timeout=timeout,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
                 shot_root=work / "lean-arrival")
             recovery_summary = {**recovery_summary, "arrival": arrival_summary}
         metadata["lean_route_recovery"] = recovery_summary
@@ -2739,10 +2758,30 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
             raise InvalidAttempt("evaluator code changed during scene evaluation; no result published")
-        metadata.update(attach_evidence_contracts(
-            results, work=work, harness_id=harness_id,
-            spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
-            plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+        try:
+            metadata.update(attach_evidence_contracts(
+                results, work=work, harness_id=harness_id,
+                spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+                plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+        except Exception as error:
+            # A lean row whose evidence-reference shape the contract does not accept must not
+            # destroy a judgment the judge already produced: measured, an arrival verdict raised
+            # "invalid host evidence record" here and the whole attempt was discarded. Drop back
+            # to the pre-lean results, say so, and publish the validated verdict.
+            if "judged_results" not in locals():
+                raise
+            write_json(work / "lean-contract-rejected.json",
+                       {"error": f"{type(error).__name__}: {error}"[:2000],
+                        "note": "the lean rows were discarded; the pre-lean judgment is published"})
+            metadata["lean_route_recovery"] = {
+                **(metadata.get("lean_route_recovery") or {}),
+                "contract_rejected": f"{type(error).__name__}: {error}"[:500],
+                "discarded": True}
+            results = judged_results
+            metadata.update(attach_evidence_contracts(
+                results, work=work, harness_id=harness_id,
+                spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+                plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
     await emit("scene_valid", "Independent judgments recorded; disagreements remain UNKNOWN and scores remain diagnostic")

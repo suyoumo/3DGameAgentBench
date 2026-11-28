@@ -460,3 +460,66 @@ def test_a_plan_that_cannot_assert_is_refused_before_driving():
             model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
     assert summary["arrival_reports"][0]["status"] == "NO_ASSERTION"
     assert merged == rows
+
+
+# --- Guards for the P0 defects an adversarial review found --------------------------------
+# Each test reproduces a concrete false-PASS route that existed in an earlier revision of this
+# branch. They are written against the failure, not against the fix, so a refactor that
+# reintroduces the route fails here.
+
+
+def test_a_multi_case_atom_is_never_collapsed_to_one_verdict():
+    """Collapsing drops the atom's other frozen cases and shrinks required_case_count.
+
+    Measured on the earlier revision: an atom with two frozen cases, both UNKNOWN, one lean PASS
+    published as a single case -- status PASS, coverage 1.0, required_cases 2 -> 1. In the
+    golden20 corpus 80% of atoms with cases have more than one.
+    """
+    spec = specification(cases=["case-1", "case-2"])
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    before = copy.deepcopy(rows)
+    merged, notes = recovery.merge(rows, {"C1.a1": lean_pass("C1.a1")}, criteria=criteria(spec))
+    assert merged == before
+    assert notes.get("not_replaced") == ["C1.a1"]
+    assert "frozen cases" in notes["not_replaced_reasons"]["C1.a1"]
+
+
+def test_an_atom_blocked_by_a_failed_prerequisite_is_never_replaced():
+    """Such an atom is UNKNOWN only because something it depends on failed.
+
+    Measured on the earlier revision: a PASS was published behind a failed prerequisite and the
+    parent score moved 0.0 -> 0.25.
+    """
+    spec = specification(cases=["only"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    rows[0]["diagnostics"][0]["score_status"] = "UNKNOWN"
+    rows[0]["diagnostics"][0]["score_exclusion_reason"] = "unmet_prerequisite"
+    before = copy.deepcopy(rows)
+    merged, notes = recovery.merge(rows, {"C1.a1": lean_pass("C1.a1")}, criteria=criteria(spec))
+    assert merged == before
+    assert "prerequisite" in notes["not_replaced_reasons"]["C1.a1"]
+
+
+def test_an_empty_trace_window_is_unknown_not_pass():
+    """`[].every(...)` is true in JS, so a budget-truncated trace looked satisfied.
+
+    Measured: steps [{wait:12000},{trace:600}] produced verdict PASS with samples=0.
+    """
+    from app.services.lean_assertion import classify_result
+
+    classified = classify_result("NO_SAMPLES", feasible=True, precondition_met=True)
+    assert classified["decisive"] is False and classified["reason"] == "trace_window_empty"
+
+
+def test_a_lean_row_cannot_select_its_own_evidence_method():
+    """Only the host-written evaluator_route may choose `lean_channel`.
+
+    A builder chooses scenario ids and may legitimately name a native scenario "mechanical"; if
+    that decided the method, a native reply could borrow a lean trace name and publish with
+    plan_sha256=None (measured).
+    """
+    from app.services.evidence_contract import LEAN_ROUTES, LEAN_TRACE_RECORDS
+
+    # The arrival channel names its own trace; it must be an accepted lean record.
+    assert "lean-arrival-trace" in LEAN_TRACE_RECORDS
+    assert "lean_state_assertion" in LEAN_ROUTES

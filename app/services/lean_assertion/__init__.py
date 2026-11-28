@@ -190,6 +190,10 @@ def classify_result(verdict: str, *, feasible: bool, precondition_met: bool) -> 
         # The scripted run never arrived at the state the assertion names. The game may be fine;
         # the plan gave up. This is the arrival channel's problem, not a violation.
         return {"covered": False, "decisive": False, "reason": "target_state_not_reached"}
+    if verdict == "NO_SAMPLES":
+        # The window was empty, so the predicate was evaluated against nothing. `frames.every(...)`
+        # is true for an empty array, which is how a budget-truncated trace published PASS.
+        return {"covered": False, "decisive": False, "reason": "trace_window_empty"}
     if verdict == "ASSERT_ERROR":
         return {"covered": False, "decisive": False, "reason": "assertion_error"}
     if verdict == "RUNTIME_ERROR":

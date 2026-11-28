@@ -127,8 +127,8 @@ LEAN_SCENARIOS = frozenset({"lean_state_assertion", "combined_state_screenshot",
                             "geometry_proxy", "mechanical", "repeated_run"})
 # The trace each lean channel writes. A lean diagnostic cites one of these by name instead of an
 # event/sample index, because the trace file -- not a scene runtime record -- is its evidence.
-LEAN_TRACE_RECORDS = frozenset({"lean-assertion-trace", "combined-log", "proxy-log",
-                                "mechanical-log", "repeated-run-log"})
+LEAN_TRACE_RECORDS = frozenset({"lean-assertion-trace", "lean-arrival-trace", "combined-log",
+                                "proxy-log", "mechanical-log", "repeated-run-log"})
 REQUIRED_FIELDS = (
     "contract_version", "protocol_version", "evaluation_mode", "evidence_method",
     "evidence_protocol", "judge_model", "judge_harness", "reasoning_effort",
@@ -310,8 +310,11 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             has_source = any(ref.get("kind") == "source" for ref in refs)
             has_runtime = any(ref.get("kind") != "source" for ref in refs)
             temporal = diagnostic.get("temporal_evidence") or {}
-            if (diagnostic.get("evaluator_route") in LEAN_ROUTES
-                    or diagnostic.get("scenario_id") in LEAN_SCENARIOS):
+            # Keyed on the host-written evaluator_route ONLY. A builder chooses scenario ids and
+            # may legitimately name a native scenario "mechanical" or "geometry_probe"; letting
+            # that decide the method would let a native scene reply borrow a lean trace name and
+            # drop its own plan/runtime binding (measured: accepted with plan_sha256=None).
+            if diagnostic.get("evaluator_route") in LEAN_ROUTES:
                 # A lean channel's pass/fail is a real browser observation, but it has no scene
                 # plan or runtime record to describe, and its refs name a channel trace rather
                 # than an event/sample index. Validating them as scene refs would reject every
