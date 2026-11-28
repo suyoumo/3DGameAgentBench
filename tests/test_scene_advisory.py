@@ -385,3 +385,29 @@ def test_only_the_atom_scope_shows_affected_checks_to_the_auditor():
     assert 'affected_checks' not in legacy
     assert 'affected_checks' in json.dumps(ScopedSceneAdvisoryAudit.model_json_schema())
     assert audit_model('scenario') is SceneAdvisoryAudit and audit_model('atom') is ScopedSceneAdvisoryAudit
+
+
+def test_uncertain_bridge_can_be_downgraded_without_losing_the_unsafe_block():
+    """uncertain + downgrade -> execute and label; unsafe -> still withheld; strict -> withheld."""
+    from app.services.scene_advisory import bridge_downgrade
+    spec, plan = two_scene_spec()
+
+    def bridge(safety):
+        return validate_scene_audit({'checked_scenario_ids': [s.id for s in plan.scenarios],
+                                     'bridge_safety': safety, 'bridge_reason': 'shared bridge inspected',
+                                     'issues': []}, plan)
+
+    uncertain, unsafe = bridge('uncertain'), bridge('unsafe')
+
+    strict_plan, strict_blocked = safe_subplan(plan, uncertain)
+    assert not strict_plan.scenarios and strict_blocked
+
+    lenient_plan, lenient_blocked = safe_subplan(plan, uncertain, allow_uncertain_bridge=True)
+    assert [s.id for s in lenient_plan.scenarios] == [s.id for s in plan.scenarios]
+    assert not lenient_blocked
+    assert bridge_downgrade(uncertain, allow_uncertain_bridge=True)['executed_with_uncertain_bridge'] is True
+    assert bridge_downgrade(uncertain, allow_uncertain_bridge=False) is None
+    assert bridge_downgrade(unsafe, allow_uncertain_bridge=True) is None
+
+    blocked_plan, blocked = safe_subplan(plan, unsafe, allow_uncertain_bridge=True)
+    assert not blocked_plan.scenarios and blocked

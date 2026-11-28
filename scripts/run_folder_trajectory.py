@@ -317,12 +317,24 @@ async def freeze_specification(item, data, path):
         if "rubric_candidate" in item:
             from scripts.prepare_hardbench_v5 import review_candidate
 
-            try:
-                artifact = await review_candidate(
-                    item["rubric_candidate"], item["decomposition_request"], item["criteria"], destination,
-                    harness=data["decomposition_harness"], timeout=data["judge_timeout"])
-            except (ValueError, JudgeUnmeasurable, InvalidAttempt) as error:
-                raise InvalidDecomposition(f"HardBench v5 review not published: {error}") from error
+            review_harness = _review_harness(data)
+            key = _review_cache_key(item["rubric_candidate"], item["decomposition_request"],
+                                    item["criteria"], review_harness)
+            cached = _review_from_cache(key)
+            if cached is not None:
+                artifact = cached["artifact"]
+                (destination / "cache-hit.json").write_text(
+                    json.dumps({"cache_key": key, "harness": cached.get("harness")}), encoding="utf-8")
+                (destination / "detailed_rubrics.json").write_text(
+                    json.dumps(artifact, ensure_ascii=False), encoding="utf-8")
+            else:
+                try:
+                    artifact = await review_candidate(
+                        item["rubric_candidate"], item["decomposition_request"], item["criteria"], destination,
+                        harness=review_harness, timeout=data["judge_timeout"])
+                except (ValueError, JudgeUnmeasurable, InvalidAttempt) as error:
+                    raise InvalidDecomposition(f"HardBench v5 review not published: {error}") from error
+                _store_review(key, artifact, review_harness)
         else:
             artifact = await decompose_rubrics(item["decomposition_request"], destination,
                                               harness_id=data["decomposition_harness"], timeout=data["judge_timeout"],
@@ -338,6 +350,72 @@ async def freeze_specification(item, data, path):
     save(path, data)
     return artifact
 
+
+
+REVIEW_CACHE_ENV = "HARDBENCH_REVIEW_CACHE"
+
+def _review_cache_dir():
+    """Cross-model cache for the specification review.
+
+    The review reads only the task package (candidate + request + criteria) and never the
+    evaluated model's artifact, so its result is identical for every model given the same
+    content and the same reviewer identity. Sharing it across models/run-ids/sharding removes
+    N_model x duplicated reviews per task without changing any verdict.
+    """
+    import os
+    configured = os.environ.get(REVIEW_CACHE_ENV)
+    return Path(configured).expanduser() if configured else None
+
+
+def _review_harness(data):
+    """Reviewer identity for the specification review.
+
+    The review cannot change the candidate and only emits diagnostics, so its reasoning depth
+    does not affect the rubric. HARDBENCH_REVIEW_LOWER_EFFORT=1 drops the Codex @xhigh suffix
+    (same model, medium effort); the resulting harness is recorded in the artifact and in the
+    publication binding, so the run identity stays truthful.
+    """
+    import os
+    harness = data["decomposition_harness"]
+    if os.environ.get("HARDBENCH_REVIEW_LOWER_EFFORT", "").strip() in {"1", "true", "yes"}:
+        harness = harness.removesuffix(CODEX_XHIGH_SUFFIX)
+    return harness
+
+
+def _review_cache_key(candidate, request, criteria, harness):
+    import hashlib
+    payload = json.dumps({"candidate": candidate, "request": request, "criteria": criteria,
+                          "harness": harness, "schema": "spec-review-cache/v1"},
+                         sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _review_from_cache(key):
+    cache = _review_cache_dir()
+    if cache is None:
+        return None
+    path = cache / f"{key}.json"
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    if record.get("cache_key") != key or not isinstance(record.get("artifact"), dict):
+        return None
+    return record
+
+
+def _store_review(key, artifact, harness):
+    cache = _review_cache_dir()
+    if cache is None:
+        return
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / f"{key}.json"
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps({"cache_key": key, "harness": harness, "artifact": artifact},
+                                 ensure_ascii=False), encoding="utf-8")
+    staged.replace(path)
 
 def submission_payload(args, data, item, *, arena_evaluator_sha256=None):
     source, entry = checkpoint_source(data, item) if data.get("isolated_checkpoints") else (data["root"], item["entry"])
@@ -718,10 +796,49 @@ async def execute(args, data, path):
         print(json.dumps({"complete": data["summary"]["complete"], "source_unchanged": data["source_unchanged"]}), flush=True)
 
 
+
+def runtime_preflight(data, spec_path):
+    """Record, per checkpoint, which evidence channels the artifact can actually support.
+
+    Runs before any build/audit/judgment is paid for. The result is advisory routing data
+    (state route available? does input move exported state? does the page load?) written next to
+    the spec, so a run can send state-only atoms to the deterministic assertion pass and stop
+    sending a game with no state export through the full state-evidence pipeline.
+    """
+    import subprocess
+    results = {}
+    for item in data["rounds"]:
+        source, entry = checkpoint_source(data, item)
+        target = (Path(source) / entry).resolve()
+        record = {"round": item["round"], "entry": str(target)}
+        if not target.is_file():
+            record["error"] = "entry missing"
+            results[item["round"]] = record
+            continue
+        try:
+            completed = subprocess.run(
+                [sys.executable, str(REPOSITORY / "scripts/preflight_game_runtime.py"), str(target)],
+                capture_output=True, text=True, timeout=180, cwd=str(REPOSITORY))
+            record["exit"] = completed.returncode
+            if completed.returncode == 0:
+                record.update(json.loads(completed.stdout))
+            else:
+                record["error"] = completed.stderr[-2000:]
+        except Exception as error:  # noqa: BLE001 - preflight must never block the run
+            record["error"] = f"{type(error).__name__}: {error}"
+        results[item["round"]] = record
+    out = spec_path.with_name(spec_path.stem + ".runtime-preflight.json")
+    out.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out, results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path)
     parser.add_argument("--preflight-only", action="store_true")
+    parser.add_argument("--runtime-preflight", action="store_true",
+                        help="Also record each checkpoint's usable evidence channels (loads, exports state, "
+                             "tracks input) before evaluation; advisory routing data, never a verdict")
     parser.add_argument("--id")
     parser.add_argument("--report-dir", type=Path,
                         help="Store a rubric_cp_v1 report and its reviewed specifications here")
@@ -735,6 +852,11 @@ def main():
     if args.accept_evaluation_code_change and not args.resume:
         parser.error("--accept-evaluation-code-change requires --resume")
     data = prepare(args.spec.resolve())
+    if args.runtime_preflight:
+        out, results = runtime_preflight(data, args.spec.resolve())
+        print(json.dumps({"runtime_preflight": str(out),
+                          "rounds": {str(k): (v.get("advice") or {}).get("state_route", v.get("error", "unknown"))
+                                     for k, v in results.items()}}, ensure_ascii=False))
     if args.allow_arena_version_difference and data.get("scoring_protocol") != RUBRIC_CP_PROTOCOL:
         parser.error("--allow-arena-version-difference requires rubric_cp_v1")
     source_chars = {}

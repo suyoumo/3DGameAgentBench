@@ -111,6 +111,56 @@ def anthropic_response_text(provider):
     return "".join(texts)
 
 
+def openai_stream_envelope(raw):
+    """Rebuild the single-choice envelope from complete OpenAI SSE events."""
+    model = finish = usage = None
+    answer, reasoning, event = [], [], []
+    done = False
+    for line in raw.split(b"\n")[:-1]:
+        line = line.removesuffix(b"\r")
+        if line in (b"data: [DONE]", b"data:[DONE]"):
+            # Kimi terminates the sentinel line with LF but sends no empty line.
+            _require(not event and not done, "invalid provider stream end")
+            done = True
+            continue
+        if line.startswith(b"data:"):
+            event.append(line[5:].removeprefix(b" "))
+        if line or not event:
+            continue
+        data = b"\n".join(event)
+        event.clear()
+        _require(not done, "unexpected event after stream end")
+        chunk = json.loads(data)
+        _require(isinstance(chunk, dict) and not chunk.get("error"), "invalid provider stream chunk")
+        chunk_model = chunk.get("model")
+        if chunk_model is not None:
+            _require(isinstance(chunk_model, str) and bool(chunk_model.strip())
+                     and model in (None, chunk_model), "inconsistent provider stream model")
+            model = chunk_model
+        choices = chunk.get("choices")
+        _require(isinstance(choices, list) and len(choices) <= 1, "invalid provider stream choices")
+        chunk_usage = chunk.get("usage")
+        if choices:
+            choice = choices[0]
+            _require(finish is None and isinstance(choice, dict) and choice.get("index") == 0
+                     and isinstance(choice.get("delta"), dict), "invalid provider stream choice")
+            delta = choice["delta"]
+            for field, target in (("content", answer), ("reasoning_content", reasoning)):
+                text = delta.get(field)
+                if text is not None:
+                    _require(isinstance(text, str), "invalid provider stream text")
+                    target.append(text)
+            finish = choice.get("finish_reason")
+            chunk_usage = choices[0].get("usage", chunk_usage)
+        if chunk_usage is not None:
+            _require(isinstance(chunk_usage, dict), "invalid provider stream usage")
+            usage = chunk_usage
+    _require(not event and done and model and finish in ("stop", "length"), "incomplete provider stream")
+    return {"model": model, "usage": usage, "choices": [{
+        "message": {"content": "".join(answer), "reasoning_content": "".join(reasoning)},
+        "finish_reason": finish}]}
+
+
 def _verify_capacity_check(path, process, payload, request):
     """A capacity receipt proves admission only; its response is never a verdict."""
     from app.services.deepseek_judge import (
@@ -182,12 +232,12 @@ def verify_invocation(path, *, require_completed=True):
     _require(payload.get("model") == process.get("model"), "request model mismatch")
     token_field = "max_tokens"
     if process.get("transport") == "openai-chat-direct":
-        from app.services.terra_judge import MODEL, request_parameters
-        token_field = "max_completion_tokens"
-        _require(protocol == "openai" and process.get("api_protocol") == protocol and payload["model"] == MODEL
+        from app.services.terra_judge import HARNESSES, output_token_field, request_parameters
+        token_field = output_token_field(payload["model"])
+        _require(protocol == "openai" and process.get("api_protocol") == protocol and payload["model"] in HARNESSES.values()
                  and type(payload.get(token_field)) is int and payload[token_field] > 0
                  and {k: v for k, v in payload.items() if k not in {"model", "messages"}}
-                 == request_parameters(payload[token_field])
+                 == request_parameters(payload[token_field], payload["model"])
                  and "request_parameters" in process, "invalid direct judge request")
     _require(payload.get("temperature") == process.get("temperature") and
              payload.get(token_field) == process.get("max_output_tokens"), "request generation settings mismatch")
@@ -238,7 +288,7 @@ def verify_invocation(path, *, require_completed=True):
         _require(not require_completed, "invocation did not complete")
         return result
     _require(raw is not None, "completed invocation has no wire response")
-    provider = json.loads(raw)
+    provider = openai_stream_envelope(raw) if payload.get("stream") is True else json.loads(raw)
     _require(isinstance(provider, dict), "provider envelope is not an object")
     _require(provider == _read_record(path / "api-response.json"), "API envelope mismatch")
     _require(provider.get("model") == process.get("actual_model") == process.get("model"), "provider model mismatch")

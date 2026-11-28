@@ -1293,8 +1293,16 @@ def validate_atomic_evidence(atom, check, resolved, *, binding, runtime, work):
 
 
 def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path | None = None,
-                     *, blocked_cases=None, unjudged_scenarios=()):
-    """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics."""
+                     *, blocked_cases=None, unjudged_scenarios=(), isolate_check_failures=False):
+    """Aggregate cases -> atoms -> original parents, retaining all fixed diagnostics.
+
+    isolate_check_failures=True keeps a check whose evidence fails host validation from
+    invalidating the whole judgment: that check becomes UNKNOWN with
+    unknown_reason=host_validation_rejected and its siblings keep their verdicts.
+    The rejected check's outcome is unchanged (UNKNOWN either way); only the blast
+    radius shrinks. Structural failures (missing/duplicate scenarios, wrong check
+    count, runtime coverage) still raise, because they make the whole reply unusable.
+    """
     check_coverage(plan, specification, blocked_cases=blocked_cases)
     if verdict.get("valid") is not True:
         raise InvalidAttempt(verdict.get("issues", ["judge rejected attempt"]))
@@ -1332,6 +1340,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
         if not isinstance(checks, list) or len(checks) != len(expected):
             raise InvalidAttempt(f"{scenario.id}: judge omitted or duplicated atom/case checks")
         seen, parts = set(), []
+        isolated = {}
         for raw_check in checks:
             if not isinstance(raw_check, dict):
                 raise InvalidAttempt("invalid atomic check judgment")
@@ -1341,9 +1350,15 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             seen.add(key)
             status, reasoning = raw_check.get("status"), raw_check.get("reasoning")
             if status not in {"PASS", "FAIL", "UNKNOWN"} or not isinstance(reasoning, str) or not reasoning.strip():
+                if isolate_check_failures and key not in isolated:
+                    isolated[key] = "invalid atomic status or empty reasoning"
+                    continue
                 raise InvalidAttempt("invalid atomic status or empty reasoning")
             unknown_reason = raw_check.get("unknown_reason")
             if status == "UNKNOWN" and (not isinstance(unknown_reason, str) or not unknown_reason.strip()):
+                if isolate_check_failures and key not in isolated:
+                    isolated[key] = "UNKNOWN requires an explicit unknown_reason"
+                    continue
                 raise InvalidAttempt("UNKNOWN requires an explicit unknown_reason")
             ref_data = manifest[key]
             atom = ref_data["atom"]
@@ -1354,10 +1369,19 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 resolved = _runtime_refs(refs, records[scenario.id], work,
                                          allow_navigation=bindings[key].trigger_phase == "navigation")
             except InvalidAttempt as error:
+                if isolate_check_failures and key not in isolated:
+                    isolated[key] = str(error.detail)
+                    continue
                 raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: {error.detail}") from error
             failure_basis = raw_check.get("failure_basis")
-            validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
-                                     runtime=records[scenario.id], work=work)
+            try:
+                validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
+                                         runtime=records[scenario.id], work=work)
+            except InvalidAttempt as error:
+                if isolate_check_failures and key not in isolated:
+                    isolated[key] = str(error.detail)
+                    continue
+                raise
             observed_status = status
             prerequisite_cases = [{"atom_id": p.atom_id, "case_id": p.case_id,
                                    "status": case_status[(p.atom_id, p.case_id)]}
@@ -1399,6 +1423,24 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                   missing_feature_evidence=deepcopy(raw_check["missing_feature_evidence"]))
             parts.append(diagnostic)
             case_status[key] = score_status
+        for key, detail in isolated.items():
+            # Host validation rejected this check's evidence. It was UNKNOWN-or-worse
+            # anyway; recording it here keeps its siblings' verdicts instead of
+            # voiding the whole reply.
+            ref_data = manifest[key]
+            atom = ref_data["atom"]
+            parts.append({
+                "id": f"{key[0]}/{key[1]}", "scenario_id": scenario.id,
+                "criterion_id": ref_data["criterion_id"], "atom_id": key[0], "case_id": key[1],
+                "case_text": ref_data["case_text"],
+                "dimension": atom["dimension"], "category": atom["category"], "role": atom["role"],
+                "contract": deepcopy(atom["contract"]),
+                "status": "UNKNOWN", "reasoning": "Host validation rejected this judgment: " + detail,
+                "judgment_completed": False,
+                "unknown_reason": "host_validation_rejected",
+                "evidence_refs": [],
+            })
+            case_status[key] = "UNKNOWN"
         diagnostics.extend(parts)
         scene_status[scenario.id] = _status(parts)
     for parent in specification["detailed_rubrics"]["rubrics"]:
