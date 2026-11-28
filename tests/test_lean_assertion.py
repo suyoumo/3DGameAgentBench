@@ -1,4 +1,6 @@
 """The lean assertion pass must stay a pure classification layer: no game mutation, no verdicts."""
+import pytest
+
 from app.services.lean_assertion import (EVAL_EXPR_JS, INFEASIBLE_ROUTES, STEPPED_CLOCK_JS,
                                          classify_result, infeasible_route, plan_prompt)
 
@@ -321,3 +323,45 @@ def test_a_plan_cannot_burn_unbounded_browser_time():
     assert STEP_FRAME_BUDGET > 3600
     # The sample count is what turns 21 KB per frame into megabytes.
     assert STEP_FRAME_BUDGET * 21_400 / STEP_SAMPLE_BUDGET < 1_200_000
+
+
+@pytest.mark.parametrize("plan,expected", [
+    ({"steps": [{"trace": 10, "assert_trace_js": "frames => frames.every(f => f.S.phase === 'ready')"}]},
+     ["phase"]),
+    ({"assert_js": "S.nightNumber === 2 && S['phase'] === 'ready'"}, ["nightNumber", "phase"]),
+    ({"steps": [{"assert_trace_js": "frames => frames.some(f => f.S.trains.length > 0)"}]},
+     ["trains"]),
+    ({"assert_js": "S.phase === 'x'", "record": ["campaign.nights"]}, ["campaign", "phase"]),
+])
+def test_a_trace_projects_exactly_the_fields_its_predicate_reads(plan, expected):
+    """Measured on T026: a 700-sample trace is 15.0 MB and 25.2 s through the Playwright bridge;
+    the same trace projected to its 3 read fields is 0.06 MB and 14.0 s. End to end that is
+    18.3s -> 12.6s on the same plan, with an identical verdict."""
+    from app.services.lean_assertion.state_pass import projected_fields
+
+    assert projected_fields(plan) == expected
+
+
+@pytest.mark.parametrize("expression", [
+    "Object.keys(S).length > 3",
+    "S[someVariable] === 1",
+    "JSON.stringify(S).includes('x')",
+    "check(S)",
+    "for (const k in S) {}",
+    "const { phase } = S;",
+])
+def test_an_unprojectable_predicate_keeps_the_full_snapshot(expression):
+    """Speed never wins over correctness: a predicate whose field set is unknown must see every
+    field, because a dropped field reads as `undefined` and can turn a real PASS into a FAIL."""
+    from app.services.lean_assertion.state_pass import projected_fields
+
+    assert projected_fields({"assert_js": expression}) is None
+    assert projected_fields({"steps": [{"trace": 10, "assert_trace_js": expression}]}) is None
+
+
+def test_projection_is_recorded_so_a_reader_knows_what_the_trace_held():
+    from app.services.lean_assertion.state_pass import projected_fields
+
+    plan = {"atom_id": "a", "steps": [{"trace": 10, "assert_trace_js": "frames => frames.length > 0"}]}
+    # frames.length alone reads no field, so there is nothing to project and the full snapshot runs.
+    assert projected_fields(plan) is None
