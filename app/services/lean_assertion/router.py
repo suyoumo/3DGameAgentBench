@@ -40,9 +40,20 @@ ROUTES = {
     # The samples were too sparse or too short to prove it. A stepped-frame trace has no such
     # gap: it reads every Nth frame, including velocity history.
     "insufficient_evidence": ("F1_state_assertion", "a stepped-frame trace, not sparse timed samples"),
+    # The judged state was never reached, so the atom was never tested. Measured on T149 this is
+    # the largest single reason (3 of 9 unknown cases). The arrival controller drives the game
+    # into the required state with a state-feedback policy instead of a fixed script.
+    "unmet_completion_precondition": ("arrival", "a controller that reaches the required pre-state"),
+    # Two independent judgments disagreed and the third slot could not break the tie. Re-running
+    # a channel cannot settle it; this needs a third independent judgment, which the repeat
+    # fusion already buys (scene_repeat._majority). Listed so it is not mistaken for a channel gap.
+    "repeat_disagreement": ("judging", "a third independent judgment; not an evidence-channel gap"),
     # Not an evaluator problem in either vocabulary: the artifact must export the quantity.
     "state_field_missing": ("artifact_gap", "the product must export this field; not an evaluator problem"),
 }
+
+# Reasons that are a judging outcome, not a reachable-evidence gap: no channel should claim them.
+NOT_A_CHANNEL_GAP = frozenset({"repeat_disagreement", "missing_judgment"})
 
 # Which channels are actually implemented today, so a route can be marked actionable or not.
 AVAILABLE = {"F1_state_assertion", "F3_visual", "F6_static", "F5_statistical", "geometry", "arrival"}
@@ -68,4 +79,4 @@ def route_summary(plans: list) -> dict:
     return dict(counts.most_common())
 
 
-__all__ = ["ROUTES", "AVAILABLE", "route_for", "route_summary"]
+__all__ = ["ROUTES", "AVAILABLE", "NOT_A_CHANNEL_GAP", "route_for", "route_summary"]

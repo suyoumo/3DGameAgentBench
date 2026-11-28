@@ -35,7 +35,7 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS):
     Returns ``[(criterion_id, atom_id, case_id, diagnostic, route)]``. Only cases the host
     actually failed to judge are considered; a decisive case is never re-run.
     """
-    from app.services.lean_assertion.router import route_for
+    from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
 
     out, seen = [], set()
     for row in results:
@@ -46,10 +46,16 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS):
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
-            if reason not in reasons:
-                continue
+            if reason in NOT_A_CHANNEL_GAP:
+                continue  # a judging outcome; a channel has nothing to add
             route = route_for({"feasible": False, "infeasible_reason": reason})
             if not route["available"]:
+                continue
+            # The state channel is what this pass runs; a reason that routes anywhere else is
+            # reported in the summary instead of being run through the wrong channel.
+            if route["channel"] != "F1_state_assertion":
+                continue
+            if reasons is not None and reason not in reasons:
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, route))

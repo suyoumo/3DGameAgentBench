@@ -239,3 +239,37 @@ def test_a_lean_verdict_publishes_under_its_own_evidence_method(tmp_path):
     # A scene reply may still cite its own host record of kind event.
     scene["evidence_refs"] = [{"kind": "event", "record": "navigation"}]
     validate_evidence_contract(scene)
+
+
+def test_the_router_covers_the_reasons_real_runs_publish():
+    """Measured on T149: the reasons a real run publishes are not the planner's vocabulary.
+
+    Before both vocabularies were in the table, every real case fell to "unclassified" and no
+    channel was ever offered. This pins the mapping the real data needs.
+    """
+    from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
+
+    measured = {"insufficient_evidence": "F1_state_assertion",
+                "unplannable_adapter_route": "F1_state_assertion",
+                "unplannable_capacity": "F1_state_assertion",
+                "unmet_completion_precondition": "arrival",
+                "state_field_missing": "artifact_gap"}
+    for reason, channel in measured.items():
+        assert route_for({"feasible": False, "infeasible_reason": reason})["channel"] == channel
+    # A judging outcome is not an evidence gap and must not be handed to a channel.
+    assert "repeat_disagreement" in NOT_A_CHANNEL_GAP
+    assert route_for({"feasible": False, "infeasible_reason": "repeat_disagreement"})["channel"] == "judging"
+
+
+def test_this_pass_only_offers_cases_its_own_channel_owns():
+    """An arrival-shaped gap must be reported, not run through the state channel."""
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "unmet_completion_precondition"
+    # The arrival-shaped atom is not offered to the state channel; its insufficient-evidence
+    # sibling still is.
+    assert [row[1] for row in recovery.candidates(rows)] == ["C1.a2"]
+    summary = recovery.recovery_summary(rows, rows, {"C1.a1": {
+        **lean_pass("C1.a1"), "status": "NOT_PLANNED",
+        "unknown_reason": "unmet_completion_precondition"}})
+    assert summary["routed"] == {"arrival": ["C1.a1"]}
