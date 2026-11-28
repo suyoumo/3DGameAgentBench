@@ -118,7 +118,7 @@ class Contract(Strict):
     conditions: list[Text]
     input_or_trigger: Text
     expected: Text
-    evidence: list[Evidence] = Field(min_length=1)
+    evidence: list[Evidence] = Field(default_factory=list)
     evidence_any_of: list[Annotated[list[Evidence], Field(min_length=1)]] = Field(
         default_factory=list,
         description="Optional alternative sufficient routes. Common evidence is always required; "
@@ -130,6 +130,12 @@ class Contract(Strict):
         default_factory=list,
         description="Optional acquisition examples, not required scored branches or pass conditions. "
                     "Do not move an original requirement here.")
+
+    @model_validator(mode="after")
+    def nonempty_evidence(self):
+        if not self.evidence and not self.evidence_any_of:
+            raise ValueError("evidence or evidence_any_of must be nonempty")
+        return self
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):

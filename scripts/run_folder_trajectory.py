@@ -201,7 +201,8 @@ def prepare(spec_path):
             raise ValueError("Direct judge API settings differ from trajectory binding")
     elif "judge_api" in spec:
         raise ValueError("Unexpected judge_api binding without a direct API selector")
-    rounds = compile_rounds(spec)
+    all_rounds = compile_rounds(spec)
+    rounds = all_rounds
     selected = list(zip(rounds, spec["rounds"]))
     if "evaluation_scope" in spec:
         if (not rubric_mode or spec["evaluation_scope"] != FINAL_CHECKPOINT_SCOPE
@@ -239,10 +240,20 @@ def prepare(spec_path):
                 item["rubric_specification"] = validate_checkpoint_specification(item, item["rubric_specification"], spec["decomposition_harness"])
                 item["rubric_specification_sha256"] = specification_hash(item["rubric_specification"])
     source_hashes = trajectory_source_hashes(spec, rounds)
+    prior_rounds = ([r for r in all_rounds if r["checkpoint"] < max(item["checkpoint"] for item in rounds)]
+                    if spec.get("isolated_checkpoints") and rounds else [])
+    for prior in prior_rounds:
+        prior_source, prior_entry = checkpoint_source(spec, prior)
+        if prior_entry not in scan_folder(str(prior_source))["entries"]:
+            raise ValueError(f"Missing entry: {prior['entry']}")
     prepared = {**spec, "rounds": rounds, "input_hashes": inputs, "source_hashes": source_hashes,
             "runner_sha256": digest(Path(__file__)),
             "judge_sha256": digest(REPOSITORY / "app/services/deprecated/judge.py") if scoring_mode == "legacy" else None,
             "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py") if scoring_mode == "legacy" else None}
+    if prior_rounds:
+        prepared["readonly_baseline_entries"] = {f"cp{r['checkpoint']:02d}": r["entry"] for r in prior_rounds}
+        if spec.get("evaluation_scope") == FINAL_CHECKPOINT_SCOPE:
+            prepared["readonly_baseline_hashes"] = trajectory_source_hashes(spec, prior_rounds)
     if rubric_mode:
         prepared["evaluation_code_hashes"] = {name: digest(REPOSITORY / name) for name in evaluator_files()}
     elif scoring_mode == "scene_harness":
@@ -365,6 +376,15 @@ def submission_payload(args, data, item, *, arena_evaluator_sha256=None):
             payload["checkpoint_bindings"] = {item["entry"]: data["checkpoint_bindings"][item["entry"]]}
         if data.get("evaluation_policy") is not None:
             payload["evaluation_policy"] = data["evaluation_policy"]
+        if data.get("isolated_checkpoints") and item["checkpoint"] > 1:
+            baselines = {}
+            for label, full_entry in sorted((data.get("readonly_baseline_entries") or {}).items()):
+                cp_num = int(label[2:])
+                if cp_num < item["checkpoint"]:
+                    prior_source, prior_entry = checkpoint_source(data, {"checkpoint": cp_num, "entry": full_entry})
+                    baselines[label] = {"root": str(prior_source), "entry": prior_entry}
+            if baselines:
+                payload["readonly_baselines"] = baselines
     return payload
 
 
@@ -393,6 +413,10 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
     if prepared.get("checkpoint_bindings") or previous.get("checkpoint_bindings"):
         keys += ["checkpoint_bindings", "checkpoint_binding_identities", "checkpoint_binding_hashes",
                  "evaluation_code_hashes", "progress_harness"]
+    if prepared.get("readonly_baseline_entries") or previous.get("readonly_baseline_entries"):
+        keys.append("readonly_baseline_entries")
+    if prepared.get("readonly_baseline_hashes") or previous.get("readonly_baseline_hashes"):
+        keys.append("readonly_baseline_hashes")
     for key in keys:
         if previous.get(key) != prepared.get(key):
             if accept_evaluation_code_change and key in EVALUATION_CODE_KEYS:
@@ -478,12 +502,16 @@ async def check_server_capabilities(client, data, *, allow_arena_version_differe
         if data.get("evaluation_policy") is not None:
             # An older Arena drops the field and would evaluate under its own behaviour instead.
             supported = supported and "evaluation_policy" in properties
+        if data.get("readonly_baseline_entries"):
+            supported = supported and "readonly_baselines" in properties
     except (httpx.HTTPStatusError, ValueError, KeyError, AttributeError, TypeError):
         supported = False
     if not supported:
         detail = "冻结评分规格与 scene 插件绑定" if rubric else "显式 scoring_mode"
         if data.get("evaluation_policy") is not None:
             detail += "与评估方法策略（evaluation_policy）"
+        if data.get("readonly_baseline_entries"):
+            detail += "与前轮只读基线（readonly_baselines）"
         raise RuntimeError(f"评测服务尚不支持{detail}；请重启更新后的评测服务，再运行本批次。")
     if rubric:
         require_loaded_evaluator(data["evaluator_sha256"])
@@ -704,7 +732,12 @@ async def execute(args, data, path):
         if local_summary:
             try:
                 current_sources = trajectory_source_hashes(data, data["rounds"])
-                data["source_unchanged"] = current_sources == data["source_hashes"]
+                unchanged = current_sources == data["source_hashes"]
+                if unchanged and "readonly_baseline_hashes" in data:
+                    prior_items = [{"checkpoint": int(k[2:]), "entry": v}
+                                   for k, v in sorted((data.get("readonly_baseline_entries") or {}).items())]
+                    unchanged = trajectory_source_hashes(data, prior_items) == data["readonly_baseline_hashes"]
+                data["source_unchanged"] = unchanged
             except (OSError, ValueError):
                 data["source_unchanged"] = False
             if not data["source_unchanged"]:

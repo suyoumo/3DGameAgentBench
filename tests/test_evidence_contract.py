@@ -101,7 +101,7 @@ def test_source_and_mixed_evidence_modes(tmp_path, refs, method, mode):
 def test_blocked_adapter_is_rejected_not_game_failure(tmp_path):
     row = result("BLOCKED_ADAPTER")
     row["scene_status"] = "EVALUATION_BLOCKED"
-    row["evidence_type"] = "spec_unavailable"
+    row["evidence_type"] = "adapter_withheld"
     contract, metadata = attach(tmp_path, row)
     assert contract["execution_status"] == "blocked_adapter"
     assert contract["admission_status"] == "rejected"

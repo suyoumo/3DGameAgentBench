@@ -33,6 +33,20 @@ def test_the_clauses_never_relax_the_contract_or_create_a_threshold():
         assert phrase in text, phrase
 
 
+def test_a_contract_field_name_is_the_quantity_not_the_only_access_path():
+    text = flat(PARENT_ANCHORED_JUDGING_RULES)
+    assert "A field name in contract.expected names the quantity, not the access path" in text
+    assert "that absence is not by itself insufficient evidence" in text
+    assert "does not soften a state requirement into a display requirement" in text
+
+
+def test_agreement_between_runs_is_read_within_one_sampling_interval():
+    text = flat(PARENT_ANCHORED_JUDGING_RULES)
+    assert "Agreement between runs" in text
+    assert "differ by no more than one sampling interval or one rendered frame" in text
+    assert "a difference larger than that is a deviation" in text
+
+
 def picked(name):
     return evaluation_policy.bindable(evaluation_policy.resolve("T149", requested=name))
 

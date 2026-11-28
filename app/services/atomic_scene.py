@@ -272,8 +272,10 @@ PARENT_ANCHORED_JUDGING_RULES = """
 PARENT-ANCHORED JUDGING (request.evaluation_policy.settings.judging_clauses = parent_anchored):
 These fixed clauses are the same for every task and model. They decide how much evidence a
 verdict needs and how a stated number is read. They never change contract.expected, never move
-a stated limit, and never turn an observed violation into PASS or UNKNOWN. Where a clause
-below differs from an earlier rule of this prompt, the clause governs.
+a stated limit, and never turn an observed violation into PASS or UNKNOWN. Apply Clauses A–D
+BEFORE reporting UNKNOWN for insufficient_evidence, ambiguous_specification or between-sample
+gaps: where a clause below differs from an earlier rule of this prompt (including "snapshots do
+not prove unobserved intervals"), the clause governs.
 
 A. Conditions the parent text does not state. The parent rubric text (rubrics[].original_text,
 the same text as criteria[].description) is the scoring requirement; an atom is a frozen
@@ -289,8 +291,14 @@ cannot be decided. Setting a condition aside never changes the kind of evidence
 contract.expected needs: the contract's evidence kinds and route stay required, a quantity the
 contract measures at run time must still be measured at run time (through any observation that
 measures that same quantity, not only through the variable the atom names), and original source
-cannot stand in for a measurement that was not taken. In reasoning, name each added condition
-you set aside and quote the parent text you relied on.
+cannot stand in for a measurement that was not taken. A field name in contract.expected names the
+quantity, not the access path: when the state export does not carry the exact field the contract
+names, the same quantity read through another observation that measures it (a sibling field, a
+node or entity table, an event record) decides the comparison, and that absence is not by itself
+insufficient evidence. This does not soften a state requirement into a display requirement: where
+the contract asks for the quantity itself, rendered text or a source string measures what is shown,
+not the value, and cannot decide it. In reasoning, name each added condition you set aside and quote the
+parent text you relied on.
 
 B. Reading a number that has no stated tolerance. A tolerance stated by the parent text or the
 contract always applies. A contract.tolerance.basis that only records that the original gives
@@ -298,13 +306,21 @@ no tolerance is not an ambiguity; apply these defaults and name this clause in r
 - A hard value ("within 2 s", "costs 20", "equals 1.0u") is judged strictly. A state value is
   read exactly at its sample; floating-point rounding is not a deviation. A time (a duration,
   deadline, period or instant) carries the measurement uncertainty of the cited evidence: one
-  rendered frame or one sampling interval, whichever is larger. A time inside the limit, or
+  rendered frame or one sampling interval, whichever is larger (when no regular sample interval
+  or frame-timestamp spacing is recorded in the evidence, one rendered frame is one nominal 60 Hz
+  browser frame, 1/60 s ≈ 16.7 ms). A time inside the limit, or
   outside it by no more than that uncertainty, satisfies the limit; a time outside it by more
   is a violation.
 - "about", "roughly" or "约" X allows ±10% of X.
 - "±N%" with no stated kind is relative error.
 - "differs by at least N%" with no stated denominator uses the compared baseline item as the
   denominator, or the larger value when no baseline is named.
+- Agreement between runs (a replay, a second attempt, two branches) with no stated tolerance is
+  read within the same uncertainty. Recorded times, counters and sampled values of the two runs
+  agree when they differ by no more than one sampling interval or one rendered frame of the
+  measurement (using recorded sample/frame spacing when present, or one nominal 60 Hz browser
+  frame, 1/60 s ≈ 16.7 ms, when unrecorded); a difference larger than that is a deviation. Identical values agree. Report the
+  two observed values in reasoning and name this clause.
 When the measurement uncertainty is larger than the stated quantity itself, the evidence cannot
 resolve the requirement: UNKNOWN with insufficient_evidence. A requirement that names no number
 keeps the qualitative rule above; this clause never creates a threshold.
@@ -325,6 +341,13 @@ the observed numbers in reasoning: the last samples before the reaction move tow
 signed rate reaches the limit before the first observation of the reaction; and the reaction
 is observed in the sample or event that follows. A reaction with no such approach, or an
 approach that would not reach the limit within that gap, leaves the earlier rules unchanged.
+
+When readonly_baseline_sources is supplied, use those prior-checkpoint files solely as read-only
+reference baselines for cross-round retention/comparison requirements of the current rubric (cite
+them via their readonly_baseline/cpXX/... path, source_file_sha256, and an exact quote, paired with
+current-checkpoint source_files or runtime evidence); never cite readonly_baseline/* alone as proof
+of current-checkpoint behavior, and never treat an earlier checkpoint's own standalone defect as a
+FAIL of the current checkpoint.
 """
 
 BUILD_RULES = """
@@ -385,7 +408,13 @@ window the contract observes instead of releasing it early; never bind trigger_p
 per-action bindings on a source-mode scenario that has no native actions; and when a contract
 is bounded by game time rather than host time, sample or observe the artifact's own clock
 because a fixed host wait is not game time. Adaptive fragments use the stricter bounds declared by their schema and
-frozen policy. Both preserve all captured images.
+frozen policy: adaptive mode releases held keys at every decision boundary (each fragment hold/wait is at most 5000 ms),
+so whenever a contract requires holding a key continuously across a trip or longer than 5 seconds, use acquisition_mode="fixed"
+with a continuous hold (up to 60000 ms) or key_down + wait + key_up instead of adaptive. Both preserve all captured images.
+driver_contract.image_budget and the action-count schema limit apply per scenario, not across the whole plan: split distinct
+atomic checks across separate compliant scenarios rather than crowding them, and use bounded wait observations (never until_js
+on expected arrival or after viewport x/y clicks whose target coordinates could miss a dynamic DOM row/button; derive exact
+CSS layout coordinates from source and use plain bounded wait ms instead) when exercising routes or replays.
 For necessary scoring prerequisites, use each atomic_check.prerequisites as a list of
 {"atom_id","case_id"} referencing checks owned by earlier scenarios. Select only the
 specific necessary behavior, and justify necessity in tests/source_evidence. Do not
@@ -761,7 +790,8 @@ def check_coverage(plan, specification, *, blocked_cases=None):
 
 # Reasons a sibling was never testable. They are test-design gaps: a settled FAIL
 # elsewhere cannot hide them, so the run stays incomplete.
-_UNJUDGED_GAP_REASONS = {"unplannable_adapter_route", "unresolved_specification", "capability_unavailable"}
+UNPLANNABLE_ROUTE_REASONS = frozenset({"unplannable_adapter_route", "unplannable_capacity"})
+_UNJUDGED_GAP_REASONS = UNPLANNABLE_ROUTE_REASONS | {"unresolved_specification", "capability_unavailable"}
 
 
 def _status(parts):
@@ -793,20 +823,42 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
             location += f" source {ref['path']!r}"
             from app.services.scene_harness import project_source_for_model, source_bundle
             request = json.loads((work / 'request.json').read_text())
-            sources, _ = source_bundle(work / 'source', request['entry'])
-            text = sources.get(ref['path'])
-            path = (work / 'source' / ref['path']).resolve()
-            if text is None or not path.is_relative_to((work / 'source').resolve()):
+            is_baseline = ref['path'].startswith('readonly_baseline/')
+            if is_baseline:
+                parts = ref['path'].split('/', 2)
+                manifest_path = work / 'source' / '.readonly_baseline' / 'manifest.json'
+                if len(parts) != 3 or not re.fullmatch(r'cp\d{2,3}', parts[1]) or not manifest_path.is_file():
+                    raise InvalidAttempt(f'{location}: path was not supplied as readonly baseline source')
+                baselines = json.loads(manifest_path.read_text(encoding='utf-8')).get('baselines') or {}
+                b_info = baselines.get(parts[1])
+                b_root = (work / 'source' / '.readonly_baseline' / parts[1]).resolve()
+                if not isinstance(b_info, dict) or not b_root.is_dir():
+                    raise InvalidAttempt(f'{location}: path was not supplied as readonly baseline source')
+                b_sources, _ = source_bundle(b_root, b_info['entry'])
+                rel_key = parts[2]
+                text = b_sources.get(rel_key)
+                path = (b_root / rel_key).resolve()
+                allowed_root = b_root
+            else:
+                sources, _ = source_bundle(work / 'source', request['entry'])
+                rel_key = ref['path']
+                text = sources.get(rel_key)
+                path = (work / 'source' / rel_key).resolve()
+                allowed_root = (work / 'source').resolve()
+            if text is None or not path.is_relative_to(allowed_root):
                 raise InvalidAttempt(f'{location}: path was not supplied as original source')
             if hashlib.sha256(path.read_bytes()).hexdigest() != ref['sha256']:
                 raise InvalidAttempt(f'{location}: sha256 differs from the original file')
             if has_lines:
+                if is_baseline:
+                    raise InvalidAttempt(
+                        f'{location}: readonly baseline source cannot use line ranges; cite an exact visible quote')
                 lines = text.splitlines(keepends=True)
                 start, end = ref['line_start'], ref['line_end']
                 if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines):
                     raise InvalidAttempt(f'{location}: line range requires integers 1 <= start <= end <= {len(lines)}')
-                projected, _ = project_source_for_model({ref['path']: text})
-                if projected[ref['path']] != text:
+                projected, _ = project_source_for_model({rel_key: text})
+                if projected[rel_key] != text:
                     raise InvalidAttempt(f'{location}: projected source cannot use original line ranges; cite an exact visible quote')
                 source_quote = ''.join(lines[start - 1:end])
             else:
@@ -816,7 +868,10 @@ def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
                     f'{location}: quote is not an exact contiguous excerpt of the original file. '
                     'Copy a short sufficient original excerpt with its whitespace; do not join '
                     'separate fragments or add braces. Keep path analysis in the explanation.')
-            resolved.append((ref, {'stage': 'source', 'source_quote': source_quote}))
+            meta = {'stage': 'source', 'source_quote': source_quote}
+            if is_baseline:
+                meta['readonly_baseline'] = True
+            resolved.append((ref, meta))
             continue
         if "record" in ref:
             if set(ref) != {"kind", "record"} or ref["kind"] != "event":
@@ -1064,6 +1119,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
     if window_gap:
         return window_gap
     source_refs = [(ref, event) for ref, event in resolved if ref['kind'] == 'source']
+    current_source_refs = [(ref, event) for ref, event in source_refs if not event.get('readonly_baseline')]
     common = {entry['kind'] for entry in atom['contract']['evidence']}
     routes = atom['contract'].get('evidence_any_of', [])
     authorized = common | {entry['kind'] for route in routes for entry in route}
@@ -1083,7 +1139,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         if gap:
             return gap
     if required == {'source'}:
-        return None if source_refs else 'Static source contract requires verified original source references.'
+        return None if current_source_refs else 'Static source contract requires verified original source references.'
     template = atom["template"]
     rendered_proof_required = any(
         entry["kind"] == "video" or
@@ -1201,7 +1257,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                     "driver input/action records, host error collections, state and screenshots "
                     "do not satisfy this modality; use UNKNOWN"
                     + (" or another declared evidence_route." if routes else "."))
-    if source_refs:
+    if current_source_refs:
         kinds.add('source')
     if required - {"video"} - kinds:
         return "Missing contract evidence kinds: " + ", ".join(sorted(required - {"video"} - kinds))
@@ -1249,7 +1305,7 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
         if basis == "native_log" and not logical:
             return "native_log needs a genuine runtime state/event/geometry reference containing the log."
         if basis == "source_runtime":
-            if 'source' not in required or not source_refs or not logical:
+            if 'source' not in required or not current_source_refs or not logical:
                 return "source_runtime needs verified original source and actual runtime observations."
             for field in ("execution_path", "invariant", "interval_scope", "runtime_binding"):
                 if not isinstance(temporal_evidence.get(field), str) or not temporal_evidence[field].strip():
@@ -1326,8 +1382,10 @@ def _validate_source_proven_missing(check, resolved, work):
             or len(paths) != len(set(paths))):
         raise InvalidAttempt("source_proven_missing requires distinct checked_source_paths")
     source_paths = {ref["path"] for ref, _ in resolved if ref["kind"] == "source"}
+    current_source_paths = {ref["path"] for ref, event in resolved
+                            if ref["kind"] == "source" and not event.get("readonly_baseline")}
     # _runtime_refs has already verified each original path, hash and source excerpt.
-    if work is None or set(paths) != source_paths:
+    if work is None or not current_source_paths or set(paths) != source_paths:
         raise InvalidAttempt(
             "source_proven_missing requires verified original source references for every checked path; "
             'add to this check.evidence_refs {"kind":"source","path":"original relative path",'
@@ -1511,15 +1569,20 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
     for unplanned in getattr(plan, "unplannable", []):
         key = (unplanned.atom_id, unplanned.case_id)
         ref = manifest[key]
+        if getattr(unplanned, "cause", "infeasible") == "capacity":
+            unknown_reason = "unplannable_capacity"
+            description = "Builder-declared case not covered by this planning pass"
+        else:
+            unknown_reason = "unplannable_adapter_route"
+            description = "Builder-declared infeasible native route"
         diagnostics.append({"id": f"{key[0]}/{key[1]}", "scenario_id": None,
                             "criterion_id": ref["criterion_id"], "atom_id": key[0],
                             "case_id": key[1], "case_text": ref["case_text"],
                             "dimension": ref["atom"]["dimension"], "category": ref["atom"]["category"],
                             "role": ref["atom"]["role"], "status": "UNKNOWN",
                             "judgment_completed": False,
-                            "unknown_reason": "unplannable_adapter_route",
-                            "reasoning": "Builder-declared infeasible native route "
-                                         "(arbitration pending): " + unplanned.reason,
+                            "unknown_reason": unknown_reason,
+                            "reasoning": f"{description} (arbitration pending): {unplanned.reason}",
                             "evidence_refs": []})
     for blocked in blocked_cases or []:
         ref = manifest[blocked["atom_id"], blocked["case_id"]]
@@ -1560,7 +1623,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
         required_cases = [p for p in parts if p["atom_id"] is not None]
         incomplete = [p["id"] for p in required_cases if not p["judgment_completed"]]
         results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
-                        "evidence_type": ("spec_unavailable" if adapter_blocked else
+                        "evidence_type": ("adapter_withheld" if adapter_blocked else
                                           "undiscover" if status == "UNKNOWN" else "scene_harness"),
                         "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
                         "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
@@ -1574,9 +1637,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                         "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
                         # A required condition that already failed settles this parent's score:
                         # an unjudged sibling can no longer earn credit for a clause that is lost.
-                        # A sibling that was never testable (unplannable route, unresolved spec,
-                        # missing capability) is a test-design gap, not an unjudged case: the run
-                        # still cannot be completed there.
+                        # Gaps in route coverage, specification or capability still prevent completion.
                         "decided_by_required_failure": (
                             any(p["status"] == "FAIL" for p in required_cases)
                             and not any(p["atom_id"] is None for p in parts)

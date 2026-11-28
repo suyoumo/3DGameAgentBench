@@ -23,7 +23,7 @@ def _source_protocol(document, rows):
     evidence_types = {row.get("evidence_type") for row in rows}
     if "checkpoint_judge" in evidence_types:
         return "checkpoint_judge"
-    if "scene_harness" in evidence_types:
+    if evidence_types & {"scene_harness", "adapter_withheld"}:
         return "rubric_cp_v1"
     return "legacy"
 
@@ -39,6 +39,11 @@ def _result_rows(document):
 
 
 def _verdict(row):
+    if (row.get("evidence_type") == "adapter_withheld" or row.get("scene_status") == "EVALUATION_BLOCKED"
+            or (row.get("fusion") or {}).get("scene_status") == "EVALUATION_BLOCKED"):
+        return "BLOCKED_ADAPTER"
+    if row.get("evidence_type") == "spec_unavailable":
+        return "SPEC_UNAVAILABLE"
     if row.get("scene_status") in {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER", "SPEC_UNAVAILABLE"}:
         return row["scene_status"]
     if row.get("status") in {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER", "SPEC_UNAVAILABLE"}:

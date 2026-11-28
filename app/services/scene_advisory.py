@@ -1,6 +1,7 @@
 """Scope advisory findings without executing a known-invalid adapter."""
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -50,14 +51,19 @@ inert|unsafe|uncertain, with bridge_reason; issues each have kind, scenario_ids,
 No approved field. Empty scenario_ids means global scope; name concrete source and repair.
 
 Classify precisely:
-- adapter: wrong source bindings, invalid preparations, assigning tested results, calling
-tested updaters, mutating reads, missing feasible stimuli/views, generated exceptions,
-missing required cases, or unsafe insertions. Host will repair once then withhold affected
-scenes, NEVER execute them as though they were valid tests. Wrong observation expressions
-and failure to hold an input through its required capture are adapter defects.
-- measurement: a safe and meaningful test lacks an evidence capability, such as absent
-native history, unsupported audio/source evidence or genuinely unobservable time gaps.
-It may execute for useful independent facts; judge must not invent evidence or thresholds.
+- adapter: untrustworthy or invalid execution — wrong source bindings, invalid preparations,
+assigning tested results, calling tested updaters, mutating reads, generated exceptions,
+unsafe insertions, wrong observation expressions, or failure to hold an input through its
+required capture. Host will repair once then withhold affected scenes, NEVER execute them
+as though they were valid tests.
+- measurement: a safe and meaningful test lacks an evidence capability or full sub-case/branch
+coverage, such as absent native history, unsupported audio/source evidence, genuinely
+unobservable time gaps, or omitting one feasible input/score/route sub-case while executing
+other valid native trials. Before reporting a missing case or stimulus, check ALL sibling
+scenarios in plan.json to verify whether another scenario already covers it. When a scenario's
+own boot/prepare/actions/observe are safe and uncorrupted, classify missing sub-case/branch
+coverage as kind="measurement" (NEVER kind="adapter") so the scenario executes for genuine
+observations and the judge returns UNKNOWN only for any check whose evidence remains incomplete.
 - specification: ambiguity, source conflict or an overstrong frozen contract prevents a
 unique judgment. Preserve the actual finding for calibration, not an automatic game FAIL.
 
@@ -72,7 +78,17 @@ plans fail before any browser starts; require a shorter faithful acquisition pla
 dropping checks, reordering atoms or trimming evidence. missing_reason skips execution
 only for an empty action list.
 Audit each scenario's boot/ready/observe/until expressions as inert reads and preparation
-as consistent preconditions, never writing the result. Dynamic ready predicates must
+as consistent preconditions, never writing the result. Positioning vs installing-result checklist
+for prepare_js: ALLOWED (inert precondition, NOT an adapter defect) — placing the player or entity
+at a valid starting deck, bridgehead or graph node, orienting the camera/stage toward the area under
+test, or clearing unrelated earlier obstacles, provided native inputs/waits still trigger and run
+the tested behavior. FORBIDDEN (adapter defect) — assigning the tested output field, setting win/grade
+or completion flags directly, or calling the tested updater to manufacture the outcome without native
+execution. When a single atomic check compares a uniform rule across more graph edges, nodes or items
+than one scenario's action/time budget can traverse natively, a safe bounded plan that tests
+representative native trials (using bounded waits, never until_js on expected arrival) alongside
+source inspection has a measurement scope limit: classify that partial traversal as kind="measurement"
+so the scenario executes and retains real evidence, NOT kind="adapter". Dynamic ready predicates must
 check stable fixture preconditions under normal native updates. Exact seed values for live
 clocks/resources cannot be assumed to survive separate preparation/readiness awaits; if
 needed, verify them immediately within preparation, without freezing or restoring them.
@@ -104,8 +120,41 @@ expressions and insertions remain valid for its other checks; the host then with
 those checks and runs the rest. Omit affected_checks whenever the defect touches shared
 preparation, actions, ready/observe/until expressions or insertions, or when unsure: the host
 withholds every check of each named scene. Never narrow a shared defect to some checks just to
-keep a scene running.
+keep a scene running. Incomplete sub-case/branch coverage in an otherwise safe scenario is
+kind="measurement", not an adapter defect; never omit affected_checks on a multi-check scene
+merely because one check wants an additional trial.
 """
+
+_COVERAGE_OMISSION_RE = re.compile(
+    r"\b(?:omit(?:s|ted|ting)?\b|missing\s+(?:a\s+|the\s+|feasible\s+|required\s+)?(?:[\w-]+\s+){0,4}"
+    r"(?:case|cases|trial|trials|branch|branches|combination|combinations|sub-?case|route|routes)\b|"
+    r"does\s+not\s+(?:test|exercise|cover|include)\s+(?:a\s+|the\s+|any\s+)?(?:feasible\s+)?(?:[\w-]+\s+){0,4}"
+    r"(?:case|cases|trial|trials|branch|branches|combination|combinations)\b|"
+    r"lacks\s+(?:a\s+|any\s+)?(?:feasible\s+)?(?:trial|case|branch)\b)|"
+    r"漏测|未覆盖|缺少[^\n，。；]{0,12}(?:用例|分支|组合|试验)",
+    re.IGNORECASE,
+)
+_UNSAFE_EXECUTION_RE = re.compile(
+    r"\b(?:unsafe\w*|mutat\w*|fabricat\w*|assign\w*|overrid\w*|monkey-?patch\w*|hook\w*|replace\w*|"
+    r"exception\w*|syntax\w*|invalid\s+preparation\w*|wrong\s+(?:source\s+|native\s+|observation\s+)?(?:binding|expression)\w*|"
+    r"until_js|fail(?:s|ed|ure)?\s+to\s+hold|calling\s+tested|writes?\s+(?:the\s+)?(?:tested\s+)?result\w*)|"
+    r"伪造|篡改|直接写|注入结果|非法准备",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_coverage_omission(issue, plan, audit) -> bool:
+    """True when an adapter-labeled finding only asks for an extra trial on a clean native scene."""
+    if audit.bridge_safety != "inert" or issue.kind != "adapter" or not issue.scenario_ids:
+        return False
+    if getattr(issue, "affected_checks", None):
+        return False
+    by_id = {s.id: s for s in plan.scenarios}
+    for sid in issue.scenario_ids:
+        scene = by_id.get(sid)
+        if scene is None or scene.acquisition_mode == "source" or scene.prepare_js.strip() not in {"", "null"}:
+            return False
+    return bool(_COVERAGE_OMISSION_RE.search(issue.reason)) and not _UNSAFE_EXECUTION_RE.search(issue.reason)
 
 
 def audit_model(scope):
@@ -223,6 +272,8 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
         reasons = list(global_reasons)
         for issue in audit.issues:
             if issue.kind != "adapter" or scenario.id not in issue.scenario_ids:
+                continue
+            if _is_pure_coverage_omission(issue, plan, audit):
                 continue
             checks = getattr(issue, "affected_checks", None)
             own = {(c.atom_id, c.case_id) for c in scenario.atomic_checks}

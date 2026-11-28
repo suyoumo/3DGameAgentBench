@@ -147,6 +147,32 @@ def test_a_run_without_a_policy_keeps_the_behaviour_that_preceded_policies():
 OLD_KEYS = ("advisory_model_rounds", "withhold_scope", "freeze_clock", "shared_trigger_scope")
 
 
+def test_the_two_clock_policies_are_independent_and_default_to_letting_time_run():
+    resolved, _ = evaluation_policy._table()
+    # Decision latency is charged to the game only when a policy says so.
+    assert evaluation_policy.LEGACY["clock_during_decisions"] == "runs"
+    assert evaluation_policy.ADDED["clock_during_decisions"] == "runs"
+    assert resolved["default"]["clock_during_decisions"] == "runs"
+    assert resolved["per-parent-anchored"]["clock_during_decisions"] == "runs"
+    timed = evaluation_policy.resolve("T149", requested="per-parent-anchored-timed")
+    assert timed["settings"]["clock_during_decisions"] == "stopped"
+    # It changes that one setting and nothing else about the policy it names.
+    anchored = evaluation_policy.policy_settings(
+        evaluation_policy.bindable(evaluation_policy.resolve("T149", requested="per-parent-anchored")))
+    stopped = evaluation_policy.policy_settings(evaluation_policy.bindable(timed))
+    assert {key for key in anchored if anchored[key] != stopped[key]} == {"clock_during_decisions"}
+    # A run bound before the setting existed keeps its identity: it names neither.
+    for name in ("default", "legacy-v5", "shared-trigger-scope"):
+        bound = picked(requested=name)
+        assert "clock_during_decisions" not in bound["settings"]
+        assert evaluation_policy.policy_settings(bound)["clock_during_decisions"] == "runs"
+    for bad in ("always", 1, None):
+        with pytest.raises(ValueError, match="clock_during_decisions"):
+            evaluation_policy.policy_settings(
+                {**picked(requested="default"), "settings": {
+                    **picked(requested="default")["settings"], "clock_during_decisions": bad}})
+
+
 def test_a_policy_bound_before_evidence_unit_existed_still_validates_as_round():
     for name in ("default", "legacy-v5", "shared-trigger-scope"):
         bound = picked(requested=name)
@@ -540,9 +566,14 @@ def test_the_cli_rounds_option_reaches_the_bound_run(example, monkeypatch):
     with pytest.raises(ValueError, match="evaluation_policy"):
         runner.check_resume({**data, "evaluation_policy": evaluation_policy.bindable(
             evaluation_policy.resolve("T001", rounds=2))}, data)
+    commands = []
+    monkeypatch.setattr(hb.subprocess, "run",
+                        lambda command, **_: commands.append(command) or SimpleNamespace(returncode=1))
     monkeypatch.setattr(hb.sys, "argv", ["hardbench_results.py", "run", str(result), "--package", str(pack),
                                          "--output-dir", str(workspace), "--evaluation-rounds", "3"])
     assert hb.main() == 1
+    # The budget reached the run the CLI bound, not merely a run: the id carries it.
+    assert commands[0][commands[0].index("--id") + 1] == three[1]
 
 
 def test_the_cli_name_reaches_the_bound_run(example, monkeypatch):

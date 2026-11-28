@@ -45,9 +45,14 @@ def test_scoped_block_preserves_safe_scene_and_full_case_denominator():
     runtime[0]['id'] = 'second'
     raw = fixtures['verdict'](spec)
     raw['scenarios'][0].update(id='second', checks=[raw['scenarios'][0]['checks'][1]])
-    results = aggregate_atomic(safe, raw, fixtures['criteria'](spec), spec, runtime, blocked_cases=blocked)
+    criteria = fixtures['criteria'](spec) + [{'id': 'unpublished'}]
+    results = aggregate_atomic(safe, raw, criteria, spec, runtime, blocked_cases=blocked)
     assert results[0]['scene_status'] == 'EVALUATION_BLOCKED'
-    assert results[0]['evidence_type'] == 'spec_unavailable'
+    assert results[0]['evidence_type'] == 'adapter_withheld'
+    assert results[0]['failure_category'] == 'evaluator_error'
+    assert (results[0]['completed_case_count'], results[0]['required_case_count']) == (1, 2)
+    assert results[1]['evidence_type'] == 'spec_unavailable'
+    assert results[1]['scene_status'] == 'SPEC_UNAVAILABLE'
     assert [d['status'] for d in results[0]['diagnostics']] == ['PASS', 'BLOCKED_ADAPTER']
     assert len(results[0]['atoms'][0]['cases']) == 2
 
@@ -385,3 +390,20 @@ def test_only_the_atom_scope_shows_affected_checks_to_the_auditor():
     assert 'affected_checks' not in legacy
     assert 'affected_checks' in json.dumps(ScopedSceneAdvisoryAudit.model_json_schema())
     assert audit_model('scenario') is SceneAdvisoryAudit and audit_model('atom') is ScopedSceneAdvisoryAudit
+
+
+def test_pure_coverage_omission_on_clean_native_scene_is_not_withheld_whole():
+    _, plan = two_parent_spec()
+    scene = plan.scenarios[0]
+    omission_reason = (
+        "The grade_mapping trials omit the feasible ordinary-only score case needed to test "
+        "the C4 B-grade semantics; add a bounded native trial collecting five ordinary reports."
+    )
+    audit = validate_scene_audit(finding(plan, scene.id, reason=omission_reason), plan, scope='atom')
+    safe, blocked = safe_subplan(plan, audit, scope='atom')
+    assert len(safe.scenarios) == 1 and not blocked
+
+    unsafe_reason = omission_reason + " Also prepare_js mutates the tested score field."
+    unsafe_audit = validate_scene_audit(finding(plan, scene.id, reason=unsafe_reason), plan, scope='atom')
+    safe_unsafe, blocked_unsafe = safe_subplan(plan, unsafe_audit, scope='atom')
+    assert not safe_unsafe.scenarios and len(blocked_unsafe) == 4

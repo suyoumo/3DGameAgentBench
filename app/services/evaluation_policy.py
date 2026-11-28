@@ -19,7 +19,8 @@ SOURCES = ("command_line", "package", "task_rule", "default")
 # The behaviour of a run that carries no policy.
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
           "shared_trigger_scope": False, "evidence_unit": "round", "reacquisition": "never",
-          "source_review_view": "serialized", "judging_clauses": "frozen"}
+          "source_review_view": "serialized", "judging_clauses": "frozen",
+          "clock_during_decisions": "runs"}
 RANGES = {"advisory_model_rounds": range(1, 6)}
 CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation"),
            # "round": one plan, adapter and judgment for every parent of the round.
@@ -34,13 +35,18 @@ CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "pr
            # "parent_anchored": the judge additionally reads the fixed clauses of
            # atomic_scene.PARENT_ANCHORED_JUDGING_RULES (parent text decides which conditions count;
            # default numeric reading; sampled and causal evidence). Same text for every task.
-           "judging_clauses": ("frozen", "parent_anchored")}
+           "judging_clauses": ("frozen", "parent_anchored"),
+           # "stopped": while an adaptive acquisition actor decides what to press next, page time
+           # is stopped, so decision latency is host time rather than game time. A game that ends
+           # on its own clock would otherwise be graded on how fast the actor thinks.
+           "clock_during_decisions": ("runs", "stopped")}
 FLAGS = ("shared_trigger_scope",)
 # Settings added after policies were first bound, with the behaviour that preceded each. A bound
 # policy names such a setting only when it departs from that behaviour, so every policy that
 # does not use it keeps the identity (and run IDs) it had before the setting existed.
 ADDED = {"evidence_unit": "round", "reacquisition": "never",
-         "source_review_view": "serialized", "judging_clauses": "frozen"}
+         "source_review_view": "serialized", "judging_clauses": "frozen",
+         "clock_during_decisions": "runs"}
 _ABSENT = object()
 
 

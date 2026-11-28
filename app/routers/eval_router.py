@@ -453,7 +453,7 @@ async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskRespons
                 disputed=fm.get("disputed"),
                 deterministic_verdict=fm.get("deterministic_verdict"),
                 fusion=jr.fusion_metadata_json,
-                status=("unknown" if fm.get("scene_status") in {"UNKNOWN", "UNDISCOVER"}
+                status=("unknown" if fm.get("scene_status") in {"UNKNOWN", "UNDISCOVER", "EVALUATION_BLOCKED", "SPEC_UNAVAILABLE"}
                         else fm["scene_status"].lower() if fm.get("scene_status") in {"PASS", "FAIL"} else None),
             ))
 

@@ -231,7 +231,7 @@ def score_run(criteria: list[dict], results: list[dict], *,
     checkpoint_mode = "checkpoint_judge" in evidence_types
     if checkpoint_mode and not evidence_types <= {"checkpoint_judge", "undiscover"}:
         raise JudgeUnmeasurable("mixed_evaluators", "Checkpoint evaluation cannot mix evaluator evidence types")
-    scene_mode = results and evidence_types <= {"scene_harness", "undiscover", "spec_unavailable"}
+    scene_mode = results and evidence_types <= {"scene_harness", "undiscover", "spec_unavailable", "adapter_withheld"}
     if scene_mode and not checkpoint_mode:
         from app.services.evidence_contract import enforce_score_admission
         try:
@@ -258,6 +258,8 @@ def score_run(criteria: list[dict], results: list[dict], *,
                      for part in row.get("diagnostics", [])
                      if part.get("atom_id") and part.get("judgment_completed") is False])))
             def row_completed(row):
+                if row.get("evidence_type") in {"spec_unavailable", "adapter_withheld"}:
+                    return False
                 # A clause already lost to a failed required condition is settled: missing
                 # siblings can only have earned credit, they cannot restore the clause.
                 if (row.get("decided_by_required_failure") and row.get("passed") is False
@@ -268,8 +270,7 @@ def score_run(criteria: list[dict], results: list[dict], *,
                     if not (type(required) is int and type(completed) is int and required > 0
                             and completed == required):
                         return False
-                return (row.get("evidence_type") != "spec_unavailable"
-                        and not row.get("unresolved_requirement_count")
+                return (not row.get("unresolved_requirement_count")
                         and not any(part.get("unknown_reason") == "unresolved_specification"
                                     for part in row.get("diagnostics", []))
                         and row.get("judgments_completed") is not False

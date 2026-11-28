@@ -47,6 +47,13 @@
       "settings": {
         "shared_trigger_scope": true
       }
+    },
+    "per-parent-anchored-timed": {
+      "description": "在 per-parent-anchored 上再改一处：写方案的模型每次决定下一步动作时要思考十几秒，这段时间现在算在游戏自己的计时里——一道 180 秒的限时关，实际只给了动作大约 23 秒。本策略在模型决定期间暂停页面时钟，把思考时间从游戏计时中拿掉。判据、阈值、扣下范围都不变，所有模型同一规则。",
+      "extends": "per-parent-anchored",
+      "settings": {
+        "clock_during_decisions": "stopped"
+      }
     }
   },
   "task_rules": [

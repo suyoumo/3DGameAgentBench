@@ -115,15 +115,17 @@ def test_case_statuses_and_decided_on_every_fixture():
 
 # --- shapes the pilot did not show -------------------------------------------------------------------
 
-def test_an_unjudged_unknown_case_is_described_by_the_host():
+@pytest.mark.parametrize("code,message", [
+    ("unplannable_adapter_route", "The builder declared no native route for this case."),
+    ("unplannable_capacity", "The builder could only bind the first route this pass."),
+])
+def test_an_unjudged_unknown_case_is_described_by_the_host(code, message):
     first = row("001")
     part = first["diagnostics"][1]
     part.pop("repeat_judgments")
-    part.update(reasoning="The builder declared no native route for this case.",
-                unknown_reason="unplannable_adapter_route")
+    part.update(reasoning=message, unknown_reason=code)
     [only] = undecided_findings(first)
-    assert only == finding(part, "UNKNOWN", "evaluator_route", ["unplannable_adapter_route"],
-                           ["The builder declared no native route for this case."])
+    assert only == finding(part, "UNKNOWN", "evaluator_route", [code], [message])
     part["repeat_judgments"] = []
     assert undecided_findings(first) == [only]
 

@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.services.atomic_scene import aggregate_atomic, atomic_cases
+from app.services.atomic_scene import UNPLANNABLE_ROUTE_REASONS, aggregate_atomic, atomic_cases
 from app.services.evaluation_policy import policy_settings, validate_policy
 from app.services.evaluation_record import record_scene_evaluation
 from app.services.evidence_contract import (
@@ -129,7 +129,8 @@ def undecided_findings(row):
                 # Not judged at all (e.g. the builder declared no native route): the host's own words.
                 reasons, codes = [part.get("reasoning")], {part.get("unknown_reason")}
             codes = sorted(code for code in codes if code)
-            route = "evaluator_route" if "unplannable_adapter_route" in codes else "evidence_or_contract_diagnosis"
+            route = ("evaluator_route" if UNPLANNABLE_ROUTE_REASONS.intersection(codes)
+                     else "evidence_or_contract_diagnosis")
         findings.append({"parent_id": row["criterion_id"], "atom_id": part["atom_id"], "case_id": part["case_id"],
                          "status": part["status"], "route": route, "unknown_reasons": codes,
                          "reasons": [reason for reason in reasons if reason],

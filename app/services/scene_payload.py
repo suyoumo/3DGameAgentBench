@@ -207,7 +207,8 @@ def project_native_evidence_material(material):
             or any(not isinstance(entry, dict) or entry.get('kind') not in {'image', 'state', 'event'}
                    for group in groups for entry in group)):
         return material
-    removed = [key for key in ('source_files', 'source_line_references', 'source_projections') if key in material]
+    removed = [key for key in ('source_files', 'source_line_references', 'source_projections',
+                               'readonly_baseline_sources', 'readonly_baseline_notice') if key in material]
     if not removed:
         return material
     result = deepcopy({key: value for key, value in material.items() if key not in removed})

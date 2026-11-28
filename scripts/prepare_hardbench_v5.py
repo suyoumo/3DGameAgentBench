@@ -129,21 +129,48 @@ def project_round(row, request, projections):
             if source["parent_id"] != pid:
                 raise ValueError(f"{aid}: atom's parent link differs from its enclosing parent")
             evidence = {}
+            has_hud = "hud" in kinds
+            obs_channels = []
+            for kind in ("state", "image", "geometry", "video"):
+                if kind in kinds and not (has_hud and kind in {"image", "video"}) and kind not in obs_channels:
+                    obs_channels.append(kind)
+            expand_obs = len(obs_channels) >= 2
             for kind in kinds:
                 if kind == "event":
                     continue  # Encoded as explicit alternative routes below.
+                if has_hud and kind in {"image", "video"}:
+                    continue  # Explicit HUD requirement already covers the rendered channel.
+                if expand_obs and kind in obs_channels:
+                    continue  # Expanded as alternative observation routes below.
                 native = EVIDENCE[kind]
                 requirement = EVIDENCE_REQUIREMENTS.get(kind)
                 if requirement or native not in evidence:
                     evidence[native] = requirement or f"Collect the declared {kind} evidence for this check."
+            channel_routes = (
+                [[{"kind": EVIDENCE[k], "requirement": f"Collect the declared {k} evidence for this check."}]
+                 for k in obs_channels]
+                if expand_obs else []
+            )
+            if expand_obs:
+                record["channel_alternatives"] = {
+                    "declared": obs_channels,
+                    "routes": [EVIDENCE[k] for k in obs_channels],
+                }
             routes = []
             if "event" in kinds:
                 # A native event log or timed state transitions; most games keep no such log.
-                routes = [[{"kind": "event", "requirement": NATIVE_EVENT_LOG_REQUIREMENT}],
-                          [{"kind": "state", "requirement": STATE_TRANSITION_EVENT_REQUIREMENT}]]
-                evidence = evidence or {
-                    "state": "Actual runtime observations carrying the selected route's event evidence."}
+                event_routes = [[{"kind": "event", "requirement": NATIVE_EVENT_LOG_REQUIREMENT}],
+                                [{"kind": "state", "requirement": STATE_TRANSITION_EVENT_REQUIREMENT}]]
+                if channel_routes:
+                    routes = [er if er[0]["kind"] == cr[0]["kind"] else [*er, *cr]
+                              for er in event_routes for cr in channel_routes]
+                else:
+                    routes = event_routes
+                    evidence = evidence or {
+                        "state": "Actual runtime observations carrying the selected route's event evidence."}
                 record["event_evidence"] = "evidence_any_of: native_event_log | state_transition"
+            elif channel_routes:
+                routes = channel_routes
             modalities = {EVIDENCE[kind] for kind in kinds}
             dimension = ("AUDIO" if modalities == {"audio"} else
                          "VISUAL" if modalities <= {"image", "video"} else "LOGIC")

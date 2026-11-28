@@ -191,6 +191,18 @@ def test_atomic_causes_are_derived_from_its_own_vocabulary():
     assert report.row_cause({"status": "UNKNOWN", "unknown_cause": "plugin"}, "scene") == "evidence"
 
 
+def test_atomic_report_counts_capacity_separately_from_infeasible_routes():
+    manifest, rows, tasks = sample(("atomic",))
+    tasks["t1"]["runs"][0]["judge_results"][0] = result(
+        "r1", diagnostic("r1.a1", "UNKNOWN", cause="unplannable_capacity", atomic=True))
+    document = report.build_report(manifest, rows, tasks, report_id="atomic", source="test")
+    items = document["items"]["1"]
+    assert items["r1.a1"]["unknown_causes"] == ["test_design"]
+    assert items["r2.a1"]["unknown_causes"] == ["native_reach"]
+    counts = document["runs"][0]["coverage"]["unknown_by_cause"]
+    assert counts["test_design"] == counts["native_reach"] == 1
+
+
 def test_legacy_rows_publish_no_cause_axis():
     items = legacy_items(r1="PASS", r2="UNKNOWN")
     assert items["r2"]["status"] == "UNKNOWN"
@@ -304,6 +316,21 @@ def test_coverage_separates_spec_unavailable_and_blocked_adapters():
     assert counts["spec_unavailable_weight"] == 1 / 8
     assert counts["blocked_adapter"] == 1
     assert all(value == 0 for value in counts["unknown_by_cause"].values())
+
+
+def test_atomic_coverage_keeps_withheld_weight_and_counts_unpublished_parent_without_atoms():
+    manifest, rows, tasks = sample(("atomic",))
+    blocked = result("r1", diagnostic("r1.a1", "PASS", atomic=True),
+                     diagnostic("r1.a1", "BLOCKED_ADAPTER", atomic=True))
+    blocked["evidence_type"] = "adapter_withheld"
+    missing = result("r2")
+    missing["evidence_type"] = "spec_unavailable"
+    tasks["t1"]["runs"][0]["judge_results"] = [blocked, missing]
+    document = report.build_report(manifest, rows, tasks, report_id="atomic", source="test")
+    counts = document["runs"][0]["coverage"]
+    assert counts["spec_unavailable_weight"] == 1 / 4
+    assert counts["blocked_adapter"] == 1
+    assert counts["parents_judged"] == counts["items_judged"] == 0
 
 
 def test_coverage_counts_unknowns_by_primary_cause():

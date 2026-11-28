@@ -64,7 +64,7 @@ from app.services.frame_state_observer import (
 )
 from app.services.scene_clock import (
     PUBLICATION_STEPS, SOURCE as CLOCK_SOURCE, freezes_preparation, pause_page_clock,
-    resume_page_clock, step_page_clock,
+    pauses_for_decisions, resume_page_clock, step_page_clock,
 )
 
 MODEL_DATA_NOTE = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
@@ -807,6 +807,159 @@ def source_prompt_chars(source_dir: Path, entry: str) -> int:
     return len(json.dumps(transport, ensure_ascii=False, separators=(",", ":")))
 
 
+READONLY_BASELINE_SAFETY_MARGIN = 20_000
+
+
+def _attach_readonly_baselines(material: dict, source_dir: Path, prefix_len: int, *,
+                               in_scope_atoms: set[str] | None = None,
+                               limit: int = 950_000) -> dict:
+    """Attach referenced prior-checkpoint sources to judgment material within real remaining budget."""
+    if "source_files" not in material or "readonly_baseline_sources" in material:
+        return material
+    request = material.get("request.json") or {}
+    selected_baselines = _selected_readonly_baselines(
+        source_dir, request.get("rubric_specification"), in_scope_atoms)
+    if not selected_baselines:
+        return material
+    packed = compact_judgment_material(material)
+    base_chars = prefix_len + len(json.dumps(packed, ensure_ascii=False, separators=(",", ":")))
+    available_chars = (limit - READONLY_BASELINE_SAFETY_MARGIN) - base_chars
+    readonly_sources, extra_hashes, skipped_baselines = {}, {}, []
+    for label, b_entry in selected_baselines:
+        b_dir = (source_dir / ".readonly_baseline" / label).resolve()
+        b_raw, _ = source_bundle(b_dir, b_entry)
+        b_projected, _ = project_source_for_model(b_raw)
+        prefixed = {f"readonly_baseline/{label}/{rel}": text for rel, text in b_projected.items()}
+        hashes = {f"readonly_baseline/{label}/{rel}": hashlib.sha256((b_dir / rel).read_bytes()).hexdigest()
+                  for rel in b_raw}
+        added_chars = (len(json.dumps(prefixed, ensure_ascii=False, separators=(",", ":")))
+                       + len(json.dumps(hashes, ensure_ascii=False, separators=(",", ":"))))
+        if added_chars <= available_chars:
+            readonly_sources.update(prefixed)
+            extra_hashes.update(hashes)
+            available_chars -= added_chars
+        else:
+            skipped_baselines.append(label)
+    if not readonly_sources:
+        return material
+    notice = (
+        "READ-ONLY PRIOR CHECKPOINT BASELINE: readonly_baseline_sources contains unmodified "
+        "browser source from earlier checkpoint(s) for cross-round retention/comparison only. "
+        "They are NOT part of the live served game; only source_files executes at runtime. "
+        "When citing a prior checkpoint in evidence_refs, use kind='source' with "
+        "path='readonly_baseline/<cp>/<file>', its source_file_sha256, and an exact contiguous "
+        "quote (do not use line_start/line_end on readonly_baseline/*). Citing "
+        "readonly_baseline/* alone never satisfies current-checkpoint source obligations; "
+        "always pair baseline comparisons with current-checkpoint source_files or runtime evidence."
+    )
+    if skipped_baselines:
+        notice += f" Earlier baseline(s) {skipped_baselines} were omitted to fit prompt budget."
+    return {
+        **material,
+        "source_file_sha256": {**material.get("source_file_sha256", {}), **extra_hashes},
+        "readonly_baseline_sources": readonly_sources,
+        "readonly_baseline_notice": notice,
+    }
+
+
+def _copy_readonly_baselines(source: Path, destination: Path) -> None:
+    baseline_root = Path(source) / ".readonly_baseline"
+    if not baseline_root.is_dir() or baseline_root.is_symlink():
+        return
+    manifest_path = baseline_root / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    baselines = manifest.get("baselines") if isinstance(manifest, dict) else None
+    if not isinstance(baselines, dict) or not baselines:
+        return
+    target_root = Path(destination) / ".readonly_baseline"
+    target_root.mkdir(parents=True, exist_ok=False)
+    from app.services.evaluation_copy import copy_evaluation_file
+    copy_evaluation_file(manifest_path, target_root / "manifest.json")
+    for label in sorted(baselines):
+        if not re.fullmatch(r"cp\d{2,3}", label):
+            raise InvalidAttempt(f"invalid readonly baseline label: {label}")
+        sub = baseline_root / label
+        if not sub.is_dir() or sub.is_symlink():
+            raise InvalidAttempt(f"missing readonly baseline directory: {label}")
+        snapshot(sub, web_files(sub), target_root / label)
+
+
+def _selected_readonly_baselines(source_dir: Path, specification: dict | None,
+                                 in_scope_atom_ids: set[str] | None = None) -> list[tuple[str, str]]:
+    """Select prior checkpoints referenced by in-scope rubrics, newest first."""
+    manifest_path = Path(source_dir) / ".readonly_baseline" / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink() or not isinstance(specification, dict):
+        return []
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    baselines = manifest.get("baselines") if isinstance(manifest, dict) else None
+    if not isinstance(baselines, dict) or not baselines:
+        return []
+    available = {
+        int(label[2:]): (label, info["entry"])
+        for label, info in baselines.items()
+        if isinstance(label, str) and re.fullmatch(r"cp\d{2,3}", label)
+        and isinstance(info, dict) and isinstance(info.get("entry"), str) and info["entry"]
+    }
+    if not available:
+        return []
+    raw_cp = (specification.get("input") or {}).get("checkpoint") if isinstance(specification.get("input"), dict) else None
+    current_cp = raw_cp if type(raw_cp) is int else max(available) + 1
+    prior_available = {k: v for k, v in available.items() if 1 <= k < current_cp}
+    if not prior_available:
+        return []
+    pieces = []
+    for parent in specification.get("detailed_rubrics", {}).get("rubrics", []):
+        if not isinstance(parent, dict):
+            continue
+        atoms = [a for a in parent.get("atoms", []) if isinstance(a, dict)
+                 and (in_scope_atom_ids is None or a.get("id") in in_scope_atom_ids)]
+        if in_scope_atom_ids is not None and not atoms:
+            continue
+        if isinstance(parent.get("original_text"), str):
+            pieces.append(parent["original_text"])
+        for atom in atoms:
+            for key in ("template", "contract", "source_refs"):
+                if key in atom:
+                    pieces.append(json.dumps(atom[key], ensure_ascii=False))
+    corpus = "\n".join(pieces)
+    if not corpus:
+        return []
+    matched = set()
+    for rng in re.finditer(
+        r"(?<![0-9A-Za-z_])(?:C|cp0?)(\d{1,2})\s*[-–—~～至到]\s*(?:C|cp0?)?(\d{1,2})(?![0-9A-Za-z_])",
+        corpus,
+    ):
+        lo, hi = int(rng.group(1)), int(rng.group(2))
+        if lo <= hi:
+            matched.update(k for k in range(lo, hi + 1) if k in prior_available)
+    for m in re.finditer(r"(?<![0-9A-Za-z_])C(\d{1,2})(?:#\w+|(?![0-9A-Za-z_]))", corpus):
+        k = int(m.group(1))
+        if k in prior_available:
+            matched.add(k)
+    for m in re.finditer(r"(?<![0-9A-Za-z_])(?:cp0?|checkpoint\s*)(\d{1,2})(?![0-9A-Za-z_])",
+                         corpus, re.IGNORECASE):
+        k = int(m.group(1))
+        if k in prior_available:
+            matched.add(k)
+    for m in re.finditer(r"第\s*(\d{1,2})\s*(?:轮|关|阶段)", corpus):
+        k = int(m.group(1))
+        if k in prior_available:
+            matched.add(k)
+    if not matched and re.search(
+        r"上一轮|前一轮|前轮|前序轮次|原有规则|previous\s+(?:round|checkpoint)|"
+        r"prior\s+(?:round|checkpoint)|earlier\s+(?:round|checkpoint)",
+        corpus,
+        re.IGNORECASE,
+    ):
+        matched.add(max(prior_available))
+    return [prior_available[k] for k in sorted(matched, reverse=True)]
+
+
 def source_inventory(source_dir: Path, sources, omitted):
     """Describe the complete runnable snapshot; filenames confer no library trust."""
     references = _engine_library_references()
@@ -1045,7 +1198,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     full_chars = 0
     if name == 'judgment':
         image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
-        full_material = compact_judgment_material({**material, **image_material})
+        single_material = ({**material, **image_material} if data_only else
+                           _attach_readonly_baselines({**material, **image_material}, source_dir, len(prompt)))
+        full_material = compact_judgment_material(single_material)
         full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
         if full_chars > 950_000:
             full_material = remove_source_display_labels(full_material)
@@ -1064,6 +1219,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             image_material, _ = judgment_image_material(work, [work / path for path in wanted])
             scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
             prefix = prompt + batch_note
+            if not data_only:
+                batch_atoms = {c["atom_id"] for s in scoped.get("plan.json", {}).get("scenarios", [])
+                               if s["id"] in ids for c in s.get("atomic_checks", [])}
+                scoped = _attach_readonly_baselines(
+                    scoped, source_dir, len(prefix), in_scope_atoms=batch_atoms or None)
             encoded, visibility = _encode_judgment(scoped, prefix, allow_fit=not token_capacity)
             chars = len(prefix) + len(encoded)
             measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted),
@@ -1128,6 +1288,16 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             raise InvalidAttempt(f"split evaluation: more than {image_limit} judgment images")
         image_material, images = judgment_image_material(work, images)
         material.update(image_material)
+        if not data_only:
+            in_scope_atoms = (
+                {atomic_scope[0]} if atomic_scope is not None else
+                {key[1] for key in check_scope} if check_scope is not None else
+                ({c["atom_id"] for s in material.get("plan.json", {}).get("scenarios", [])
+                  if s["id"] in scenario_ids for c in s.get("atomic_checks", [])} or None)
+                if scenario_ids is not None else None
+            )
+            material = _attach_readonly_baselines(
+                material, source_dir, len(prompt), in_scope_atoms=in_scope_atoms)
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
     visibility = None
@@ -1902,11 +2072,13 @@ def _check_atomic_plugin_plan(context, plan):
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
                        *, atomic_plugin_context=None, plugin_epoch_ledger=None, acquisition_model_call=None,
                        acquisition_request_slot=None, scene_checkpoints=None, judge_harness=None,
-                       freeze_clock=False):
+                       freeze_clock=False, pause_for_decisions=False):
     """Capture native inputs or explicit original-source scenes without browser work.
 
     freeze_clock: stop each eligible scene's page clock after its preparation and run it again
     before its first input (app/services/scene_clock.py). Off by default.
+    pause_for_decisions: stop an adaptive scene's page clock while its actor decides what to press
+    next, so decision latency is host time rather than game time. Off by default.
     """
     validate_plan_image_budget(plan, harness_id=judge_harness)
     source_rows = {}
@@ -2084,10 +2256,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                     video = page.video
                     pump = None
                     try:
-                        if freeze_clock and freezes_preparation(scenario):
+                        if ((freeze_clock and freezes_preparation(scenario))
+                                or (pause_for_decisions and pauses_for_decisions(scenario))):
                             # The clock must be installed before the page navigates.
                             await timing.run("page clock install", lambda: page.clock.install())
-                            row["clock_control"] = {"source": CLOCK_SOURCE, "mode": "preparation", "status": "installed"}
+                            row["clock_control"] = {
+                                "source": CLOCK_SOURCE,
+                                "mode": "preparation" if freeze_clock and freezes_preparation(scenario) else "decisions",
+                                "status": "installed"}
                         scenario_url = url
                         if scenario.transport == 'file':
                             entry_path = (root / entry).resolve()
@@ -2154,7 +2330,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             return await page.evaluate(scenario.prepare_js)
                         preparation_result, preparation_interval = await timing.run("preparation", prepare)
                         control = row.get("clock_control")
-                        if control is not None:
+                        if control is not None and control["mode"] == "preparation":
                             # From here until the first input, the prepared state cannot drift.
                             stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
                             control.update(status="stopped", stop={**stopped, **stop_interval}, publication_steps=0)
@@ -2164,7 +2340,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             "initial_result": json.loads(json.dumps(ready), parse_constant=str),
                             "checks": 1, "timeout_ms": 1000,
                             "host_start": readiness_interval["host_start"]}
-                        if control is not None:
+                        if control is not None and control.get("status") == "stopped":
                             # A stopped game publishes nothing. Step page time one frame at a time
                             # until the prepared state is published, within the same one-second bound.
                             while ready is not True and control["publication_steps"] < PUBLICATION_STEPS:
@@ -2229,9 +2405,24 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     if scenario.acquisition_mode == "adaptive" else None)
                         while pending or adaptive:
                             if not pending:
+                                held = row.get("clock_control")
+                                if held is not None and held.get("mode") == "decisions" and held.get("status") != "stopped":
+                                    # Page time stops before the actor is asked what to press next:
+                                    # its decision is host time, and a timed game must not spend its
+                                    # own clock on it. Nothing new is published while stopped, so the
+                                    # actor still decides on the state its previous fragment produced.
+                                    stopped, stop_interval = await timing.run(
+                                        "page clock stop for decision", lambda: pause_page_clock(page))
+                                    held.update(status="stopped", decisions_stopped=held.get("decisions_stopped", 0) + 1,
+                                                stop={**stopped, **stop_interval})
                                 pending = await adaptive.next_batch()
                                 if not pending:
                                     break
+                                if held is not None and held.get("mode") == "decisions" and held.get("status") == "stopped":
+                                    # The fragment arrived: page time runs again for its inputs.
+                                    resumed, resume_interval = await timing.run(
+                                        "page clock resume after decision", lambda: resume_page_clock(page))
+                                    held.update(status="running", resumed={**resumed, **resume_interval})
                             action, action_index = pending.pop(0), len(row["actions"])
                             if row.get("clock_control", {}).get("status") == "stopped":
                                 # The first input finds exactly the state that was prepared and captured.
@@ -2448,13 +2639,19 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     controlled = [row["clock_control"] for row in runtime if isinstance(row, dict) and row.get("clock_control")]
     if controlled:
         judge_prompt += (
-            "\nPAGE CLOCK CONTROL: in each scenario listed below the host stopped page time after "
-            "preparation and ran it again immediately before the first input. In that window "
-            "requestAnimationFrame, timers, Date and performance.now did not advance, so the prepared "
-            "observation and screenshot are exactly the state the first input acted on. Page clocks "
-            "inside that window are not evidence of game speed or elapsed game time; host timestamps "
-            "still measure real time. Page time ran normally before preparation and after the first "
-            "input. A stopped clock is a host action, not a game defect and not a verdict.\n"
+            "\nPAGE CLOCK CONTROL: in each scenario listed below the host stopped page time and ran it "
+            "again later. A row with mode=preparation was stopped after preparation and resumed "
+            "immediately before the first input, so the prepared observation and screenshot are exactly "
+            "the state the first input acted on. A row with mode=decisions was stopped before each "
+            "adaptive decision and resumed as soon as that fragment arrived, so the acquisition actor's "
+            "thinking is host time, not game time. In every stopped window requestAnimationFrame, "
+            "timers, Date and performance.now did not advance. Page clocks inside such a window are not "
+            "evidence of game speed or elapsed game time, and a game clock read across one did not "
+            "consume its own budget there; host timestamps still measure real time. Page time ran "
+            "normally before preparation, between a decision's fragment and the next decision, and "
+            "after the first input of a preparation scene. A stopped clock is a host action, not a game "
+            "defect and not a verdict; judge the game clock from the state readings, not from the host's "
+            "wall time.\n"
             + json.dumps({"page_clock_control": controlled}, ensure_ascii=False))
     protected = [work / name for name in ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")]
     adaptive_hashes = None
@@ -2743,6 +2940,20 @@ boundary. Only the host stops time; a plan or insertion that freezes or restores
 remains an unsafe adapter defect.
 """
 
+POLICY_DECISION_CLOCK_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.clock_during_decisions = stopped). This host
+fact supersedes any earlier statement that the game keeps running while the acquisition actor
+decides. For an adaptive scene the host stops page time before each decision and runs it again as
+soon as that fragment arrives, so the actor's thinking is host time and not game time. Every game
+clock that counts down, every timer and every age or cooldown is therefore still where the previous
+fragment left it when the new fragment runs. Do not design around a paused clock and do not treat
+the host's wall time as elapsed game time: the game's own readings remain the only evidence of
+elapsed game time. Page time runs normally during each fragment's own inputs, between a fragment's
+last input and the next decision, and throughout a fixed scene. A timed game must still be observed
+long enough to actually reach the state a contract names; a paused decision clock does not excuse
+inventing, predicting or extrapolating that state.
+"""
+
 
 def _unfinished_runtime_scene(work: Path, scenario_ids):
     """The scene whose capture was in progress when execution failed (execute_plan's cleanup
@@ -2825,6 +3036,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
         if settings["freeze_clock"] == "preparation":
             audit_prompt += POLICY_CLOCK_RULES
             build_prompt += POLICY_CLOCK_RULES
+        if settings["clock_during_decisions"] == "stopped":
+            audit_prompt += POLICY_DECISION_CLOCK_RULES
+            build_prompt += POLICY_DECISION_CLOCK_RULES
         if settings["shared_trigger_scope"]:
             audit_prompt += SHARED_TRIGGER_SCOPE_RULES
             build_prompt += SHARED_TRIGGER_SCOPE_RULES
@@ -2865,6 +3079,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             host_round += 1
         try:
             await asyncio.to_thread(snapshot, source, web_files(source), work / "source")
+            await asyncio.to_thread(_copy_readonly_baselines, source, work / "source")
             if final is None:
                 await emit("scene_build", f"Attempt {number}: " + (
                     f"targeted repair of {len(state['flagged'])} scenario(s)" if patch
@@ -3093,10 +3308,12 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             frozen = digest_files(work / "game")
             await emit("scene_execute", f"Executing {len(safe_plan.scenarios)} frozen scenarios with evidence")
             try:
-                # Only a freezing policy changes the executor's call; every other run calls it as before.
+                # Only a clock policy changes the executor's call; every other run calls it as before.
                 runtime = (await execute_plan(
                     work / "game", entry, safe_plan, work, record_video, judge_harness=harness_id,
-                    **({"freeze_clock": True} if settings["freeze_clock"] == "preparation" else {}))
+                    **({"freeze_clock": True} if settings["freeze_clock"] == "preparation" else {}),
+                    **({"pause_for_decisions": True}
+                       if settings["clock_during_decisions"] == "stopped" else {}))
                            if safe_plan.scenarios else [])
             except Exception as error:
                 # An acquisition failure (any host/browser error). Model-call failures inside
@@ -3389,6 +3606,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         try:
             await emit("scene_build", f"Attempt {number}: building rubric-driven adapter")
             await asyncio.to_thread(snapshot, source, web_files(source), work / "source")
+            await asyncio.to_thread(_copy_readonly_baselines, source, work / "source")
             request = {"entry": entry, "criteria": criteria,
                        "progress_harness": progress_harness, "judge_harness": harness_id,
                        "task_prompt": prompt, "repair_feedback": feedback}
@@ -3503,7 +3721,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 work=work, source=source, plan=plan, criteria=criteria, rubric_specification=rubric_specification,
                 source_hashes=original_hashes, game_hashes=frozen, harness_id=harness_id,
                 progress_harness=progress_harness, timeout=timeout, model_call=model_call,
-                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code)
+                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code,
+                evaluation_policy=evaluation_policy)
         except asyncio.CancelledError:
             raise
         except Exception as error:

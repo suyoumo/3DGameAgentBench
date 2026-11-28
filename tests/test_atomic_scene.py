@@ -128,6 +128,34 @@ def test_shared_scene_has_independent_atom_results_and_preserves_metadata(status
         {"scenario_id": "shot", "kind": "image", "event_index": 1}]
 
 
+@pytest.mark.parametrize("causes", [("capacity",), ("infeasible",), ("capacity", "infeasible")])
+def test_unplannable_causes_preserve_the_gap_beside_a_required_failure(causes):
+    spec = specification(cases=["standing", "moving", "airborne"][:1 + len(causes)])
+    plan = candidate(spec)
+    judged, *unplanned = plan["scenarios"][0]["atomic_checks"]
+    plan["scenarios"][0]["atomic_checks"] = [judged]
+    details = {"capacity": "Only the standing route was bound this pass.",
+               "infeasible": "The driver lacks the required controller input."}
+    plan["unplannable"] = [{**check, "cause": cause, "reason": details[cause]}
+                           for check, cause in zip(unplanned, causes, strict=True)]
+    raw = verdict(spec)
+    failed = raw["scenarios"][0]["checks"][0]
+    failed.update(status="FAIL", reasoning="The observed count was wrong.", failure_evidence=failure_evidence(spec))
+    raw["scenarios"][0]["checks"] = [failed]
+
+    [parent] = aggregate_atomic(Plan.model_validate(plan), raw, criteria(spec), spec, records())
+    assert parent["scene_status"] == "FAIL"
+    assert parent["decided_by_required_failure"] is False
+    assert parent["completed_case_count"] == 1
+    messages = {"capacity": "Builder-declared case not covered by this planning pass (arbitration pending): ",
+                "infeasible": "Builder-declared infeasible native route (arbitration pending): "}
+    codes = {"capacity": "unplannable_capacity", "infeasible": "unplannable_adapter_route"}
+    for row, cause in zip(parent["diagnostics"][1:], causes, strict=True):
+        assert (row["status"], row["judgment_completed"], row["unknown_reason"]) == ("UNKNOWN", False, codes[cause])
+        assert row["reasoning"] == messages[cause] + details[cause]
+        assert row["reasoning"] in parent["judge_reasoning"]
+
+
 @pytest.mark.parametrize("defect", ["missing", "duplicate", "unknown_case"])
 def test_judge_must_return_each_atomic_case_once(defect):
     spec = specification(cases=["standing", "moving"])
@@ -1111,3 +1139,81 @@ def test_context_image_fail_keeps_image_and_counterexample_requirements(missing)
         error = "FAIL requires failure_evidence"
     with pytest.raises(InvalidAttempt, match=error):
         aggregate_atomic(plan, raw, criteria(spec), spec, runtime)
+
+
+def test_readonly_baseline_selection_and_source_citation_requires_current_checkpoint_evidence(tmp_path):
+    import hashlib
+    from app.services.atomic_scene import _evidence_gap, _runtime_refs
+    from app.services.scene_harness import _selected_readonly_baselines
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    current_html = "<html><script>const LIMIT = 120;</script></html>\n"
+    prior_html = "<html><script>const LIMIT = 120; // C4</script></html>\n"
+    (source_dir / "index.html").write_text(current_html, encoding="utf-8")
+    for label, text in (("cp03", "<html>cp3</html>\n"), ("cp04", prior_html)):
+        sub = source_dir / ".readonly_baseline" / label
+        sub.mkdir(parents=True)
+        (sub / "index.html").write_text(text, encoding="utf-8")
+    (source_dir / ".readonly_baseline" / "manifest.json").write_text(
+        json.dumps({"schema": "arena-readonly-baseline/v1",
+                    "baselines": {"cp03": {"entry": "index.html"}, "cp04": {"entry": "index.html"}}}),
+        encoding="utf-8",
+    )
+
+    spec = specification()
+    spec["input"]["checkpoint"] = 5
+    assert _selected_readonly_baselines(source_dir, spec) == []
+
+    spec["detailed_rubrics"]["rubrics"][0]["original_text"] = "C4 回归：任务时限保留原 C4 时长"
+    assert _selected_readonly_baselines(source_dir, spec) == [("cp04", "index.html")]
+    assert _selected_readonly_baselines(source_dir, spec, {"other.atom"}) == []
+
+    (tmp_path / "request.json").write_text(json.dumps({"entry": "index.html"}), encoding="utf-8")
+    current_sha = hashlib.sha256(current_html.encode("utf-8")).hexdigest()
+    prior_sha = hashlib.sha256(prior_html.encode("utf-8")).hexdigest()
+    baseline_ref = {
+        "kind": "source",
+        "path": "readonly_baseline/cp04/index.html",
+        "sha256": prior_sha,
+        "quote": "const LIMIT = 120; // C4",
+    }
+    current_ref = {
+        "kind": "source",
+        "path": "index.html",
+        "sha256": current_sha,
+        "quote": "const LIMIT = 120;",
+    }
+    resolved_only_baseline = _runtime_refs([baseline_ref], {}, tmp_path)
+    assert resolved_only_baseline[0][1]["readonly_baseline"] is True
+
+    with pytest.raises(InvalidAttempt, match="cannot use line ranges"):
+        _runtime_refs([{
+            "kind": "source",
+            "path": "readonly_baseline/cp04/index.html",
+            "sha256": prior_sha,
+            "line_start": 1,
+            "line_end": 1,
+        }], {}, tmp_path)
+
+    static_atom = copy.deepcopy(spec["detailed_rubrics"]["rubrics"][0]["atoms"][0])
+    static_atom["claim_type"] = "static_fact"
+    static_atom["template"].update(throughout=False, temporal_mode=None)
+    static_atom["contract"].update(evidence=[{"kind": "source", "requirement": "Compare C5 with C4"}],
+                                   evidence_any_of=[])
+    assert _evidence_gap(static_atom, resolved_only_baseline, "PASS") is not None
+    resolved_both = _runtime_refs([current_ref, baseline_ref], {}, tmp_path)
+    assert _evidence_gap(static_atom, resolved_both, "PASS") is None
+
+    from app.services.scene_harness import _attach_readonly_baselines
+    base_material = {
+        "request.json": {"entry": "index.html", "rubric_specification": spec},
+        "source_files": {"index.html": current_html},
+        "source_file_sha256": {"index.html": current_sha},
+    }
+    attached = _attach_readonly_baselines(base_material, source_dir, prefix_len=1000, limit=950_000)
+    assert "readonly_baseline/cp04/index.html" in attached["readonly_baseline_sources"]
+    assert attached["source_file_sha256"]["readonly_baseline/cp04/index.html"] == prior_sha
+    # When non-baseline material nearly fills the 950k budget, baseline is omitted rather than overflowing.
+    tight = _attach_readonly_baselines(base_material, source_dir, prefix_len=935_000, limit=950_000)
+    assert "readonly_baseline_sources" not in tight

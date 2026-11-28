@@ -34,6 +34,17 @@ def test_valid_unknown_can_complete_without_claiming_an_exact_score():
     assert (outcome.score_lower, outcome.score_upper) == (0, 1)
 
 
+def test_all_withheld_parents_are_unjudged_scene_results():
+    criteria = [{"id": "a"}, {"id": "b"}]
+    rows = [{"criterion_id": c["id"], "passed": False, "evidence_type": "adapter_withheld",
+             "judgments_completed": True} for c in criteria]
+    outcome, stored = score_run(criteria, rows)
+    assert stored == rows
+    assert outcome.judged == 0 and outcome.not_evaluated == ["a", "b"]
+    assert outcome.evaluation_completed is False and outcome.score is None
+    assert (outcome.score_lower, outcome.score_upper) == (0, 1)
+
+
 def test_parent_zero_keeps_missing_sibling_pending():
     rows = [{"criterion_id": "r1", "passed": False, "evidence_type": "scene_harness",
              "judgments_completed": False, "missing_case_ids": ["r1.a2/default"]}]
