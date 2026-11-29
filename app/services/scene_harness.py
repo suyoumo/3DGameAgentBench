@@ -3077,12 +3077,14 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         plan_dump, audit_dump, plan = state["plan"], state["audit"], state_plan
                     else:
                         audit_dump = combined
-            if audit is None:
-                if audit_dump is None:
-                    raise InvalidAttempt(
-                        f"{plan and len(plan.scenarios)} scenario(s) reached execution with neither an "
-                        "audit nor a prior accepted audit; refusing to run an unaudited plan")
-                audit = validate_scene_audit(audit_dump, plan, scope=withhold)
+            if audit_dump is None:
+                raise InvalidAttempt(
+                    f"{plan and len(plan.scenarios)} scenario(s) reached execution with neither an "
+                    "audit nor a prior accepted audit; refusing to run an unaudited plan")
+            # Always validate the final audit_dump. After a targeted repair `audit` holds only the
+            # scoped re-audit of the patch, while audit_dump is the combined audit (or, on fallback,
+            # the accepted plan's own audit); every build branch sets audit_dump whenever it sets audit.
+            audit = validate_scene_audit(audit_dump, plan, scope=withhold)
             from app.config import settings as _settings
             allow_uncertain = bool(getattr(_settings, "downgrade_uncertain_bridge", True))
             safe_plan, blocked = safe_subplan(plan, audit, scope=withhold,
@@ -3185,7 +3187,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 record["capture_failure"] = feedback_entry["capture_failure"] = {
                     "scenario_id": failed, "occurrence": count, "host_interruption": interruption is not None,
                     "detail": reason}
-                if deterministic_capture_failure(error):
+                # A deterministic failure with no attributed scene has nothing to withhold; it takes
+                # the bounded re-run below, never an unbounded re-execution of the same plan.
+                if deterministic_capture_failure(error) and failed is not None:
                     # Same plan, same frozen clock, same entry: a second run reproduces this exactly.
                     # Spend the remaining budget on a repair that can change the plan instead.
                     record["deterministic_capture_failure"] = True
