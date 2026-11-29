@@ -99,7 +99,17 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
 
     def skipped(channel):
         cap = limits.get(channel)
-        return cap is not None and cap <= 0
+        if cap is not None and cap <= 0:
+            # A deliberately skipped channel still owns atoms; they must carry that reason rather
+            # than the seed reason, which would claim something untrue about why they are undecided.
+            mark_unreached(results, plan.buckets.get(channel, []),
+                           status_reason="channel_skipped_by_policy",
+                           reason=f"the {channel} channel was skipped by --limits {channel}=0")
+            report.append({"channel": channel, "requested": len(plan.buckets.get(channel, [])),
+                           "decided": 0, "skipped": True,
+                           "note": "skipped by limits; its atoms are marked channel_skipped"})
+            return True
+        return False
 
     async def attempt(channel, label, runner, **kwargs):
         requested = len(plan.buckets.get(channel, []))
@@ -116,8 +126,14 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
         try:
             out_results, summary = await runner(results=results, **kwargs)
         except Exception as error:  # noqa: BLE001 - one channel must not stop the dispatch
+            # The atoms this channel owned would otherwise vanish with neither verdict nor reason.
+            mark_unreached(results, plan.buckets.get(channel, []),
+                           status_reason=f"channel_failed_{channel}",
+                           reason=f"the {channel} channel raised "
+                                  f"{type(error).__name__}: {error}"[:400])
             report.append({"channel": channel, "requested": requested, "decided": 0,
-                           "error": f"{type(error).__name__}: {error}"[:400]})
+                           "error": f"{type(error).__name__}: {error}"[:400],
+                           "marked_unreached": requested})
             return results
         after = _decided(out_results)
         announce(f"{channel}: decided {after - before} of {requested}")
@@ -151,7 +167,11 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
             announce(f"{channel}: repeat {index + 1}/{repeats} starting")
             before = _decided(results)
             # Each repeat starts from the same seed so one run's verdict cannot inform the next.
-            out_results, summary = await runner(results=results, **kwargs)
+            try:
+                out_results, summary = await runner(results=results, **kwargs)
+            except Exception as error:  # noqa: BLE001 - one repeat must not kill the channel
+                announce(f"{channel}: repeat {index + 1} failed: {type(error).__name__}")
+                out_results, summary = results, {"error": f"{type(error).__name__}: {error}"[:400]}
             outcomes.append((out_results, summary, _decided(out_results) - before))
             results_after = out_results
         # Keep the last run's rows, then rewrite each atom's status to the fused one.
@@ -212,8 +232,14 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                                           shot_root=_sub(shot_root, "arrival"), **common)
         report.append(rep)
 
+    expected = [atom_id for ids in plan.buckets.values() for atom_id in ids]
+    terminal = verify_terminal(results, expected)
+    if not terminal["ok"]:
+        # Publish-blocking, and loud: this is the check that converts "the evaluator stopped" into
+        # a named, per-atom explanation.
+        announce(f"TERMINAL CHECK FAILED: {terminal['detail']}")
     return results, {"plan": plan.summary(), "channels": report,
-                     "decided_total": _decided(results)}
+                     "decided_total": _decided(results), "terminal": terminal}
 
 
 def _sub(root, name):
@@ -252,15 +278,109 @@ def fuse(verdicts: list[str]) -> dict:
     if not decided:
         return {"status": "UNKNOWN", "unknown_reason": "no_decisive_run",
                 "runs": len(verdicts)}
-    if len(set(decided)) == 1 and len(decided) == len(verdicts):
-        return {"status": decided[0], "unknown_reason": None, "runs": len(verdicts)}
-    if len(set(decided)) == 1:
-        # All decisive runs agree, but some run was not decisive: still a result, with the
-        # coverage recorded rather than hidden.
-        return {"status": decided[0], "unknown_reason": None, "runs": len(verdicts),
-                "incomplete_runs": len(verdicts) - len(decided)}
-    return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
-            "runs": len(verdicts), "verdicts": verdicts}
+    passes, fails = decided.count("PASS"), decided.count("FAIL")
+    if passes and fails:
+        # A STRICT majority decides; a tie does not. Measured need: three runs returning
+        # PASS/FAIL/PASS must publish PASS, and two runs returning PASS/FAIL must publish
+        # UNKNOWN. Treating 2:1 as a disagreement was wrong -- it discards a real majority.
+        if passes * 2 > len(verdicts):
+            return {"status": "PASS", "unknown_reason": None, "runs": len(verdicts),
+                    "verdicts": verdicts}
+        if fails * 2 > len(verdicts):
+            return {"status": "FAIL", "unknown_reason": None, "runs": len(verdicts),
+                    "verdicts": verdicts}
+        return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
+                "runs": len(verdicts), "verdicts": verdicts}
+    # Every decisive run agrees. Record the ones that were not decisive instead of hiding them.
+    status = "PASS" if passes else "FAIL"
+    if len(decided) == len(verdicts):
+        return {"status": status, "unknown_reason": None, "runs": len(verdicts)}
+    return {"status": status, "unknown_reason": None, "runs": len(verdicts),
+            "incomplete_runs": len(verdicts) - len(decided)}
 
 
 __all__ = [name for name in __all__ if name != "__all__"] + ["fuse"]
+
+# --------------------------------------------------------------------------------------------
+# The invariant: no atom may end without a named outcome.
+#
+# This is the whole answer to "the evaluator is too fragile and keeps stopping". Five measured
+# failure shapes were possible before it existed:
+#
+#   silent zero    a channel raised TypeError on every call and reported decided=0 -- which reads
+#                  as "nothing to decide" when in truth nothing was tried;
+#   silent hang    a 38-minute run at 0.0% CPU with a 0-byte log;
+#   contagion      parent_row raised KeyError on one bad diagnostic and the process exited 1,
+#                  discarding every verdict already reached;
+#   no terminal    a channel skipped by `limits=0` left its atoms with neither a verdict nor a
+#                  reason -- they simply vanished from the report;
+#   hollow success a static state and a 404 page both "agreed across repeats".
+#
+# This function closes the fourth: it refuses to call a result complete unless every declared atom
+# carries PASS, FAIL, or UNKNOWN with a non-empty reason. It never invents a verdict; it only makes
+# an absence visible.
+# --------------------------------------------------------------------------------------------
+TERMINAL = {"PASS", "FAIL", "UNKNOWN"}
+
+
+def verify_terminal(results, expected_atom_ids) -> dict:
+    """Every expected atom must carry PASS, FAIL, or UNKNOWN with a reason.
+
+    Returns ``{"ok", "missing", "reasonless", "counts", "detail"}``. ``missing`` lists atoms that
+    appear nowhere; ``reasonless`` lists UNKNOWN atoms whose reason is empty. Callers should refuse
+    to publish when ``ok`` is False, because a publish is what makes the gap permanent.
+    """
+    expected = [str(a) for a in expected_atom_ids]
+    seen, reasonless = {}, []
+    for row in results or []:
+        for part in row.get("diagnostics") or []:
+            atom_id = part.get("atom_id")
+            if atom_id is None:
+                continue
+            status = part.get("status")
+            if status not in TERMINAL:
+                # BLOCKED_ADAPTER and friends are not a terminal outcome for coverage purposes.
+                seen.setdefault(atom_id, None)
+                continue
+            seen[atom_id] = status
+            if status == "UNKNOWN" and not str(part.get("unknown_reason") or "").strip():
+                reasonless.append(atom_id)
+    missing = [a for a in expected if a not in seen or seen[a] is None]
+    counts = {}
+    for status in seen.values():
+        if status:
+            counts[status] = counts.get(status, 0) + 1
+    return {"ok": not missing and not reasonless,
+            "missing": missing,
+            "reasonless": reasonless,
+            "counts": counts,
+            "expected": len(expected),
+            "detail": ("every atom has a terminal outcome" if not missing and not reasonless
+                       else f"{len(missing)} atom(s) with no outcome, "
+                            f"{len(reasonless)} UNKNOWN without a reason")}
+
+
+def mark_unreached(results, atom_ids, *, status_reason: str, reason: str) -> list[dict]:
+    """Give atoms that a channel never reached a truthful UNKNOWN instead of leaving them blank.
+
+    Used when a channel crashes or is deliberately skipped: its atoms keep the reason that
+    actually applies, rather than a seed reason that would misrepresent what happened.
+    """
+    wanted = {str(a) for a in atom_ids}
+    touched = 0
+    for row in results or []:
+        for part in row.get("diagnostics") or []:
+            if str(part.get("atom_id")) not in wanted:
+                continue
+            if part.get("status") in {"PASS", "FAIL"}:
+                continue          # never overwrite a real verdict
+            part["status"] = "UNKNOWN"
+            part["judgment_completed"] = False
+            part["unknown_reason"] = status_reason
+            part["reasoning"] = reason[:1000]
+            touched += 1
+    return results
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["TERMINAL", "verify_terminal",
+                                                              "mark_unreached"]

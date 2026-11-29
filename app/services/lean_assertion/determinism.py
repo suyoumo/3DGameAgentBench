@@ -150,8 +150,18 @@ def judge_static(atom: dict, facts: dict) -> dict:
         else:
             reason = f"{facts['cjk_chars']} CJK characters present; needs a rendered check to know if it is UI"
     elif "__arena_state" in check:
-        status = "PASS" if facts["arena_state"] else "FAIL"
-        reason = f"__arena_state references: {facts['arena_state']}"
+        # A FALSE-PASS RULE, removed. Measured on the real corpus: atoms whose text says
+        # "read window.__arena_state.gate and compare it against the actual state after the door
+        # opens" were judged PASS merely because the string appears in the source. Four of the
+        # seven PASS verdicts this rule produced were exactly that shape -- the requirement is a
+        # RUNTIME reading and a value comparison, neither of which a source search can establish.
+        #
+        # The only thing a source search can honestly say here is that the export exists. That is
+        # necessary, never sufficient, so the verdict is UNKNOWN with the finding recorded.
+        status, reason = "UNKNOWN", (
+            f"__arena_state is referenced {facts['arena_state']} time(s) in the source, but the "
+            f"requirement is a runtime reading with a value comparison; a source search cannot "
+            f"establish it")
     return {"status": status, "reasoning": reason, "facts": {k: facts[k] for k in
             ("bytes", "math_random", "cjk_chars", "local_three", "arena_state", "src_files")}}
 

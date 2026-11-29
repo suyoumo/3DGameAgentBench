@@ -159,11 +159,25 @@ def merge(results, decided, *, criteria):
                         meta["case_text"] = part["case_text"]
                     if part.get("contract"):
                         meta["contract"] = part["contract"]
-                    merged.append({**decided[atom_id], **meta, "criterion_id": criterion_id})
+                    replacement = {**decided[atom_id], **meta, "criterion_id": criterion_id}
+                    # parent_row() reads these unconditionally; a channel that forgot one must not
+                    # take the parent down with it.
+                    for key in ("id", "atom_id", "case_id", "status", "judgment_completed"):
+                        if key not in replacement:
+                            replacement[key] = (f"{atom_id}/{replacement.get('case_id') or 'unknown'}"
+                                                if key == "id" else None)
+                    merged.append(replacement)
                     notes.setdefault(criterion_id, []).append(atom_id)
             else:
                 merged.append(part)
-        out.append(parent_row(by_criterion[criterion_id], merged))
+        try:
+            out.append(parent_row(by_criterion[criterion_id], merged))
+        except Exception as error:  # noqa: BLE001 - one parent must not discard the others
+            # Keep the parent's pre-merge row and name the failure, rather than letting one bad
+            # diagnostic raise out of merge() and lose every verdict the channel reached.
+            notes.setdefault("parent_merge_failed", {})[criterion_id] = (
+                f"{type(error).__name__}: {error}"[:300])
+            out.append(row)
     if refused:
         notes["not_replaced"] = sorted(refused)
     if blocked_reason:

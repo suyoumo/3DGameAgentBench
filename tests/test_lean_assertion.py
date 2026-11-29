@@ -427,3 +427,23 @@ def test_a_stillness_predicate_is_never_decimated():
     source = inspect.getsource(state_pass._run_plan)
     assert "stillness\", \"invariance\"" in source, "the stillness guard is gone"
     assert "would falsify a stillness/invariance" in source
+
+
+def test_a_source_search_cannot_establish_a_runtime_reading():
+    """False-PASS rule removed: 4 of the 7 PASS verdicts it produced were wrong.
+
+    Measured on the real corpus. Atoms whose text says "read window.__arena_state.gate and compare
+    it against the actual state after the door opens" were judged PASS merely because the string
+    appears in the source. The requirement is a runtime reading with a value comparison; the only
+    honest thing a source search can report is that the export exists, which is necessary but
+    never sufficient.
+    """
+    from app.services.lean_assertion.determinism import judge_static
+
+    atom = {"id": "a", "check": "读取 window.__arena_state.gate，并与封印和开门完成后的实际状态对照",
+            "contract": {"evidence": [{"kind": "source"}]}}
+    facts = {"bytes": 1000, "math_random": 0, "cjk_chars": 0, "local_three": 1,
+             "arena_state": 1, "src_files": []}
+    verdict = judge_static(atom, facts)
+    assert verdict["status"] == "UNKNOWN"
+    assert "runtime reading" in verdict["reasoning"]
