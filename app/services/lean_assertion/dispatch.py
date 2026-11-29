@@ -79,19 +79,31 @@ def classify(atoms_by_id: dict, triage_rows: list[dict], *, task: str = "") -> P
 
 async def run_plan(*, plan: Plan, specification: dict, results: list[dict], criteria: list[dict],
                    source, entry, task_prompt, model_call, harness_id, timeout=600,
-                   shot_root=None, limits=None):
+                   shot_root=None, limits=None, repeats=1):
     """Run the plan's channels in cost order, threading each channel's output into the next.
 
     ``limits`` caps atoms per channel (useful for a pilot run); the default runs everything the
-    plan names. Returns ``(results, report)`` where report lists per-channel outcomes.
+    plan names. ``repeats`` runs each channel more than once and fuses the outcomes with
+    ``fuse()``, because a single agent run is not reliable enough to publish on its own: measured,
+    two runs of one atom disagreed.
+
+    Returns ``(results, report)`` where report lists per-channel outcomes.
     """
     from app.services.lean_assertion import recovery
 
     limits = limits or {}
     report = []
 
+    def announce(msg):
+        print(f"  [dispatch] {msg}", flush=True)
+
+    def skipped(channel):
+        cap = limits.get(channel)
+        return cap is not None and cap <= 0
+
     async def attempt(channel, label, runner, **kwargs):
         requested = len(plan.buckets.get(channel, []))
+        announce(f"{channel}: {label} over {requested} atom(s)")
         cap = limits.get(channel)
         if cap is not None:
             # Not every channel accepts a cap: `recover` (the scripted state route) batches by
@@ -108,6 +120,7 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                            "error": f"{type(error).__name__}: {error}"[:400]})
             return results
         after = _decided(out_results)
+        announce(f"{channel}: decided {after - before} of {requested}")
         report.append({"channel": channel, "label": label, "requested": requested,
                        "decided": after - before,
                        "detail": {k: v for k, v in summary.items()
@@ -127,19 +140,77 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
         report.append({"channel": "static", "requested": len(plan.buckets["static"]),
                        "decided": 0,
                        "note": "handled by the scene pipeline's source route, not by recovery"})
-    if plan.buckets.get("state"):
-        results = await attempt("state", "scripted state assertion", recovery.recover, **common)
-    if plan.buckets.get("visual_agent"):
-        results = await attempt("visual_agent", "agent: state + screenshot",
-                                recovery.recover_visual_agent,
-                                shot_root=_sub(shot_root, "visual"), **common)
-    if plan.buckets.get("f3"):
-        results = await attempt("f3", "agent: pure visual",
-                                recovery.recover_f3, shot_root=_sub(shot_root, "f3"), **common)
-    if plan.buckets.get("arrival"):
-        results = await attempt("arrival", "controller arrival",
-                                recovery.recover_arrival,
-                                shot_root=_sub(shot_root, "arrival"), **common)
+    async def run_repeated(channel, label, runner, **kwargs):
+        """Run a channel `repeats` times and fuse per atom, instead of trusting one run."""
+        if repeats <= 1:
+            return await attempt(channel, label, runner, **kwargs)
+        announce(f"{channel}: {label} over {len(plan.buckets.get(channel, []))} atom(s), "
+                 f"{repeats} repeat(s)")
+        outcomes = []
+        for index in range(repeats):
+            announce(f"{channel}: repeat {index + 1}/{repeats} starting")
+            before = _decided(results)
+            # Each repeat starts from the same seed so one run's verdict cannot inform the next.
+            out_results, summary = await runner(results=results, **kwargs)
+            outcomes.append((out_results, summary, _decided(out_results) - before))
+            results_after = out_results
+        # Keep the last run's rows, then rewrite each atom's status to the fused one.
+        fused_report = {"channel": channel, "label": label,
+                        "requested": len(plan.buckets.get(channel, [])),
+                        "decided": 0, "repeats": repeats, "fused": {}}
+        verdicts_by_atom = {}
+        for out_results, _summary, _delta in outcomes:
+            for row in out_results or []:
+                for part in row.get("diagnostics") or []:
+                    if part.get("atom_id") and part.get("status") in {"PASS", "FAIL", "UNKNOWN"}:
+                        verdicts_by_atom.setdefault(part["atom_id"], []).append(part["status"])
+        for atom_id, verdicts in verdicts_by_atom.items():
+            fused = fuse(verdicts)
+            fused_report["fused"][atom_id] = fused
+            if fused["status"] in {"PASS", "FAIL"}:
+                fused_report["decided"] += 1
+        # Write the fused status back: keeping the last run's rows while reporting a different
+        # fused count would publish a verdict the fusion did not choose.
+        final = outcomes[-1][0]
+        for row in final:
+            for part in row.get("diagnostics") or []:
+                atom_id = part.get("atom_id")
+                if atom_id is None or atom_id not in fused_report["fused"]:
+                    continue
+                fused = fused_report["fused"][atom_id]
+                if fused["status"] in {"PASS", "FAIL"}:
+                    part["status"] = fused["status"]
+                    part["judgment_completed"] = True
+                    part["unknown_reason"] = None
+                    part["reasoning"] = (str(part.get("reasoning") or "") +
+                                         f" [fused from {len(verdicts_by_atom[atom_id])} runs: "
+                                         f"{','.join(verdicts_by_atom[atom_id])}]")[:2000]
+                elif part.get("status") in {"PASS", "FAIL"}:
+                    # A run decided it but the runs disagreed: withdraw the verdict rather than
+                    # publishing one of them.
+                    part["status"] = "UNKNOWN"
+                    part["judgment_completed"] = False
+                    part["unknown_reason"] = fused.get("unknown_reason") or "repeat_disagreement"
+        return final, fused_report
+
+    if plan.buckets.get("state") and not skipped("state"):
+        results, rep = await run_repeated("state", "scripted state assertion", recovery.recover,
+                                          **common)
+        report.append(rep)
+    if plan.buckets.get("visual_agent") and not skipped("visual_agent"):
+        results, rep = await run_repeated("visual_agent", "agent: state + screenshot",
+                                          recovery.recover_visual_agent,
+                                          shot_root=_sub(shot_root, "visual"), **common)
+        report.append(rep)
+    if plan.buckets.get("f3") and not skipped("f3"):
+        results, rep = await run_repeated("f3", "agent: pure visual", recovery.recover_f3,
+                                          shot_root=_sub(shot_root, "f3"), **common)
+        report.append(rep)
+    if plan.buckets.get("arrival") and not skipped("arrival"):
+        results, rep = await run_repeated("arrival", "controller arrival",
+                                          recovery.recover_arrival,
+                                          shot_root=_sub(shot_root, "arrival"), **common)
+        report.append(rep)
 
     return results, {"plan": plan.summary(), "channels": report,
                      "decided_total": _decided(results)}

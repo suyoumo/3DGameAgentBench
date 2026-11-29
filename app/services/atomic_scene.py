@@ -1581,7 +1581,10 @@ def parent_row(criterion, parts):
                       "role": cases[0]["role"], "cases": cases})
     adapter_blocked = status == "BLOCKED_ADAPTER"
     required_cases = [p for p in parts if p["atom_id"] is not None]
-    incomplete = [p["id"] for p in required_cases if not p["judgment_completed"]]
+    # A diagnostic without an id is a row a channel built itself; derive it rather than raising,
+    # because the id is a display key here and the atom/case pair is the real identity.
+    incomplete = [p.get("id") or f"{p.get('atom_id')}/{p.get('case_id')}"
+                  for p in required_cases if not p.get("judgment_completed")]
     return {"criterion_id": criterion["id"], "passed": status == "PASS",
             "evidence_type": ("spec_unavailable" if adapter_blocked else
                               "undiscover" if status == "UNKNOWN" else "scene_harness"),

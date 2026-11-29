@@ -25,6 +25,10 @@ async def main():
     ap.add_argument("--checkpoint", default=None)
     ap.add_argument("--provider", default="minimax")
     ap.add_argument("--limits", default="", help="channel=n,... to cap atoms per channel")
+    ap.add_argument("--call-timeout", type=int, default=180,
+                    help="seconds per model call before it is abandoned")
+    ap.add_argument("--repeats", type=int, default=1,
+                    help="run each channel N times and fuse; >1 is the honest default")
     ap.add_argument("--out", type=Path, default=Path("/tmp/dispatch_run.json"))
     args = ap.parse_args()
 
@@ -84,7 +88,8 @@ async def main():
         diags = []
         for index, atom_id in enumerate(by_parent[c["id"]]):
             match = next((row for row in rows if row["atom_id"] == atom_id), None)
-            diags.append({"atom_id": atom_id, "case_id": "default", "criterion_id": c["id"],
+            diags.append({"id": f"{atom_id}/default", "atom_id": atom_id, "case_id": "default",
+                          "criterion_id": c["id"],
                           "status": "UNKNOWN", "judgment_completed": False,
                           "unknown_reason": "unplannable_adapter_route",
                           "reasoning": (match or {}).get("why") or "seeded for dispatch",
@@ -110,8 +115,17 @@ async def main():
                 payload = ([{"role": "system", "content": system}] if system else []) + [
                     {"role": "user", "content": user}]
                 json_mode = True
-            reply = await asyncio.to_thread(chat, args.provider, payload,
-                                           max_tokens=16000, json_mode=json_mode)
+            # A per-call ceiling plus one retry. The client's own default is a 30-minute timeout
+            # with six retries, which is fine for a batch job and wrong for an interactive
+            # dispatch: measured, one run sat at 0% CPU for 38 minutes with no output.
+            try:
+                reply = await asyncio.wait_for(
+                    asyncio.to_thread(chat, args.provider, payload, max_tokens=16000,
+                                      json_mode=json_mode, timeout=int(args.call_timeout),
+                                      retries=1),
+                    timeout=float(args.call_timeout) + 30)
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"model call exceeded {args.call_timeout}s")
             return reply.get("text") or ""
         return model_call
 
@@ -128,13 +142,17 @@ async def main():
     print(f"limits      : {limits or 'none (all)'}\n")
 
     started = time.time()
+    def progress(msg):
+        print(f"[{time.time()-started:6.1f}s] {msg}", flush=True)
+    progress(f"starting {args.repeats} repeat(s)")
     merged, report = await dispatch.run_plan(
         plan=plan, specification=specification, results=results, criteria=criteria,
         source=game, entry="index.html",
         task_prompt="\n".join(p.get("original_text") or ""
                               for p in specification["detailed_rubrics"]["rubrics"])[:10000],
         model_call=model_factory(), harness_id="dispatch-run", timeout=600,
-        shot_root=Path("/tmp/dispatch-shots") / args.task, limits=limits)
+        shot_root=Path("/tmp/dispatch-shots") / args.task, limits=limits,
+        repeats=args.repeats)
     elapsed = time.time() - started
     report["task"] = args.task
     report["elapsed_seconds"] = round(elapsed, 1)
