@@ -38,3 +38,22 @@ def test_an_unknown_shape_falls_back_to_a_gap_not_a_guess():
 def test_coverage_is_zero_not_a_crash_for_a_task_with_no_evaluable_atom():
     plan = classify({}, [{"atom_id": "a1", "channel": "unwired", "why": "video"}], task="T")
     assert plan.summary()["coverage"] == 0.0
+
+
+def test_independent_runs_of_one_atom_are_fused_not_averaged():
+    """Measured on T023: two runs returned PASS and FAIL on the same atom and target.
+
+    Publishing either alone would be a coin flip. Disagreement becomes UNKNOWN with a named
+    reason, which is what the scene pipeline's repeat machinery already does.
+    """
+    from app.services.lean_assertion.dispatch import fuse
+
+    assert fuse(["PASS", "PASS"])["status"] == "PASS"
+    assert fuse(["FAIL", "FAIL"])["status"] == "FAIL"
+    disagree = fuse(["PASS", "FAIL"])
+    assert disagree["status"] == "UNKNOWN"
+    assert disagree["unknown_reason"] == "repeat_disagreement"
+    # One decisive run beside an undecided one still yields the decisive status, with the gap shown.
+    mixed = fuse(["PASS", "UNKNOWN"])
+    assert mixed["status"] == "PASS" and mixed["incomplete_runs"] == 1
+    assert fuse(["UNKNOWN", "UNKNOWN"])["unknown_reason"] == "no_decisive_run"

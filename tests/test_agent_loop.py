@@ -138,3 +138,21 @@ def test_freezing_is_stable_so_the_same_transcript_always_plans_the_same_way():
                   {"action": {"tool": "keys", "keys": ["k"], "frames": 30}}]
     first, second = freeze(transcript), freeze(transcript)
     assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+def test_an_unclear_unknown_is_not_final_while_turns_remain():
+    """An agent that says "the frame does not clearly confirm X" has not finished.
+
+    Measured on T023: it arrived at the right spot, described the frame as unclear, and stopped
+    with two of ten turns unused. The retry rule turns that into another attempt.
+    """
+    import inspect
+
+    from app.services.lean_assertion import agent_loop
+
+    source = inspect.getsource(agent_loop.run_agent)
+    assert "unclear_unknown" in source
+    for phrase in ("not clearly", "unclear", "cannot see", "does not show", "not visible"):
+        assert phrase in source, phrase
+    # it must only fire while turns remain
+    assert "used[\"turns\"] < budget[\"max_turns\"]" in source

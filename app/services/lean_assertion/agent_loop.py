@@ -209,6 +209,11 @@ If the requirement is purely visual, your job is not to reach a state but to CAP
 ANSWERS IT: look, and if the frame does not show what the requirement names, step or press and look
 again. Then use "verdict" and cite that one screenshot.
 
+- If the frame does not show what the requirement names, DO NOT answer yet: you have turns left,
+  so step or press to get a clearer view and look again. Answer UNKNOWN only when you have
+  genuinely run out of ways to see it. Measured: an agent arrived at the correct spot, said the
+  frame "does not clearly confirm the golden glow", and stopped with two turns unused.
+
 Rules that decide whether your answer is accepted:
 - Every answer MUST cite ledger ids. The host rejects an answer with no citations, with an
   unknown id, or whose cited entries are the wrong kind (an atom that needs a picture cannot be
@@ -241,6 +246,10 @@ Rules that decide whether your answer is accepted:
   phase has not changed yet. Read the meter, not only the phase.
 """
 
+
+def check_ok(answer, ledger, atom, required_kinds) -> bool:
+    return check_citations(ledger, answer.get("cites") or [], atom=atom,
+                           required_kinds=required_kinds)["ok"]
 
 def _answer_from_ledger(ledger: Ledger, atom: dict | None, required_kinds) -> dict | None:
     """Build UNKNOWN-with-citations from what the ledger already holds, when the agent did not.
@@ -493,9 +502,28 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 tool = str(action.get("tool") or "")
 
                 if tool in {"answer", "verdict"}:
-                    answer = {"status": str(action.get("status") or "UNKNOWN").upper(),
-                              "claim": str(action.get("claim") or "")[:1000],
-                              "cites": action.get("cites") or []}
+                    submission = {"status": str(action.get("status") or "UNKNOWN").upper(),
+                                  "claim": str(action.get("claim") or "")[:1000],
+                                  "cites": action.get("cites") or []}
+                    # An UNKNOWN that names what it could not see is a request for more work, not
+                    # a final answer -- as long as turns remain. Measured on T023: the agent said
+                    # "the cited frame does not clearly confirm the required golden glow" and
+                    # stopped with two of ten turns unused.
+                    unclear_unknown = (
+                        submission["status"] == "UNKNOWN"
+                        and submission["cites"]
+                        and used["turns"] < budget["max_turns"]
+                        and any(word in submission["claim"].lower()
+                                for word in ("not clearly", "unclear", "cannot see",
+                                             "does not show", "not visible", "misses")))
+                    if unclear_unknown:
+                        last_results = [{"retry": "you answered UNKNOWN because the evidence was not "
+                                                  "clear enough. You still have turns: take more "
+                                                  "actions and cite a clearer frame."}]
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "unclear_evidence_retry"})
+                        continue
+                    answer = submission
                     break
                 last_results = []
                 try:

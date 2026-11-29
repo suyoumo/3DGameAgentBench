@@ -94,10 +94,15 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
         requested = len(plan.buckets.get(channel, []))
         cap = limits.get(channel)
         if cap is not None:
-            kwargs["max_atoms"] = cap
+            # Not every channel accepts a cap: `recover` (the scripted state route) batches by
+            # batch_size instead. Passing max_atoms blindly raised TypeError on the first real
+            # dispatch run and every channel reported 0 decided.
+            import inspect
+            if "max_atoms" in inspect.signature(runner).parameters:
+                kwargs["max_atoms"] = cap
         before = _decided(results)
         try:
-            out_results, summary = await runner(**kwargs)
+            out_results, summary = await runner(results=results, **kwargs)
         except Exception as error:  # noqa: BLE001 - one channel must not stop the dispatch
             report.append({"channel": channel, "requested": requested, "decided": 0,
                            "error": f"{type(error).__name__}: {error}"[:400]})
@@ -114,6 +119,7 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
     common = dict(specification=specification, criteria=criteria, source=source, entry=entry,
                   task_prompt=task_prompt, model_call=model_call, harness_id=harness_id,
                   timeout=timeout)
+    # `results` is supplied by attempt() so every channel sees the previous channel's output.
 
     if plan.buckets.get("static"):
         # The static channel reads source and needs no browser; it lives in the deterministic
@@ -157,3 +163,33 @@ def _decided(results) -> int:
 
 
 __all__ = ["ROUTING", "Plan", "classify", "run_plan"]
+
+def fuse(verdicts: list[str]) -> dict:
+    """Combine independent runs of the SAME atom into one published status.
+
+    Measured on T023: two runs of the agent path returned PASS and FAIL on the same atom with the
+    same target. That is not noise to average away -- it is the case the repeat machinery exists
+    for. The rule is the one the scene pipeline already uses:
+
+      * unanimous PASS/FAIL -> that status
+      * any disagreement    -> UNKNOWN with repeat_disagreement (a third run may break the tie)
+      * nothing decisive    -> UNKNOWN
+
+    Reporting either run alone would publish a coin flip as a result.
+    """
+    decided = [v for v in verdicts if v in {"PASS", "FAIL"}]
+    if not decided:
+        return {"status": "UNKNOWN", "unknown_reason": "no_decisive_run",
+                "runs": len(verdicts)}
+    if len(set(decided)) == 1 and len(decided) == len(verdicts):
+        return {"status": decided[0], "unknown_reason": None, "runs": len(verdicts)}
+    if len(set(decided)) == 1:
+        # All decisive runs agree, but some run was not decisive: still a result, with the
+        # coverage recorded rather than hidden.
+        return {"status": decided[0], "unknown_reason": None, "runs": len(verdicts),
+                "incomplete_runs": len(verdicts) - len(decided)}
+    return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
+            "runs": len(verdicts), "verdicts": verdicts}
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["fuse"]
