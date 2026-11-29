@@ -71,11 +71,22 @@ def plan_steps(plan: dict) -> list[dict]:
                 steps.append({"tool": "hold", "key": action.get("key") or ""})
             elif kind == "key_up":
                 steps.append({"tool": "unhold", "key": action.get("key") or ""})
+            elif kind == "hold":
+                # A captured "hold" is press, wait, release. Dropping it silently removed the only
+                # input a plan had: measured on judge_203b6f7b, two `hold A 700/1000 ms` actions
+                # vanished and the replay then observed a state that never moved, which read as
+                # "this artifact is static" when in fact the replay never pressed anything.
+                steps.append({"tool": "press", "key": action.get("key") or "",
+                              "ms": int(action.get("ms") or 100)})
             elif kind == "wait":
                 steps.append({"tool": "wait", "ms": int(action.get("ms") or 100)})
             elif kind in {"click", "mouse"}:
                 steps.append({"tool": "click", "x": int(action.get("x") or 0),
                               "y": int(action.get("y") or 0)})
+            elif kind:
+                # Unknown kinds are counted, not ignored: a silently dropped action is how the
+                # first version reported "the world never moved" for a plan that did press keys.
+                steps.append({"tool": "unsupported", "kind": kind})
     return steps
 
 
@@ -168,10 +179,16 @@ async def main():
         except (OSError, ValueError):
             continue
         steps = plan_steps(plan)
+        unsupported = [s["kind"] for s in steps if s["tool"] == "unsupported"]
+        steps = [s for s in steps if s["tool"] != "unsupported"]
         if steps:
             candidates.append({"plan_path": str(plan_path), "entry": str(games[0]),
-                               "steps": steps, "actions": len(steps)})
+                               "steps": steps, "actions": len(steps),
+                               "unsupported": unsupported})
     print(f"replayable plans found: {len(candidates)}")
+    unknown_kinds = Counter(k for c in candidates for k in c.get("unsupported") or [])
+    if unknown_kinds:
+        print(f"  unsupported action kinds (dropped, reported): {dict(unknown_kinds)}")
     # Prefer plans with some substance but not the longest: a short plan isolates determinism from
     # timing drift, and the goal is to measure consistency rather than to stress the artifact.
     candidates.sort(key=lambda c: abs(c["actions"] - 12))
