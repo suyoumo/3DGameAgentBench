@@ -19,10 +19,11 @@ SOURCES = ("command_line", "package", "task_rule", "default")
 # The behaviour of a run that carries no policy.
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
           "shared_trigger_scope": False, "native_prefix": False, "adaptive_long_wait": False,
-          "segmented_cases": False, "adaptive_held_keys": False}
+          "segmented_cases": False, "adaptive_held_keys": False, "actor_key_guard": False}
 RANGES = {"advisory_model_rounds": range(1, 6)}
 CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation", "decisions")}
-FLAGS = ("shared_trigger_scope", "native_prefix", "adaptive_long_wait", "segmented_cases", "adaptive_held_keys")
+FLAGS = ("shared_trigger_scope", "native_prefix", "adaptive_long_wait", "segmented_cases", "adaptive_held_keys",
+         "actor_key_guard")
 
 
 def _check_settings(settings):
