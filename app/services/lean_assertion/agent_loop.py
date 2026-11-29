@@ -194,6 +194,7 @@ Reply with ONE JSON action per turn:
   {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
   {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
   {"tool": "hints"}                                    the key prompts the game displays on screen
+  {"tool": "listeners"}                                which key names the game's code listens for
   {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
    "claim": "one sentence", "cites": ["L3", "L7"]}
 
@@ -210,6 +211,9 @@ Rules that decide whether your answer is accepted:
 - Look before you conclude: one read or one look early saves ten wasted frames.
 - `hints` first if you do not know the controls. Games usually print their own key legend on
   screen ("K", "SHIFT K", "SPACE"). Guessing keys costs turns; the legend costs one.
+- `listeners` reads the key names out of the game's own source, so you can see the alphabet it
+  responds to even when the screen shows no legend. Measured failure: an agent spent 25 turns
+  trying only Space and Enter because nothing on screen named the letter keys the game wanted.
 - The keys are whatever THIS game listens for. If a key does nothing, try another; say so in your
   next read rather than pressing it again.
 - HOW TO TELL "nothing happened": compare the values a read returned before and after your action.
@@ -328,6 +332,34 @@ async def _goal_reached(page, target):
                                    "catch (e) { return null; } }", target)
     except Exception:  # noqa: BLE001
         return None
+
+LISTENER_SCAN_JS = r"""
+(async () => {
+  // The game's own source names the keys it listens for. Fetching the entry document is enough:
+  // a single-file artifact carries its listener code inline, and this reads only, never executes.
+  // The patterns are one-liners on purpose: a multi-line regex literal in a template string is
+  // exactly the mistake that made the first version of this scan return an empty list.
+  try {
+    const html = await (await fetch(location.pathname, {cache: 'no-store'})).text();
+    const found = new Set();
+    const named = /['"](Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Enter|Space|Escape|Tab|Shift(?:Left|Right)?|Control(?:Left|Right)?|Alt)['"]/g;
+    for (const m of html.matchAll(named)) found.add(m[1]);
+    const single = /key\s*===?\s*['"]([a-zA-Z0-9])['"]/g;
+    for (const m of html.matchAll(single)) found.add(m[1].toLowerCase());
+    const listy = /(?:codes|keys)\s*[=:]\s*\[([^\]]{0,300})\]/g;
+    for (const m of html.matchAll(listy))
+      for (const s of m[1].matchAll(/['"]([^'"]{1,12})['"]/g)) found.add(s[1]);
+    return [...found].slice(0, 40);
+  } catch (e) { return []; }
+})()
+"""
+
+
+async def _game_listeners(page):
+    try:
+        return await page.evaluate(LISTENER_SCAN_JS)
+    except Exception:  # noqa: BLE001 - an artifact that cannot be scanned simply reports none
+        return []
 
 def _watch_fields(target: str, action: dict) -> list[str]:
     """The fields worth reading after an action: those the goal names, plus a phase-like field."""
@@ -505,6 +537,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     elif tool == "hints":
                         hints = await _visible_hints(page)
                         entry = ledger.add("read", frame, {"visible_key_hints": hints})
+                        last_results.append(entry.public())
+                    elif tool == "listeners":
+                        names = await _game_listeners(page)
+                        entry = ledger.add("read", frame, {"source_key_names": names})
                         last_results.append(entry.public())
                     elif tool == "look":
                         if used["screenshots"] >= budget["max_screenshots"]:
