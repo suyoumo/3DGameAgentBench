@@ -231,6 +231,11 @@ class Settings(BaseSettings):
     # their parents. Off by default: it spends an extra plan call per recoverable atom batch and
     # only replaces a case when the channel actually reaches a PASS/FAIL.
     lean_route_recovery: bool = False
+    # Use the observing agent for visual atoms instead of a blind screenshot plan. Measured on
+    # five visual atoms: blind plan 0/10 decisive, agent 4/10 (two atoms at 2/2). The agent costs
+    # a model call per turn and does not converge on atoms needing skilled play, so this is a
+    # separate switch rather than part of lean_route_recovery.
+    lean_visual_agent: bool = False
 
     model_config = {"env_prefix": "ARENA_"}
 

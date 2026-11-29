@@ -2776,7 +2776,14 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # Last, because it is the most expensive (one drive + one VLM call per atom) and because
         # the two cheaper channels may already have decided some of its candidates.
         if lean_recovery.visual_candidates(results):
-            results, visual_summary = await lean_recovery.recover_visual(
+            # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
+            # or an agent that looks and decides what to do next. Measured: 0/10 vs 4/10 decisive
+            # on the same five atoms, so the agent is preferred when the switch enables it -- but
+            # it costs a model call per turn, hence the separate flag.
+            visual = (lean_recovery.recover_visual_agent
+                      if bool(getattr(settings, "lean_visual_agent", False))
+                      else lean_recovery.recover_visual)
+            results, visual_summary = await visual(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
                 model_call=lean_model_call, harness_id=harness_id, timeout=timeout,

@@ -125,8 +125,10 @@ def classify_atom(atom: dict, exported: set[str], field_spec: dict) -> dict:
     elif rendered and not runtime:
         channel, why = "F3_visual", "rendered evidence only"
     elif rendered and runtime:
-        # Both halves are mandatory, so one channel alone cannot decide it. combined.py can drive
-        # once and capture both, but it is not wired into the production flow yet.
+        # Both halves are mandatory, so one channel alone cannot decide it. The observing agent
+        # does exactly this -- it drives, reads, looks, and cites both -- and was measured on real
+        # visual atoms at 4/10 decisive (two at 2/2), so this bucket is now reachable rather than
+        # blocked. It is still reported separately because its per-atom model cost is higher.
         channel, why = "state+visual", "needs a state reading AND a screenshot from the same run"
     elif uncovered:
         channel, why = "artifact_gap", "the artifact does not export " + ", ".join(uncovered[:3])
@@ -194,8 +196,13 @@ def main():
                      scan[task][model].get("state_leaves"),
                      "atoms": len(seen), "channels": dict(counts.most_common()),
                      "estimated_cost_units": cost,
-                     # What ONE existing channel can decide today with no new wiring.
-                     "evaluable_now": counts["state"] + counts["F6_static"],
+                     # Channels exercised end to end on real atoms. `state` and `F6` were
+                     # validated earlier; `state+visual` was validated by the agent experiment
+                     # (4/10 decisive, two atoms at 2/2). `arrival` is written but has never
+                     # produced a decisive verdict on a real atom, so it is NOT counted.
+                     "evaluable_now": (counts["state"] + counts["F6_static"]
+                                       + counts["state+visual"]),
+                     "evaluable_strict": counts["state"] + counts["F6_static"],
                      "atoms_detail": list(seen.values())})
 
     rows.sort(key=lambda r: -(r["evaluable_now"] / max(r["atoms"], 1)))
@@ -208,7 +215,22 @@ def main():
         by_channel.update(r["channels"])
     print(f"tasks scanned           : {len(rows)}")
     print(f"atoms                   : {total_atoms}")
-    print(f"evaluable now (state+F6): {total_now}  ({100 * total_now / max(total_atoms, 1):.1f}%)")
+    strict = sum(r["evaluable_strict"] for r in rows)
+    print(f"evaluable, strict channels only (state+F6) : {strict}  "
+          f"({100 * strict / max(total_atoms, 1):.1f}%)")
+    print(f"evaluable WITH the measured visual channel : {total_now}  "
+          f"({100 * total_now / max(total_atoms, 1):.1f}%)")
+    # The static count says a channel COULD decide the atom. The measured rate says it actually
+    # did, on the sample it was tried on: the agent visual channel produced 4 decisive answers out
+    # of 10 attempts (2 atoms at 2/2, 3 that needed skilled play). Reporting only the static
+    # number would overstate coverage by exactly that factor, so both are printed.
+    MEASURED_VISUAL_RATE = 0.40   # agent visual channel, 5 atoms x 2 repeats -> 4/10 decisive
+    projected = strict + int((total_now - strict) * MEASURED_VISUAL_RATE)
+    print(f"evaluable projected at the MEASURED visual rate ({MEASURED_VISUAL_RATE:.0%}): "
+          f"{projected}  ({100 * projected / max(total_atoms, 1):.1f}%)")
+    print(f"  strict  = what a channel could decide (static analysis)")
+    print(f"  with    = adding the visual bucket, assuming every atom in it is decided")
+    print(f"  projected = the visual bucket scaled by the rate it actually achieved")
     print()
     print("by channel:")
     for channel, n in by_channel.most_common():

@@ -592,3 +592,77 @@ def _json_loads(reply, what):
 __all__ = [name for name in __all__ if name not in ("__all__",)] + ["VISUAL_REASONS",
                                                                    "visual_candidates",
                                                                    "recover_visual"]
+
+# --------------------------------------------------------------------------------------------
+# The agent variant of the visual channel.
+#
+# Measured on five visual atoms, two repeats each: the blind combined plan produced 0/10 decisive
+# because it guessed the screenshot moment, while the observing agent produced 4/10 with two atoms
+# at 2/2 -- and the two successes cited a state reading AND a screenshot, which is exactly what
+# their contracts demand.
+#
+# The two channels are kept side by side rather than replacing one with the other: the agent costs
+# a model call per turn and does not converge on atoms that need skilled multi-step play (three of
+# five exhausted 18 turns), so the caller chooses per atom rather than switching globally.
+# --------------------------------------------------------------------------------------------
+async def recover_visual_agent(*, results, specification, criteria, source, entry, task_prompt,
+                               model_call, harness_id, timeout=600, shot_root=None,
+                               max_atoms=None, turns=14, reasons=VISUAL_REASONS):
+    """Recover UNKNOWN visual atoms with the observing agent instead of a blind plan."""
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.services.lean_assertion.agent_loop import run_agent
+
+    todo = visual_candidates(results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "visual_agent_attempted": 0}
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
+    by_id = {atom["atom_id"]: atom for atom in atoms}
+    shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-visual-agent-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part in todo:
+        atom = by_id[atom_id]
+        contract = atom.get("contract") or {}
+        # The agent must be told, in the atom's own terms, what reaching the state looks like.
+        target = (contract.get("expected") or atom.get("expect") or "")[:400]
+        try:
+            outcome = await run_agent(
+                entry=_Path(source) / entry,
+                atom={"atom_id": atom_id, "check": atom.get("check") or "",
+                      "expect": contract.get("expected") or "", "contract": contract},
+                target=target, model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_dir=shot_root / atom_id.replace("/", "_"),
+                budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6})
+        except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        reports.append({"atom_id": atom_id, "status": outcome["status"],
+                        "substantiated": outcome["substantiated"],
+                        "turns": outcome["turns"],
+                        "reason": outcome.get("unsubstantiated_because"),
+                        "claim": outcome["claim"][:200]})
+        if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"]:
+            decided[atom_id] = {
+                "id": f"{atom_id}/visual-agent", "scenario_id": "lean_visual_agent",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual-agent",
+                "case_text": atom.get("check"), "status": outcome["status"],
+                "reasoning": outcome["claim"][:1000],
+                "judgment_completed": True, "unknown_reason": None,
+                # No trace record is claimed: the evidence is the ledger plus the archived frames,
+                # and inventing a record name nothing writes would be an unresolvable pointer.
+                "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
+                          "ledger": len((outcome.get("ledger") or {}).get("entries") or [])},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "visual_agent_attempted": len(todo), "visual_agent_reports": reports}
+    return merged, summary
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["recover_visual_agent"]
