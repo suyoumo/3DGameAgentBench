@@ -2775,6 +2775,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             recovery_summary = {**recovery_summary, "arrival": arrival_summary}
         # Last, because it is the most expensive (one drive + one VLM call per atom) and because
         # the two cheaper channels may already have decided some of its candidates.
+        if lean_recovery.f3_candidates(rubric_specification, results):
+            # Pure-visual atoms: no state half exists, so the only failure mode is "the screenshot
+            # was not taken at the moment that mattered". The agent looks and keeps going.
+            results, f3_summary = await lean_recovery.recover_f3(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-f3")
+            recovery_summary = {**recovery_summary, "f3": f3_summary}
         if lean_recovery.visual_candidates(results):
             # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
             # or an agent that looks and decides what to do next. Measured: 0/10 vs 4/10 decisive

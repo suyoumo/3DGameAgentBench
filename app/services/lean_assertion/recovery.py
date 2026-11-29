@@ -666,3 +666,126 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
 
 
 __all__ = [name for name in __all__ if name != "__all__"] + ["recover_visual_agent"]
+
+# --------------------------------------------------------------------------------------------
+# F3: atoms whose evidence is ONLY a rendered frame.
+#
+# 401 atoms (8.6%) by static triage. These have no state half to assert, so the failure mode is
+# purely "the screenshot was not taken at the moment that mattered" -- the old data's most common
+# reason is literally screenshot_of_required_state_missing. The agent is the right driver because
+# it can look, notice the frame does not show the thing, and keep going; a fixed plan cannot.
+# --------------------------------------------------------------------------------------------
+F3_REASONS = frozenset({"needs_visual", "insufficient_evidence", "capture_failed",
+                        "screenshot_of_required_state_missing", "unclear",
+                        "unplannable_adapter_route"})
+
+
+def f3_candidates(specification, results, *, reasons=F3_REASONS):
+    """UNKNOWN atom cases whose frozen contract asks for rendered evidence and no state."""
+    wanted = {}
+    for parent in specification["detailed_rubrics"]["rubrics"]:
+        for atom in parent.get("atoms") or []:
+            contract = atom.get("contract") or {}
+            kinds = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
+            routes = contract.get("evidence_any_of") or []
+            state_anywhere = "state" in kinds or any(
+                "state" in {e.get("kind") for e in (route or []) if isinstance(e, dict)}
+                for route in routes)
+            if kinds & {"image", "video", "hud"} and not state_anywhere:
+                # A frozen v5 atom has no `check`: the same information lives in the contract.
+                from app.services.lean_assertion import atom_text
+                wanted[atom["id"]] = {"atom_id": atom["id"],
+                                      "parent_id": parent["criterion_id"],
+                                      "check": atom_text(atom),
+                                      "expect": contract.get("expected") or "",
+                                      "contract": contract,
+                                      "parent_text": (parent.get("original_text") or "")[:600]}
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN" or atom_id not in wanted:
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason and reason not in reasons:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
+    return out
+
+
+async def recover_f3(*, results, specification, criteria, source, entry, task_prompt,
+                     model_call, harness_id, timeout=600, shot_root=None, max_atoms=None,
+                     turns=12, reasons=F3_REASONS):
+    """Capture a frame that answers a purely visual atom, then judge it from that frame.
+
+    The answer must cite the screenshot itself, so a claim cannot be supported by a state reading
+    the atom never asked for.
+    """
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.services.lean_assertion.agent_loop import check_citations, run_agent
+
+    todo = f3_candidates(specification, results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "f3_attempted": 0}
+    shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-f3-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part, atom in todo:
+        # A pure-visual atom has no state predicate, so the "target" is the requirement itself in
+        # the agent's own terms; the host cannot evaluate it, and must not pretend to.
+        target = (atom["expect"] or atom["check"])[:400]
+        try:
+            outcome = await run_agent(
+                entry=_Path(source) / entry, atom=atom, target=target,
+                model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_dir=shot_root / atom_id.replace("/", "_"),
+                budget={"max_turns": turns, "max_frames": 2400, "max_screenshots": 6},
+                required_kinds=[e.get("kind") for e in
+                                (atom["contract"].get("evidence") or []) if isinstance(e, dict)])
+        except Exception as error:  # noqa: BLE001
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        # A visual verdict must be backed by a screenshot, whatever else it cites.
+        cites = outcome.get("cites") or []
+        ledger = _LedgerView(outcome.get("ledger") or {})
+        has_shot = any(ledger.kind_of(cid) == "screenshot" for cid in cites)
+        reports.append({"atom_id": atom_id, "status": outcome["status"],
+                        "substantiated": outcome["substantiated"], "turns": outcome["turns"],
+                        "screenshot_cited": has_shot, "claim": outcome["claim"][:200],
+                        "reason": outcome.get("unsubstantiated_because")})
+        if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and has_shot:
+            decided[atom_id] = {
+                "id": f"{atom_id}/f3", "scenario_id": "lean_f3_visual",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "f3-visual",
+                "case_text": atom.get("check"), "status": outcome["status"],
+                "reasoning": outcome["claim"][:1000], "judgment_completed": True,
+                "unknown_reason": None, "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "f3": {"turns": outcome["turns"], "cites": cites},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "f3_attempted": len(todo), "f3_reports": reports}
+    return merged, summary
+
+
+class _LedgerView:
+    """Read kinds out of a serialised ledger without rebuilding the whole class."""
+
+    def __init__(self, ledger: dict):
+        self.kinds = {entry.get("id"): entry.get("kind")
+                      for entry in (ledger.get("entries") or [])}
+
+    def kind_of(self, entry_id):
+        return self.kinds.get(str(entry_id))
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["F3_REASONS", "f3_candidates",
+                                                              "recover_f3"]

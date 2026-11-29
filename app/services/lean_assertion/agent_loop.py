@@ -197,10 +197,17 @@ Reply with ONE JSON action per turn:
   {"tool": "listeners"}                                which key names the game's code listens for
   {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
    "claim": "one sentence", "cites": ["L3", "L7"]}
+  {"tool": "verdict", "status": "PASS" | "FAIL" | "UNKNOWN",
+   "claim": "what the cited frame shows, in one sentence",
+   "cites": ["L3"]}                                   answer a purely visual requirement
 
 The atom below declares which kinds of evidence it needs. Your citations must cover ALL of them
 in one route: an atom that needs a state reading AND a visible confirmation cannot be answered
 with a state reading alone, however true it is. Read the contract before you plan your turns.
+
+If the requirement is purely visual, your job is not to reach a state but to CAPTURE A FRAME THAT
+ANSWERS IT: look, and if the frame does not show what the requirement names, step or press and look
+again. Then use "verdict" and cite that one screenshot.
 
 Rules that decide whether your answer is accepted:
 - Every answer MUST cite ledger ids. The host rejects an answer with no citations, with an
@@ -485,7 +492,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 transcript.append({"turn": used["turns"], "action": action})
                 tool = str(action.get("tool") or "")
 
-                if tool == "answer":
+                if tool in {"answer", "verdict"}:
                     answer = {"status": str(action.get("status") or "UNKNOWN").upper(),
                               "claim": str(action.get("claim") or "")[:1000],
                               "cites": action.get("cites") or []}
