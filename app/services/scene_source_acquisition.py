@@ -21,6 +21,10 @@ source/code, use acquisition_mode="source". Keep atomic_checks and source_eviden
 set actions=[], boot_js="true", ready_js="true", prepare_js="null", observe_js="null",
 sample_interval_ms=0, frame_state_paths=[], and leave sample_observe_js and
 adaptive_policy null. Do not set missing_reason or native timing/phase bindings.
+Each atomic_checks entry keeps the schema default trigger_phase="action", and the scenario
+keeps the schema default missing_reason="": in this mode those defaults are the required
+no-binding and no-hint values (the host rejects any other) and are not native timing or phase
+bindings or missing-feature hints, so they are never a defect of a source scenario.
 No browser, navigation, preparation, observations, screenshots, video or error
 collection runs for this mode. The host records capture_status="source_only" with
 empty events/actions; this is not evidence that a game loaded or ran without errors.

@@ -67,7 +67,10 @@ def targeted_review_scope(plan, scope_ids, frozen_count, rescoped_ids):
             if frozen_count else "\nHOST SCOPE FOR THIS RE-AUDIT: every insertion in plan.json is new. ") + (
             "Scenarios to audit: " + json.dumps([s["id"] for s in plan["scenarios"] if s["id"] in scope_ids])
             + ". Of these, previously accepted scenarios re-audited because the repair changed a "
-              "definition they use: " + json.dumps(list(rescoped_ids)) + ".\n")
+              "definition they use" + (", or because they hold a segment of a re-audited segmented case"
+                                       if any(c.get("segment") is not None for s in plan["scenarios"]
+                                              for c in s.get("atomic_checks") or []) else "")
+            + ": " + json.dumps(list(rescoped_ids)) + ".\n")
 
 
 def case_key(row):
@@ -80,15 +83,36 @@ def scenario_cases(scenario):
             for c in scenario.get("atomic_checks") or []]
 
 
+def segment_scenes(plan, scenario_ids):
+    """`scenario_ids` and every scene of `plan` holding a segment of a case one of them segments.
+
+    A segmented case (policy segmented_cases) is flagged, rescoped and re-planned as a whole, so a
+    carried scene never holds a segment of a flagged case. Transitive: such a scene may segment
+    another case.
+    """
+    groups = {}
+    for scene in plan["scenarios"]:
+        for check in scene.get("atomic_checks") or []:
+            if check.get("segment") is not None:
+                groups.setdefault(case_key(check), set()).add(scene["id"])
+    closed = set(scenario_ids)
+    while True:
+        grown = closed.union(*(ids for ids in groups.values() if ids & closed))
+        if grown == closed:
+            return closed
+        closed = grown
+
+
 def audit_partition(plan, audit, scope_ids):
     """Split the in-scope scenes of an audited plan into (clean, flagged) and report global issues.
 
-    A global issue is an unsafe/uncertain bridge or an adapter finding with no scenario scope.
+    A global issue is an unsafe/uncertain bridge or an adapter finding with no scenario scope. A
+    flagged scene flags every scene holding a segment of a case it segments (segment_scenes).
     """
     global_issue = audit["bridge_safety"] != "inert" or any(
         issue["kind"] == "adapter" and not issue["scenario_ids"] for issue in audit["issues"])
-    flagged = {sid for issue in audit["issues"] if issue["kind"] == "adapter"
-               for sid in issue["scenario_ids"]}
+    flagged = segment_scenes(plan, {sid for issue in audit["issues"] if issue["kind"] == "adapter"
+                                    for sid in issue["scenario_ids"]})
     scope = [s["id"] for s in plan["scenarios"] if s["id"] in scope_ids]
     return ([sid for sid in scope if sid not in flagged],
             [sid for sid in scope if sid in flagged], global_issue)
@@ -123,6 +147,14 @@ def combine_audit(findings, plan, audit):
 
 def _state(plan, audit, carried_ids, flagged_ids, findings):
     by_id = {s["id"]: s for s in plan["scenarios"]}
+    # A flagged scene holding a segment that no scene-level finding names (only expanded to, or named
+    # for some checks only) still ran its other checks in this plan: a later audit that names it is a
+    # regression, as for a carried scene.
+    scene_level = {sid for issue in audit["issues"] if issue["kind"] == "adapter" and not issue.get("affected_checks")
+                   for sid in issue["scenario_ids"]}
+    holds_segment = {s["id"] for s in plan["scenarios"]
+                     if any(c.get("segment") is not None for c in s.get("atomic_checks") or [])}
+    siblings = [sid for sid in flagged_ids if sid in holds_segment and sid not in scene_level]
     return {
         "carried": [copy.deepcopy(by_id[sid]) for sid in (s["id"] for s in plan["scenarios"])
                     if sid in carried_ids],
@@ -134,6 +166,7 @@ def _state(plan, audit, carried_ids, flagged_ids, findings):
         # The last audited plan and its complete audit: the fallback if a later repair fails.
         "plan": copy.deepcopy(plan),
         "audit": copy.deepcopy(audit),
+        **({"segment_siblings": siblings} if siblings else {}),
     }
 
 
@@ -169,11 +202,13 @@ def capture_failure_state(plan, audit, scenario_id):
     if scenario_id not in ids:
         raise ValueError("capture failure names an unknown scenario")
     audit = withhold(audit, scenario_id)
-    carried = {sid for sid in ids if sid != scenario_id}
+    flagged = segment_scenes(plan, {scenario_id})   # the scene and its segments' sibling scenes
+    carried = {sid for sid in ids if sid not in flagged}
     clean, _, global_issue = audit_partition(plan, audit, carried)
     if global_issue or set(clean) != carried:
         raise ValueError("only a plan whose other scenes were all accepted can repair one capture")
-    return _state(plan, audit, carried, [scenario_id], _non_adapter_findings(audit, carried))
+    return _state(plan, audit, carried, [sid for sid in ids if sid in flagged],
+                  _non_adapter_findings(audit, carried))
 
 
 WITHHELD_CAPTURE_REASON = ("Host acquisition failure in an earlier execution of this accepted scene; "
@@ -181,14 +216,19 @@ WITHHELD_CAPTURE_REASON = ("Host acquisition failure in an earlier execution of 
                            "The diagnostic is kept in host-only files.")
 
 
-def withhold(audit, scenario_id):
+WITHHELD_OVERSIZE_REASON = ("The captured evidence of this accepted scene exceeded the judgment input budget "
+                            "in an earlier execution; withheld as an evaluator error (not an audit finding and "
+                            "not a game verdict). The size measurement is kept in host-only files.")
+
+
+def withhold(audit, scenario_id, reason=WITHHELD_CAPTURE_REASON):
     """Audit copy that withholds one scene as an evaluator error (host-observed, not audited).
 
     The reason is fixed text: the judge reads this audit, and runtime diagnostics from an earlier
     execution must not reach it.
     """
     audit = copy.deepcopy(audit)
-    audit["issues"].append({"kind": "adapter", "scenario_ids": [scenario_id], "reason": WITHHELD_CAPTURE_REASON})
+    audit["issues"].append({"kind": "adapter", "scenario_ids": [scenario_id], "reason": reason})
     return audit
 
 
@@ -207,7 +247,9 @@ def targeted_request(state):
         "flagged_scenario_ids": flagged_ids,
         "keep_flagged_ids": [sid for sid in flagged_ids if sid in needed],
         "keep_flagged_cases": [{"atom_id": key[0], "case_id": key[1]} for key in required_flagged_cases(state)],
-        "flagged_cases": [case for s in state["flagged"] for case in scenario_cases(s)],
+        # Once per case: the segments of a segmented case are flagged together.
+        "flagged_cases": list({case_key(case): case for s in state["flagged"]
+                               for case in scenario_cases(s)}.values()),
         "open_unplannable_cases": [{"atom_id": u["atom_id"], "case_id": u["case_id"]}
                                    for u in state["unplannable"]],
         "carried_forward_scenario_ids": [s["id"] for s in state["carried"]],
@@ -320,15 +362,17 @@ def _prerequisite_scenes(scenario, owners):
     needed = set(scenario.get("depends_on") or [])
     for check in scenario.get("atomic_checks") or []:
         for prerequisite in check.get("prerequisites") or []:
-            owner = owners.get(case_key(prerequisite))
-            if owner is not None and owner != scenario["id"]:
-                needed.add(owner)
+            needed.update(owner for owner in owners.get(case_key(prerequisite), ())
+                          if owner != scenario["id"])
     return needed
 
 
 def _dependency_order(scenarios):
     """Stable topological order: a scene comes after every present scene it depends on."""
-    owners = {case_key(c): s["id"] for s in scenarios for c in s.get("atomic_checks") or []}
+    owners = {}   # case -> its scenes: several only for a segmented case
+    for s in scenarios:
+        for c in s.get("atomic_checks") or []:
+            owners.setdefault(case_key(c), []).append(s["id"])
     present = {s["id"] for s in scenarios}
     needs = {s["id"]: _prerequisite_scenes(s, owners) & present for s in scenarios}
     done, ordered, pending = set(), [], list(scenarios)
@@ -387,7 +431,10 @@ def merge_patch(state, patch):
         if wrappers <= affected:
             break
         affected |= wrappers
-    rescoped = [sid for sid, scene in carried.items() if scene_uses(scene, affected)]
+    # The re-audit sees a segmented case whole: a rescoped segment rescopes its sibling scenes.
+    rescoped = segment_scenes({"scenarios": state["carried"]},
+                              {sid for sid, scene in carried.items() if scene_uses(scene, affected)})
+    rescoped = [sid for sid in carried if sid in rescoped]
     carried = {sid: scene for sid, scene in carried.items() if sid not in rescoped}
     rescoped_scenes = {sid: copy.deepcopy(s) for s in state["carried"] if (sid := s["id"]) in rescoped}
     patchable = flagged_keys | open_keys

@@ -30,6 +30,7 @@ from urllib.parse import quote, unquote, urlsplit
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.config import browser_launch_args, get_harness_spec, settings
 from app.services.scene_advisory import bridge_downgrade
@@ -64,8 +65,8 @@ from app.services.frame_state_observer import (
     captured_frames, validate_capture as validate_frame_capture, validate_paths as validate_frame_paths,
 )
 from app.services.scene_clock import (
-    PUBLICATION_STEPS, SOURCE as CLOCK_SOURCE, freezes_preparation, pause_page_clock,
-    resume_page_clock, step_page_clock,
+    PUBLICATION_STEPS, SOURCE as CLOCK_SOURCE, freezes_decisions, freezes_preparation, pause_page_clock,
+    prepares_state, resume_page_clock, step_page_clock,
 )
 
 MODEL_DATA_NOTE = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
@@ -124,6 +125,41 @@ def deterministic_capture_failure(error) -> bool:
     return any(marker in text for marker in DETERMINISTIC_CAPTURE_MARKERS)
 
 
+class DeterministicCaptureFailure(TaskCaptureFailure):
+    """A scene failure the unchanged plan reproduces on every execution, found before any input.
+
+    Example: frame_state_paths under a non-configurable window.__arena_state accessor. Running the
+    same plan again cannot succeed, so it goes straight to the repair a second failure gets.
+    """
+
+
+class JudgmentInputOverflow(InvalidAttempt):
+    """A judgment batch's captured evidence exceeds the judge's input budget.
+
+    The same captured scenes exceed it again on every execution, so after the repairs run out the
+    host withholds exactly these scenes instead of running the identical plan again.
+    """
+
+    def __init__(self, detail, scenarios):
+        super().__init__(detail)
+        self.scenarios = list(scenarios)
+
+
+def judgment_input_overflow(capacity, token_capacity=False, limit=950_000):
+    """The overflow of every judgment batch over the character budget at once, or None.
+
+    Naming all of them lets one re-execution withhold every oversized scene (P16).
+    """
+    over = [] if token_capacity else [batch for batch in capacity if batch["prompt_chars"] > limit]
+    if not over:
+        return None
+    return JudgmentInputOverflow(
+        f"source/evidence bundle exceeds the model input character budget before judgment: {over[0]}"
+        + (f" (and {len(over) - 1} more oversized batch(es): "
+           f"{', '.join(sid for batch in over[1:] for sid in batch['scenarios'])})" if len(over) > 1 else ""),
+        [sid for batch in over for sid in batch["scenarios"]])
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -174,11 +210,31 @@ class AtomicPrerequisite(StrictModel):
     case_id: str = Field(min_length=1)
 
 
+class CaseSegment(StrictModel):
+    """One of count segments of a frozen case, each owned by its own scenario (evaluation policy
+    segmented_cases). covers names exactly which instances or trials of the frozen contract this
+    segment observes; together the segments cover each of them exactly once."""
+    index: int = Field(ge=1, strict=True)
+    count: int = Field(ge=2, le=8, strict=True)
+    covers: str = Field(min_length=1, max_length=600, strict=True)
+
+    @model_validator(mode="after")
+    def within_count(self):
+        if self.index > self.count:
+            raise ValueError(f"segment index {self.index} exceeds its count {self.count}")
+        if not self.covers.strip():
+            raise ValueError("segment covers must name the instances or trials this segment observes")
+        return self
+
+
 class AtomicCheck(StrictModel):
     atom_id: str = Field(min_length=1)
     case_id: str = Field(min_length=1)
     criterion_id: str | None = Field(default=None, min_length=1,
         description="Frozen parent owning this atom. Required when different from the scenario's primary criterion_id; never changes the atom or its score.")
+    # Outside the default Plan schema: plan_schema_for_request shows it (SEGMENT_SCHEMA) only to a run
+    # whose policy enables segmented_cases, so the schema of every other run is unchanged.
+    segment: SkipJsonSchema[CaseSegment | None] = None
     prerequisites: list[AtomicPrerequisite] = Field(default_factory=list)
     trigger_phase: Literal["action", "navigation"] = "action"
     navigation_deadline_ms: float | None = Field(
@@ -200,6 +256,9 @@ class AtomicCheck(StrictModel):
     @model_serializer(mode="wrap")
     def omit_absent_timing(self, handler):
         result = handler(self)
+        if self.segment is None:
+            # An unsegmented check serializes exactly as before the field existed.
+            result.pop("segment", None)
         if self.input_duration is None:
             result.pop("input_duration", None)
         if self.action_response is None:
@@ -213,6 +272,59 @@ class AtomicCheck(StrictModel):
         if self.action_response is not None and self.trigger_phase != "action":
             raise ValueError("action_response requires trigger_phase=action")
         return self
+
+
+# Kinds a native prefix may contain: plain fixed native input. reload is a navigation, and blur
+# cycles focus through a temporary page that releases its key there, so neither runs before preparation.
+NATIVE_PREFIX_KINDS = frozenset({"press", "hold", "click", "move", "wait", "key_down", "key_up",
+                                 "mouse_down", "mouse_up", "wheel"})
+NATIVE_PREFIX_SCHEMA = {
+    "default": 0, "minimum": 0, "title": "Prepare After Actions", "type": "integer",
+    "description": "Native prefix (request.evaluation_policy.settings.native_prefix only): the number of "
+                   "this scene's leading fixed actions the host executes before prepare_js. 0 prepares "
+                   "before the first action. Requires a real preparation; every key and mouse button put "
+                   "down in the prefix is released in it; no reload or blur in it."}
+SEGMENT_SCHEMA = {
+    "anyOf": [{"$ref": "#/$defs/CaseSegment"}, {"type": "null"}], "default": None,
+    "description": "Segmented case (request.evaluation_policy.settings.segmented_cases only): this check is "
+                   "segment index of count segments of one frozen case, each in its own scenario, with "
+                   "identical prerequisites. null (the default) keeps the case unsegmented."}
+
+
+def validate_native_prefix(scenario):
+    """Plan-level checks of Scenario.prepare_after_actions, before any browser starts.
+
+    The prefix is the scene's own leading fixed actions, run as native evidence before its one
+    preparation. Whether the run's policy allows a prefix at all is validate_plan_native_prefix.
+    """
+    count = scenario.prepare_after_actions
+    if not count:
+        return
+    if scenario.acquisition_mode != "fixed":
+        raise ValueError("prepare_after_actions counts leading fixed actions; source and adaptive "
+                         "acquisition have no native prefix")
+    if not prepares_state(scenario):
+        raise ValueError("prepare_after_actions requires a real preparation: with prepare_js null "
+                         "there is nothing to run the native prefix before")
+    if count > len(scenario.actions):
+        raise ValueError(f"prepare_after_actions={count} exceeds the scene's {len(scenario.actions)} actions")
+    held_keys, held_buttons = set(), set()
+    for index, action in enumerate(scenario.actions[:count]):
+        if action.kind not in NATIVE_PREFIX_KINDS:
+            raise ValueError(f"native prefix action {index} is {action.kind}; a prefix holds plain native "
+                             "input only, never reload or blur")
+        if action.kind == "key_down":
+            held_keys.update(key_chord(action.key))
+        elif action.kind == "key_up":
+            held_keys.difference_update(key_chord(action.key))
+        elif action.kind == "mouse_down":
+            held_buttons.add(action.button)
+        elif action.kind == "mouse_up":
+            held_buttons.discard(action.button)
+    if held_keys or held_buttons:
+        held = [*(f"key {key}" for key in sorted(held_keys)), *(f"{b} mouse button" for b in sorted(held_buttons))]
+        raise ValueError(f"the native prefix (actions 0-{count - 1}) leaves {', '.join(held)} held across "
+                         "preparation; release every key and mouse button inside the prefix")
 
 
 class Scenario(StrictModel):
@@ -238,6 +350,9 @@ class Scenario(StrictModel):
     depends_on: list[str] = Field(default_factory=list)
     boot_js: str = "true"
     prepare_js: str = "null"
+    # Outside the default Plan schema: plan_schema_for_request shows it (NATIVE_PREFIX_SCHEMA) only to a
+    # run whose policy enables native_prefix, so the schema of every other run is unchanged.
+    prepare_after_actions: SkipJsonSchema[int] = Field(default=0, ge=0, strict=True)
     ready_js: str = "true"
     observe_js: str = "window.__arena_state || {}"
     sample_observe_js: str | None = Field(
@@ -256,6 +371,7 @@ class Scenario(StrictModel):
 
     @model_validator(mode="after")
     def sampling_interval(self):
+        validate_native_prefix(self)
         if self.acquisition_mode == "source":
             validate_source_shape(self)
         if self.acquisition_mode == "adaptive":
@@ -308,6 +424,9 @@ class Scenario(StrictModel):
         if self.acquisition_mode == "fixed":
             result.pop("acquisition_mode", None)
             result.pop("adaptive_policy", None)
+        if not self.prepare_after_actions:
+            # Without a native prefix a scene serializes exactly as before the field existed.
+            result.pop("prepare_after_actions", None)
         return result
 
 
@@ -356,7 +475,84 @@ def plan_schema_for_request(request):
         raise InvalidAttempt("new Plan schema requires an explicit request.progress_harness")
     schema = Plan.model_json_schema()
     schema["$defs"]["AdaptivePolicy"]["properties"]["harness_id"]["const"] = harness
+    if native_prefix_enabled(request):
+        # Shown beside prepare_js, only to a run whose policy enables the native prefix.
+        properties = {}
+        for key, value in schema["$defs"]["Scenario"]["properties"].items():
+            properties[key] = value
+            if key == "prepare_js":
+                properties["prepare_after_actions"] = dict(NATIVE_PREFIX_SCHEMA)
+        schema["$defs"]["Scenario"]["properties"] = properties
+    if segmented_cases_policy(request)[0]:
+        # Shown beside criterion_id, only to a run whose policy enables segmented cases.
+        schema["$defs"]["CaseSegment"] = CaseSegment.model_json_schema()
+        properties = {}
+        for key, value in schema["$defs"]["AtomicCheck"]["properties"].items():
+            properties[key] = value
+            if key == "criterion_id":
+                properties["segment"] = dict(SEGMENT_SCHEMA)
+        schema["$defs"]["AtomicCheck"]["properties"] = properties
     return schema
+
+
+def native_prefix_enabled(request):
+    """Whether the run's frozen evaluation policy (request.evaluation_policy) enables native_prefix."""
+    policy = request.get("evaluation_policy") if isinstance(request, dict) else None
+    settings = policy.get("settings") if isinstance(policy, dict) else None
+    return isinstance(settings, dict) and settings.get("native_prefix") is True
+
+
+def segmented_cases_policy(request):
+    """(segmented_cases enabled, withhold scope) of the run's frozen policy (request.evaluation_policy)."""
+    policy = request.get("evaluation_policy") if isinstance(request, dict) else None
+    settings = policy.get("settings") if isinstance(policy, dict) else None
+    if not isinstance(settings, dict):
+        return False, "scenario"
+    return settings.get("segmented_cases") is True, settings.get("withhold_scope", "scenario")
+
+
+def plan_segments(plan):
+    """The scenario/atom/case label of every segmented check (policy segmented_cases), in plan order."""
+    return [f"{s.id}/{c.atom_id}/{c.case_id}" for s in plan.scenarios for c in s.atomic_checks
+            if c.segment is not None]
+
+
+def validate_plan_segments(plan, enabled, withhold_scope):
+    """Refuse a plan that segments a case unless the run's policy enables segmented_cases with the
+    atom withhold scope.
+
+    Raised before review and execution, like validate_plan_native_prefix. A withheld segment
+    withholds every segment of its case, which needs the atom scope: the scenario scope withholds
+    whole scenes only. The structure of a segmented case is checked with coverage (atomic_scene).
+    """
+    segmented = plan_segments(plan)
+    if not segmented:
+        return
+    if enabled is not True:
+        raise InvalidAttempt(
+            f"{', '.join(segmented)}: atomic_checks[].segment is unavailable in this run, whose evaluation "
+            "policy does not enable segmented_cases; each frozen case has exactly one owning scenario. "
+            "Repair the plan without segment.")
+    if withhold_scope != "atom":
+        raise InvalidAttempt(
+            f"{', '.join(segmented)}: segmented cases require the atom withhold scope, and this run's "
+            f"evaluation policy uses withhold_scope={withhold_scope}. Repair the plan without segment.")
+
+
+def validate_plan_native_prefix(plan, enabled):
+    """Refuse a plan that uses prepare_after_actions unless the run's policy enables native_prefix.
+
+    Raised before review and execution, so the builder repairs the plan like any other defect; the
+    field is never silently dropped.
+    """
+    if enabled is True:
+        return
+    prefixed = [s.id for s in plan.scenarios if s.prepare_after_actions]
+    if prefixed:
+        raise InvalidAttempt(
+            f"{', '.join(prefixed)}: prepare_after_actions is unavailable in this run, whose evaluation "
+            "policy does not enable native_prefix; every scene prepares before its first action. "
+            "Repair the plan without prepare_after_actions.")
 
 
 def validate_plan_actor_binding(plan, request):
@@ -475,11 +671,22 @@ Keep legitimate long prerequisites separate from the behavior actually under tes
 
 Insertions are code inserted BEFORE an exact UNIQUE source substring. They may only expose
 an inert window.__evalHarness bridge inside the correct scope. Bridge methods may initialize
-real preconditions, invoke ORIGINAL functions, or read real state. They must not run during
+real preconditions, invoke ORIGINAL functions, or read real state. A read stays inert: in a
+Three.js scene, read world transforms from the existing matrixWorld (as of the last rendered frame),
+local position/quaternion and geometry data, and compute from copies; Object3D methods that update
+world matrices before reading them (getWorldPosition, getWorldQuaternion, getWorldScale,
+getWorldDirection, localToWorld, worldToLocal, and lookAt, which also writes the rotation),
+updateMatrixWorld, updateWorldMatrix and Box3.setFromObject or expandByObject rewrite matrices of
+the original scene graph. Bridge methods must not run during
 normal play until explicitly called. Do not replace functions, install hooks, alter gameplay,
 timers, randomness, physics, damage, rendering, AI, or produce fake observations. Prepare
 only the conditions before the tested transition. Preserve linked entities, references,
-derived state and history. Do not write success flags or any result being tested. Do not
+derived state and history. For content the game spawns or schedules by progress (distance,
+time, wave, index), prepare a progress value from shortly before that content and let native
+frames spawn it, instead of advancing an index, counter or scheduler past objects whose
+creation, activation and ages the game itself would have produced. A reset or comparison
+fixture changes every field the tested reset or contrast is meant to touch.
+Do not write success flags or any result being tested. Do not
 inject missing game features. Avoid unbounded loops. Returned observations must be JSON.
 
 For each scenario specify goal, tests, forbidden interventions, source_evidence, dimension,
@@ -495,6 +702,11 @@ archived for replay; raw video is never supplied to the models. See driver_contr
 available evidence and sampling limits; do not design tests around unavailable media.
 Fixed hold/wait inputs may last up to 60000 ms continuously. Use until_js to end an input
 early only for a reachable acquisition precondition; it must return a JSON boolean.
+When an input must land inside a native time window whose start varies (a bite or strike
+window, the end of a recall, cooldown or animation), end the preceding wait with until_js on
+the native state that opens the window and dispatch the input as the very next action; a
+fixed delay guessed from source constants usually lands before or after such a window. Give
+that wait a generous ms bound: its timeout invalidates the attempt.
 Do not make the tested successful outcome a required precondition for collecting evidence.
 For ordinary visual exploration you may explicitly choose acquisition_mode="adaptive"
 with adaptive_policy.harness_id=request.progress_harness, bounded decisions/actions and
@@ -520,6 +732,9 @@ reload performs a real Playwright page.reload navigation and waits for boot_js b
 the next observation. It reinstalls the inert bridge from the disposable game copy but
 NEVER repeats prepare_js or ready_js. F5/Ctrl+R key presses are not reload actions and
 do not reliably navigate in headless Chromium. Use reload for a native reload contract.
+Because a reload never repeats preparation, an independent trial or matched control that needs
+its own prepared state is its own scenario: every scenario gets a fresh page with its own boot,
+readiness and preparation.
 Total supplied source/request/plan/runtime and prompt text must fit 950000 characters.
 Read only compact contract-relevant fields directly from live objects; do not repeatedly
 dump every mesh/model matrix or unrelated geometry. Bind sampling to the contract and
@@ -846,6 +1061,25 @@ def source_inventory(source_dir: Path, sources, omitted):
             'files': rows}
 
 
+def key_chord(key):
+    """The keys of a native chord such as "Shift+K", modifiers first; otherwise the single key.
+
+    keyboard.press accepts chords, keyboard.down/up do not, so held chords press and release
+    their keys one by one (released in reverse order)."""
+    parts = key.split("+")
+    return parts if len(parts) > 1 and all(parts) else [key]
+
+
+async def keys_down(keyboard, key):
+    for part in key_chord(key):
+        await keyboard.down(part)
+
+
+async def keys_up(keyboard, key):
+    for part in reversed(key_chord(key)):
+        await keyboard.up(part)
+
+
 CODEX_XHIGH_SUFFIX = "@xhigh"
 HARDBENCH_V5_XHIGH_JUDGE_HARNESS = f"codex+gpt-6.1-terra{CODEX_XHIGH_SUFFIX}"
 
@@ -979,7 +1213,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                     "adaptive_acquisition": "An explicit acquisition_mode=adaptive and adaptive_policy choose image-guided native fragments while the game continues. Use request.progress_harness as the explicit actor harness. Default budgets are 8 decisions, 120 seconds per decision, 46 total actions and 4 actions per fragment; each hold/wait is at most 2000 ms and each fragment at most 5000 ms of hold/wait. No arbitrary JS, until_js or input held across decisions is allowed. Planned actions must be empty; runtime actions are the actual immutable trajectory. Use fixed mode for fixed action-index timing checks. Budget/actor stopping is not a game verdict; unavailable evidence remains unresolved. Actor reasons and transcripts are archived separately and are not judge evidence.",
                     "source_acquisition": SOURCE_ACQUISITION_RULES,
                     "reload": "The explicit reload action calls Playwright page.reload(wait_until='load'), then waits for the scenario's read-only boot_js. It never repeats prepare_js or ready_js. The inert additive bridge is served again from the disposable game copy. Native navigation and initialization are bracketed in actions[].navigation, including old/new page clocks; the document timeOrigin must change. The same Page's pageerror collection continues across reload. F5/Ctrl+R key presses are not substitutes for reload in headless Chromium.",
-                    "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
+                    "input_budget": "The complete prompt including source, request, plan and runtime must fit 950000 characters. Return compact direct observations of contract-relevant live fields, avoiding repeated full mesh/model dumps. A retained history buffer (a replay, trajectory or event ring buffer) copied whole into every observation or sample multiplies its size and is what most often pushes a scene past this budget; return from each observation only the entries it needs, such as a bounded window of recent entries or those around the event under test. A scene whose captured evidence exceeds the budget cannot be judged. Plan sampling without weakening the contract. Already captured evidence and screenshots must not be trimmed to fit; unresolved continuous coverage remains UNKNOWN.",
                     "image_budget": f"Each executed scenario has at most {image_limit} screenshots: original + prepared + one after every action, so at most {min(image_limit - 2, 60)} fixed actions under the action schema. This is the host's tested transport allowance, not the provider's declared maximum. The complete plan is checked before browser startup. Multiple individually compliant scenarios may be judged in separate batches. Design bounded independently valid scenarios preserving frozen checks, prerequisites and evidence intervals; do not drop checks, reorder atoms or trim evidence to fit. missing_reason skips capture only with no actions.",
                     "order": "For every action: perform input (hold/wait includes its delay), evaluate observe_js immediately, then await screenshot. Screenshot I/O adds unspecified real elapsed time before the next action; it is NOT a fixed 200 ms action delay.",
                     "video": "When recording is enabled, whole-scenario video is archived for replay. Raw video is NOT attached, decoded or viewable by build, review or judge models. Only attached screenshots provide rendered evidence; do not prescribe watching raw video as a repair. Use runtime timestamps and real game-state timers, not schema defaults, for timing.",
@@ -1097,9 +1331,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             'measurement': ('scoped_transport_with_disclosed_sample_thinning'
                             if any(b.get("samples_thinned") for b in capacity)
                             else 'complete_lossless_transport_with_prompt'), "batches": capacity})
-        for batch in capacity:
-            if batch["prompt_chars"] > 950_000 and not token_capacity:
-                raise InvalidAttempt(f"source/evidence bundle exceeds the model input character budget before judgment: {batch}")
+        overflow = judgment_input_overflow(capacity, token_capacity)
+        if overflow is not None:
+            raise overflow
         # Batches have disjoint evidence scopes and output files. Bound remote
         # calls while preserving input order, and reap siblings before retrying.
         semaphore = asyncio.Semaphore(2)
@@ -1514,11 +1748,11 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
     if action.kind == "press":
         await dispatch("press", lambda: page.keyboard.press(action.key))
     elif action.kind == "hold":
-        await dispatch("key_down", lambda: page.keyboard.down(action.key))
+        await dispatch("key_down", lambda: keys_down(page.keyboard, action.key))
         try:
             await wait()
         finally:
-            await dispatch("key_up", lambda: page.keyboard.up(action.key))
+            await dispatch("key_up", lambda: keys_up(page.keyboard, action.key))
         if record is not None and timing is not None:
             down, up = record["input_edges"]
             record["hold_duration_ms_bounds"] = [
@@ -1531,8 +1765,8 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
     elif action.kind == "wait":
         await wait()
     elif action.kind in {"key_down", "key_up"}:
-        method = page.keyboard.down if action.kind == "key_down" else page.keyboard.up
-        await dispatch(action.kind, lambda: method(action.key))
+        method = keys_down if action.kind == "key_down" else keys_up
+        await dispatch(action.kind, lambda: method(page.keyboard, action.key))
     elif action.kind == "blur":
         async def focus_cycle():
             expression = "() => ({has_focus: document.hasFocus(), visibility: document.visibilityState})"
@@ -1567,7 +1801,7 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
                     await temporary.bring_to_front()
                     evidence["game_focus"] = await observe_focus(page, False)
                     evidence["temporary_focus"] = await observe_focus(temporary, True)
-                    await temporary.keyboard.up(action.key)
+                    await keys_up(temporary.keyboard, action.key)
                     await page.bring_to_front()
                     evidence["returned_focus"] = await observe_focus(page, True)
                 finally:
@@ -1693,6 +1927,16 @@ def validate_captured_scene(scenario, row, work, record_video=False):
     if row.get("preparation", {}).get("validated") is not True or row["preparation"].get("expression") != scenario.prepare_js:
         raise InvalidAttempt(f"{scenario.id}: preparation is incomplete")
     interval(row["preparation"])
+    # A native prefix (prepare_after_actions) is recorded as the index preparation followed; a scene
+    # without one records none, exactly as before the prefix existed.
+    prefix = scenario.prepare_after_actions
+    if prefix:
+        recorded_prefix = row["preparation"].get("after_action_index")
+        consistent = type(recorded_prefix) is int and recorded_prefix == prefix
+    else:
+        consistent = "after_action_index" not in row["preparation"]
+    if not consistent:
+        raise InvalidAttempt(f"{scenario.id}: preparation followed a different native prefix than planned")
     if "plugin_preparation" in row:
         prep = row["plugin_preparation"]
         if prep.get("start") is not None and (prep.get("status") != "prepared"
@@ -1723,10 +1967,16 @@ def validate_captured_scene(scenario, row, work, record_video=False):
             if not collector["start"]["monotonic_ms"] <= stamp["monotonic_ms"] <= collector["end"]["monotonic_ms"]:
                 raise InvalidAttempt(f"{scenario.id}: console error outside collection bounds")
     actions, events = row.get("actions", []), row.get("events", [])
-    if len(actions) != len(effective_actions) or [e.get("stage") for e in events] != ["original", "prepared"] + ["action"] * len(actions):
+
+    def action_event(index):
+        # The prepared capture follows the native prefix: actions[:prefix] precede it.
+        return events[index + (1 if index < prefix else 2)]
+
+    if len(actions) != len(effective_actions) or [e.get("stage") for e in events] != (
+            ["original"] + ["action"] * prefix + ["prepared"] + ["action"] * (len(actions) - prefix)):
         raise InvalidAttempt(f"{scenario.id}: captured actions/events are incomplete")
     for index, (action, captured) in enumerate(zip(effective_actions, actions, strict=True)):
-        event = events[index + 2]
+        event = action_event(index)
         if any(value.get("action_index") != index or value.get("action") != action.model_dump() for value in (captured, event)):
             raise InvalidAttempt(f"{scenario.id}: captured action differs from frozen plan")
         interval(captured)
@@ -1784,6 +2034,12 @@ def validate_captured_scene(scenario, row, work, record_video=False):
         if path in screenshots:
             raise InvalidAttempt("duplicate captured screenshot reference")
         screenshots.add(path)
+    if prefix:
+        # The host ran the prefix, then preparation, then the prepared capture, in that order.
+        last, prepared = actions[prefix - 1], events[prefix + 1]["capture"]["observation"]
+        if not (last["host_end"]["monotonic_ms"] <= row["preparation"]["host_start"]["monotonic_ms"]
+                and row["preparation"]["host_end"]["monotonic_ms"] <= prepared["host_start"]["monotonic_ms"]):
+            raise InvalidAttempt(f"{scenario.id}: native prefix, preparation and prepared capture are out of order")
     samples = row.get("samples", [] if not (scenario.sample_interval_ms or scenario.frame_state_paths) else None)
     if not isinstance(samples, list):
         raise InvalidAttempt(f"{scenario.id}: missing sample records")
@@ -1818,7 +2074,7 @@ def validate_captured_scene(scenario, row, work, record_video=False):
             except (KeyError, TypeError, ValueError) as error:
                 raise InvalidAttempt(f"{scenario.id}: invalid frame observation: {error}") from error
             action_index = collection["action_index"]
-            origin = events[action_index + 2]["capture"]["screenshot"]["page_clock_before"]["time_origin_ms"]
+            origin = action_event(action_index)["capture"]["screenshot"]["page_clock_before"]["time_origin_ms"]
             if collection["time_origin_ms"] != origin or any(
                     s["action_index"] != action_index or s["capture"]["observation"] != collection["host_capture"]
                     for s in frames):
@@ -1917,12 +2173,30 @@ def _check_atomic_plugin_plan(context, plan):
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
                        *, atomic_plugin_context=None, plugin_epoch_ledger=None, acquisition_model_call=None,
                        acquisition_request_slot=None, scene_checkpoints=None, judge_harness=None,
-                       freeze_clock=False):
+                       freeze_clock=False, native_prefix=False, adaptive_long_wait=False,
+                       segmented_cases=False):
     """Capture native inputs or explicit original-source scenes without browser work.
 
     freeze_clock: stop each eligible scene's page clock after its preparation and run it again
-    before its first input (app/services/scene_clock.py). Off by default.
+    before its first action (app/services/scene_clock.py). Off by default. True or "preparation"
+    does only that; "decisions" also stops an adaptive scene's page clock at the end of each
+    fragment and runs it again before the next fragment's first action.
+    native_prefix: allow scenes whose prepare_after_actions runs that many leading fixed actions
+    before their preparation (the evaluation policy's native_prefix). Off by default: a plan that
+    uses it is refused before any browser starts.
+    adaptive_long_wait: with freeze_clock="decisions", let an adaptive actor's wait (no input held)
+    last up to scene_adaptive.LONG_WAIT_MS (the policy's adaptive_long_wait). Off by default.
+    segmented_cases: allow checks that are segments of a case (the policy's segmented_cases, which
+    the advisory loop admits only with the atom withhold scope, before review). Off by default: a
+    plan that uses them is refused before any browser starts.
     """
+    clock_mode = "preparation" if freeze_clock is True else (freeze_clock or None)
+    if clock_mode not in {None, "preparation", "decisions"}:
+        raise ValueError(f"unknown freeze_clock mode: {freeze_clock!r}")
+    if adaptive_long_wait and clock_mode != "decisions":
+        raise ValueError("adaptive_long_wait requires freeze_clock='decisions'")
+    validate_plan_native_prefix(plan, native_prefix)
+    validate_plan_segments(plan, segmented_cases, "atom")
     validate_plan_image_budget(plan, harness_id=judge_harness)
     source_rows = {}
     if any(s.acquisition_mode == "source" for s in plan.scenarios):
@@ -2099,10 +2373,18 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                     video = page.video
                     pump = None
                     try:
-                        if freeze_clock and freezes_preparation(scenario):
+                        decision_clock = clock_mode == "decisions" and freezes_decisions(scenario)
+                        if clock_mode and (decision_clock or freezes_preparation(scenario)):
                             # The clock must be installed before the page navigates.
                             await timing.run("page clock install", lambda: page.clock.install())
-                            row["clock_control"] = {"source": CLOCK_SOURCE, "mode": "preparation", "status": "installed"}
+                            row["clock_control"] = {"source": CLOCK_SOURCE,
+                                                    "mode": "decisions" if decision_clock else "preparation",
+                                                    "status": "installed"}
+                            if decision_clock:
+                                row["clock_control"]["decision_stops"] = []
+                                if adaptive_long_wait:
+                                    from app.services.scene_adaptive import LONG_WAIT_MS
+                                    row["clock_control"]["adaptive_wait_ms"] = LONG_WAIT_MS
                         scenario_url = url
                         if scenario.transport == 'file':
                             entry_path = (root / entry).resolve()
@@ -2161,87 +2443,103 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             row["events"].append(event)
 
                         await capture("original")
-                        async def prepare():
-                            if atomic_plugin_context is not None:
-                                from app.services.atomic_plugin_runtime import prepare_atomic_start
-                                await prepare_atomic_start(page, atomic_plugin_context, scenario,
-                                                           row["plugin_preparation"])
-                            return await page.evaluate(scenario.prepare_js)
-                        preparation_result, preparation_interval = await timing.run("preparation", prepare)
-                        control = row.get("clock_control")
-                        if control is not None:
-                            # From here until the first input, the prepared state cannot drift.
-                            stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
-                            control.update(status="stopped", stop={**stopped, **stop_interval}, publication_steps=0)
-                        ready, readiness_interval = await timing.run(
-                            "prepared readiness", lambda: page.evaluate(scenario.ready_js))
-                        readiness = {
-                            "initial_result": json.loads(json.dumps(ready), parse_constant=str),
-                            "checks": 1, "timeout_ms": 1000,
-                            "host_start": readiness_interval["host_start"]}
-                        if control is not None:
-                            # A stopped game publishes nothing. Step page time one frame at a time
-                            # until the prepared state is published, within the same one-second bound.
-                            while ready is not True and control["publication_steps"] < PUBLICATION_STEPS:
-                                await timing.run("prepared publication step", lambda: step_page_clock(page))
-                                control["publication_steps"] += 1
-                                ready, readiness_interval = await timing.run(
-                                    "prepared readiness", lambda: page.evaluate(scenario.ready_js))
-                                readiness["checks"] += 1
-                        else:
-                            # Preparation can update live objects before the game's
-                            # next frame publishes __arena_state. Allow that bounded
-                            # publication delay without rerunning preparation or input.
-                            publication_deadline = time.monotonic() + 1
-                            while ready is not True and time.monotonic() < publication_deadline:
-                                delay = min(16, max(0, (publication_deadline - time.monotonic()) * 1000))
-                                await timing.run("prepared publication wait",
-                                    lambda: page.wait_for_timeout(delay), expected_ms=delay)
-                                ready, readiness_interval = await timing.run(
-                                    "prepared readiness", lambda: page.evaluate(scenario.ready_js))
-                                readiness["checks"] += 1
-                        readiness["host_end"] = readiness_interval["host_end"]
-                        if ready is not True:
-                            row["preparation"] = {
-                                "expression": scenario.prepare_js, "validated": False,
-                                "result": json.loads(json.dumps(preparation_result), parse_constant=str),
-                                "ready_result": json.loads(json.dumps(ready), parse_constant=str),
-                                "readiness": readiness,
-                                **preparation_interval}
-                            failure = {"ready": row["preparation"]["ready_result"],
-                                       "prepare_result": row["preparation"]["result"]}
-                            try:
-                                await capture("preparation_failed")
-                                failure["state"] = row["events"][-1]["state"]
-                            except Exception as observation_error:
-                                failure["observation_error"] = str(observation_error)
-                            row["preparation_failure"] = failure
-                            diagnostic = json.dumps(failure, ensure_ascii=False, separators=(",", ":"))
-                            raise TaskCaptureFailure(f"{scenario.id}: prepared state failed validation; "
-                                f"{diagnostic[:2500]}; preparation diagnostics are not a game verdict. "
-                                "Full diagnostic is archived in runtime.json.")
-                        row["preparation"] = {"expression": scenario.prepare_js, "validated": True,
-                                              "readiness": readiness, **preparation_interval}
-                        if scenario.frame_state_paths:
-                            preflight, preflight_interval = await timing.run('frame path preflight',
-                                lambda: page.evaluate(FRAME_STATE_PREFLIGHT_JS, scenario.frame_state_paths))
-                            row['frame_state_preflight'] = {**preflight,
-                                'source_sha256': FRAME_STATE_PREFLIGHT_SHA256,
-                                'host_capture': preflight_interval}
-                            if permanently_unavailable_root(preflight):
-                                raise InvalidAttempt(f'{scenario.id}: fixed frame sampling cannot read '
-                                    'non-configurable accessor window.__arena_state; no getter was called. '
-                                    'Repair the observation route using original source and the frozen '
-                                    'evidence contract. Boundary/interval observations do not establish '
-                                    'per-frame coverage. See runtime.json frame_state_preflight; no game '
-                                    'failure may be inferred.')
-                        await capture("prepared")
-                        pending = list(scenario.actions)
-                        adaptive = (AdaptiveCapture(scenario, row, work, timing,
-                                    acquisition_model_call or invoke_json,
-                                    lambda: write_json(work / "runtime.json", runtime),
-                                    request_slot=acquisition_request_slot)
-                                    if scenario.acquisition_mode == "adaptive" else None)
+                        prefix = scenario.prepare_after_actions
+
+                        async def prepare_scene():
+                            """Preparation, its validation and readiness, then the prepared capture.
+
+                            It runs once: before the first action, or after actions[:prefix] when the
+                            scene has a native prefix (prepare_after_actions).
+                            """
+                            async def prepare():
+                                if atomic_plugin_context is not None:
+                                    from app.services.atomic_plugin_runtime import prepare_atomic_start
+                                    await prepare_atomic_start(page, atomic_plugin_context, scenario,
+                                                               row["plugin_preparation"])
+                                return await page.evaluate(scenario.prepare_js)
+                            preparation_result, preparation_interval = await timing.run("preparation", prepare)
+                            control = row.get("clock_control")
+                            if control is not None:
+                                # From here until the first input, the prepared state cannot drift.
+                                stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
+                                control.update(status="stopped", stop={**stopped, **stop_interval}, publication_steps=0)
+                            ready, readiness_interval = await timing.run(
+                                "prepared readiness", lambda: page.evaluate(scenario.ready_js))
+                            readiness = {
+                                "initial_result": json.loads(json.dumps(ready), parse_constant=str),
+                                "checks": 1, "timeout_ms": 1000,
+                                "host_start": readiness_interval["host_start"]}
+                            if control is not None:
+                                # A stopped game publishes nothing. Step page time one frame at a time
+                                # until the prepared state is published, within the same one-second bound.
+                                while ready is not True and control["publication_steps"] < PUBLICATION_STEPS:
+                                    await timing.run("prepared publication step", lambda: step_page_clock(page))
+                                    control["publication_steps"] += 1
+                                    ready, readiness_interval = await timing.run(
+                                        "prepared readiness", lambda: page.evaluate(scenario.ready_js))
+                                    readiness["checks"] += 1
+                            else:
+                                # Preparation can update live objects before the game's
+                                # next frame publishes __arena_state. Allow that bounded
+                                # publication delay without rerunning preparation or input.
+                                publication_deadline = time.monotonic() + 1
+                                while ready is not True and time.monotonic() < publication_deadline:
+                                    delay = min(16, max(0, (publication_deadline - time.monotonic()) * 1000))
+                                    await timing.run("prepared publication wait",
+                                        lambda: page.wait_for_timeout(delay), expected_ms=delay)
+                                    ready, readiness_interval = await timing.run(
+                                        "prepared readiness", lambda: page.evaluate(scenario.ready_js))
+                                    readiness["checks"] += 1
+                            readiness["host_end"] = readiness_interval["host_end"]
+                            if ready is not True:
+                                row["preparation"] = {
+                                    "expression": scenario.prepare_js, "validated": False,
+                                    "result": json.loads(json.dumps(preparation_result), parse_constant=str),
+                                    "ready_result": json.loads(json.dumps(ready), parse_constant=str),
+                                    "readiness": readiness,
+                                    **preparation_interval}
+                                if prefix:
+                                    row["preparation"]["after_action_index"] = prefix
+                                failure = {"ready": row["preparation"]["ready_result"],
+                                           "prepare_result": row["preparation"]["result"]}
+                                try:
+                                    await capture("preparation_failed")
+                                    failure["state"] = row["events"][-1]["state"]
+                                except Exception as observation_error:
+                                    failure["observation_error"] = str(observation_error)
+                                row["preparation_failure"] = failure
+                                diagnostic = json.dumps(failure, ensure_ascii=False, separators=(",", ":"))
+                                raise TaskCaptureFailure(f"{scenario.id}: prepared state failed validation; "
+                                    f"{diagnostic[:2500]}; preparation diagnostics are not a game verdict. "
+                                    "Full diagnostic is archived in runtime.json.")
+                            row["preparation"] = {"expression": scenario.prepare_js, "validated": True,
+                                                  "readiness": readiness, **preparation_interval}
+                            if prefix:
+                                # The native prefix: actions[:prefix] ran before this preparation.
+                                row["preparation"]["after_action_index"] = prefix
+                            if scenario.frame_state_paths:
+                                preflight, preflight_interval = await timing.run('frame path preflight',
+                                    lambda: page.evaluate(FRAME_STATE_PREFLIGHT_JS, scenario.frame_state_paths))
+                                row['frame_state_preflight'] = {**preflight,
+                                    'source_sha256': FRAME_STATE_PREFLIGHT_SHA256,
+                                    'host_capture': preflight_interval}
+                                if permanently_unavailable_root(preflight):
+                                    raise DeterministicCaptureFailure(f'{scenario.id}: fixed frame sampling cannot read '
+                                        'non-configurable accessor window.__arena_state; no getter was called. '
+                                        'Repair the observation route using original source and the frozen '
+                                        'evidence contract. Boundary/interval observations do not establish '
+                                        'per-frame coverage. See runtime.json frame_state_preflight; no game '
+                                        'failure may be inferred.')
+                            await capture("prepared")
+
+                        pending, adaptive = list(scenario.actions), None
+                        if not prefix:
+                            await prepare_scene()
+                            adaptive = (AdaptiveCapture(scenario, row, work, timing,
+                                        acquisition_model_call or invoke_json,
+                                        lambda: write_json(work / "runtime.json", runtime),
+                                        request_slot=acquisition_request_slot)
+                                        if scenario.acquisition_mode == "adaptive" else None)
                         while pending or adaptive:
                             if not pending:
                                 pending = await adaptive.next_batch()
@@ -2249,12 +2547,18 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     break
                             action, action_index = pending.pop(0), len(row["actions"])
                             if row.get("clock_control", {}).get("status") == "stopped":
-                                # The first input finds exactly the state that was prepared and captured.
+                                # The first input finds exactly the state that was prepared and captured;
+                                # a later fragment's first input, exactly the state its decision saw.
                                 resumed, resume_interval = await timing.run(
                                     "page clock resume", lambda: resume_page_clock(page))
-                                row["clock_control"].update(
-                                    status="resumed_before_first_input", resumed={**resumed, **resume_interval},
-                                    resumed_before_action_index=action_index)
+                                if "resumed" not in row["clock_control"]:
+                                    row["clock_control"].update(
+                                        status="resumed_before_first_input", resumed={**resumed, **resume_interval},
+                                        resumed_before_action_index=action_index)
+                                else:
+                                    row["clock_control"]["status"] = "running"
+                                    row["clock_control"]["decision_stops"][-1].update(
+                                        resumed={**resumed, **resume_interval}, resumed_before_action_index=action_index)
                             if pump and pump.done():
                                 pump.result()
                             next_sample = time.monotonic() + scenario.sample_interval_ms / 1000
@@ -2321,9 +2625,26 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     finally:
                                         await frame_observer.dispose()
                             action_record.update(action_interval)
+                            if adaptive and not pending and row.get("clock_control", {}).get("mode") == "decisions":
+                                # The fragment is complete: its last observation and screenshot, the next
+                                # decision's input, show exactly the state the next fragment starts from.
+                                stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
+                                row["clock_control"]["status"] = "stopped"
+                                row["clock_control"]["decision_stops"].append(
+                                    {"after_action_index": action_index, "stop": {**stopped, **stop_interval}})
+                            if action_index + 1 == prefix and row.get("clock_control") is not None:
+                                # The native prefix is complete: stop page time before its last
+                                # observation and screenshot, so preparation starts from exactly that state.
+                                stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
+                                row["clock_control"].update(status="stopped",
+                                                            prefix_stop={"after_action_index": action_index,
+                                                                         "stop": {**stopped, **stop_interval}})
                             await capture("action", action.model_dump(), action_index)
                             if adaptive:
                                 write_json(work / "runtime.json", runtime)
+                            if action_index + 1 == prefix:
+                                # The native prefix is complete; the scene goes on from its preparation.
+                                await prepare_scene()
                         row["error_collection"]["completed"] = True
                         row["console_error_collection"]["completed"] = True
                     finally:
@@ -2432,6 +2753,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     # A disagreement between the two judgments is arbitrated by a third one (majority),
     # instead of being published as UNKNOWN on the spot.
     arbitration_repeats = 1 if independent_repeats == 2 else 0
+    # The builder and the audit read the lossless step-jump rule unconditionally; so does the judge.
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
     if evaluation_policy is not None:
         # The builder and the audit already read the same rule; the judge must share their reading.
@@ -2469,13 +2791,52 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     if controlled:
         judge_prompt += (
             "\nPAGE CLOCK CONTROL: in each scenario listed below the host stopped page time after "
-            "preparation and ran it again immediately before the first input. In that window "
-            "requestAnimationFrame, timers, Date and performance.now did not advance, so the prepared "
-            "observation and screenshot are exactly the state the first input acted on. Page clocks "
+            "preparation and ran it again immediately before the scene's first action of any kind (a wait, "
+            "hold, press or other input). In that window requestAnimationFrame, timers, Date and "
+            "performance.now did not advance, so the prepared observation and screenshot are exactly the "
+            "state the first action started from. Page clocks "
             "inside that window are not evidence of game speed or elapsed game time; host timestamps "
-            "still measure real time. Page time ran normally before preparation and after the first "
-            "input. A stopped clock is a host action, not a game defect and not a verdict.\n"
+            "still measure real time. Page time ran normally before preparation and from the first "
+            "action on, so a first wait let native time pass from the prepared state. A stopped clock is a host action, not a game defect and not a verdict.\n"
+            + ("In scenarios whose clock_control.mode is decisions the host also stopped page time at "
+               "the end of each adaptive fragment, before its last observation and screenshot, and ran "
+               "it again immediately before the next fragment's first action (clock_control.decision_stops). "
+               "Page time did not advance while the acquisition model chose its next fragment, so host "
+               "time between fragments is not game time; within a fragment page time ran normally.\n"
+               if any(control.get("mode") == "decisions" for control in controlled) else "")
+            + ("In scenarios whose clock_control.adaptive_wait_ms is set, the run's evaluation policy "
+               "(adaptive_long_wait) let the acquisition model's wait, with no key or button held, last up to "
+               "that many ms, and one fragment's waits and holds total up to that many ms; a hold still lasted at "
+               "most 2000 ms. This supersedes driver_contract's adaptive 2000 ms per wait and 5000 ms per fragment "
+               "for those scenarios; such waits are permitted native passage of time, not adapter defects.\n"
+               if any(control.get("adaptive_wait_ms") for control in controlled) else "")
             + json.dumps({"page_clock_control": controlled}, ensure_ascii=False))
+    if any(isinstance(row, dict) and isinstance(row.get("preparation"), dict)
+           and type(row["preparation"].get("after_action_index")) is int
+           and row["preparation"]["after_action_index"] > 0 for row in runtime):
+        judge_prompt += (
+            "\nNATIVE PREFIX: in each scenario whose preparation.after_action_index is n > 0, the first n "
+            "actions (action_index 0 to n-1) ran natively before preparation, and the prepared observation "
+            "follows them" + ("; where such a scenario's page clock was controlled, this replaces the PAGE "
+                              "CLOCK statements that the stop began after preparation and that page time ran "
+                              "normally before preparation: the host stopped page time at the end of action "
+                              "n-1, before its observation and screenshot, and kept it stopped through "
+                              "preparation until action n (clock_control.prefix_stop), so no native time "
+                              "passed between that screenshot and the preparation; in the PAGE CLOCK "
+                              "statements, the first action means action n, the first action after preparation"
+                              if controlled else "") + ".\n")
+    if plan_segments(plan):
+        if evaluation_policy is None or evaluation_policy["settings"]["segmented_cases"] is not True:
+            raise InvalidAttempt("a plan with segmented cases is judged only under an evaluation policy "
+                                 "that enables segmented_cases")
+        judge_prompt += (
+            "\nSEGMENTED CASES: a check with a segment {index, count, covers} is one of count segments of "
+            "the same frozen case, each observed in its own scenario. Judge it only against the part of the "
+            "frozen contract its covers names, using only this scenario's evidence: PASS when that part "
+            "holds, FAIL when it is violated, UNKNOWN when it is not established. Do not judge the parts "
+            "other segments cover; the host combines the segments. Where plan.json shows all count segments "
+            "of the case and their covers together plainly leave out an instance or trial the frozen contract "
+            "names, judge this segment UNKNOWN, since the combined case would otherwise pass unobserved.\n")
     protected = [work / name for name in ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")]
     adaptive_hashes = None
     if any(s.acquisition_mode == "adaptive" for s in plan.scenarios):
@@ -2776,18 +3137,204 @@ statement of how often the host repairs:
 
 POLICY_CLOCK_RULES = """
 EVALUATION POLICY (request.evaluation_policy.settings.freeze_clock = preparation). This host fact
-supersedes any earlier statement that native frames run between preparation and the first input.
+supersedes any earlier statement that native frames run between preparation and the first action.
 For a scene that prepares state and then acts on it natively, the host stops page time once the
-prepared state is published and runs it again immediately before the first input action. In that
-window requestAnimationFrame, timers, Date and performance.now do not advance, so the prepared
-observation and screenshot are exactly the state the first input acts on. Page time still runs
-before preparation, after the first input, and throughout a scene with no preparation or with a
-reload action. Readiness that waits for the game to publish the prepared state still holds: the
-host steps page time one frame at a time, for at most one second, before stopping it. Do not add
+prepared state is published and runs it again immediately before the scene's first action of any
+kind: a wait, hold, press or other input. In that window requestAnimationFrame, timers, Date and
+performance.now do not advance, so the prepared observation and screenshot are exactly the state
+the first action starts from. Page time still runs before preparation, from the first action on
+(a wait placed first lets native time pass from the prepared state), and throughout a scene with
+no preparation or with a reload action. Stopping page time itself lets at least one native frame run after preparation
+(pending requestAnimationFrame callbacks and due timers fire) before ready_js is first read, so the
+game's own frame has already re-rendered its live objects, HUD and __arena_state from the prepared
+values. A ready_js that reads simulation fields is therefore not, by itself, a sign that the
+prepared screenshot or geometry predates rendering; clock_control.stop.outcome and
+publication_steps in the runtime row record what ran. Readiness that waits for the game to publish
+the prepared state still holds: the host steps page time one frame at a time, for at most one
+second, before stopping it. An adaptive scene with preparation keeps this clock control, so its
+actor cannot reload; evidence that needs a reload belongs in a scene without preparation. Do not add
 waits, repeated preparation or input tricks merely to keep the prepared state stable across that
 boundary. Only the host stops time; a plan or insertion that freezes or restores game time itself
 remains an unsafe adapter defect.
 """
+
+POLICY_DECISION_CLOCK_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.freeze_clock = decisions). Everything above
+for preparation holds. In addition, in every adaptive scene, with or without preparation, the host
+stops page time at the end of each actor fragment, before that fragment's last observation and
+screenshot, and runs it again immediately before the next fragment's first action. For adaptive
+scenes this supersedes the statements above that page time runs from the first action on and
+throughout a scene with no preparation, and that an adaptive scene without preparation can reload.
+Page time advances only while the actor's native actions execute, so each decision sees exactly
+the state its fragment starts from and the game does not run on without input while the actor
+chooses. Each stop runs at least one native frame, as above; clock_control.decision_stops records
+every stop and resume. Stopped time does not make a long native route the better choice: the game
+time below still bounds the scene. When the step under test lies far along a native sequence (a
+later section of a course, a later game or set, a later stage), prepare a lossless precondition
+right before that step as the preparation rules above allow, and play the step itself natively.
+Play the earlier sequence natively only when reaching that point is itself under test, or when its
+prior conditions cannot be made consistent. Short reactive fragments cost decisions rather than
+game time, so size adaptive_policy.max_decisions (at most 46) and max_actions for the native part.
+The actor's budgets still bound the scene, and an unreached target stays unresolved.
+Because page time advances only while the actor's actions execute, an adaptive scene's game time is
+its waits and holds plus the short input, observation and screenshot time between actions inside a
+fragment: each wait or hold lasts at most 2000 ms and a fragment's waits and holds at most 5000 ms,
+so a scene has about the smaller of max_actions x 2 s and max_decisions x 5 s of game time (about
+92 s at 46 actions and 46 decisions), and the actor's thinking adds none. A native route whose length
+is mostly passage of time with no input to choose (a round, countdown, match or replay running on, a
+timer reaching a value) fits a fixed scene: a fixed wait or hold lasts up to 60000 ms, and several can
+follow one another. An until_js that is not satisfied within its own ms invalidates the attempt, so
+each chained wait's until_js names a state reached within that wait; for one far state, chain plain
+waits and put the until_js on the last one. A key that stays down across them uses key_down, the
+waits and key_up.
+Every adaptive scene keeps clock control, so its actor cannot reload. Each scene opens the game by
+its own fresh navigation in a new browser context, so no document, state or storage survives from
+another scene: where a frozen procedure asks for an independent reload and repetition of a trial
+that needs adaptive play, acquire the repetition as a further adaptive scene, which must again
+complete the whole trial. A fixed scene with a reload action remains the route for a repetition
+that needs no adaptive play. Host timestamps
+between two fragments include the actor's thinking and are not game time; page clock readings and
+the game's own state measure game time. Only the host stops time.
+"""
+
+POLICY_LONG_WAIT_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.adaptive_long_wait = true). With
+freeze_clock = decisions, an adaptive actor's wait with no key or button held may last up to
+10000 ms, and one fragment's waits and holds total at most 10000 ms; a hold still lasts at most
+2000 ms. This supersedes driver_contract's adaptive bounds of 2000 ms per wait and 5000 ms per
+fragment. An adaptive scene's game time is then about the smaller of max_actions x 10 s and
+max_decisions x 10 s, and the game-time statements above change accordingly, so an adaptive scene can
+also play through native spans that mix input with longer passive time; a span with no input to
+choose still fits a fixed scene. The runtime row records clock_control.adaptive_wait_ms.
+"""
+
+POLICY_HELD_KEYS_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.adaptive_held_keys = true). The adaptive actor
+may also send key_down and key_up inside one fragment: key_down puts a key (or chord) down and keeps it
+held while that fragment's later actions run, and key_up releases it. Every key put down is released
+in the same fragment, so no input is held across decisions, and a wait while a key is held lasts at
+most 2000 ms. A procedure that needs one key held while another is pressed and released (a direction
+held through a strike or shot that reads it on release) therefore fits an adaptive scene: describe it
+in the scene's goal, and do not mark it infeasible for want of a held key.
+"""
+
+
+POLICY_NATIVE_PREFIX_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.native_prefix = true). This host fact adds a
+route to the statements above that a scene prepares before its first action. A fixed scene may set
+prepare_after_actions = n (default 0). The host then executes the scene's first n actions natively
+after the original capture and before prepare_js, runs preparation, its validation and readiness
+and the prepared observation and screenshot once, after them, and continues the scene with action
+n. The prefix actions are native evidence: each is recorded with its input edges, observation and
+screenshot like any other action, and page time runs normally during them. Where the host controls
+the page clock, it stops page time at the end of the last prefix action, before that action's
+observation and screenshot, so preparation starts from exactly the captured state, and the stop
+lasts through preparation until action n, which takes the place of the scene's first action in the
+clock statements above (clock_control.prefix_stop); the runtime row records
+preparation.after_action_index = n. Page time is stopped while such a scene's prepare_js runs, so
+its prepare_js must finish without awaiting page timers, animation frames or promises they resolve:
+such a promise never settles there, and the preparation then fails after its 30 s driver timeout. The route exists for frozen triggers that require native input before an injected
+precondition, such as a rally or match started by native keys before a physical precondition is
+injected, or a native start that resets state which a preparation placed before it would lose.
+Preparation then runs on the state the prefix produced natively, and the prepared state must stay
+consistent with what the prefix did. n > 0 needs a real preparation and at most as many actions as
+the scene has; the prefix holds plain native input only (no reload or blur), and every key or mouse
+button put down in it is released in it. It is an available route, not a requirement: leaving
+prepare_after_actions at 0 is never by itself an adapter defect, and each frozen trigger's own
+order still decides whether a scene's evidence is valid.
+"""
+
+POLICY_SEGMENTED_CASES_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.segmented_cases = true). This host fact amends,
+for segmented cases only, the rules that each fixed atom/case has exactly one owning scenario, that a
+case is never duplicated and that each case is covered exactly once. When a frozen case's contract
+requires its outcome in each of several independent instances or trials that the game reaches
+separately, so that the case holds exactly when it holds in every one of them (for example the same
+check in each of several races, or several trial positions that must each give their own stated
+result), the case may be split into segments. Each segment's atomic_check then carries
+segment = {"index","count","covers"} (index 1..count, count 2..8), and each segment sits in its own
+scenario: a fresh page with its own boot, readiness and preparation. covers names exactly which
+instances or trials that segment observes; no two segments of a case name the same ones, and together
+they cover every instance or trial the contract names, each exactly once, so the complete set of
+segments is the case's single coverage. A contract property that spans instances (an order between
+them, an accumulation or count across them, a requirement that any one of them meets, a comparison
+with a control, or agreement or consistency between runs) belongs to one segment that observes every
+instance it needs, or the case stays unsegmented. A procedure that runs a trial, performs a real reload
+of the same page and repeats the trial on the reloaded document is one ordered sequence that spans its
+trials: a segment's fresh page is a new browser context, not that reload, so such a procedure is never
+split; it stays in one scenario that performs the reload itself. Each segment's scenario establishes its own
+preconditions, natively or by its own preparation, and evidence is never shared between segments.
+The segments of a case have the same owning criterion and the same prerequisites, and none sits in a
+source-acquisition scene; no prerequisite refers to a segmented case, and no depends_on names a scene
+that holds a segment. The host combines segment verdicts: FAIL if any segment fails, PASS only if
+every segment passes, otherwise UNKNOWN. A withheld segment withholds the whole case. In a targeted
+repair, flagging a scene that holds a segment flags every scene holding a segment of the same case,
+so the repair returns all of them, re-planned or unchanged, with the case's segments complete or the
+case unsegmented. Segmenting is an available route, not a requirement: an unsegmented case is never
+by itself an adapter defect. The audit rejects, as an adapter defect, a segmentation whose covers
+leave out or repeat an instance or trial the frozen contract names, or that splits a property
+spanning instances; such a defect concerns only that case's checks, so name the segment scenes with
+affected_checks for that case, and their other checks still run.
+"""
+
+
+UNPLANNED_CASE_REASON = ("The last build round returned no scenario for this case and did not declare it "
+                         "unplannable; withheld by the host as an evaluator error (not an audit finding and "
+                         "not a game verdict). The builder's reply is kept in host-only files.")
+
+
+def unplanned_audit_note(unplanned):
+    """Host fact for the audit of a last-round plan whose uncovered cases the host withholds (P14)."""
+    cases = ", ".join(f"{row['atom_id']}/{row['case_id']}" for row in unplanned)
+    return ("\nHOST FACT FOR THIS AUDIT: this is the last build round, and the plan leaves these atom/cases "
+            f"without any scenario: {cases}. The host withholds them as evaluator errors and publishes them as "
+            "such, so their absence is not a finding of this audit: do not report it, and do not name these "
+            "cases in affected_checks. Audit the planned scenarios and declarations as usual.\n")
+
+
+def drop_unplanned_findings(raw_audit, withheld_keys):
+    """An audit minus affected_checks that name host-withheld unplanned cases, and the findings left
+    with nothing else to name. No scene owns those cases, so the entries could never validate."""
+    if not isinstance(raw_audit, dict) or not isinstance(raw_audit.get("issues"), list):
+        return raw_audit, []
+    issues, dropped = [], []
+    for issue in raw_audit["issues"]:
+        checks = issue.get("affected_checks") if isinstance(issue, dict) else None
+        if not isinstance(checks, list) or not checks:
+            issues.append(issue)
+            continue
+        kept = [c for c in checks if not (isinstance(c, dict) and isinstance(c.get("atom_id"), str)
+                                          and isinstance(c.get("case_id"), str)
+                                          and (c["atom_id"], c["case_id"]) in withheld_keys)]
+        if len(kept) == len(checks):
+            issues.append(issue)
+        elif kept:
+            issues.append({**issue, "affected_checks": kept})
+            dropped.append({"issue": issue, "removed_checks": [c for c in checks if c not in kept]})
+        else:
+            dropped.append({"issue": issue, "removed_checks": checks})
+    return {**raw_audit, "issues": issues}, dropped
+
+
+def unplanned_case_ledger(plan, criteria, rubric_specification):
+    """Host-blocked rows for the cases a complete plan leaves without any owner, or None.
+
+    None unless the plan's only coverage defect is missing cases: every other check still applies.
+    """
+    from app.services.atomic_scene import atomic_cases
+    expected = {(r["atom_id"], r["case_id"]): r for r in atomic_cases(rubric_specification)}
+    seen = {(c.atom_id, c.case_id) for s in plan.scenarios for c in s.atomic_checks}
+    declared = {(u.atom_id, u.case_id) for u in plan.unplannable}
+    rows = [{"scenario_id": None, "criterion_id": expected[key]["criterion_id"], "atom_id": key[0],
+             "case_id": key[1], "cause": "evaluator_error", "reason": UNPLANNED_CASE_REASON}
+            for key in sorted(set(expected) - seen - declared)]
+    if not rows:
+        return None
+    try:
+        plan.check_coverage(criteria, rubric_specification, blocked_cases=rows)
+    except InvalidAttempt:
+        return None
+    return rows
 
 
 def _unfinished_runtime_scene(work: Path, scenario_ids):
@@ -2868,12 +3415,27 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
         if withhold == "atom":
             audit_prompt += ATOM_WITHHOLD_RULES
             build_prompt += ATOM_WITHHOLD_RULES
-        if settings["freeze_clock"] == "preparation":
+        if settings["freeze_clock"] in {"preparation", "decisions"}:
             audit_prompt += POLICY_CLOCK_RULES
             build_prompt += POLICY_CLOCK_RULES
+        if settings["freeze_clock"] == "decisions":
+            audit_prompt += POLICY_DECISION_CLOCK_RULES
+            build_prompt += POLICY_DECISION_CLOCK_RULES
+            if settings["adaptive_long_wait"]:
+                audit_prompt += POLICY_LONG_WAIT_RULES
+                build_prompt += POLICY_LONG_WAIT_RULES
         if settings["shared_trigger_scope"]:
             audit_prompt += SHARED_TRIGGER_SCOPE_RULES
             build_prompt += SHARED_TRIGGER_SCOPE_RULES
+        if settings["native_prefix"]:
+            audit_prompt += POLICY_NATIVE_PREFIX_RULES
+            build_prompt += POLICY_NATIVE_PREFIX_RULES
+        if settings["segmented_cases"]:
+            audit_prompt += POLICY_SEGMENTED_CASES_RULES
+            build_prompt += POLICY_SEGMENTED_CASES_RULES
+        if settings["adaptive_held_keys"]:
+            audit_prompt += POLICY_HELD_KEYS_RULES
+            build_prompt += POLICY_HELD_KEYS_RULES
     model_rounds = max(1, min(max_attempts, settings["advisory_model_rounds"]))
     state = None         # targeted repair state once a plan with scene-scoped findings was audited
     complete = None      # (plan, audit) of the last complete plan carrying a global adapter defect
@@ -2898,7 +3460,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             if on_step:
                 await on_step({"action": action, "detail": detail, "scene_attempt": number})
 
-        candidate, waits, capture, executed = None, [], None, None
+        candidate, waits, capture, executed, unplanned = None, [], None, None, []
         # Bound per attempt: the build branch can return/skip before the audit call, and the
         # re-execution branch assigns it from `final`. Leaving it implicit produced
         # "cannot access local variable 'audit_dump'" on those paths.
@@ -2947,7 +3509,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 await emit("scene_wait", f"{wait['call']}: transient failure, retrying in "
                                          f"{wait['wait_seconds']:.0f}s: {wait['error'][:200]}")
 
-            async def audit_call(prompt_text, audited_plan, out_of_scope_ids=None):
+            async def audit_call(prompt_text, audited_plan, out_of_scope_ids=None, withheld_keys=None):
                 """Ask for an audit; a malformed one is asked for again instead of costing a rebuild."""
                 failures = []
                 for review_attempt in range(1, ADVISORY_REVIEW_ATTEMPTS + 1):
@@ -2962,6 +3524,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         dropped = []
                         if out_of_scope_ids is not None:
                             raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
+                        if withheld_keys:
+                            raw_audit, unplanned_dropped = drop_unplanned_findings(raw_audit, withheld_keys)
+                            write_json(work / "review-unplanned-dropped.json",
+                                       {"review_attempt": review_attempt, "dropped": unplanned_dropped})
                         return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan, scope=withhold)
                     except InvalidAttempt as review_error:
                         # Only an unparseable or error-field answer is malformed; a crashed or
@@ -2977,6 +3543,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
 
             if final is not None:
                 plan_dump, audit_dump = final["plan"], final["audit"]
+                unplanned = final.get("unplanned", [])
                 plan = Plan.model_validate(plan_dump)
                 write_json(work / "host-reexecution.json", {key: final[key] for key in ("reason", "source_attempt")})
             else:
@@ -2997,6 +3564,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     plan = Plan.model_validate(candidate)
                     scope_ids = [s.id for s in plan.scenarios]
                 check_plan_javascript(plan)
+                validate_plan_native_prefix(plan, settings["native_prefix"])
+                validate_plan_segments(plan, settings["segmented_cases"], withhold)
             # Host-side purity check: known-mutating reads in declared evidence expressions are
             # recorded so the withhold decision rests on a fact, not on the model remembering
             # that getWorldDirection() writes a matrix.
@@ -3007,16 +3576,31 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 if actor_changes:
                     write_json(work / "actor-binding.json", plan_actor_binding_record(candidate, actor_changes))
                 validate_plan_actor_binding(plan, request)
-                plan.check_coverage(criteria, rubric_specification)
+                try:
+                    plan.check_coverage(criteria, rubric_specification)
+                except InvalidAttempt:
+                    # The last complete build left cases without any owner and nothing earlier was
+                    # accepted: run what it planned, with those cases withheld as evaluator errors,
+                    # instead of ending without any judgment (the legacy policy keeps main's behaviour).
+                    if (patch or model_round < model_rounds or settings == policy_module.LEGACY
+                            or not (unplanned := unplanned_case_ledger(plan, criteria, rubric_specification))):
+                        raise
+                    write_json(work / "unplanned-cases.json", {
+                        "reason": "the last build round left cases without a scenario; they are withheld",
+                        "builder_summary": plan.summary, "cases": unplanned})
                 await asyncio.to_thread(_dry_run_insertions, work / "source", plan)
                 plan_dump = plan.model_dump()
                 write_json(work / "plan.json", plan_dump)
                 await emit("scene_review", "Independent source/adapter intervention review"
                                            + (" of the repaired scenarios" if patch else ""))
                 write_json(work / "schema.json", audit_model(withhold).model_json_schema())
-                if not manifest:
+                if not manifest or (unplanned and not plan.scenarios):
                     raw = {"checked_scenario_ids": [], "bridge_safety": "inert",
-                           "bridge_reason": "No executable atoms or insertions", "issues": []}
+                           "bridge_reason": ("No executable atoms or insertions" if not manifest else
+                                             "No scenario to audit: the host withholds every undeclared case, and "
+                                             "the builder's unplannable declarations were not audited (they stay "
+                                             "UNKNOWN whatever an audit says)"),
+                           "issues": []}
                     audit = validate_scene_audit(raw, plan, scope=withhold)
                 elif patch:
                     audited_keys = ({targeted.case_key(c) for s in state["flagged"] for c in targeted.scenario_cases(s)}
@@ -3035,7 +3619,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     if out_of_scope:
                         write_json(work / "review-out-of-scope.json", out_of_scope)
                 else:
-                    raw, _, audit = await audit_call(audit_prompt, plan)
+                    raw, _, audit = await audit_call(
+                        audit_prompt + (unplanned_audit_note(unplanned) if unplanned else ""), plan,
+                        withheld_keys={(row["atom_id"], row["case_id"]) for row in unplanned})
                 check_request()
                 audit_dump = audit.model_dump(mode="json")
                 write_json(work / "review-scope.json", audit_dump)
@@ -3058,7 +3644,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     plan = Plan.model_validate(plan_dump)
                 elif patch:
                     combined = targeted.combine_audit(targeted.findings_outside(state, scope_ids), plan_dump, audit_dump)
-                    regressed = [sid for sid in flagged if sid in {s["id"] for s in state["carried"]}]
+                    carried_ids = {s["id"] for s in state["carried"]}
+                    named_now = {sid for issue in audit_dump["issues"] if issue["kind"] == "adapter"
+                                 for sid in issue["scenario_ids"]}
+                    siblings = set(state.get("segment_siblings", []))
+                    regressed = [sid for sid in flagged if sid in carried_ids or (sid in siblings and sid in named_now)]
                     if regressed:
                         # The last repair broke accepted scenes. Run whichever plan withholds fewer cases;
                         # on a tie keep the earlier acceptance.
@@ -3089,6 +3679,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             allow_uncertain = bool(getattr(_settings, "downgrade_uncertain_bridge", True))
             safe_plan, blocked = safe_subplan(plan, audit, scope=withhold,
                                               allow_uncertain_bridge=allow_uncertain)
+            # Cases the last build left without an owner stay withheld whatever the bridge verdict.
+            blocked = blocked + unplanned
             downgrade = bridge_downgrade(audit, allow_uncertain_bridge=allow_uncertain)
             if downgrade is not None:
                 write_json(work / "bridge-safety.json", downgrade)
@@ -3102,7 +3694,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             check_request()
             if digest_files(work / "source") != original_hashes:
                 raise InvalidAttempt("model modified the source copy")
-            executed = {"plan": plan.model_dump(), "audit": audit.model_dump(mode="json")}
+            executed = {"plan": plan.model_dump(), "audit": audit.model_dump(mode="json"),
+                        **({"unplanned": unplanned} if unplanned else {})}
             if final is None:  # A newly built or merged plan: earlier failures were another plan's.
                 capture_failures.clear()
                 judgment_failures = 0
@@ -3117,7 +3710,13 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 # Only a freezing policy changes the executor's call; every other run calls it as before.
                 runtime = (await execute_plan(
                     work / "game", entry, safe_plan, work, record_video, judge_harness=harness_id,
-                    **({"freeze_clock": True} if settings["freeze_clock"] == "preparation" else {}))
+                    **({"freeze_clock": True} if settings["freeze_clock"] == "preparation" else
+                       {"freeze_clock": "decisions"} if settings["freeze_clock"] == "decisions" else {}),
+                    **({"native_prefix": True} if settings["native_prefix"] else {}),
+                    **({"adaptive_long_wait": True} if settings["adaptive_long_wait"] else {}),
+                    # Only a plan that uses segments changes the call, so every other plan runs as before.
+                    **({"segmented_cases": True} if settings["segmented_cases"] and plan_segments(safe_plan)
+                       else {}))
                            if safe_plan.scenarios else [])
             except Exception as error:
                 # An acquisition failure (any host/browser error). Model-call failures inside
@@ -3187,6 +3786,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 record["capture_failure"] = feedback_entry["capture_failure"] = {
                     "scenario_id": failed, "occurrence": count, "host_interruption": interruption is not None,
                     "detail": reason}
+                # Two deterministic kinds: main's message markers (missing entry, boot timeout,
+                # failed prepared-state validation) and the class raised before any input (P13).
+                deterministic = isinstance(capture, DeterministicCaptureFailure) and failed is not None
                 # A deterministic failure with no attributed scene has nothing to withhold; it takes
                 # the bounded re-run below, never an unbounded re-execution of the same plan.
                 if deterministic_capture_failure(error) and failed is not None:
@@ -3205,10 +3807,13 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                             continue
                     next_final = {"plan": executed["plan"], "source_attempt": work.name,
                                   "audit": targeted.withhold(executed["audit"], failed) if failed else executed["audit"],
+                                  # P14: cases left without an owner stay withheld on the re-execution.
+                                  **({"unplanned": executed["unplanned"]} if executed.get("unplanned") else {}),
                                   "reason": f"deterministic acquisition failure"
                                             f"{' in ' + failed if failed else ''}; not re-executed: {reason[:300]}"}
-                elif count == 1 or (interruption is not None and count <= 2):
+                elif (count == 1 and not deterministic) or (interruption is not None and count <= 2):
                     # A first failure, or a host stall, may not recur: run the same plan again.
+                    # A deterministic failure would recur, so it is repaired or withheld at once.
                     next_final = {**executed, "source_attempt": work.name,
                                   "reason": f"re-executing after an acquisition failure"
                                             f"{' in ' + failed if failed else ''}: {reason[:300]}"}
@@ -3224,8 +3829,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                             final = None
                             continue
                     next_final = {"plan": executed["plan"], "source_attempt": work.name,
+                                  **({"unplanned": executed["unplanned"]} if executed.get("unplanned") else {}),
                                   "audit": targeted.withhold(executed["audit"], failed),
-                                  "reason": f"acquisition failed again in {failed}; it is withheld: {reason[:300]}"}
+                                  "reason": f"acquisition failed {'deterministically' if deterministic and count == 1 else 'again'} "
+                                            f"in {failed}; it is withheld: {reason[:300]}"}
                 elif model_round < model_rounds:
                     # The same unattributed failure twice: only the builder can change the plan.
                     previous_candidate, state = executed["plan"], None
@@ -3244,7 +3851,21 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     feedback.append(feedback_entry)
                     final = None
                     continue
-                if judgment_failures == 1:
+                oversized = [sid for sid in getattr(error, "scenarios", [])
+                             if sid in {s["id"] for s in executed["plan"]["scenarios"]}]
+                if (isinstance(error, JudgmentInputOverflow) and oversized and executed.get("audit") is not None
+                        and settings != policy_module.LEGACY):
+                    # The same captured evidence would exceed the judge's budget again: withhold
+                    # exactly those scenes as an evaluator error and judge the rest.
+                    audit = executed["audit"]
+                    for sid in oversized:
+                        audit = targeted.withhold(audit, sid, targeted.WITHHELD_OVERSIZE_REASON)
+                    judgment_failures = 0  # the re-execution judges a different scene set
+                    next_final = {"plan": executed["plan"], "audit": audit, "source_attempt": work.name,
+                                  **({"unplanned": executed["unplanned"]} if executed.get("unplanned") else {}),
+                                  "reason": f"judgment evidence of {', '.join(oversized)} exceeds the judge's input "
+                                            f"budget after repairs ran out; withheld: {str(error)[:300]}"}
+                elif judgment_failures == 1:
                     next_final = {**executed, "source_attempt": work.name,
                                   "reason": f"judgment failed after repairs ran out: {str(error)[:300]}"}
             elif final is not None:
@@ -3463,6 +4084,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             check_request()
             plan = Plan.model_validate(candidate)
             check_plan_javascript(plan)
+            validate_plan_native_prefix(plan, False)   # only an evaluation policy enables a native prefix
+            validate_plan_segments(plan, False, "scenario")   # and segmented cases
             actor_changes = bind_plan_actor(plan, request)
             if actor_changes:
                 write_json(work / "actor-binding.json", plan_actor_binding_record(candidate, actor_changes))

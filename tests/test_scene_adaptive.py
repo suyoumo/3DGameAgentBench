@@ -600,3 +600,269 @@ def test_transient_failed_sends_are_retained_and_resent_within_one_decision(
     if sends[0] == "slow":
         assert failures[0]["timeout"]["reason"] == "driver_operation_timeout"
     assert runtime[0]["acquisition"]["stop_reason"] == "agent_stop"
+
+
+def _capture_with_clock(game, work, candidate, actor, freeze_clock, **options):
+    async def recorded_actor(*args, **kwargs):
+        WIRE_REPLIES.append(await actor(*args, **kwargs))
+        return await invoke_json(*args, **kwargs)
+
+    return asyncio.run(execute_plan(game, "index.html", candidate, work, record_video=False,
+                                   acquisition_model_call=recorded_actor, freeze_clock=freeze_clock, **options))
+
+
+def test_reload_is_unavailable_to_the_actor_while_the_host_controls_the_page_clock(tmp_path):
+    # A prepared adaptive scene keeps the page clock the host installed, so a reload could not
+    # start a new document time origin (and would drop the preparation): the actor is told so and
+    # a reload is rejected within the original decision budget instead of invalidating the scene.
+    game, work = fixture(tmp_path)
+    candidate = plan(prepare_js="window.__arena_state.count = 5", ready_js="window.__arena_state.count === 5",
+                     adaptive_policy={"harness_id": HARNESS, "max_decisions": 3})
+    calls = []
+
+    async def actor(directory, *args, **kwargs):
+        request = json.loads((directory / "request.json").read_text())
+        calls.append(request)
+        assert request["native_action_protocol"]["reload"].startswith("Unavailable in this scene")
+        assert "clock" not in request["native_action_protocol"]   # only the decisions policy stops it
+        if len(calls) == 1:
+            return {"decision": "act", "actions": [{"kind": "reload"}]}
+        if len(calls) == 2:
+            assert "reload" in request["previous_rejection"]["error"]
+            return {"decision": "act", "actions": [{"kind": "press", "key": "ArrowRight"}]}
+        return {"decision": "stop"}
+
+    runtime = _capture_with_clock(game, work, candidate, actor, freeze_clock=True)
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+    assert runtime[0]["clock_control"]["status"] == "resumed_before_first_input"
+    records = [json.loads((work / ref["path"]).read_text())
+               for ref in runtime[0]["acquisition"]["decisions"]]
+    assert [r["status"] for r in records] == ["rejected", "completed", "completed"]
+    assert runtime[0]["events"][-1]["state"]["count"] == 6
+
+
+def test_reload_stays_available_without_host_clock_control(tmp_path):
+    game, work = fixture(tmp_path)
+
+    async def actor(directory, *args, **kwargs):
+        request = json.loads((directory / "request.json").read_text())
+        assert "reload" not in request["native_action_protocol"]
+        return {"decision": "stop"}
+
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 1})
+    runtime = _capture_with_clock(game, work, candidate, actor, freeze_clock=True)
+    assert "clock_control" not in runtime[0]
+    validate_adaptive_capture(candidate, runtime, work)
+
+
+def test_decision_clock_stops_page_time_while_the_actor_decides_and_reverifies(tmp_path):
+    # freeze_clock=decisions: an adaptive scene without preparation is clock controlled; page time
+    # stops at the end of each fragment and runs again just before the next fragment's first input,
+    # however long the actor takes. The actor is told so, with the matching prompt.
+    from app.services.scene_adaptive import DECISION_CLOCK, DECISION_CLOCK_PROMPT, PROMPT
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 3})
+    seen = []
+
+    async def actor(directory, prompt, *args, **kwargs):
+        request = json.loads((directory / "request.json").read_text())
+        seen.append(request["observation"]["event"]["state"]["ticks"])
+        assert prompt == DECISION_CLOCK_PROMPT != PROMPT
+        assert request["native_action_protocol"]["clock"] == DECISION_CLOCK
+        assert request["native_action_protocol"]["reload"].startswith("Unavailable in this scene")
+        await asyncio.sleep(0.4)              # actor latency: 40 ticks if page time ran
+        if len(seen) == 1:
+            return {"decision": "act", "actions": [{"kind": "press", "key": "ArrowRight"},
+                                                   {"kind": "wait", "ms": 200}]}
+        if len(seen) == 2:
+            return {"decision": "act", "actions": [{"kind": "press", "key": "ArrowRight"}]}
+        return {"decision": "stop"}
+
+    runtime = _capture_with_clock(game, work, candidate, actor, freeze_clock="decisions")
+    row, control = runtime[0], runtime[0]["clock_control"]
+    assert control["mode"] == "decisions" and control["resumed_before_action_index"] == 0
+    stops = control["decision_stops"]
+    assert [stop["after_action_index"] for stop in stops] == [1, 2]
+    assert stops[0]["resumed_before_action_index"] == 2 and "resumed" not in stops[1]
+    assert control["status"] == "resumed_at_close"
+    # While the actor decided, page time did not advance at all.
+    assert stops[0]["resumed"]["page_date_stopped_ms"] == stops[0]["stop"]["page_date_stopped_ms"]
+    assert control["resumed"]["page_date_stopped_ms"] - control["stop"]["page_date_stopped_ms"] == (
+        control["publication_steps"] * 16)
+    # Each decision's screenshot shows the state its fragment starts from: stopped while captured.
+    for event in (row["events"][-1], next(e for e in row["events"] if e["stage"] == "prepared")):
+        shot = event["capture"]["screenshot"]
+        assert shot["page_clock_after"]["now_ms"] == shot["page_clock_before"]["now_ms"]
+    assert seen[2] - seen[1] < 10 and row["events"][-1]["state"]["count"] == 2
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+
+
+def test_the_actor_is_told_that_hold_keeps_a_chord_down_and_a_held_chord_reaches_the_game(tmp_path):
+    from app.services.scene_adaptive import CHORDS
+    game, work = tmp_path / "game", tmp_path / "capture"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text("""<!doctype html><body><script>
+      window.__arena_state={seen:[]};const down=new Set();
+      addEventListener('keydown',e=>{down.add(e.key);});
+      addEventListener('keyup',e=>{down.delete(e.key);});
+      setInterval(()=>{if(down.size)__arena_state.seen.push([...down].sort().join('+'));},10);
+      </script></body>""")
+    (work / "request.json").write_text(json.dumps({"entry": "index.html", "criteria": [{"id": "C1", "description": "x"}]}))
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 2})
+    calls = []
+
+    async def actor(directory, *args, **kwargs):
+        calls.append(json.loads((directory / "request.json").read_text()))
+        assert calls[-1]["native_action_protocol"]["chords"] == CHORDS
+        if len(calls) == 1:
+            return {"decision": "act", "actions": [{"kind": "hold", "key": "Shift+K", "ms": 200}]}
+        return {"decision": "stop"}
+
+    runtime = run(game, work, candidate, actor)
+    assert "K+Shift" in runtime[0]["events"][-1]["state"]["seen"]
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+
+
+@pytest.mark.parametrize("long_wait", [True, False])
+def test_a_long_adaptive_wait_runs_native_time_only_under_the_long_wait_policy(tmp_path, long_wait):
+    # P7f: under freeze_clock=decisions with adaptive_long_wait, one wait with nothing held may last up to
+    # LONG_WAIT_MS of native page time; without it the 2000 ms bound rejects it within the decision budget.
+    from app.services.scene_adaptive import (LONG_WAIT, LONG_WAIT_MS, AdaptiveDecision,
+                                             AdaptiveLongWaitDecision)
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 3})
+    calls = []
+
+    async def actor(directory, *args, **kwargs):
+        calls.append((json.loads((directory / "request.json").read_text()),
+                      json.loads((directory / "schema.json").read_text())))
+        if len(calls) == 1:
+            return {"decision": "act", "actions": [{"kind": "wait", "ms": 3000}]}
+        return {"decision": "stop"}
+
+    runtime = _capture_with_clock(game, work, candidate, actor, "decisions",
+                                  **({"adaptive_long_wait": True} if long_wait else {}))
+    request, schema = calls[0]
+    protocol, control = request["native_action_protocol"], runtime[0]["clock_control"]
+    records = [json.loads((work / ref["path"]).read_text()) for ref in runtime[0]["acquisition"]["decisions"]]
+    if long_wait:
+        assert protocol["long_wait"] == LONG_WAIT and str(LONG_WAIT_MS) in protocol["duration"]
+        assert protocol["time_limit_ms"] == request["remaining"]["max_fragment_wait_hold_ms"] == LONG_WAIT_MS
+        assert schema == AdaptiveLongWaitDecision.model_json_schema()
+        assert control["adaptive_wait_ms"] == LONG_WAIT_MS
+        assert [r["status"] for r in records] == ["completed", "completed"]
+        # The wait ran native page time; the actor's decisions did not.
+        stop = control["decision_stops"][0]["stop"]["page_date_stopped_ms"]
+        assert 3000 <= stop - control["resumed"]["page_date_stopped_ms"] < 3000 + 500
+    else:
+        assert "long_wait" not in protocol and protocol["time_limit_ms"] == 5000
+        assert schema == AdaptiveDecision.model_json_schema() and "adaptive_wait_ms" not in control
+        assert records[0]["status"] == "rejected" and "2000" in records[0]["validation_error"]
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+
+
+def test_long_adaptive_waits_need_the_decisions_clock(tmp_path):
+    game, work = fixture(tmp_path)
+    with pytest.raises(ValueError, match="adaptive_long_wait requires freeze_clock='decisions'"):
+        asyncio.run(execute_plan(game, "index.html", plan(), work, record_video=False,
+                                 freeze_clock="preparation", adaptive_long_wait=True))
+
+
+def test_the_actor_keeps_a_prepared_state_and_bound_keys_and_older_wording_reproduces(tmp_path):
+    # P7d / W1: the decisions-clock actor restarts only with a control that keeps what the scene still
+    # needs (the host never repeats preparation), and uses bound keys. Captures made with the earlier
+    # wording, or before the key-binding entry, rebuild their exact request on re-verification.
+    from app.services import scene_adaptive as adaptive
+    assert "never repeats a scene's" in adaptive.DECISION_CLOCK and "stop instead" in adaptive.DECISION_CLOCK
+    assert adaptive.DECISION_CLOCK_V1 in adaptive.DECISION_CLOCK_VERSIONS
+    game, work = fixture(tmp_path)
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 1})
+    seen = []
+
+    async def actor(directory, *args, **kwargs):
+        seen.append(json.loads((directory / "request.json").read_text()))
+        return {"decision": "stop"}
+
+    runtime = _capture_with_clock(game, work, candidate, actor, "decisions")
+    protocol = seen[0]["native_action_protocol"]
+    assert protocol["clock"] == adaptive.DECISION_CLOCK and protocol["bindings"] == adaptive.BINDINGS
+    validate_adaptive_capture(candidate, runtime, work)
+    scenario, row = candidate.scenarios[0], runtime[0]
+    older = adaptive._request(work, scenario, row, 0, 1, clock_rule=adaptive.DECISION_CLOCK_V1, binding_rule=False)
+    assert older["native_action_protocol"]["clock"] == adaptive.DECISION_CLOCK_V1
+    assert "bindings" not in older["native_action_protocol"] and "long_wait" not in older["native_action_protocol"]
+    assert {k: v for k, v in older.items() if k != "native_action_protocol"} == {
+        k: v for k, v in seen[0].items() if k != "native_action_protocol"}
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_key_held_through_another_key_reaches_the_game_only_under_the_held_keys_policy(tmp_path, held):
+    # adaptive_held_keys: one fragment may keep a direction down while a strike key is pressed, the
+    # pattern a game reading the direction on the strike needs. Without the policy key_down stays
+    # unsupported and the fragment is rejected within the decision budget.
+    from app.services.scene_adaptive import (HELD_KEYS, KEYBOARD_HELD, AdaptiveDecision, AdaptiveHeldDecision)
+    game, work = tmp_path / "game", tmp_path / "capture"
+    game.mkdir()
+    work.mkdir()
+    (game / "index.html").write_text("""<!doctype html><body><script>
+      window.__arena_state={strikes:[]};const down=new Set();
+      addEventListener('keydown',e=>{down.add(e.key);if(e.key==='k')__arena_state.strikes.push([...down].sort().join('+'));});
+      addEventListener('keyup',e=>{down.delete(e.key);});
+      </script></body>""")
+    request = {"entry": "index.html", "criteria": [{"id": "C1", "description": "x"}]}
+    if held:
+        request["evaluation_policy"] = {"settings": {"adaptive_held_keys": True}}
+    (work / "request.json").write_text(json.dumps(request))
+    candidate = plan(adaptive_policy={"harness_id": HARNESS, "max_decisions": 2})
+    calls = []
+
+    async def actor(directory, *args, **kwargs):
+        calls.append((json.loads((directory / "request.json").read_text()),
+                      json.loads((directory / "schema.json").read_text())))
+        if len(calls) == 1:
+            return {"decision": "act", "actions": [{"kind": "key_down", "key": "d"}, {"kind": "press", "key": "k"},
+                                                   {"kind": "wait", "ms": 100}, {"kind": "key_up", "key": "d"}]}
+        return {"decision": "stop"}
+
+    runtime = run(game, work, candidate, actor)
+    protocol, schema = calls[0][0]["native_action_protocol"], calls[0][1]
+    records = [json.loads((work / ref["path"]).read_text()) for ref in runtime[0]["acquisition"]["decisions"]]
+    if held:
+        assert protocol["held_keys"] == HELD_KEYS and protocol["keyboard"] == KEYBOARD_HELD
+        assert "key_down" not in protocol["unsupported"]
+        assert schema == AdaptiveHeldDecision.model_json_schema()
+        assert [r["status"] for r in records] == ["completed", "completed"]
+        assert runtime[0]["events"][-1]["state"]["strikes"] == ["d+k"]
+    else:
+        assert "held_keys" not in protocol and "key_down" in protocol["unsupported"]
+        assert schema == AdaptiveDecision.model_json_schema()
+        assert records[0]["status"] == "rejected" and "key_down" in records[0]["validation_error"]
+        assert runtime[0]["events"][-1]["state"]["strikes"] == []
+    validate_captured_runtime(candidate, runtime, work)
+    validate_adaptive_capture(candidate, runtime, work)
+
+
+@pytest.mark.parametrize("actions, error", [
+    ([{"kind": "key_down", "key": "d"}, {"kind": "press", "key": "k"}], "still held: d"),
+    ([{"kind": "key_up", "key": "d"}], "without a key_down"),
+    ([{"kind": "key_down", "key": "d"}, {"kind": "key_down", "key": "d"}, {"kind": "key_up", "key": "d"}],
+     "already held"),
+    ([{"kind": "key_down", "key": "d"}, {"kind": "wait", "ms": 2500}, {"kind": "key_up", "key": "d"}],
+     "2000"),
+    ([{"kind": "key_down", "key": ""}], "require a key"),
+])
+def test_held_keys_are_released_in_the_fragment_that_put_them_down(actions, error):
+    from app.services.scene_adaptive import AdaptiveHeldDecision, AdaptiveLongWaitHeldDecision
+    for model in (AdaptiveHeldDecision, AdaptiveLongWaitHeldDecision):
+        with pytest.raises(ValueError, match=error):
+            model.model_validate({"decision": "act", "actions": actions})
+    ok = {"decision": "act", "actions": [{"kind": "key_down", "key": "Shift+d"}, {"kind": "press", "key": "k"},
+                                         {"kind": "key_up", "key": "Shift+d"}, {"kind": "wait", "ms": 5000}]}
+    AdaptiveLongWaitHeldDecision.model_validate(ok)
+    with pytest.raises(ValueError, match="5000"):
+        AdaptiveHeldDecision.model_validate(ok)

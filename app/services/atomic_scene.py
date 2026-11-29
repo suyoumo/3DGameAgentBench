@@ -608,6 +608,45 @@ def atomic_cases(specification):
     return rows
 
 
+def _check_segments(plan, segmented):
+    """A segmented case's occurrences: segments 1..count, one per scenario, sharing their binding.
+
+    `segmented` maps each case with any segment to its (scenario, check) occurrences. The owning
+    criterion of every occurrence is already checked against the frozen case.
+    """
+    for key, rows in segmented.items():
+        if any(check.segment is None for _, check in rows):
+            raise InvalidAttempt(f"{key}: a segmented case needs a segment on every occurrence; an unsegmented "
+                                 "occurrence beside segments is duplicate atom/case coverage")
+        scenes = [scenario.id for scenario, _ in rows]
+        if len(set(scenes)) != len(scenes):
+            raise InvalidAttempt(f"{key}: two segments of one case in one scenario; "
+                                 "each segment needs its own scenario")
+        if any(scenario.acquisition_mode == "source" for scenario, _ in rows):
+            raise InvalidAttempt(f"{key}: a segment needs a browser-executed scene, not source acquisition")
+        counts = {check.segment.count for _, check in rows}
+        if len(counts) != 1:
+            raise InvalidAttempt(f"{key}: its segments disagree on count: {sorted(counts)}")
+        count = counts.pop()
+        indexes = sorted(check.segment.index for _, check in rows)
+        if indexes != list(range(1, count + 1)):
+            raise InvalidAttempt(f"{key}: segment indexes must be exactly 1..{count}, each once, not {indexes}")
+        if len({tuple(sorted((p.atom_id, p.case_id) for p in check.prerequisites)) for _, check in rows}) != 1:
+            raise InvalidAttempt(f"{key}: every segment of a case needs identical prerequisites")
+        covers = [" ".join(check.segment.covers.lower().split()) for _, check in rows]
+        if len(set(covers)) != len(covers):
+            # Two segments naming the same instances leave another instance unobserved.
+            raise InvalidAttempt(f"{key}: two of its segments have the same covers; each segment names "
+                                 "different instances or trials of the frozen contract")
+    held = {scenario.id for rows in segmented.values() for scenario, _ in rows}
+    for scenario in plan.scenarios:
+        named = sorted(set(scenario.depends_on) & held)
+        if named:
+            # depends_on makes every check of the named scene a prerequisite, its segment included.
+            raise InvalidAttempt(f"{scenario.id}: depends_on cannot name {named}, which hold segments "
+                                 "of a segmented case")
+
+
 def check_coverage(plan, specification, *, blocked_cases=None):
     expected = {(r["atom_id"], r["case_id"]): r for r in atomic_cases(specification)}
     blocked = set()
@@ -628,6 +667,13 @@ def check_coverage(plan, specification, *, blocked_cases=None):
     unknown_declared = unplannable - set(expected)
     if unknown_declared:
         raise InvalidAttempt(f"unplannable declaration references unknown atom/case: {sorted(unknown_declared)}")
+    occurrences = {}
+    for scenario in plan.scenarios:
+        for check in scenario.atomic_checks:
+            occurrences.setdefault((check.atom_id, check.case_id), []).append((scenario, check))
+    # A segmented case (policy segmented_cases; validate_plan_segments gates its use) is the one case
+    # that may appear in several scenarios: one segment per scenario, verdicts fused by the host.
+    segmented = {key for key, rows in occurrences.items() if any(c.segment is not None for _, c in rows)}
     seen = set()
     earlier = set()
     for scenario in plan.scenarios:
@@ -643,7 +689,7 @@ def check_coverage(plan, specification, *, blocked_cases=None):
             key = (check.atom_id, check.case_id)
             if key not in expected:
                 raise InvalidAttempt(f"unknown atom/case: {key}")
-            if key in seen:
+            if key in seen and key not in segmented:
                 raise InvalidAttempt(f"duplicate atom/case coverage: {key}")
             owner = check.criterion_id or scenario.criterion_id
             if expected[key]["criterion_id"] != owner:
@@ -658,6 +704,10 @@ def check_coverage(plan, specification, *, blocked_cases=None):
                     raise InvalidAttempt(f"{scenario.id}/{key}: {gap}")
             owners.add(owner)
             prerequisites = [(p.atom_id, p.case_id) for p in check.prerequisites]
+            if set(prerequisites) & segmented:
+                raise InvalidAttempt(f"{scenario.id}/{key}: prerequisites cannot reference the segmented "
+                                     f"case(s) {sorted(set(prerequisites) & segmented)}: their verdict "
+                                     "combines segments observed in several scenarios")
             if len(prerequisites) != len(set(prerequisites)) or not set(prerequisites) <= earlier:
                 raise InvalidAttempt(f"{scenario.id}/{key}: prerequisites must reference distinct "
                                      "atom/cases owned by earlier scenarios")
@@ -665,6 +715,7 @@ def check_coverage(plan, specification, *, blocked_cases=None):
         if scenario.criterion_id not in owners:
             raise InvalidAttempt(f'{scenario.id}: primary criterion must own at least one atomic check')
         earlier.update((c.atom_id, c.case_id) for c in scenario.atomic_checks)
+    _check_segments(plan, {key: occurrences[key] for key in segmented})
     if (seen & blocked) or (unplannable & blocked):
         raise InvalidAttempt("host-blocked case cannot also be executed or declared unplannable")
     if seen & unplannable:
@@ -682,6 +733,77 @@ def _status(parts):
     statuses = {p.get("score_status", p["status"]) for p in parts}
     return ("FAIL" if "FAIL" in statuses else "BLOCKED_ADAPTER" if "BLOCKED_ADAPTER" in statuses
             else "UNKNOWN" if "UNKNOWN" in statuses else "PASS")
+
+
+def fuse_segment_statuses(statuses):
+    """One case verdict from its segments' verdicts (policy segmented_cases): FAIL if any segment
+    fails, otherwise BLOCKED_ADAPTER if any is withheld, PASS only if every segment passes, else UNKNOWN."""
+    statuses = list(statuses)
+    return ("FAIL" if "FAIL" in statuses else "BLOCKED_ADAPTER" if "BLOCKED_ADAPTER" in statuses
+            else "PASS" if statuses and all(status == "PASS" for status in statuses) else "UNKNOWN")
+
+
+_CASE_FIELDS = ("id", "scenario_id", "criterion_id", "atom_id", "case_id", "case_text", "dimension",
+                "category", "role", "contract")
+_DECIDING_FIELDS = ("temporal_evidence", "failure_evidence", "evidence_route", "failure_basis",
+                    "missing_feature_evidence")
+
+
+def _fused_segment_case(parts):
+    """The diagnostic of one segmented case from its segments' (segment, diagnostic) pairs, in plan order.
+
+    The case keeps its first segment's scenario_id, every segment's evidence references and the
+    evidence fields of the segment that decides its verdict; each segment's own diagnostic stays in
+    `segments`.
+    """
+    rows = [row for _, row in parts]
+    status = fuse_segment_statuses(row["status"] for row in rows)
+    deciding = next(row for row in rows if status == "PASS" or row["status"] == status)
+    case = {name: deepcopy(rows[0][name]) for name in _CASE_FIELDS}
+    case.update(status=status,
+                reasoning="\n".join(f"segment {segment.index}/{segment.count} ({row['scenario_id']}) "
+                                    f"[{row['status']}]: {row['reasoning']}" for segment, row in parts),
+                judgment_completed=all(row["judgment_completed"] for row in rows),
+                unknown_reason=deciding["unknown_reason"] if status == "UNKNOWN" else None,
+                evidence_refs=[deepcopy(ref) for row in rows for ref in row["evidence_refs"]])
+    dependent = [row for row in rows if "dependency_policy" in row]
+    if dependent:
+        score = fuse_segment_statuses(row.get("score_status", row["status"]) for row in rows)
+        scenes = {}
+        for row in dependent:
+            for scene in row["prerequisite_scenarios"]:
+                scenes.setdefault(scene["id"], deepcopy(scene))
+        case.update(observed_status=status, dependency_policy="own_evidence", score_status=score,
+                    score_exclusion_reason="unmet_prerequisite" if score != status else None,
+                    prerequisite_cases=deepcopy(dependent[0]["prerequisite_cases"]),
+                    prerequisite_scenarios=list(scenes.values()))
+    case.update({name: deepcopy(deciding[name]) for name in _DECIDING_FIELDS if name in deciding})
+    case["segments"] = sorted(({"index": segment.index, "count": segment.count, "covers": segment.covers,
+                                "scenario_id": row["scenario_id"], "verdict": row["status"],
+                                **{name: deepcopy(value) for name, value in row.items()
+                                   if name not in _CASE_FIELDS and name != "status"}}
+                               for segment, row in parts), key=lambda entry: entry["index"])
+    return case
+
+
+def _fuse_segments(plan, diagnostics):
+    """One diagnostic per segmented case (policy segmented_cases), placed at its first segment's."""
+    segments = {(s.id, c.atom_id, c.case_id): c.segment for s in plan.scenarios for c in s.atomic_checks
+                if c.segment is not None}
+    if not segments:
+        return diagnostics
+    groups, ordered = {}, []
+    for row in diagnostics:
+        segment = segments.get((row["scenario_id"], row["atom_id"], row["case_id"]))
+        if segment is None:
+            ordered.append(row)
+            continue
+        key = (row["atom_id"], row["case_id"])
+        if key not in groups:
+            groups[key] = []
+            ordered.append(key)
+        groups[key].append((segment, row))
+    return [_fused_segment_case(groups[item]) if isinstance(item, tuple) else item for item in ordered]
 
 
 def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
@@ -1454,6 +1576,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             case_status[key] = "UNKNOWN"
         diagnostics.extend(parts)
         scene_status[scenario.id] = _status(parts)
+    diagnostics = _fuse_segments(plan, diagnostics)
     for parent in specification["detailed_rubrics"]["rubrics"]:
         for index, issue in enumerate(parent["unresolved"], 1):
             diagnostics.append({"id": f"{parent['criterion_id']}/unresolved-{index}",
@@ -1488,7 +1611,9 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "judgment_completed": False,
                             "unknown_reason": None,
                             "reasoning": "Not executed: unsafe/invalid evaluator adapter was withheld. " + blocked["reason"],
-                            "evidence_refs": []})
+                            "evidence_refs": [],
+                            **({"segment_scenario_ids": list(blocked["segment_scenario_ids"])}
+                               if "segment_scenario_ids" in blocked else {})})
     results = []
     spec_parents = {parent["criterion_id"] for parent in specification["detailed_rubrics"]["rubrics"]}
     for criterion in criteria:

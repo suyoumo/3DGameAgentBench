@@ -1,10 +1,14 @@
-"""Host control of the page clock between a scene's preparation and its first native input.
+"""Host control of the page clock between a scene's preparation and its first action,
+and, under freeze_clock=decisions, between an adaptive scene's decisions.
 
 The clock is Playwright's page clock, installed before navigation. Once the prepared state has
 been published, page time stops: requestAnimationFrame, timers, Date and performance.now do not
-advance, so the prepared observation and screenshot show the state the first input acts on. Host
-operations (evaluate, screenshot, input) still work. Page time runs again immediately before the
-first input. Everything the host did to the clock is recorded in the scenario's runtime row and
+advance, so the prepared observation and screenshot show the state the first action starts from.
+Host operations (evaluate, screenshot, input) still work. Page time runs again immediately before
+the first action of any kind (a wait counts: scene_harness resumes before whichever action comes
+first). Under the native_prefix policy a scene's leading prepare_after_actions actions run before
+its preparation, with page time running; the stop then lasts from preparation until the next
+action. Everything the host did to the clock is recorded in the scenario's runtime row and
 disclosed to the judge.
 """
 from __future__ import annotations
@@ -16,6 +20,12 @@ SOURCE = "playwright_page_clock"
 FRAME_MS = 16             # one native frame of page time per publication step
 PUBLICATION_STEPS = 60    # the existing one-second bound on publishing the prepared state
 PAST = "Cannot fast-forward to the past"
+NO_PREPARATION = frozenset({"null", "void 0", "undefined"})
+
+
+def prepares_state(scenario):
+    """Whether the scene's prepare_js does anything: a real preparation, not a null expression."""
+    return scenario.prepare_js.strip() not in NO_PREPARATION
 
 
 def freezes_preparation(scenario):
@@ -25,9 +35,19 @@ def freezes_preparation(scenario):
     document whose time origin equals the old one, which the reload evidence forbids, so a scene
     containing one keeps a running clock.
     """
-    return (scenario.prepare_js.strip() not in {"null", "void 0", "undefined"}
+    return (prepares_state(scenario)
             and scenario.acquisition_mode != "source"
             and not any(action.kind == "reload" for action in scenario.actions))
+
+
+def freezes_decisions(scenario):
+    """Whether, under freeze_clock=decisions, the host also stops page time between this scene's
+    adaptive decisions: from the end of each fragment until the next fragment's first action.
+
+    It applies to every adaptive scene, with or without preparation. Such a scene's actor cannot
+    reload (scene_adaptive.RELOAD_UNAVAILABLE), for the reason freezes_preparation gives.
+    """
+    return scenario.acquisition_mode == "adaptive"
 
 
 async def page_date(page):

@@ -14,7 +14,7 @@ import pytest
 
 from app.services import evaluation_policy, model_call_retry
 from app.services import scene_targeted_repair as targeted
-from app.services.scene_harness import Plan, TaskCaptureFailure, evaluate_scenes
+from app.services.scene_harness import DeterministicCaptureFailure, Plan, TaskCaptureFailure, evaluate_scenes
 from app.services.scoring import JudgeUnmeasurable, detect_infra_failure
 
 advisory = runpy.run_path(str(Path(__file__).with_name('test_scene_advisory.py')))
@@ -301,6 +301,59 @@ def test_a_failed_scene_capture_is_repaired_alone(game, tmp_path, monkeypatch):
     assert executed == [['first', 'second']] * 3 and len(builds) == 2
     assert builds[1]['targeted_repair']['flagged_scenario_ids'] == ['first']
     assert builds[1]['targeted_repair']['carried_forward_scenario_ids'] == ['second']
+
+
+def test_a_deterministic_scene_failure_is_repaired_without_an_identical_rerun(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    builds, executed = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(json.loads((work / 'request.json').read_text()))
+            return original
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return two_scene_verdict(spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
+        executed.append([s.id for s in safe.scenarios])
+        if len(executed) == 1:   # e.g. frame_state_paths under a non-configurable accessor
+            raise DeterministicCaptureFailure('first: fixed frame sampling cannot read non-configurable accessor')
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model)
+    # The unchanged plan would fail again, so the first failure goes straight to a targeted repair.
+    assert executed == [['first', 'second']] * 2 and len(builds) == 2
+    assert builds[1]['targeted_repair']['flagged_scenario_ids'] == ['first']
+
+
+def test_a_deterministic_scene_failure_without_repairs_left_is_withheld_at_once(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    executed = []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        return two_scene_verdict(spec, ids=('second',))
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
+        executed.append([s.id for s in safe.scenarios])
+        if 'first' in executed[-1]:
+            raise DeterministicCaptureFailure('first: fixed frame sampling cannot read non-configurable accessor')
+        return runtime_for([s.id for s in safe.scenarios])
+
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, proof = run(game, tmp_path, spec, model, max_attempts=1)
+    assert executed == [['first', 'second'], ['second']]
+    work = tmp_path / 'attempts' / proof['directory']
+    assert json.loads((work / 'host-reexecution.json').read_text())['reason'].startswith(
+        'acquisition failed deterministically in first')
 
 
 def test_a_failed_scene_capture_without_repairs_left_is_withheld(game, tmp_path, monkeypatch):
@@ -1240,11 +1293,11 @@ def verdict_for_plan(work, spec):
 
 
 def default_policy():
-    return evaluation_policy.bindable(evaluation_policy.resolve('T062'))   # no task rule: two rounds
+    return evaluation_policy.bindable(evaluation_policy.resolve('T063'))   # no task rule: two rounds
 
 
 def three_round_policy():
-    return evaluation_policy.bindable(evaluation_policy.resolve('T062', rounds=3))
+    return evaluation_policy.bindable(evaluation_policy.resolve('T063', rounds=3))
 
 
 def stub_execution(monkeypatch, executed, freezes):
@@ -1404,6 +1457,76 @@ def test_a_legacy_policy_keeps_the_prompts_of_a_run_without_a_policy(game, tmp_p
     assert freezes == [None, None]
 
 
+def prefixed_candidate(original):
+    """The first scene starts natively (Enter) before its preparation: a native prefix of one action."""
+    candidate = copy.deepcopy(original)
+    scene = candidate['scenarios'][0]
+    scene.update(prepare_js='window.__prepare()', prepare_after_actions=1,
+                 actions=[{'kind': 'press', 'key': 'Enter'}, *scene['actions']])
+    return candidate
+
+
+def test_the_native_prefix_policy_admits_a_prefix_and_tells_builder_reviewer_and_judge(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    candidate = prefixed_candidate(plan.model_dump())
+    prompts, schemas, options = {}, [], []
+
+    async def model(work, prompt, name, *args):
+        prompts.setdefault('judge' if name.startswith('judgment') else name, prompt)
+        if name == 'build':
+            schemas.append(json.loads((work / 'schema.json').read_text()))
+            return candidate
+        if name == 'review':
+            return review_of([s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']], [])
+        return verdict_for_plan(work, spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **kwargs):
+        options.append(kwargs)
+        rows = runtime_for([s.id for s in safe.scenarios])
+        rows[0]['preparation'] = {'after_action_index': safe.scenarios[0].prepare_after_actions}
+        return rows
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    policy = evaluation_policy.bindable(evaluation_policy.resolve('T016'))
+    assert policy['settings']['native_prefix'] is True
+    _, proof = run(game, tmp_path, spec, model, policy=policy)
+    assert options == [{'freeze_clock': 'decisions', 'native_prefix': True}]
+    for name in ('build', 'review'):
+        assert 'settings.native_prefix = true' in prompts[name] and 'not a requirement' in prompts[name]
+    assert 'prepare_after_actions' in schemas[0]['$defs']['Scenario']['properties']
+    assert 'NATIVE PREFIX: in each scenario whose preparation.after_action_index is n > 0' in prompts['judge']
+    saved = json.loads((tmp_path / 'attempts' / proof['directory'] / 'plan.json').read_text())
+    assert saved['scenarios'][0]['prepare_after_actions'] == 1
+
+
+def test_without_the_native_prefix_policy_a_prefixed_plan_is_repaired_by_the_builder(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    builds, prompts, options = [], {}, []
+
+    async def model(work, prompt, name, *args):
+        prompts.setdefault('judge' if name.startswith('judgment') else name, prompt)
+        if name == 'build':
+            assert 'prepare_after_actions' not in (work / 'schema.json').read_text()
+            builds.append(json.loads((work / 'request.json').read_text()))
+            return prefixed_candidate(original) if len(builds) == 1 else original
+        if name == 'review':
+            return review_of([s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']], [])
+        return verdict_for_plan(work, spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **kwargs):
+        options.append(kwargs)
+        return runtime_for([s.id for s in safe.scenarios])
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+    results, _ = run(game, tmp_path, spec, model, policy=default_policy())
+    # Refused as an invalid candidate before review; the builder repairs it and nothing is dropped silently.
+    assert len(builds) == 2 and options == [{'freeze_clock': True}]
+    assert 'prepare_after_actions is unavailable' in builds[1]['repair_feedback'][0]['error']
+    assert builds[1]['previous_candidate']['scenarios'][0]['prepare_after_actions'] == 1
+    assert all('native_prefix = true' not in prompts[name] for name in ('build', 'review'))
+    assert 'NATIVE PREFIX' not in prompts['judge']
+    assert results[0]['scene_status'] == 'PASS'
+
+
 def test_a_policy_needs_the_advisory_loop_it_belongs_to(game, tmp_path):
     from app.services.scene_harness import InvalidAttempt
     strict = fixtures['specification'](cases=['first input', 'second input'])   # independent review, not advisory
@@ -1422,3 +1545,104 @@ def test_a_policy_needs_the_advisory_loop_it_belongs_to(game, tmp_path):
             source=game, entry='index.html', criteria=[{'id': 'C1'}], prompt='move',
             destination=tmp_path / 'plain', harness_id='mock', model_call=model, max_attempts=1,
             evaluation_policy=default_policy()))
+
+
+def test_an_oversized_scene_is_withheld_after_the_repairs_not_run_again_identically(game, tmp_path, monkeypatch):
+    """P16: evidence that exceeds the judge's input budget exceeds it again on an identical run."""
+    from app.services.scene_harness import JudgmentInputOverflow
+    spec, plan = two_scene_spec()
+    builds, executed, freezes, judged = [], [], [], []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(prompt)
+            return plan.model_dump()
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        ids = [row['id'] for row in json.loads((work / 'runtime.json').read_text())]
+        judged.append(ids)
+        if 'first' in ids:
+            raise JudgmentInputOverflow("source/evidence bundle exceeds the model input character budget "
+                                        "before judgment: {'scenarios': ['first']}", ['first'])
+        return verdict_for_plan(work, spec)
+
+    stub_execution(monkeypatch, executed, freezes)
+    results, proof = run(game, tmp_path, spec, model, policy=default_policy())
+    # Round 1 overflows and is rebuilt; round 2 overflows again, so 'first' is withheld and 'second' judged.
+    assert len(builds) == 2
+    assert executed == [['first', 'second'], ['first', 'second'], ['second']]
+    assert judged[-1] == ['second']
+    work = tmp_path / 'attempts' / proof['directory']
+    reason = json.loads((work / 'host-reexecution.json').read_text())['reason']
+    assert reason.startswith("judgment evidence of first exceeds the judge's input budget")
+    assert [r['scene_status'] for r in results] != [] and len(executed) == 3
+
+
+def test_an_empty_scope_finding_is_described_as_shared_by_every_scene():
+    """P17: global scope is for a defect every scenario shares; particular checks name their owners."""
+    from app.services.scene_advisory import AUDIT_PROMPT
+    assert "Use global scope only for a defect every scenario shares" in AUDIT_PROMPT
+    assert "names the scenarios that own them" in AUDIT_PROMPT
+
+
+def _omitting_model(spec, plan, keep, builds, judged):
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            builds.append(prompt)
+            dump = plan.model_dump()
+            dump['scenarios'] = [s for s in dump['scenarios'] if s['id'] in keep]
+            return dump
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids)
+        judged.append([s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']])
+        return verdict_for_plan(work, spec)
+    return model
+
+
+def test_a_last_build_that_omits_a_case_runs_the_rest_with_that_case_withheld(game, tmp_path, monkeypatch):
+    """P14: the last complete build covers only some cases and nothing earlier was accepted."""
+    spec, plan = two_scene_spec()
+    builds, judged, executed, freezes = [], [], [], []
+    stub_execution(monkeypatch, executed, freezes)
+    results, proof = run(game, tmp_path, spec, _omitting_model(spec, plan, {'second'}, builds, judged),
+                         policy=default_policy())
+    # Round 1's omission is rebuilt; round 2 omits again, so only 'second' runs (judged by both repeats).
+    assert len(builds) == 2 and executed == [['second']] and judged and set(map(tuple, judged)) == {('second',)}
+    work = tmp_path / 'attempts' / proof['directory']
+    ledger = json.loads((work / 'blocked-adapter.json').read_text())['cases']
+    assert [(row['atom_id'], row['case_id'], row['scenario_id']) for row in ledger] == [('C1.a1', 'case-1', None)]
+    assert json.loads((work / 'unplanned-cases.json').read_text())['cases'] == ledger
+    diagnostics = {d['case_id']: d for d in results[0]['diagnostics']}
+    assert results[0]['required_case_count'] == 2 and set(diagnostics) == {'case-1', 'case-2'}
+    assert diagnostics['case-1']['scenario_id'] is None and 'withheld by the host' in diagnostics['case-1']['reasoning']
+    assert 'withheld by the host' not in diagnostics['case-2'].get('reasoning', '')
+
+
+def test_a_last_build_with_no_scenarios_publishes_every_case_withheld_without_a_review(game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    builds, judged, executed, freezes, reviews = [], [], [], [], []
+    model = _omitting_model(spec, plan, set(), builds, judged)
+
+    async def counting(work, prompt, name, *args):
+        if name == 'review':
+            reviews.append(work.name)
+        return await model(work, prompt, name, *args)
+
+    stub_execution(monkeypatch, executed, freezes)
+    results, proof = run(game, tmp_path, spec, counting, policy=default_policy())
+    # Round 1's empty plan is rebuilt; the last one runs nothing and withholds every case.
+    assert len(builds) == 2 and executed == [] and reviews == []
+    assert results[0]['scene_status'] == 'EVALUATION_BLOCKED'
+    assert results[0]['required_case_count'] == 2 and len(results[0]['diagnostics']) == 2
+
+
+def test_without_a_policy_an_omitting_last_build_still_ends_without_a_judgment(game, tmp_path, monkeypatch):
+    from app.services.scene_harness import InvalidAttempt
+    spec, plan = two_scene_spec()
+    builds, judged, executed, freezes = [], [], [], []
+    stub_execution(monkeypatch, executed, freezes)
+    with pytest.raises(InvalidAttempt, match='plan omitted atom/cases'):
+        run(game, tmp_path, spec, _omitting_model(spec, plan, {'second'}, builds, judged))
+    assert executed == []

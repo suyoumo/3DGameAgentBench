@@ -18,10 +18,11 @@ DEFAULT = "default"
 SOURCES = ("command_line", "package", "task_rule", "default")
 # The behaviour of a run that carries no policy.
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
-          "shared_trigger_scope": False}
+          "shared_trigger_scope": False, "native_prefix": False, "adaptive_long_wait": False,
+          "segmented_cases": False, "adaptive_held_keys": False}
 RANGES = {"advisory_model_rounds": range(1, 6)}
-CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation")}
-FLAGS = ("shared_trigger_scope",)
+CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation", "decisions")}
+FLAGS = ("shared_trigger_scope", "native_prefix", "adaptive_long_wait", "segmented_cases", "adaptive_held_keys")
 
 
 def _check_settings(settings):
@@ -36,6 +37,8 @@ def _check_settings(settings):
     for name in FLAGS:
         if type(settings[name]) is not bool:
             raise ValueError(f"Evaluation policy {name} must be a boolean")
+    if settings["adaptive_long_wait"] and settings["freeze_clock"] != "decisions":
+        raise ValueError("Evaluation policy adaptive_long_wait requires freeze_clock decisions")
     return {name: copy.deepcopy(settings[name]) for name in LEGACY}
 
 

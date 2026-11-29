@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.scene_harness import Action, InvalidAttempt, Plan, execute_plan, perform_action, validate_captured_runtime
+from app.services.scene_harness import Action, DeterministicCaptureFailure, InvalidAttempt, Plan, execute_plan, perform_action, validate_captured_runtime
 
 
 def image_budget_plan(counts, missing_reason=''):
@@ -125,7 +125,7 @@ def test_fixed_frame_preflight_rejects_unreadable_root_before_long_actions(tmp_p
         'source_evidence': ['index.html'], 'observe_js': '({getterReads:window.getterReads})',
         'frame_state_paths': ['phase'], 'actions': [{'kind': 'wait', 'ms': 10000}],
     }]})
-    with pytest.raises(InvalidAttempt, match='fixed frame sampling cannot read'):
+    with pytest.raises(DeterministicCaptureFailure, match='fixed frame sampling cannot read'):
         asyncio.run(execute_plan(game, 'index.html', plan, work, record_video=False))
     row, = json.loads((work / 'runtime.json').read_text())
     assert row['actions'] == [] and row['samples'] == []
