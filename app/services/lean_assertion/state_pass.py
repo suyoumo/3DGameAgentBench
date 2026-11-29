@@ -323,7 +323,25 @@ async def _run_plan(page, url, plan) -> dict:
             every = max(1, int(step.get("every", 1)))
             # Keep the sample count bounded too: with 21 KB per sample, `every` decides whether a
             # trace is 1.5 MB or 15 MB, and the predicate only needs enough points to see motion.
-            every = max(every, -(-frames_n // budget["max_samples"]))
+            #
+            # BUT decimation falsifies stillness/invariance predicates. Measured: a world drifting
+            # 4e-4 per frame against a 1e-3 tolerance passes at every=1 and every=2 and FAILS at
+            # every=3, because decimation turns a per-frame delta into a per-gap delta. Reachability
+            # predicates survive any decimation (a 3-frame event was still found at every=60), so
+            # the two shapes must not share a policy.
+            raised_for_budget = -(-frames_n // budget["max_samples"])
+            if raised_for_budget > every and plan.get("assertion_kind") in ("stillness", "invariance"):
+                # Refuse to decimate a predicate whose meaning is "nothing moved": halving the
+                # sampling rate there can invert a true PASS into a false FAIL, which is worse than
+                # a slower run. The trace is shortened instead, and that is reported.
+                keep = max(1, min(frames_n, budget["max_samples"] * every))
+                budget["truncated"].append(
+                    {"step": "trace", "asked": frames_n, "ran": keep,
+                     "reason": "sampling more coarsely would falsify a stillness/invariance "
+                               "predicate; the window was shortened instead"})
+                frames_n = keep
+                raised_for_budget = every
+            every = max(every, raised_for_budget)
             if projection is None:
                 # SNAPSHOT_JS is an already-invoked arrow, so embedding it directly would store
                 # the snapshot VALUE and calling it would throw "snap is not a function".

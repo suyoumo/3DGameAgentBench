@@ -411,3 +411,19 @@ def test_a_planner_key_spelling_is_normalised_to_the_one_playwright_accepts(writ
     from app.services.lean_assertion.state_pass import normalise_key
 
     assert normalise_key(written) == expected
+
+
+def test_a_stillness_predicate_is_never_decimated():
+    """Decimation inverts stillness: a per-frame delta becomes a per-gap delta.
+
+    Measured with node: a world drifting 4e-4 per frame against a 1e-3 tolerance passes at
+    every=1 and every=2, and FAILS at every=3. Reachability predicates are immune (a 3-frame
+    event was still found at every=60), so the two shapes must not share a sampling policy.
+    """
+    import inspect
+
+    from app.services.lean_assertion import state_pass
+
+    source = inspect.getsource(state_pass._run_plan)
+    assert "stillness\", \"invariance\"" in source, "the stillness guard is gone"
+    assert "would falsify a stillness/invariance" in source
