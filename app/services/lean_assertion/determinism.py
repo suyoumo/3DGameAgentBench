@@ -49,6 +49,36 @@ REFERENCE_PATTERNS = {
 }
 
 
+# A source-only label is not the same as "only the source can decide it". Measured over the
+# corpus: 116 of 215 source-only atoms (54%) describe RUNTIME behaviour in their own expected text
+# -- damage, positions over frames, HUD, playback. A term search over the source cannot establish
+# any of that, so a verdict from one is a false PASS regardless of how good the search terms were.
+_RUNTIME_TELLTALES = (
+    "伤害", "血量", "HP", "位置", "速度", "录像", "采样", "逐帧", "复活", "天气",
+    "距离", "坐标", "播放", "显示", "可见", "画面", "HUD", "读取",
+    "damage", "health", "position", "velocity", "frame", "video", "visible", "playback",
+    "read ", "__arena_state", "respawn", "weather",
+)
+
+
+def describes_runtime_behaviour(atom: dict) -> str | None:
+    """The runtime word that makes a source-only label unable to decide this atom, or None.
+
+    This guards the ATOM, not the search: it says "no source search can settle this", which holds
+    whatever terms the model proposes.
+    """
+    contract = atom.get("contract") or {}
+    template = atom.get("template") or {}
+    text = " ".join(str(value or "") for value in (
+        contract.get("expected"), contract.get("input_or_trigger"),
+        template.get("observable"), template.get("property")))
+    lowered = text.lower()
+    for word in _RUNTIME_TELLTALES:
+        if word.lower() in lowered:
+            return word
+    return None
+
+
 def static_facts(entry: Path) -> dict:
     """Mechanical facts about the deliverable; no judgment about whether they are good."""
     text = entry.read_text(encoding="utf-8", errors="replace")
@@ -104,8 +134,21 @@ def static_search_prompt(atom: dict, facts: dict, source_text: str = "", budget:
             "\n\n=== SOURCE TEXT (search this) ===\n" + body)
 
 
-def apply_static_search(verdict: dict, source_text: str) -> dict:
-    """Turn a search plan into a verdict by actually searching the file."""
+def apply_static_search(verdict: dict, source_text: str, *, atom: dict | None = None) -> dict:
+    """Turn a search plan into a verdict by actually searching the file.
+
+    ``atom`` enables the runtime guard: when the atom's own text describes behaviour only a run can
+    show, no search is accepted, however decisive the terms look. Measured on T051, where nine
+    atoms labelled source-only described damage, positions over frames and HUD text, and were all
+    published PASS from term searches.
+    """
+    if atom is not None:
+        runtime = describes_runtime_behaviour(atom)
+        if runtime:
+            return {"status": "UNKNOWN", "unknown_reason": "runtime_behaviour_not_source",
+                    "reasoning": ("the atom's expected text describes runtime behaviour ("
+                                  + repr(runtime) + "), which a source search cannot establish; "
+                                  "its source-only evidence label cannot decide it")}
     status = verdict.get("verdict")
     terms = [t for t in (verdict.get("terms") or []) if isinstance(t, str) and t.strip()]
     # The search result, not the model's self-reported verdict, decides. A model that names good
@@ -268,4 +311,5 @@ def diagnostic_for(atom: dict, outcome: dict) -> dict:
     }
 
 
-__all__ = ["static_facts", "judge_static", "evaluate_determinism", "diagnostic_for"]
+__all__ = ["static_facts", "judge_static", "evaluate_determinism", "diagnostic_for",
+           "describes_runtime_behaviour"]

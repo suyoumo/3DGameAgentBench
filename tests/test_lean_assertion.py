@@ -474,3 +474,26 @@ def test_an_empty_planner_reply_degrades_the_batch_instead_of_killing_the_pass()
     guard = source[source.index("try:"):source.index("except Exception as error:")]
     assert "_parse_plan_reply(reply)" in guard, "the parse escaped the batch handler"
     assert "planner_call_failed" in source
+
+
+def test_a_source_only_label_cannot_decide_a_runtime_requirement():
+    """Measured over the corpus: 116 of 215 source-only atoms (54%) describe runtime behaviour.
+
+    T051's nine atoms labelled source-only describe damage, positions over frames and HUD text --
+    and all nine were published PASS from term searches before this guard existed. A search cannot
+    establish behaviour only a run can show, whatever terms the model proposes.
+    """
+    from app.services.lean_assertion.determinism import (apply_static_search,
+                                                         describes_runtime_behaviour)
+
+    runtime_atom = {"contract": {"expected": "该矛不造成伤害，出现clean-dodge霜花，Rime恰增加1。"}}
+    assert describes_runtime_behaviour(runtime_atom) == "伤害"
+    verdict = apply_static_search({"verdict": "PASS", "terms": ["damage"]}, "damage", atom=runtime_atom)
+    assert verdict["status"] == "UNKNOWN"
+    assert verdict["unknown_reason"] == "runtime_behaviour_not_source"
+
+    # A genuinely source-shaped requirement still decides.
+    source_atom = {"contract": {"expected": "完整游戏实现保持单一index.html。"}}
+    assert describes_runtime_behaviour(source_atom) is None
+    ok = apply_static_search({"verdict": "PASS", "terms": ["<script"]}, "plain html", atom=source_atom)
+    assert ok["status"] == "FAIL"   # the term is absent

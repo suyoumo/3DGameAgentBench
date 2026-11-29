@@ -603,7 +603,10 @@ async def run_static_channel(results, plan, prepared, args, model_call):
         for part, atom in unruled:
             try:
                 reply = await _ask_static(model_call, atom, facts, source_text)
-                verdict = apply_static_search(reply, source_text)
+                # The guard is passed the atom so a runtime-shaped requirement is refused before
+                # the search result is trusted -- 116 of 215 source-only atoms are mislabelled in
+                # exactly this way.
+                verdict = apply_static_search(reply, source_text, atom=atom)
             except Exception as error:  # noqa: BLE001 - one atom must not stop the channel
                 verdict = {"status": "UNKNOWN", "unknown_reason": "static_search_failed",
                            "reasoning": f"{type(error).__name__}: {error}"[:300]}
