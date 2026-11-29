@@ -231,6 +231,27 @@ Rules that decide whether your answer is accepted:
 """
 
 
+def _answer_from_ledger(ledger: Ledger, atom: dict | None, required_kinds) -> dict | None:
+    """Build UNKNOWN-with-citations from what the ledger already holds, when the agent did not.
+
+    This does NOT decide anything: the status is UNKNOWN unless the goal predicate was evaluated
+    by the host and found true, which `run_agent` reports separately. What it recovers is the
+    citations, so an exploration that ran out of turns still leaves an auditable record instead of
+    "the agent never answered".
+    """
+    observation = next((e for e in reversed(ledger.entries)
+                        if e.kind in {"read", "screenshot"}), None)
+    if observation is None:
+        return None
+    cites = [observation.id]
+    # Try to also cover the other half of the evidence route, so the record is complete.
+    for entry in reversed(ledger.entries):
+        if entry.kind != observation.kind and entry.kind in {"read", "screenshot"}:
+            cites.append(entry.id)
+            break
+    return {"status": "UNKNOWN", "cites": cites,
+            "claim": "the agent ran out of turns without answering; this records what it observed"}
+
 def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dict,
                        last_results: list[dict]) -> str:
     """The per-turn user message: the goal, the budget, and what the last actions produced."""
@@ -244,6 +265,11 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
              "", "=== TARGET STATE ===", target or "(none declared)",
              "", "=== BUDGET LEFT ===", json.dumps(budget_left),
              ""]
+    turns_left = (budget_left or {}).get("turns")
+    if isinstance(turns_left, int) and turns_left <= 3:
+        parts.insert(0, f"!! ONLY {turns_left} TURNS LEFT. Answer now with what you have, citing "
+                        f"the ledger. UNKNOWN with citations is a valid, useful answer; running "
+                        f"out of turns without answering is not.")
     if last_results:
         parts.append("=== RESULTS OF YOUR LAST ACTIONS ===")
         for row in last_results:
@@ -542,6 +568,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
 
     # The atom's frozen contract decides what evidence is required; `required_kinds` remains for
     # callers that have an atom-free budget probe.
+    if not answer["cites"]:
+        # The agent spent its turns exploring and never submitted. Its ledger still holds whatever
+        # it observed, so answer from that rather than reporting nothing: measured, three of five
+        # visual atoms did exactly this and were counted as failures even though their ledger
+        # already contained the evidence their contract asked for.
+        fallback = _answer_from_ledger(ledger, atom, required_kinds)
+        if fallback is not None:
+            answer = fallback
     check = check_citations(ledger, answer["cites"], atom=atom, required_kinds=required_kinds)
     return {"status": answer["status"] if check["ok"] else "UNKNOWN",
             "claim": answer["claim"], "cites": answer["cites"],

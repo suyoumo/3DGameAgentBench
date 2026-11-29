@@ -57,10 +57,16 @@ async def run_case(case, provider, repeats, turns, model_factory):
                      "claim": (result.get("claim") or "")[:200],
                      "refused_because": result.get("unsubstantiated_because"),
                      "error": result.get("error"),
+                     # Without this a failed run is undiagnosable: the first version kept only the
+                     # claim, so "the agent never answered" was all there was to go on. The
+                     # actions are what show whether it tried the right keys.
+                     "actions": [row.get("action") for row in (result.get("transcript") or [])],
                      "reached_hint": reached})
+        keys_tried = sorted({str(k) for a in runs[-1]["actions"] if isinstance(a, dict)
+                             for k in (a.get("keys") or []) + ([a["key"]] if a.get("key") else [])})
         print(f"    repeat {index + 1}: {runs[-1]['status']:8} "
               f"substantiated={runs[-1]['substantiated']} turns={runs[-1]['turns']} "
-              f"{runs[-1]['seconds']}s")
+              f"{runs[-1]['seconds']}s keys={keys_tried[:10]}")
     return runs
 
 
