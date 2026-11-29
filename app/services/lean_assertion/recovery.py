@@ -389,20 +389,14 @@ async def _plan_arrival(atom, task_prompt, model_call, harness_id, timeout, snap
     invented `awaitingEnter` / `readyCard` / `currentNight`, so `arrive_when` could never be true
     and the pre-flight check rejected every atom with "field(s) this artifact does not export".
     """
-    import json
-
+    from app.services.lean_assertion import parse_model_json
     from app.services.lean_assertion.combined import arrival_prompt
 
     prompt = arrival_prompt(atom, task_prompt, schema_snapshots=snapshots)
     reply = await model_call({"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
-    text = reply if isinstance(reply, str) else reply
-    if isinstance(text, str) and not text.strip():
-        # Measured on T021: 8000 output tokens were entirely consumed by reasoning, so the call
-        # returned an empty string with finish_reason=length and looked like "no answer". An
-        # empty reply must name itself, not surface as a JSON decode error two frames later.
-        raise ValueError("the planner returned an empty reply; a truncated output budget "
-                         "(reasoning_tokens == max_tokens) is the usual cause")
-    plan = reply if isinstance(reply, dict) else json.loads(reply)
+    # parse_model_json names an empty reply instead of letting it surface as a JSON decode error
+    # two frames later (measured on T021: reasoning consumed the whole output budget).
+    plan = parse_model_json(reply, "arrival plan")
     return normalize_assertion(plan)
 
 
@@ -600,7 +594,7 @@ def _json_loads(reply, what):
     if isinstance(reply, str) and not reply.strip():
         raise ValueError(f"the {what} call returned an empty reply; a truncated output budget "
                          f"(reasoning_tokens == max_tokens) is the usual cause")
-    return json.loads(reply)
+    return parse_model_json(reply, what)
 
 
 __all__ = [name for name in __all__ if name not in ("__all__",)] + ["VISUAL_REASONS",

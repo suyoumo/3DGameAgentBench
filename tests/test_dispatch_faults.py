@@ -83,15 +83,23 @@ def test_a_channel_that_raises_does_not_stop_the_dispatch():
         raise TypeError("recover_visual_agent() got an unexpected keyword argument")
 
     async def ok(**kwargs):
+        # The channel contract is (results, summary); a mock returning one value makes run_plan
+        # raise on unpack, which is a bad test rather than a code defect.
         seen.append("state ran")
-        return results, {"attempted": 1, "decisive": 0}
+        return kwargs["results"], {"attempted": 1, "decisive": 0}
 
     specification = {"detailed_rubrics": {"rubrics": [
         {"criterion_id": "C1", "original_text": "", "weight": 1, "atoms": []}]}}
     criteria = [{"id": "C1", "description": "", "weight": 1}]
-    merged, report = asyncio.run(dispatch.run_plan(
-        plan=plan, specification=specification, results=results, criteria=criteria,
-        source="/tmp", entry="index.html", task_prompt="", model_call=None, harness_id="t"))
+    from app.services.lean_assertion import recovery
+    real = (recovery.recover_visual_agent, recovery.recover)
+    recovery.recover_visual_agent, recovery.recover = boom, ok
+    try:
+        merged, report = asyncio.run(dispatch.run_plan(
+            plan=plan, specification=specification, results=results, criteria=criteria,
+            source="/tmp", entry="index.html", task_prompt="", model_call=None, harness_id="t"))
+    finally:
+        recovery.recover_visual_agent, recovery.recover = real
     assert "state ran" in seen, "the second channel never got a chance to run"
     visual = next(r for r in report["channels"] if r["channel"] == "visual_agent")
     assert visual["error"] and visual["marked_unreached"] == 1

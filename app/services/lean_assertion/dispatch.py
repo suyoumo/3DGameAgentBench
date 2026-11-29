@@ -134,7 +134,9 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
             report.append({"channel": channel, "requested": requested, "decided": 0,
                            "error": f"{type(error).__name__}: {error}"[:400],
                            "marked_unreached": requested})
-            return results
+            # attempt() returns (results, report-row) so callers can unpack uniformly. Returning a
+            # bare list here raised "not enough values to unpack" one frame up.
+            return results, report[-1]
         after = _decided(out_results)
         announce(f"{channel}: decided {after - before} of {requested}")
         report.append({"channel": channel, "label": label, "requested": requested,
@@ -143,7 +145,7 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                                   if k in ("attempted", "decisive", "unavailable",
                                            "visual_agent_attempted", "f3_attempted",
                                            "arrival_attempted", "contract_rejected")}})
-        return out_results
+        return out_results, report[-1]
 
     common = dict(specification=specification, criteria=criteria, source=source, entry=entry,
                   task_prompt=task_prompt, model_call=model_call, harness_id=harness_id,

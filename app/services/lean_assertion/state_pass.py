@@ -246,6 +246,12 @@ async def _run_plan(page, url, plan) -> dict:
     #   (b) right after the leading start press(es) -- for atoms that need a running game.
     # Evaluating only at (a) made every "phase === 'battle'" atom UNKNOWN even though the plan's
     # own first step was the Enter that reaches battle (measured on T012/C5#1).
+    # Vacuity probe, BEFORE any plan step: does the assertion already hold on a fresh page?
+    # A predicate that is true before the atom's own action cannot show that the action caused
+    # anything. Measured risk: this is how a "predicate is always true" plan turns into a PASS.
+    baseline_assert = await _eval(page, plan.get("assert_js") or "undefined")
+    record["vacuity"] = {"assert_true_at_start": baseline_assert.get("v") is True,
+                         "ok": baseline_assert.get("ok")}
     precondition = await _eval(page, plan.get("precondition_js") or "true")
     if precondition.get("ok") and precondition.get("v") is not True:
         start_keys = {"Enter", "NumpadEnter", "Space"}
@@ -414,7 +420,16 @@ async def _run_plan(page, url, plan) -> dict:
             record["verdict"] = "ASSERT_ERROR"
             record["error"] = assertion.get("err")
         elif assertion.get("v"):
-            record["verdict"] = "PASS"
+            vacuous = (record.get("vacuity") or {}).get("assert_true_at_start")
+            if vacuous and (record.get("_assertion_kind") or "final_state") != "stillness":
+                # The predicate held before the plan did anything, so this PASS does not show the
+                # atom's action produced the required state. Report the fact; a human or a second
+                # channel must decide whether the requirement is genuinely satisfied.
+                record["verdict"] = "PASS_VACUOUS"
+                record["error"] = ("the assertion was already true on a fresh page, before any "
+                                   "plan step; a PASS from it does not demonstrate the requirement")
+            else:
+                record["verdict"] = "PASS"
         elif record.get("_assertion_kind") == "reachability":
             record["verdict"] = "TARGET_NOT_REACHED"
             record["error"] = ("the assertion names a later state that this scripted run never "
@@ -566,6 +581,7 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
         reason = {"PRECONDITION_UNMET": "precondition_unreached",
                   "TARGET_NOT_REACHED": "target_state_not_reached",
                   "NO_SAMPLES": "trace_window_empty",
+                  "PASS_VACUOUS": "assertion_true_before_action",
                   "ASSERT_ERROR": "assertion_error",
                   "PLAN_DISAGREEMENT": "plan_disagreement",
                   "RUNTIME_ERROR": "runtime_error"}.get(outcome["verdict"],
@@ -644,9 +660,35 @@ async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], ta
             for start in range(0, len(atoms), batch_size):
                 batch = atoms[start:start + batch_size]
                 prompt = plan_prompt(task_prompt=task_prompt, schema_snapshots=snapshots, atoms=batch)
-                reply = await model_call(
-                    {"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
-                raw = reply if isinstance(reply, dict) else json.loads(reply)
+                try:
+                    reply = await model_call(
+                        {"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+                except Exception as error:  # noqa: BLE001 - one batch must not abort the pass
+                    # Measured: an empty reply raised JSONDecodeError out of the loop and the whole
+                    # state pass died, losing every atom in every later batch. Report the batch and
+                    # continue: the atoms stay UNKNOWN with a reason that names the real cause.
+                    for atom in batch:
+                        diagnostics.append(_diagnostic(atom, {
+                            "verdict": "NOT_PLANNED", "feasible": False,
+                            "not_planned_reason": f"planner_call_failed: {type(error).__name__}",
+                            "error": f"{type(error).__name__}: {error}"[:300]}, None))
+                        stats["not_planned"] += 1
+                    plans.extend([{} for _ in batch])
+                    stats["planned"] += len(batch)
+                    continue
+                if isinstance(reply, dict):
+                    raw = reply
+                else:
+                    text = reply if isinstance(reply, str) else str(reply)
+                    if not text.strip():
+                        raise ValueError(
+                            "the planner returned an empty reply; a truncated output budget "
+                            "(reasoning_tokens == max_tokens) is the usual cause")
+                    try:
+                        raw = json.loads(text)
+                    except ValueError as error:
+                        raise ValueError(
+                            f"the planner reply was not JSON: {text[:160]!r}") from error
                 by_id = {row.get("atom_id"): row for row in raw.get("plans") or [] if isinstance(row, dict)}
                 extra_maps = []
                 for extra in plan_calls or []:

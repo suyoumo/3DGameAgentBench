@@ -661,10 +661,9 @@ def _safe(label: str) -> str:
 
 
 def _loads(text):
-    if isinstance(text, str) and not text.strip():
-        raise ValueError("the agent returned an empty reply; a truncated output budget is the "
-                         "usual cause")
-    return json.loads(text)
+    from app.services.lean_assertion import parse_model_json
+
+    return parse_model_json(text, "agent reply")
 
 
 # --------------------------------------------------------------------------------------------

@@ -154,6 +154,27 @@ def _prompt_atom(index: int, atom: dict) -> dict:
     }
 
 
+def parse_model_json(reply, what: str = "model reply"):
+    """Parse a model reply that may be a dict, a JSON string, or unusable.
+
+    Every channel needs this and three of them each got it wrong in a different way: an empty
+    reply (output budget consumed by reasoning) raised a bare JSONDecodeError from deep inside a
+    batch loop and aborted the whole pass. The cause is always worth naming at the point of
+    failure, because "Expecting value: line 1 column 1" tells the reader nothing.
+    """
+    import json
+
+    if isinstance(reply, dict):
+        return reply
+    text = reply if isinstance(reply, str) else ("" if reply is None else str(reply))
+    if not text.strip():
+        raise ValueError(f"the {what} was empty; a truncated output budget "
+                         f"(reasoning_tokens == max_tokens) is the usual cause")
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise ValueError(f"the {what} was not JSON: {text[:200]!r}") from error
+
 def atom_text(atom: dict) -> str:
     """The atom's checkable statement, whichever shape the atom came in.
 
@@ -204,5 +225,6 @@ def classify_result(verdict: str, *, feasible: bool, precondition_met: bool) -> 
     return {"covered": True, "decisive": False, "reason": verdict.lower()}
 
 
-__all__ = ["EVAL_EXPR_JS", "STEPPED_CLOCK_JS", "INFEASIBLE_ROUTES", "plan_prompt", "atom_text",
+__all__ = ["EVAL_EXPR_JS", "STEPPED_CLOCK_JS", "INFEASIBLE_ROUTES", "plan_prompt",
+           "atom_text", "parse_model_json",
            "infeasible_route", "classify_result"]
