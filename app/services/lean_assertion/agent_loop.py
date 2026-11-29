@@ -24,6 +24,7 @@ the atom's required evidence kinds, is refused -- see `check_citations`.
 """
 from __future__ import annotations
 
+from app.services.lean_assertion import parse_model_json
 import json
 import time
 from dataclasses import dataclass, field, asdict
@@ -250,6 +251,66 @@ Rules that decide whether your answer is accepted:
 def check_ok(answer, ledger, atom, required_kinds) -> bool:
     return check_citations(ledger, answer.get("cites") or [], atom=atom,
                            required_kinds=required_kinds)["ok"]
+
+AUDIT_PROMPT = """You check whether a cited screenshot actually supports a claimed verdict.
+
+You are given the requirement, the claim that was made, and the screenshot(s) the claim cites.
+Answer only from what is visible in the image(s). Do not infer behaviour or motion.
+
+Reply with JSON only:
+{"supported": "yes" | "no" | "unclear",
+ "what_is_visible": "one sentence",
+ "why": "why the claim does or does not follow from this frame (one sentence)"}"""
+
+
+async def _audit_submission(*, model_call, harness_id, timeout, atom, ledger, answer) -> dict:
+    """Re-examine the frames the answer cites, with the claim in hand.
+
+    A claim that cites a screenshot the agent captured but never looked at cannot be supported:
+    that is refused mechanically, with no model call. When the cited frames WERE looked at, the
+    deciding model is shown them together with the claim and must agree it is supported.
+    """
+    import json as _json
+
+    cites = answer.get("cites") or []
+    shots, looked = [], set()
+    for entry in ledger.entries:
+        if entry.kind != "screenshot":
+            continue
+        payload = entry.payload
+        path = payload.get("path") if isinstance(payload, dict) else payload
+        if isinstance(payload, dict) and payload.get("caption"):
+            looked.add(entry.id)
+        for cited in cites:
+            cid = cited.get("id") if isinstance(cited, dict) else cited
+            if str(cid) == entry.id and path:
+                shots.append((entry.id, path))
+    if not shots:
+        # A state-only atom: nothing visual to audit.
+        return {"ok": True, "why": "no screenshot cited"}
+    unseen = [sid for sid, _ in shots if sid not in looked]
+    if unseen:
+        return {"ok": False,
+                "why": (f"the answer cites {unseen} but the agent never looked at those frames; "
+                        f"a screenshot it did not examine cannot support a claim")}
+    requirement = (atom.get("check") or atom.get("expect") or "")[:1500]
+    prompt = (AUDIT_PROMPT + "\n\n=== REQUIREMENT ===\n" + requirement
+              + "\n\n=== CLAIM ===\n" + str(answer.get("claim") or "")[:800]
+              + "\n\n=== CITED FRAMES ===\n" + ", ".join(sid for sid, _ in shots))
+    try:
+        reply = await model_call({"system": AUDIT_PROMPT,
+                                  "messages": [{"role": "user", "content": prompt}]},
+                                 harness_id, timeout, images=[p for _, p in shots][:4])
+        verdict = parse_model_json(reply, "evidence audit")
+    except Exception as error:  # noqa: BLE001 - an audit that cannot run must not pass a claim
+        return {"ok": False, "why": f"the evidence audit could not run: {type(error).__name__}: "
+                                    f"{error}"[:200]}
+    supported = str(verdict.get("supported") or "").lower()
+    if supported != "yes":
+        return {"ok": False,
+                "why": f"the cited frame(s) do not support the claim: "
+                       f"{str(verdict.get('why') or verdict.get('what_is_visible') or supported)[:300]}"}
+    return {"ok": True, "why": str(verdict.get("why") or "claim supported by the cited frame")[:300]}
 
 def _answer_from_ledger(ledger: Ledger, atom: dict | None, required_kinds) -> dict | None:
     """Build UNKNOWN-with-citations from what the ledger already holds, when the agent did not.
@@ -523,6 +584,27 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         transcript.append({"turn": used["turns"], "action": submission,
                                            "refused": "unclear_evidence_retry"})
                         continue
+                    # The host checks the cited frames ITSELF before accepting the answer.
+                    # Measured by an independent review of this channel: every PASS it produced
+                    # contradicted its own cited frame, because the answer path never showed the
+                    # deciding model the image -- the model was answering from the caption text or
+                    # from nothing at all. "The agent decides what to do, the host decides what
+                    # counts as evidence" had a hole exactly here.
+                    audit = await _audit_submission(
+                        model_call=model_call, harness_id=harness_id, timeout=timeout,
+                        atom=atom, ledger=ledger, answer=submission)
+                    if not audit["ok"]:
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "evidence_audit",
+                                           "why": audit["why"]})
+                        last_results = [{"rejected": "your answer was not accepted: "
+                                                     + audit["why"]}]
+                        if used["turns"] < budget["max_turns"]:
+                            continue
+                        answer = {**submission, "status": "UNKNOWN",
+                                  "claim": f"[answer refused by the host audit: {audit['why']}] "
+                                           + submission["claim"]}
+                        break
                     answer = submission
                     break
                 last_results = []
@@ -661,8 +743,6 @@ def _safe(label: str) -> str:
 
 
 def _loads(text):
-    from app.services.lean_assertion import parse_model_json
-
     return parse_model_json(text, "agent reply")
 
 

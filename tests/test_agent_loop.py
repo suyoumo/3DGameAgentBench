@@ -156,3 +156,91 @@ def test_an_unclear_unknown_is_not_final_while_turns_remain():
         assert phrase in source, phrase
     # it must only fire while turns remain
     assert "used[\"turns\"] < budget[\"max_turns\"]" in source
+
+
+def test_a_claim_cannot_cite_a_frame_the_agent_never_looked_at(tmp_path):
+    """Measured by an independent review: every PASS this channel produced contradicted its own
+    cited frame, because the answer path never showed the deciding model the image.
+
+    The cheapest half of the fix is mechanical: a screenshot that was saved but never captioned
+    (i.e. `screenshot`, not `look`) cannot support a claim, so it is refused with no model call.
+    """
+    import asyncio
+
+    from app.services.lean_assertion.agent_loop import Ledger, _audit_submission
+
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"png")
+    ledger = Ledger()
+    unseen = ledger.add("screenshot", 100, str(shot))          # saved, never inspected
+
+    async def never_called(*args, **kwargs):
+        raise AssertionError("a frame the agent never looked at must be refused mechanically")
+
+    verdict = asyncio.run(_audit_submission(
+        model_call=never_called, harness_id="m", timeout=10,
+        atom={"check": "the stone glows"}, ledger=ledger,
+        answer={"status": "PASS", "claim": "it glows", "cites": [unseen.id]}))
+    assert verdict["ok"] is False
+    assert "never looked" in verdict["why"]
+
+
+def test_an_audit_that_cannot_run_refuses_the_claim(tmp_path):
+    """Fail closed: an audit that breaks must not let the claim through."""
+    import asyncio
+
+    from app.services.lean_assertion.agent_loop import Ledger, _audit_submission
+
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"png")
+    ledger = Ledger()
+    looked = ledger.add("screenshot", 100, {"path": str(shot), "caption": "a stone"})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("endpoint down")
+
+    verdict = asyncio.run(_audit_submission(
+        model_call=broken, harness_id="m", timeout=10,
+        atom={"check": "the stone glows"}, ledger=ledger,
+        answer={"status": "PASS", "claim": "it glows", "cites": [looked.id]}))
+    assert verdict["ok"] is False and "could not run" in verdict["why"]
+
+
+def test_an_audit_that_disagrees_refuses_the_claim(tmp_path):
+    import asyncio
+
+    from app.services.lean_assertion.agent_loop import Ledger, _audit_submission
+
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"png")
+    ledger = Ledger()
+    looked = ledger.add("screenshot", 100, {"path": str(shot), "caption": "a start gate"})
+
+    async def disagree(*args, **kwargs):
+        return '{"supported": "no", "what_is_visible": "a start gate", "why": "no glowing stone"}'
+
+    verdict = asyncio.run(_audit_submission(
+        model_call=disagree, harness_id="m", timeout=10,
+        atom={"check": "the stone glows"}, ledger=ledger,
+        answer={"status": "PASS", "claim": "it glows", "cites": [looked.id]}))
+    assert verdict["ok"] is False and "do not support" in verdict["why"]
+
+
+def test_an_audit_that_agrees_accepts_the_claim(tmp_path):
+    import asyncio
+
+    from app.services.lean_assertion.agent_loop import Ledger, _audit_submission
+
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"png")
+    ledger = Ledger()
+    looked = ledger.add("screenshot", 100, {"path": str(shot), "caption": "a glowing stone"})
+
+    async def agree(*args, **kwargs):
+        return '{"supported": "yes", "what_is_visible": "a glowing stone", "why": "it glows"}'
+
+    verdict = asyncio.run(_audit_submission(
+        model_call=agree, harness_id="m", timeout=10,
+        atom={"check": "the stone glows"}, ledger=ledger,
+        answer={"status": "PASS", "claim": "it glows", "cites": [looked.id]}))
+    assert verdict["ok"] is True

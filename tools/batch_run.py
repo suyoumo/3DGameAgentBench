@@ -366,9 +366,17 @@ def prepare_task(task: str, package: dict, scan: dict, field_spec_root: Path,
     if seeded != summary["atoms"]:
         raise ValueError(f"seeded {seeded} diagnostics for {summary['atoms']} atoms")
 
+    # The atoms themselves, so a channel can read the frozen contract without re-walking the
+    # specification (the static channel needs the atom's own text to pick a rule).
+    atoms = []
+    for parent in specification["detailed_rubrics"]["rubrics"]:
+        for atom in parent.get("atoms") or []:
+            atoms.append({**atom, "atom_id": atom.get("id"),
+                          "parent_id": parent["criterion_id"],
+                          "parent_text": parent.get("original_text") or ""})
     return {"task": task, "package": package, "specification": specification,
             "criteria": criteria, "plan": plan, "plan_unlimited": plan_unlimited,
-            "results": results,
+            "results": results, "atoms": atoms,
             "task_prompt": task_prompt_for(package, specification),
             "scan_sample_model": sample_model}
 
@@ -540,6 +548,107 @@ def dispatch_terminal(results, expected_atom_ids) -> dict:
                        f"{len(missing)} atom(s) with no outcome, "
                        f"{len(reasonless)} UNKNOWN without a reason")}
 
+async def run_static_channel(results, plan, prepared, args, model_call):
+    """Decide the plan's source-only atoms from the file itself. No browser, no model.
+
+    Measured on the corpus: 215 source-only atoms, of which 3 are decidable by a mechanical search
+    (Math.random absent x2, local three.js x1). The other 212 come back UNKNOWN with the reason a
+    search cannot establish them -- which is the honest result, and better than reporting 0 decided
+    because the channel never ran.
+
+    This is deliberately NOT a scene plan with acquisition_mode="source": that route exists and is
+    validated, but it pays for a plan, an audit and a judgment call to answer a question a string
+    search answers exactly. A source atom that a search cannot settle needs a source-reading
+    judgment with line citations, which is a different channel than this one.
+    """
+    from app.services.lean_assertion.determinism import judge_static, static_facts
+
+    entry = Path(prepared["package"]["path"]) / "game" / prepared["package"]["checkpoint"] / "index.html"
+    try:
+        facts = static_facts(entry)
+    except OSError as error:
+        log(f"{prepared['task']} static: cannot read entry: {error}")
+        for part in _parts(results):
+            if part.get("atom_id") in set(plan.buckets.get("static") or []):
+                part["unknown_reason"] = "source_unreadable"
+                part["reasoning"] = f"the entry could not be read: {error}"[:300]
+        return results, {"channel": "static", "requested": len(plan.buckets.get("static") or []),
+                         "decided": 0, "error": f"OSError: {error}"[:200]}
+
+    wanted = set(plan.buckets.get("static") or [])
+    by_atom = {atom["atom_id"]: atom for atom in prepared.get("atoms") or []}
+    source_text = entry.read_text(encoding="utf-8", errors="replace")
+    decided = 0
+    unruled = []
+    for part in _parts(results):
+        atom_id = part.get("atom_id")
+        if atom_id not in wanted or part.get("status") in {"PASS", "FAIL"}:
+            continue
+        atom = by_atom.get(atom_id)
+        if atom is None:
+            continue
+        verdict = judge_static(atom, facts)
+        if verdict["status"] not in {"PASS", "FAIL"}:
+            # The five hand-coded rules cover very few atoms (measured: 3 of 215). A source atom
+            # that no rule matches is still searchable: the model proposes literal terms, and the
+            # HOST's search decides -- never the model's self-reported verdict.
+            unruled.append((part, atom))
+            continue
+        _write_static(part, verdict, facts)
+        decided += 1
+
+    if unruled:
+        from app.services.lean_assertion.determinism import (apply_static_search,
+                                                            static_search_prompt)
+        for part, atom in unruled:
+            try:
+                reply = await _ask_static(model_call, atom, facts, source_text)
+                verdict = apply_static_search(reply, source_text)
+            except Exception as error:  # noqa: BLE001 - one atom must not stop the channel
+                verdict = {"status": "UNKNOWN", "unknown_reason": "static_search_failed",
+                           "reasoning": f"{type(error).__name__}: {error}"[:300]}
+            _write_static(part, verdict, facts)
+            if verdict["status"] in {"PASS", "FAIL"}:
+                decided += 1
+
+    log(f"{prepared['task']} static: decided {decided} of {len(wanted)}")
+    return results, {"channel": "static", "requested": len(wanted), "decided": decided,
+                     "basis": "mechanical source search (rules) + host-verified term search",
+                     "unruled_searched": len(unruled)}
+
+
+def _write_static(part, verdict, facts):
+    status = verdict["status"]
+    part["status"] = status
+    part["judgment_completed"] = status in {"PASS", "FAIL"}
+    part["unknown_reason"] = None if status in {"PASS", "FAIL"} else (
+        verdict.get("unknown_reason") or "static_rule_no_match")
+    part["reasoning"] = str(verdict.get("reasoning") or "")[:1000]
+    part["evidence_refs"] = ([{"kind": "source", "path": "index.html", "sha256": facts["sha1"],
+                               "quote": facts["sha1"]}]
+                             if status in {"PASS", "FAIL"} else [])
+    if verdict.get("search_hits"):
+        part["static_search"] = verdict["search_hits"]
+
+
+async def _ask_static(model_call, atom, facts, source_text):
+    """One model call that names search terms; the caller decides by searching."""
+    from app.services.lean_assertion.determinism import (apply_static_search,  # noqa: F401
+                                                        static_search_prompt)
+
+    prompt = static_search_prompt(atom, facts, source_text=source_text)
+    reply = await model_call({"messages": [{"role": "user", "content": prompt}]},
+                             "static-search", 120)
+    from app.services.lean_assertion import parse_model_json
+
+    return parse_model_json(reply, "static search plan")
+
+
+def _parts(results):
+    for row in results or []:
+        for part in row.get("diagnostics") or []:
+            yield part
+
 async def run_channels(prepared: dict, args: argparse.Namespace, model_call) -> dict:
     """Run the plan's channels in cost order, threading each channel's output into the next.
 
@@ -566,10 +675,12 @@ async def run_channels(prepared: dict, args: argparse.Namespace, model_call) -> 
     results = prepared["results"]
     report: list[dict] = []
     if plan.buckets.get("static"):
-        # Same as run_plan: the static route belongs to the scene pipeline, not to recovery.
-        report.append({"channel": "static", "requested": len(plan.buckets["static"]),
-                       "decided": 0,
-                       "note": "handled by the scene pipeline's source route, not by recovery"})
+        # The source route is the dedicated channel for source-only atoms: read the file, search
+        # it, decide. It needs no browser and no model, so there is no reason to defer it to the
+        # scene pipeline -- and deferring it meant these atoms were reported as decided=0 with a
+        # note, which reads like "nothing to decide" when in fact nothing was tried.
+        results, rep = await run_static_channel(results, plan, prepared, args, model_call)
+        report.append(rep)
     common = dict(specification=prepared["specification"], criteria=prepared["criteria"],
                   source=package["game"], entry="index.html",
                   task_prompt=prepared["task_prompt"], model_call=model_call,

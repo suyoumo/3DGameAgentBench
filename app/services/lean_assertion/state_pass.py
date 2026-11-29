@@ -609,6 +609,12 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
     }
 
 
+def _parse_plan_reply(reply):
+    """A planner reply as a dict, or a ValueError that names the real cause."""
+    from app.services.lean_assertion import parse_model_json
+
+    return parse_model_json(reply, "state-route planner reply")
+
 async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], task_prompt: str,
                              model_call, harness_id: str, timeout: int = 600,
                              batch_size: int = 14, plan_path: Path | None = None,
@@ -660,13 +666,15 @@ async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], ta
             for start in range(0, len(atoms), batch_size):
                 batch = atoms[start:start + batch_size]
                 prompt = plan_prompt(task_prompt=task_prompt, schema_snapshots=snapshots, atoms=batch)
+                # The call AND the parse are inside one handler. Measured twice: the call itself
+                # succeeded but returned an empty string (reasoning consumed the whole output
+                # budget), and because only the call was guarded the parse raised past the handler
+                # and killed the whole pass -- every later batch lost with it.
                 try:
                     reply = await model_call(
                         {"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+                    raw = _parse_plan_reply(reply)
                 except Exception as error:  # noqa: BLE001 - one batch must not abort the pass
-                    # Measured: an empty reply raised JSONDecodeError out of the loop and the whole
-                    # state pass died, losing every atom in every later batch. Report the batch and
-                    # continue: the atoms stay UNKNOWN with a reason that names the real cause.
                     for atom in batch:
                         diagnostics.append(_diagnostic(atom, {
                             "verdict": "NOT_PLANNED", "feasible": False,
@@ -676,19 +684,6 @@ async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], ta
                     plans.extend([{} for _ in batch])
                     stats["planned"] += len(batch)
                     continue
-                if isinstance(reply, dict):
-                    raw = reply
-                else:
-                    text = reply if isinstance(reply, str) else str(reply)
-                    if not text.strip():
-                        raise ValueError(
-                            "the planner returned an empty reply; a truncated output budget "
-                            "(reasoning_tokens == max_tokens) is the usual cause")
-                    try:
-                        raw = json.loads(text)
-                    except ValueError as error:
-                        raise ValueError(
-                            f"the planner reply was not JSON: {text[:160]!r}") from error
                 by_id = {row.get("atom_id"): row for row in raw.get("plans") or [] if isinstance(row, dict)}
                 extra_maps = []
                 for extra in plan_calls or []:

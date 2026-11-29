@@ -699,7 +699,13 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS):
             state_anywhere = "state" in kinds or any(
                 "state" in {e.get("kind") for e in (route or []) if isinstance(e, dict)}
                 for route in routes)
-            if kinds & {"image", "video", "hud"} and not state_anywhere:
+            # Excluding only `state` let 46 of 53 "pure visual" atoms through (86.8%) even though
+            # they also demand geometry (10/10 on T011) -- and the ledger maps `geometry` onto a
+            # plain state read, so those verdicts were substantiated by nothing. A channel may only
+            # claim an atom whose ENTIRE contract it can produce evidence for.
+            beyond_frames = kinds - {"image", "video", "hud", "source", "code"}
+            if (kinds & {"image", "video", "hud"} and not state_anywhere
+                    and not beyond_frames):
                 # A frozen v5 atom has no `check`: the same information lives in the contract.
                 from app.services.lean_assertion import atom_text
                 wanted[atom["id"]] = {"atom_id": atom["id"],

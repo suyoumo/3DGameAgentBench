@@ -447,3 +447,30 @@ def test_a_source_search_cannot_establish_a_runtime_reading():
     verdict = judge_static(atom, facts)
     assert verdict["status"] == "UNKNOWN"
     assert "runtime reading" in verdict["reasoning"]
+
+
+def test_an_empty_planner_reply_degrades_the_batch_instead_of_killing_the_pass():
+    """Measured twice on real runs: the call succeeded but returned an empty string (reasoning
+    consumed the whole output budget). Because only the call was guarded, the parse raised past the
+    handler and killed the pass -- every later batch lost with it.
+
+    The parse now lives in the same handler as the call, and it names the cause. The batch handler
+    is asserted structurally because exercising it needs a live browser to reach the planner.
+    """
+    import inspect
+
+    from app.services.lean_assertion import state_pass
+
+    try:
+        state_pass._parse_plan_reply("")
+    except ValueError as error:
+        assert "reasoning_tokens" in str(error), str(error)
+    else:
+        raise AssertionError("an empty reply must raise")
+
+    source = inspect.getsource(state_pass.evaluate_lean_atoms)
+    assert "_parse_plan_reply(reply)" in source
+    # Both the call and the parse must sit inside the try that degrades the batch.
+    guard = source[source.index("try:"):source.index("except Exception as error:")]
+    assert "_parse_plan_reply(reply)" in guard, "the parse escaped the batch handler"
+    assert "planner_call_failed" in source

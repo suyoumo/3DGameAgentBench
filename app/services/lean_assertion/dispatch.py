@@ -30,16 +30,33 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # atom shape -> (channel, measured basis, evaluable?)
+# Measured bases, corrected on 2026-11-30 after independent review and re-measurement:
+#
+#   static       3 of 215 source-only atoms are decidable by a mechanical search (1.4%), down from
+#                a claimed 94.2%. All 3 verified against an independent check; a false-PASS rule
+#                was removed. The other 212 need a source-READING channel with line citations.
+#   state        never measured for ACCURACY; a vacuity probe was added (a predicate already true
+#                before the action cannot justify a PASS).
+#   state+visual 9,359 atoms declare state AND a frame. Down from 1,896 in this table because the
+#                old count excluded `source` from the same check. Agent: 40% decisive on 10
+#                attempts, and 3 of its 3 PASSes contradicted their cited frame until an evidence
+#                audit was added. Treat as unproven.
+#   f3           TRULY frames-only: 361 atoms = 7.6% of the corpus (302 image-only, 30 image+video,
+#                29 video-only). The old 401 figure counted atoms that also demand geometry --
+#                86.8% of them -- which the ledger could not evidence.
+#   arrival      0 decisive on T026/T021.
+#   unwired      video-only atoms have no channel that can prove motion from a still frame.
 ROUTING = {
-    "F6_static": ("static", "94.2% decisive on 189 atoms", True),
-    "state": ("state", "80% within the feasible subset", True),
-    "state+visual": ("visual_agent", "40% decisive on 10 attempts", True),
-    "F3_visual": ("f3", "agent visual, 4/10 on visual atoms", True),
+    "F6_static": ("static", "1.4% decisive (3/215); all 3 accurate; false-PASS rule removed", True),
+    "state": ("state", "80% decisive within the feasible subset; accuracy not yet measured", True),
+    "state+visual": ("visual_agent", "40% decisive on 10 attempts; PASSes need an evidence audit",
+                     True),
+    "F3_visual": ("f3", "361 truly frames-only atoms; agent + host audit, unproven", True),
     "arrival": ("arrival", "0 decisive on T026/T021; needs a controller", True),
     "artifact_gap": ("none", "the artifact does not export the quantity", False),
     "transition_gap": ("none", "the atom IS the transition; jumping destroys the evidence", False),
     "geometry": ("geometry", "probe exists; never produced a decisive verdict", False),
-    "unwired": ("none", "video/audio evidence has no channel", False),
+    "unwired": ("none", "video-only: motion cannot be proven from a single frame", False),
 }
 
 
