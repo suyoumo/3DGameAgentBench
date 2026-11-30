@@ -662,6 +662,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     # answered" with predicate=None -- the vacuity refusal, the only interesting fact about it,
     # was lost. Every atom must carry the reason it was not decided.
     last_refusal = None
+    schema_entry = None
     # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
     # it every turn, which is the closed loop this channel was missing.
     goal_state = {"expr": target or ""}
@@ -972,9 +973,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         # costs one call and ends name-guessing entirely. Measured on T021: four
                         # turns were spent asking for player/self/me/pos/px/endline/serveZone,
                         # every one of which does not exist, while the real field is `players`.
-                        shape = await page.evaluate(FIELD_SHAPE_JS)
-                        entry = ledger.add("read", frame, shape or {})
-                        last_results.append(entry.public())
+                        # Served from the first answer: a schema does not change mid-run, and
+                        # measured, an agent called it three times in sixteen turns and each
+                        # repeat cost a full model turn.
+                        if schema_entry is None:
+                            shape = await page.evaluate(FIELD_SHAPE_JS)
+                            schema_entry = ledger.add("read", frame, shape or {})
+                        last_results.append({**schema_entry.public(),
+                                             "note": "cached: the schema does not change"})
                     elif tool == "source":
                         # Host reads the artifact's own bytes. `pattern` is a regex; the host
                         # returns the real numbered lines, so a citation points at text the
