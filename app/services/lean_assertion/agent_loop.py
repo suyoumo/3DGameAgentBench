@@ -636,6 +636,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     used = {"turns": 0, "frames": 0, "screenshots": 0}
     transcript, last_results = [], []
     answer = {"status": "UNKNOWN", "claim": "the agent never answered", "cites": []}
+    # The last predicate the host refused, kept so the atom's reason survives the run. Measured:
+    # an atom whose predicate was already true on a fresh page ended as "the agent never
+    # answered" with predicate=None -- the vacuity refusal, the only interesting fact about it,
+    # was lost. Every atom must carry the reason it was not decided.
+    last_refusal = None
     error = None
 
     entry_path = Path(entry).resolve()
@@ -825,6 +830,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                       "citations_ok": citation_check["ok"],
                                       "citations_why": citation_check["why"]}
                             last_results.append(record)
+                            last_refusal = record
                             decisive = status in {"PASS", "FAIL"}
                             if decisive and citation_check["ok"]:
                                 # The mechanical half proved what the predicate RETURNED. It
@@ -992,6 +998,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         fallback = _answer_from_ledger(ledger, atom, required_kinds)
         if fallback is not None:
             answer = fallback
+    if last_refusal is not None and answer.get("verdict_basis") != "host_evaluated_predicate":
+        # The last thing the host said about this atom was WHY it would not accept a verdict.
+        # That reason outranks "the agent never answered", which says nothing about the atom.
+        answer = {**answer,
+                  "claim": (str(answer.get("claim") or "")
+                            + f" [last predicate refused: {last_refusal.get('unknown_reason')}]"
+                            ).strip(),
+                  "predicate": last_refusal}
     check = check_citations(ledger, answer["cites"], atom=atom, required_kinds=required_kinds)
     mechanized = answer.get("verdict_basis") == "host_evaluated_predicate"
     # One exit gate, so no caller has to remember it: when an atom's evidence is exported state and
