@@ -292,6 +292,16 @@ SEGMENT_SCHEMA = {
                    "identical prerequisites. null (the default) keeps the case unsegmented."}
 
 
+GAME_KEYS_SCHEMA = {
+    "anyOf": [{"items": {"type": "string"}, "type": "array", "minItems": 1, "maxItems": 40}, {"type": "null"}],
+    "default": None, "title": "Game Keys",
+    "description": "Actor key guard (request.evaluation_policy.settings.actor_key_guard only): required for every "
+                   "adaptive scenario. Every single keyboard key (browser key name such as w, a, s, d, j, k, "
+                   "Enter, Space, Shift, ArrowLeft) through which the ORIGINAL game accepts input for the controls "
+                   "this scene may need, read from the game's own input handlers. The host rejects any actor "
+                   "press/hold using another key before dispatch."}
+
+
 def validate_native_prefix(scenario):
     """Plan-level checks of Scenario.prepare_after_actions, before any browser starts.
 
@@ -501,6 +511,9 @@ def plan_schema_for_request(request):
             if key == "prepare_js":
                 properties["prepare_after_actions"] = dict(NATIVE_PREFIX_SCHEMA)
         schema["$defs"]["Scenario"]["properties"] = properties
+    if actor_key_guard_enabled(request):
+        # Shown inside the adaptive policy, only to a run whose policy enables the actor key guard.
+        schema["$defs"]["AdaptivePolicy"]["properties"]["game_keys"] = dict(GAME_KEYS_SCHEMA)
     if segmented_cases_policy(request)[0]:
         # Shown beside criterion_id, only to a run whose policy enables segmented cases.
         schema["$defs"]["CaseSegment"] = CaseSegment.model_json_schema()
@@ -511,6 +524,24 @@ def plan_schema_for_request(request):
                 properties["segment"] = dict(SEGMENT_SCHEMA)
         schema["$defs"]["AtomicCheck"]["properties"] = properties
     return schema
+
+
+def actor_key_guard_enabled(request):
+    """Whether the run's frozen evaluation policy (request.evaluation_policy) enables actor_key_guard."""
+    policy = request.get("evaluation_policy") if isinstance(request, dict) else None
+    settings = policy.get("settings") if isinstance(policy, dict) else None
+    return isinstance(settings, dict) and settings.get("actor_key_guard") is True
+
+
+def validate_plan_game_keys(plan, enabled):
+    """Every adaptive scene lists its game keys exactly when the policy enables the actor key guard."""
+    for scenario in plan.scenarios:
+        keys = scenario.adaptive_policy.game_keys if scenario.adaptive_policy is not None else None
+        if enabled and scenario.acquisition_mode == "adaptive" and keys is None:
+            raise InvalidAttempt(f"{scenario.id}: actor_key_guard requires adaptive_policy.game_keys, the keys the "
+                                 "original game binds for this scene's controls")
+        if not enabled and keys is not None:
+            raise InvalidAttempt(f"{scenario.id}: adaptive_policy.game_keys exists only under the actor_key_guard policy")
 
 
 def native_prefix_enabled(request):
@@ -3608,6 +3639,20 @@ also play through native spans that mix input with longer passive time; a span w
 choose still fits a fixed scene. The runtime row records clock_control.adaptive_wait_ms.
 """
 
+POLICY_ACTOR_KEY_GUARD_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.actor_key_guard = true). Every adaptive
+scenario sets adaptive_policy.game_keys: each single keyboard key (browser key names such as w, a,
+s, d, j, k, Enter, Space, Shift, ArrowLeft) through which the ORIGINAL game accepts input for the
+controls this scene may need, read from the game's own keyboard handlers and cited in
+source_evidence. List the keys the game binds, not the keys a player might expect: a racing game
+that reads only W/A/S/D does not bind ArrowUp. The actor receives the list, and the host rejects,
+before dispatch, any actor press or hold whose key (or any key of a chord) is not listed; the
+rejected response spends one decision. The audit checks each list against the original handlers:
+a listed key the game does not bind, or a key the scene's procedure needs that is missing, is an
+adapter issue of that scenario. Fixed scenes do not use game_keys.
+"""
+
+
 POLICY_HELD_KEYS_RULES = """
 EVALUATION POLICY (request.evaluation_policy.settings.adaptive_held_keys = true). The adaptive actor
 may also send key_down and key_up inside one fragment: key_down puts a key (or chord) down and keeps it
@@ -3837,6 +3882,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             build_prompt += POLICY_LONG_WAIT_RULES
         if settings["source_review_view"] == "unset_omitted":
             audit_prompt += SOURCE_REVIEW_VIEW_RULES
+        if settings["actor_key_guard"]:
+            audit_prompt += POLICY_ACTOR_KEY_GUARD_RULES
+            build_prompt += POLICY_ACTOR_KEY_GUARD_RULES
     model_rounds = max(1, min(max_attempts, settings["advisory_model_rounds"]))
     state = None         # targeted repair state once a plan with scene-scoped findings was audited
     complete = None      # (plan, audit) of the last complete plan carrying a global adapter defect
@@ -3984,6 +4032,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     scope_ids = [s.id for s in plan.scenarios]
                 check_plan_javascript(plan)
                 validate_plan_native_prefix(plan, settings["native_prefix"])
+                validate_plan_game_keys(plan, settings["actor_key_guard"])
                 validate_plan_segments(plan, settings["segmented_cases"], withhold)
             # Host-side purity check: known-mutating reads in declared evidence expressions are
             # recorded so the withhold decision rests on a fact, not on the model remembering

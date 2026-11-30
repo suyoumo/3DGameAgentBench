@@ -10,7 +10,8 @@ import os
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.services.browser_keys import canonical_browser_key
 from app.services.judge_provenance import atomic_write_json, verify_invocation
@@ -24,6 +25,41 @@ class AdaptivePolicy(BaseModel):
     decision_timeout_s: int = Field(default=120, ge=1, le=180)
     max_actions: int = Field(default=46, ge=1, le=46)
     max_batch_actions: int = Field(default=4, ge=1, le=8)
+    # Outside the default Plan schema: plan_schema_for_request shows it (GAME_KEYS_SCHEMA) only to a
+    # run whose policy enables actor_key_guard, so the schema of every other run is unchanged.
+    game_keys: SkipJsonSchema[list[str] | None] = None
+
+    @field_validator("game_keys")
+    @classmethod
+    def single_canonical_keys(cls, value):
+        if value is None:
+            return None
+        keys = [canonical_browser_key(key) for key in value]
+        if not 1 <= len(keys) <= 40 or any(not key or "+" in key for key in keys) or len(set(keys)) != len(keys):
+            raise ValueError("game_keys lists 1-40 distinct single keys (an actor chord combines listed keys)")
+        return keys
+
+    @model_serializer(mode="wrap")
+    def omit_absent_game_keys(self, handler):
+        result = handler(self)
+        if self.game_keys is None:
+            # Without the guard a policy serializes exactly as before the field existed.
+            result.pop("game_keys", None)
+        return result
+
+
+def _key_listed(key, game_keys):
+    """A single letter matches either case; every other key name must match exactly."""
+    if len(key) == 1 and key.isalpha():
+        return key.casefold() in {listed.casefold() for listed in game_keys if len(listed) == 1}
+    return key in game_keys
+
+
+def unlisted_keys(actions, game_keys):
+    """Keys of press/hold/key_down/key_up actions (each key of a chord) that the scene's game_keys do not list."""
+    from app.services.scene_harness import key_chord
+    return [key for action in actions if action.kind in {"press", "hold", "key_down", "key_up"}
+            for key in key_chord(action.key) if not _key_listed(key, game_keys)]
 
 
 class AdaptiveAction(BaseModel):
@@ -238,6 +274,10 @@ DECISION_CLOCK = (_DECISION_CLOCK_BASE + "When a run ends before the scene's tar
                   "race, fight, game or section, discards that state for the rest of the scene. When only such a reset "
                   "would continue, stop instead.")
 DECISION_CLOCK_VERSIONS = (DECISION_CLOCK, DECISION_CLOCK_V1)
+GAME_KEYS = ("These are the keys this game binds for this scene, read from its own input handlers and audited. "
+             "press and hold may use only these keys (a chord only combines listed keys; a letter matches either "
+             "case). The host rejects a response with any other key before dispatching any of its actions; the "
+             "rejected response still spends one decision.")
 BINDINGS = ("Prefer keys and buttons that this scene's instructions name or that the game shows on screen for "
             "the control you need; a key the game does not bind sends it no input and still spends an action.")
 SEGMENTS = ("Some atomic checks of this scene carry a segment: this scene observes only the instances or trials its "
@@ -429,6 +469,9 @@ def _request(work, scenario, row, cursor, step, *, duration_budget=True, native_
             request["native_action_protocol"]["clock"] = clock_rule if isinstance(clock_rule, str) else DECISION_CLOCK
         if binding_rule:
             request["native_action_protocol"]["bindings"] = BINDINGS
+        if scenario.adaptive_policy.game_keys is not None:
+            request["native_action_protocol"]["game_keys"] = {
+                "keys": list(scenario.adaptive_policy.game_keys), "rule": GAME_KEYS}
         if long_wait:
             request["native_action_protocol"]["long_wait"] = LONG_WAIT
         if held_keys:
@@ -463,6 +506,11 @@ def _decision(raw, policy, remaining, request=None):
     if (request or {}).get("native_action_protocol", {}).get("reload") and any(
             action.kind == "reload" for action in decision.actions):
         _fail("adaptive decision uses reload, which is unavailable while the host controls this scene's page clock")
+    if policy.game_keys is not None:
+        unlisted = unlisted_keys(decision.actions, policy.game_keys)
+        if unlisted:
+            _fail(f"adaptive decision uses key(s) {sorted(set(unlisted))}, which this scene's audited game_keys "
+                  f"{policy.game_keys} do not list; the host dispatched none of its actions")
     return decision, actions
 
 

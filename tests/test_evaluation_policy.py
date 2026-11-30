@@ -83,13 +83,16 @@ def test_each_group1_task_rule_sets_exactly_its_own_switches():
         "T025": shared,
         "T063": default,
     }
+    group1 = {"T003", "T009", "T010", "T011", "T016", "T017", "T020", "T021", "T025", "T062"}
     for task, settings in expected.items():
         policy = evaluation_policy.resolve(task)
-        assert full(policy["settings"]) == settings, task
+        # 2026-11-28: every group-1 task also turns on the actor key guard; other tasks keep it off.
+        assert full(policy["settings"]) == {**settings, "actor_key_guard": task in group1}, task
         assert policy["name"] == ("default" if task in {"T062", "T063"} else "shared-trigger-scope"), task
     # The new switches are off everywhere else, and off in every named policy.
     assert all(not full(s)["segmented_cases"] and not full(s)["adaptive_long_wait"]
-               and not full(s)["adaptive_held_keys"] for s in resolved.values())
+               and not full(s)["adaptive_held_keys"] and not full(s)["actor_key_guard"]
+               for s in resolved.values())
     assert evaluation_policy.LEGACY["segmented_cases"] is False and evaluation_policy.LEGACY["adaptive_long_wait"] is False
     assert evaluation_policy.LEGACY["adaptive_held_keys"] is False
 
@@ -312,7 +315,12 @@ def test_task_rules_keep_their_identity_too():
     assert t009["name"] == "shared-trigger-scope"
     assert t009["settings"]["advisory_model_rounds"] == 3      # from its task rule
     assert t009["settings"]["adaptive_held_keys"] is True      # #168
-    assert set(t009["settings"]) == {*OLD_KEYS, "adaptive_held_keys"}
+    assert set(t009["settings"]) <= set(full(t009["settings"]))
+    assert {key: full(t009["settings"])[key] for key in OLD_KEYS} == {
+        **ON_MAIN["shared-trigger-scope", 3][0]}
+    # The switches this task departs with: #168's held keys and #169's key guard.
+    assert full(t009["settings"])["adaptive_held_keys"] is True
+    assert full(t009["settings"])["actor_key_guard"] is True
     t010 = evaluation_policy.resolve("T010")["settings"]
     assert {key: t010[key] for key in OLD_KEYS} == {
         **ON_MAIN["shared-trigger-scope", None][0], "advisory_model_rounds": 2}

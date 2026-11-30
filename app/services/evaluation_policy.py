@@ -24,7 +24,9 @@ LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_cloc
           # --- from #168; the clock switch it also carried already exists above as
           # clock_during_decisions, so it is not duplicated here ---
           "native_prefix": False, "adaptive_long_wait": False,
-          "segmented_cases": False, "adaptive_held_keys": False}
+          "segmented_cases": False, "adaptive_held_keys": False,
+          # from #169: refuse a key the scene's own game_keys does not list, before dispatch.
+          "actor_key_guard": False}
 RANGES = {"advisory_model_rounds": range(1, 6)}
 CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation"),
            # "round": one plan, adapter and judgment for every parent of the round.
@@ -45,7 +47,7 @@ CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "pr
            # on its own clock would otherwise be graded on how fast the actor thinks.
            "clock_during_decisions": ("runs", "stopped")}
 FLAGS = ("shared_trigger_scope", "native_prefix", "adaptive_long_wait",
-         "segmented_cases", "adaptive_held_keys")
+         "segmented_cases", "adaptive_held_keys", "actor_key_guard")
 # Settings added after policies were first bound, with the behaviour that preceded each. A bound
 # policy names such a setting only when it departs from that behaviour, so every policy that
 # does not use it keeps the identity (and run IDs) it had before the setting existed.
@@ -55,13 +57,12 @@ ADDED = {"evidence_unit": "round", "reacquisition": "never",
           # --- from #168; the clock switch it also carried already exists above as
           # clock_during_decisions, so it is not duplicated here ---
           "native_prefix": False, "adaptive_long_wait": False,
-          "segmented_cases": False, "adaptive_held_keys": False}
+          "segmented_cases": False, "adaptive_held_keys": False, "actor_key_guard": False}
 _ABSENT = object()
 
 
 def _bound(settings):
     return {name: value for name, value in settings.items() if ADDED.get(name, _ABSENT) != value}
-
 
 
 def _check_settings(settings):
