@@ -206,6 +206,10 @@ Reply with ONE JSON action per turn:
   {"tool": "source", "pattern": "serve_charge", "context": 4}
                                                        HOST-read lines from the artifact's own
                                                        bytes (regex; numbered, unedited)
+  {"tool": "goal", "expr": "S.phase === 'serve' && S.ball.y > 0.5"}
+                                                       the PRE-state you are trying to reach;
+                                                       the host reports target_reached every
+                                                       turn while you work toward it
   {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
    "claim": "one sentence", "cites": ["L3", "L7"]}
   {"tool": "verdict", "status": "PASS" | "FAIL" | "UNKNOWN",
@@ -275,6 +279,18 @@ Rules that decide whether your answer is accepted:
 - The host re-evaluates the goal after every action and reports `target_reached` (true/false/null).
   Trust it: when it turns true, stop exploring and answer. When it stays false while your action
   clearly did nothing, change the action.
+
+WORK IN TWO PHASES, AND SAY WHERE YOU ARE. Almost every state requirement has a precondition:
+"press K in the air" means the ball must be in play first, and "tip lands in the front court"
+means you must have served and jumped. First reach the precondition, then assert.
+
+  {"tool": "goal", "expr": "S.phase === 'serve' && S.ball.y > 0.5"}
+  ...host now reports target_reached every turn...
+
+A false `target_reached` for many turns means you are not doing the right thing, not that the
+requirement fails: measured, an agent pressed Enter, reached the serve phase, pressed K, saw no
+change, and had no way to learn that the ball was never in play. Declaring the pre-state first
+turns that dead end into visible feedback.
 - You have a limited number of turns. Reading the same field repeatedly wastes them. Change one
   thing per turn, then look.
 - SOME ACTIONS NEED TO BE HELD. A charge meter, a power bar, a wind-up, a jump: pressing for 2
@@ -641,6 +657,9 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     # answered" with predicate=None -- the vacuity refusal, the only interesting fact about it,
     # was lost. Every atom must carry the reason it was not decided.
     last_refusal = None
+    # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
+    # it every turn, which is the closed loop this channel was missing.
+    goal_state = {"expr": target or ""}
     error = None
 
     entry_path = Path(entry).resolve()
@@ -697,10 +716,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 # that has to remember to read the goal field, and to interpret it, spends its
                 # turns guessing: measured, a run pressed Enter six times and never read
                 # rally_state once, then answered from a stale impression.
-                arrived = await _goal_reached(page, target)
+                # The agent's own declared pre-state wins once it sets one: it is the thing it is
+                # actually driving toward, and the atom's `target` (when there is one) was only a
+                # first guess.
+                arrived = await _goal_reached(page, goal_state["expr"])
                 if arrived is not None:
                     left["target_reached"] = arrived
-                prompt = render_observation(atom, target, ledger, left, last_results)
+                    left["goal"] = goal_state["expr"][:200]
+                prompt = render_observation(atom, goal_state["expr"], ledger, left, last_results)
                 try:
                     reply = await model_call(
                         {"system": AGENT_SYSTEM_PROMPT,
@@ -911,6 +934,26 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         names = await _game_listeners(page)
                         entry = ledger.add("read", frame, {"source_key_names": names})
                         last_results.append(entry.public())
+                    elif tool == "goal":
+                        # The agent declares the PRE-state it is trying to reach. The host then
+                        # evaluates it every turn and reports `target_reached`, which is the same
+                        # closed loop the visual channel gets for free from its target and that
+                        # the state channel lacked entirely: measured on T021, an agent pressed
+                        # Enter, reached the serve phase, pressed K, saw nothing change, and had no
+                        # way to know it had never put the ball in play -- 96.5% of state atoms
+                        # (11,307 of 11,715) name a gameplay trigger, so "reach the pre-state" is
+                        # the actual work, not an edge case.
+                        declared = str(action.get("expr") or "").strip()
+                        if not declared:
+                            last_results.append({"rejected": "goal needs an `expr`: the state "
+                                                            "condition you are trying to reach"})
+                        else:
+                            goal_state["expr"] = declared
+                            reached = await _goal_reached(page, declared)
+                            entry = ledger.add("read", frame, {"goal_declared": declared[:300],
+                                                               "reached": reached})
+                            last_results.append({**entry.public(),
+                                                 "target_reached": reached})
                     elif tool == "source":
                         # Host reads the artifact's own bytes. `pattern` is a regex; the host
                         # returns the real numbered lines, so a citation points at text the
@@ -966,7 +1009,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool not in {"answer", "source"}:
+                if tool not in {"answer", "source", "goal"}:
                     # Every action's result includes what the state looks like now. An agent that
                     # must remember to ask will not ask: measured, it pressed Enter twenty times
                     # with no visible feedback between presses. `source` is excluded because a
