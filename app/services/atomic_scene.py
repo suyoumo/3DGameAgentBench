@@ -801,6 +801,55 @@ def _status(parts):
             else "UNKNOWN" if "UNKNOWN" in statuses else "PASS")
 
 
+# Host-validation failures that MAY be isolated to the one check that caused them. A reply whose
+# evidence points at the wrong slot is a formatting defect in that check: its siblings are still
+# usable, and voiding the whole reply only costs coverage.
+ISOLATABLE_VALIDATION_ERRORS = frozenset({
+    "atomic evidence reference is out of range",
+    "evidence reference needs exactly one event_index or sample_index",
+    "invalid host evidence record",
+    "evidence refs must be an array",
+    "evidence reference is out of range",
+})
+# Violations that must void the whole reply, never be isolated. A PASS whose only support comes
+# from a PREPARED page claims the game behaves a certain way without ever exercising it; isolating
+# that would silently accept exactly the fake PASS the guard exists to stop. Measured: with
+# isolation swallowing every error, tests/test_atomic_plugin_runtime.py::
+# test_prepared_state_cannot_supply_atomic_PASS_evidence went from raising to returning a result.
+PROTOCOL_VIOLATION_MARKERS = ("no evidence from the original game",
+                              "state alone is insufficient",
+                              "require genuine observations",
+                              "require rendered evidence",
+                              "prepared")
+
+
+def isolatable_validation_error(error) -> bool:
+    """True only for a per-check formatting defect, never for a protocol violation."""
+    text = str(getattr(error, "detail", error)).lower()
+    if any(marker in text for marker in PROTOCOL_VIOLATION_MARKERS):
+        return False
+    return any(kind in text for kind in ISOLATABLE_VALIDATION_ERRORS)
+
+
+def judged_only_status(parts):
+    """The parent's status from its JUDGED atom cases only, plus what that reading rests on.
+
+    Parallel reading to ``_status``, never a replacement. ``_status`` requires every atom to be
+    decided, which makes a 166-atom regression parent almost always UNKNOWN; this reading says
+    what the decided atoms already establish and reports how much of the parent that covers.
+
+    Returns ``(status, judged, undecided)`` where status is PASS only when every judged case
+    passed AND at least one case was judged. No judged case returns None: a parent nobody could
+    measure must never read as PASS.
+    """
+    statuses = [p.get("score_status", p["status"]) for p in parts if p.get("atom_id") is not None]
+    judged = [s for s in statuses if s in {"PASS", "FAIL"}]
+    undecided = len(statuses) - len(judged)
+    if not judged:
+        return None, 0, undecided
+    return ("FAIL" if "FAIL" in judged else "PASS"), len(judged), undecided
+
+
 def _runtime_refs(refs, runtime, work, *, allow_navigation=False):
     """Reject fabricated pointers. Evidence absence is handled separately as UNKNOWN."""
     if not isinstance(refs, list):
@@ -1525,7 +1574,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 resolved = _runtime_refs(refs, records[scenario.id], work,
                                          allow_navigation=bindings[key].trigger_phase == "navigation")
             except InvalidAttempt as error:
-                if isolate_check_failures and key not in isolated:
+                if isolate_check_failures and key not in isolated and isolatable_validation_error(error):
                     isolated[key] = str(error.detail)
                     continue
                 raise InvalidAttempt(f"{scenario.id}/{key[0]}/{key[1]}: {error.detail}") from error
@@ -1534,7 +1583,7 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                 validate_atomic_evidence(atom, raw_check, resolved, binding=bindings[key],
                                          runtime=records[scenario.id], work=work)
             except InvalidAttempt as error:
-                if isolate_check_failures and key not in isolated:
+                if isolate_check_failures and key not in isolated and isolatable_validation_error(error):
                     isolated[key] = str(error.detail)
                     continue
                 raise
@@ -1647,44 +1696,69 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
             if criterion["id"] not in spec_parents:
                 # [probe-2026-10-10 P0] Partially published spec: this criterion has
                 # no frozen specification; report SPEC_UNAVAILABLE instead of failing.
-                results.append({"criterion_id": criterion["id"], "passed": False,
-                                "evidence_type": "spec_unavailable",
-                                "failure_category": "spec_unavailable",
-                                "judge_reasoning": "No published specification for this criterion "
-                                                   "(parent not published by decomposition); not evaluated.",
-                                "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": []})
+                results.append(spec_unavailable_row(criterion))
                 continue
             raise InvalidAttempt("parent rubric has no atomic or unresolved diagnostics")
-        status = _status(parts)
-        atoms = []
-        for atom_id in dict.fromkeys(p["atom_id"] for p in parts if p["atom_id"] is not None):
-            cases = [p for p in parts if p["atom_id"] == atom_id]
-            atoms.append({"atom_id": atom_id, "status": _status(cases),
-                          "dimension": cases[0]["dimension"], "category": cases[0]["category"],
-                          "role": cases[0]["role"], "cases": cases})
-        adapter_blocked = status == "BLOCKED_ADAPTER"
-        required_cases = [p for p in parts if p["atom_id"] is not None]
-        incomplete = [p["id"] for p in required_cases if not p["judgment_completed"]]
-        results.append({"criterion_id": criterion["id"], "passed": status == "PASS",
-                        "evidence_type": ("adapter_withheld" if adapter_blocked else
-                                          "undiscover" if status == "UNKNOWN" else "scene_harness"),
-                        "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
-                        "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
-                        "scene_status": "EVALUATION_BLOCKED" if adapter_blocked else status,
-                        "required_case_count": len(required_cases),
-                        "completed_case_count": len(required_cases) - len(incomplete),
-                        "missing_case_ids": incomplete,
-                        "judgments_completed": (bool(required_cases) and not incomplete
-                                                and not any(p["atom_id"] is None for p in parts)),
-                        "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
-                        "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
-                        # A required condition that already failed settles this parent's score:
-                        # an unjudged sibling can no longer earn credit for a clause that is lost.
-                        # Gaps in route coverage, specification or capability still prevent completion.
-                        "decided_by_required_failure": (
-                            any(p["status"] == "FAIL" for p in required_cases)
-                            and not any(p["atom_id"] is None for p in parts)
-                            and not any(p.get("unknown_reason") in _UNJUDGED_GAP_REASONS for p in parts)),
-                        "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
-                        "diagnostics": parts, "atoms": atoms})
+        results.append(parent_row(criterion, parts))
     return results
+
+
+def spec_unavailable_row(criterion):
+    return {"criterion_id": criterion["id"], "passed": False,
+            "evidence_type": "spec_unavailable",
+            "failure_category": "spec_unavailable",
+            "judge_reasoning": "No published specification for this criterion "
+                               "(parent not published by decomposition); not evaluated.",
+            "scene_status": "SPEC_UNAVAILABLE", "diagnostics": [], "atoms": [],
+            "judged_only_status": None, "judged_atom_cases": 0, "undecided_atom_cases": 0}
+
+
+def parent_row(criterion, parts):
+    """One original parent's published row, derived entirely from its atom-case diagnostics.
+
+    Shared by ``aggregate_atomic`` and by any later pass that replaces a diagnostic (the lean
+    channel recovery in lean_assertion.recovery), so a replaced case is re-aggregated by the
+    same rules instead of by a second implementation that could drift.
+    """
+    status = _status(parts)
+    # Parallel reading over judged cases only; the strict status above stays authoritative.
+    judged_only, judged_cases, undecided_cases = judged_only_status(parts)
+    atoms = []
+    for atom_id in dict.fromkeys(p["atom_id"] for p in parts if p["atom_id"] is not None):
+        cases = [p for p in parts if p["atom_id"] == atom_id]
+        atoms.append({"atom_id": atom_id, "status": _status(cases),
+                      "dimension": cases[0]["dimension"], "category": cases[0]["category"],
+                      "role": cases[0]["role"], "cases": cases})
+    adapter_blocked = status == "BLOCKED_ADAPTER"
+    required_cases = [p for p in parts if p["atom_id"] is not None]
+    # A diagnostic without an id is a row a channel built itself; derive it rather than raising,
+    # because the id is a display key here and the atom/case pair is the real identity.
+    incomplete = [p.get("id") or f"{p.get('atom_id')}/{p.get('case_id')}"
+                  for p in required_cases if not p.get("judgment_completed")]
+    return {"criterion_id": criterion["id"], "passed": status == "PASS",
+            "evidence_type": ("spec_unavailable" if adapter_blocked else
+                              "undiscover" if status == "UNKNOWN" else "scene_harness"),
+            "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
+            "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
+            "scene_status": "EVALUATION_BLOCKED" if adapter_blocked else status,
+            "required_case_count": len(required_cases),
+            "completed_case_count": len(required_cases) - len(incomplete),
+            "missing_case_ids": incomplete,
+            "judgments_completed": (bool(required_cases) and not incomplete
+                                    and not any(p["atom_id"] is None for p in parts)),
+            "unknown_case_ids": [p["id"] for p in required_cases if p["status"] == "UNKNOWN"],
+            # Published ALONGSIDE the strict scene_status, never instead of it. A None
+            # status means no case was judged and this parent contributes no reading.
+            "judged_only_status": judged_only,
+            "judged_atom_cases": judged_cases,
+            "undecided_atom_cases": undecided_cases,
+            "all_cases_decisive": bool(required_cases) and all(p["status"] in {"PASS", "FAIL"} for p in parts),
+            # Carried over from the aggregation this function replaced, so a caller reading
+            # either field gets the answer it got before the extraction.
+            "decided_by_required_failure": (
+                any(p["status"] == "FAIL" for p in required_cases)
+                and not any(p["atom_id"] is None for p in parts)
+                and not any(p.get("unknown_reason") in _UNJUDGED_GAP_REASONS for p in parts)),
+            "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
+            "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
+            "diagnostics": parts, "atoms": atoms}

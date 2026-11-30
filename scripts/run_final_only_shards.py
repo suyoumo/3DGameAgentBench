@@ -1,0 +1,239 @@
+"""Submit every prepared final-only parent shard as its own evaluation task.
+
+Each shard directory holds `prepared/trajectory.json` narrowed to one parent rubric. A shard is
+skipped when its report already records a final task status, so a relaunch continues instead of
+repeating finished work. Shards run up to --workers at a time against one Arena API.
+
+    python scripts/run_final_only_shards.py <spec-root> --api http://127.0.0.1:8424 --workers 20
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import zlib
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+FINAL_STATUSES = {"completed", "unmeasurable", "failed", "cancelled"}
+QUOTA_MARKERS = ("usage limit", "quota", "insufficient", "余额")
+# The provider rejecting the harness model name is a configuration fault, not a game verdict:
+# stop the driver instead of writing one bogus "unmeasurable" report per shard.
+MODEL_REJECTION = ("supported api model names are",)
+# A fingerprint the Arena cannot attest is a broken deployment, not a game verdict: the whole
+# queue would otherwise burn through every shard in minutes with four-second failures.
+EVALUATOR_MISMATCH = ("does not attest to a valid evaluator fingerprint",
+                      "evaluator code mismatch",
+                      "evaluator files changed since startup")
+STOP = threading.Event()
+REPO = Path(__file__).resolve().parents[1]
+
+
+def stop_reason(text: str) -> str | None:
+    """Why a shard log means the batch must stop instead of continuing to the next shard."""
+    lowered = text.lower()
+    if any(marker in lowered for marker in MODEL_REJECTION):
+        return "provider_model_error"
+    if any(marker in lowered for marker in EVALUATOR_MISMATCH):
+        return "evaluator_mismatch"
+    return None
+
+
+def heal(spec_root: Path) -> dict:
+    """Drop reports that recorded no evaluation, so this launch retries them."""
+    import subprocess
+    result = subprocess.run([sys.executable, str(REPO / "scripts/heal_shard_reports.py"),
+                             str(spec_root), "--apply"], capture_output=True, text=True)
+    try:
+        return json.loads(result.stdout or "{}").get("counts", {})
+    except ValueError:
+        return {}
+
+
+def report_path(shard: Path, provider: str | None = None) -> Path:
+    suffix = f"_{provider}" if provider else ""
+    return shard / f"report{suffix}" / f"{shard.name}{suffix}.json"
+
+
+def status_of(shard: Path, provider: str | None = None) -> str | None:
+    path = report_path(shard, provider)
+    if not path.is_file():
+        return None
+    try:
+        report = json.loads(path.read_text())
+    except ValueError:
+        return None
+    rounds = report.get("rounds") or []
+    return rounds[-1].get("task_status") if rounds else None
+
+
+def shards(spec_root: Path, harness: str | None = None) -> list[Path]:
+    found = sorted(p.parent.parent for p in spec_root.glob("*/*/parent_shards/*/prepared/trajectory.json"))
+    found += sorted(p.parent.parent for p in spec_root.glob("*/*/parent_shards/*/atom_splits/*/*/prepared/trajectory.json"))
+    if harness is None:
+        return found
+    kept = []
+    for shard in found:
+        try:
+            spec = json.loads((shard / "prepared/trajectory.json").read_text())
+        except ValueError:
+            continue
+        if spec.get("judge_harness") == harness:
+            kept.append(shard)
+    return kept
+
+
+def trajectory_for(shard: Path, provider: str | None, harness: str | None) -> Path:
+    """A provider reuses the same shard, bound to its own harness in a separate directory."""
+    if provider is None and harness is None:
+        return shard / "prepared/trajectory.json"
+    target = shard / f"prepared_{provider or 'alt'}" / "trajectory.json"
+    spec = json.loads((shard / "prepared/trajectory.json").read_text())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for sibling in (shard / "prepared").iterdir():
+        if sibling.is_file() and sibling.name != "trajectory.json":
+            copy = target.parent / sibling.name
+            if not copy.exists():
+                copy.write_bytes(sibling.read_bytes())
+    for role in ("judge_harness", "progress_harness", "decomposition_harness"):
+        spec[role] = harness
+    target.write_text(json.dumps(spec, ensure_ascii=False, indent=2))
+    return target
+
+
+def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
+        harness: str | None = None, reconcile_uncertain_post: bool = False) -> dict:
+    log_root.mkdir(parents=True, exist_ok=True)
+    task, model = shard.parent.parent.parent.name, shard.parent.parent.name
+    suffix = f"_{provider}" if provider else ""
+    log = log_root / f"{task}__{model}__{shard.name}{suffix}.log"
+    argv = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
+            str(trajectory_for(shard, provider, harness)), "--id", f"{shard.name}{suffix}",
+            "--api", api, "--report-dir", str(shard / f"report{suffix}")]
+    if report_path(shard, provider).is_file():
+        argv += ["--resume", "--accept-evaluation-code-change"]
+        if reconcile_uncertain_post:
+            argv.append("--reconcile-uncertain-post")
+    started = time.time()
+    with log.open("w") as stream:
+        code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT).returncode
+    text = log.read_text(errors="replace")[-4000:]
+    reason = stop_reason(text)
+    if reason is not None:
+        # Keep the shard retryable: the work never started, so the report must not become final.
+        rejected = report_path(shard, provider)
+        if rejected.is_file() and status_of(shard, provider) not in {"completed", "failed"}:
+            rejected.unlink()
+        STOP.set()
+        print(json.dumps({"stopped": reason, "shard": shard.name}, ensure_ascii=False), flush=True)
+        return {"task": task, "model": model, "provider": provider or "default",
+                "parent": shard.name, "exit": code, "status": reason,
+                "seconds": round(time.time() - started)}
+    text = text.lower()
+    if any(marker in text for marker in QUOTA_MARKERS):
+        # Stop spending a provider whose credit is gone; a human swaps the key and relaunches.
+        STOP.set()
+        print(json.dumps({"stopped": "provider quota exhausted", "shard": shard.name}), flush=True)
+    return {"task": task, "model": model, "provider": provider or "default",
+            "parent": shard.name, "exit": code, "status": status_of(shard, provider),
+            "seconds": round(time.time() - started)}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("spec_root", type=Path)
+    parser.add_argument("--api", default="http://127.0.0.1:8424")
+    parser.add_argument("--workers", type=int, default=20)
+    parser.add_argument("--only", nargs="*", help="task directory names to include")
+    parser.add_argument("--harness", help="judge/progress/decomposition harness for this provider")
+    parser.add_argument("--provider", help="provider label; keeps its plans and reports separate")
+    parser.add_argument("--no-heal", action="store_true",
+                        help="keep reports that recorded no evaluation instead of re-running them")
+    parser.add_argument("--shard-list", type=Path,
+                        help="only these shard directories (one absolute path per line)")
+    parser.add_argument("--max-atoms", type=int,
+                        help="only shards whose parent owns at most this many atoms")
+    parser.add_argument("--easy-first", action="store_true",
+                        help="start with parents that own the fewest atoms, which plan most reliably")
+    parser.add_argument("--reconcile-uncertain-post", action="store_true",
+                        help="clear an uncertain POST whose HTTP status was recorded, after the "
+                             "operator has confirmed Arena holds no task for that shard")
+    parser.add_argument("--breadth", action="store_true",
+                        help="take one shard per task in turn, so every task is sampled early")
+    parser.add_argument("--share", type=int, nargs=2, metavar=("INDEX", "OF"),
+                        help="evaluate only shards whose stable hash falls in this share")
+    args = parser.parse_args()
+    if args.harness and args.harness.startswith("deepseek-api+") and not os.environ.get("JUDGE_BASE_URL"):
+        # The spec review runs in this process, not in the Arena service. Without JUDGE_BASE_URL it
+        # silently posts the harness model name to api.deepseek.com and every shard dies with
+        # "The supported API model names are ...". Refuse to start instead of burning the batch.
+        raise SystemExit(
+            "JUDGE_BASE_URL is not set for a deepseek-api harness. The spec review runs in this "
+            "driver process, so export JUDGE_BASE_URL/JUDGE_API_KEY/JUDGE_API_PROTOCOL for the "
+            "provider this driver targets before launching.")
+    if not args.no_heal:
+        counts = heal(args.spec_root)
+        print(json.dumps({"healed": counts}, ensure_ascii=False), flush=True)
+    pending = [s for s in shards(args.spec_root)
+               if (not args.only or s.parent.parent.parent.name in args.only)
+               and status_of(s, args.provider) not in FINAL_STATUSES]
+    if args.share:
+        index, count = args.share
+        pending = [s for s in pending if zlib.crc32(s.as_posix().encode()) % count == index]
+    def atom_count(shard: Path) -> int:
+        try:
+            candidate = next((shard / "prepared").glob("cp*.candidate.json"))
+            rows = json.loads(candidate.read_text())["detailed_rubrics"]["rubrics"]
+            return sum(len(row.get("atoms") or []) for row in rows)
+        except (StopIteration, OSError, ValueError, KeyError):
+            return 99
+
+    if args.shard_list is not None:
+        wanted = {Path(line.strip()).resolve() for line in args.shard_list.read_text().splitlines() if line.strip()}
+        pending = [s for s in pending if s.resolve() in wanted]
+    if args.max_atoms is not None:
+        pending = [s for s in pending if atom_count(s) <= args.max_atoms]
+    if args.easy_first:
+        pending.sort(key=atom_count)
+
+    if args.breadth:
+        queues: dict[str, list[Path]] = {}
+        for shard in pending:
+            queues.setdefault(shard.parent.parent.parent.name, []).append(shard)
+        ordered, remaining = [], queues
+        while remaining:
+            for task in list(remaining):
+                ordered.append(remaining[task].pop(0))
+                if not remaining[task]:
+                    del remaining[task]
+        pending = ordered
+    print(json.dumps({"pending": len(pending), "workers": args.workers}), flush=True)
+    log_root = args.spec_root / "_shard_logs"
+    def guarded(shard: Path):
+        if STOP.is_set():
+            return {"task": shard.parent.parent.parent.name, "model": shard.parent.parent.name,
+                    "provider": args.provider or "default", "parent": shard.name,
+                    "exit": None, "status": "skipped", "seconds": 0}
+        return run(shard, args.api, log_root, args.provider, args.harness,
+                   args.reconcile_uncertain_post)
+
+    results = []
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        # Report each shard as it finishes. A strict in-order map hid finished work behind one
+        # slow head shard for hours, which made a healthy lane look dead.
+        futures = [pool.submit(guarded, shard) for shard in pending]
+        for future in as_completed(futures):
+            outcome = future.result()
+            results.append(outcome)
+            print(json.dumps(outcome, ensure_ascii=False), flush=True)
+    label = args.provider or "default"
+    (args.spec_root / f"_shard_results_{label}.json").write_text(
+        json.dumps(results, ensure_ascii=False, indent=1))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,6 @@
 """The lean assertion pass must stay a pure classification layer: no game mutation, no verdicts."""
+import pytest
+
 from app.services.lean_assertion import (EVAL_EXPR_JS, INFEASIBLE_ROUTES, STEPPED_CLOCK_JS,
                                          classify_result, infeasible_route, plan_prompt)
 
@@ -199,3 +201,299 @@ def test_atoms_the_state_route_declines_are_routed_not_dropped():
                              {"feasible": False, "infeasible_reason": "needs_visual: x"},
                              {"feasible": False, "infeasible_reason": "needs_geometry: y"}])
     assert summary["F1_state_assertion"] == 1 and summary["F3_visual"] == 1
+
+
+def test_stillness_predicates_that_measure_spatial_extent_are_rejected():
+    """Measured on T149: `(mx-mn) < 1e-4` includes the object's own size, so it is never true.
+
+    Three atoms came out FAIL for exactly this while the sampled positions were bit-identical
+    frame after frame. The evaluator's own bug would have been recorded as the game's failure.
+    """
+    from app.services.lean_assertion.state_pass import _geometry_vs_tolerance
+    spatial = ("let mn=Infinity,mx=-Infinity; for(const p of ps){ mn=Math.min(mn,p.x); "
+               "mx=Math.max(mx,p.y);} return ((mx-mn)<1e-4 && maxStep<1e-4);")
+    assert _geometry_vs_tolerance(spatial) is not None
+    temporal = "frames.every((f,i,a) => i === 0 || Math.abs(f.S.y - a[i-1].S.y) < 1e-4)"
+    assert _geometry_vs_tolerance(temporal) is None
+
+
+def test_a_predicate_that_cannot_be_satisfied_is_refused_not_scored():
+    """A positive control: hand the predicate a frozen world. If it still says false, it is broken.
+
+    This catches the T149 shape generically (the extent-vs-tolerance mistake) and any other
+    predicate that is unsatisfiable by construction, without needing to know the mistake's form.
+    """
+    from app.services.lean_assertion.state_pass import _self_consistency
+    frames = [{"t": 0, "S": {"ps": [{"x": -5, "y": 10}, {"x": 0, "y": 9}, {"x": 5, "y": 10}], "y": 1}}]
+    unsatisfiable = ("frames => { let mn=Infinity,mx=-Infinity; for(const f of frames){"
+                     " for(const p of f.S.ps){ mn=Math.min(mn,p.x); mx=Math.max(mx,p.y);} }"
+                     " return ((mx-mn)<1e-4); }")
+    assert _self_consistency(unsatisfiable, frames) is not None
+    per_frame = "frames => frames.every((f,i,a) => i===0 || Math.abs(f.S.y - a[i-1].S.y) < 1e-4)"
+    assert _self_consistency(per_frame, frames) is None
+
+
+def test_a_frozen_v5_atom_reaches_the_planner_with_its_contract_text():
+    """The real production atom shape has no check/when/do/expect keys.
+
+    scripts/prepare_hardbench_v5.py stores all five inside `contract`, so a planner reading only
+    the top-level keys saw five nulls and could only guess. Measured on the real T026 package.
+    """
+    from app.services.lean_assertion import _prompt_atom, atom_text
+
+    frozen = {"id": "T026.cp7.C7#1.a01", "atom_id": "T026.cp7.C7#1.a01", "parent_id": "C7#1",
+              "template": {"observable": "战役首夜 Ready 卡片内容"},
+              "contract": {"target": {"description": "Night1 Ready", "identity_rule": "战役首夜 Ready 卡片内容"},
+                           "conditions": ["第7轮首次打开战役，尚未按 Enter 或 R"],
+                           "input_or_trigger": "完整读取首屏夜名",
+                           "expected": "首屏为 Night 1 — First Watch",
+                           "observation": {"start": "打开战役"},
+                           "tolerance": {"value": None, "basis": "允许英文标题排版变化"}}}
+    shown = _prompt_atom(1, frozen)
+    assert shown["check"] == "战役首夜 Ready 卡片内容"
+    assert shown["when"] == "第7轮首次打开战役，尚未按 Enter 或 R"
+    assert shown["do"] == "完整读取首屏夜名"
+    assert shown["expect"] == "首屏为 Night 1 — First Watch"
+    assert shown["tolerance"] == "允许英文标题排版变化"
+    assert shown["fields_from_contract"] == ["check", "do", "expect", "tolerance", "when"]
+    assert atom_text(frozen) == "战役首夜 Ready 卡片内容"
+
+
+def test_a_lean_side_atom_keeps_its_own_top_level_text():
+    from app.services.lean_assertion import _prompt_atom, atom_text
+
+    atom = {"atom_id": "a1", "check": "hud shows the order", "do": "press E",
+            "expect": "order line appears", "contract": {"expected": "something else"}}
+    assert atom_text(atom) == "hud shows the order"
+    shown = _prompt_atom(1, atom)
+    assert shown["check"] == "hud shows the order" and shown["do"] == "press E"
+    assert shown["fields_from_contract"] == ["tolerance", "when"]
+
+
+def test_a_reachability_predicate_is_not_scored_as_the_games_failure():
+    """Measured on T026: three atoms asserted "now at night 2/3 ready" and the scripted run
+    never got there.
+
+    Before this, a false reachability assertion became FAIL (a game defect the game did not
+    have) and the positive control turned it into assertion_error (a predicate defect it did not
+    have). It is neither: the plan gave up. The channel must say so and hand the atom to the
+    arrival route.
+    """
+    from app.services.lean_assertion import classify_result
+    from app.services.lean_assertion.state_pass import _self_consistency
+
+    frames = [{"t": 0, "S": {"phase": "ready", "nightNumber": 1}}]
+    reached_later = ("frames => frames.some(f => f.S && f.S.nightNumber === 2 "
+                     "&& f.S.phase === 'ready')")
+    # The positive control must not fire: being false at the start is the whole point.
+    assert _self_consistency(reached_later, frames, assertion_kind="reachability") is None
+    # But it still fires for a stillness predicate, which is what it exists for.
+    still = "frames => frames.every(f => f.S.phase === 'frozen-never')"
+    assert _self_consistency(still, frames, assertion_kind="stillness") is not None
+    # And it keeps firing when the kind is not declared, for backward compatibility.
+    assert _self_consistency(still, frames) is not None
+
+    classified = classify_result("TARGET_NOT_REACHED", feasible=True, precondition_met=True)
+    assert classified == {"covered": False, "decisive": False,
+                          "reason": "target_state_not_reached"}
+
+
+def test_the_planner_is_told_that_a_false_reachability_assertion_is_not_a_failure():
+    from app.services.lean_assertion import plan_prompt
+
+    prompt = plan_prompt(task_prompt="t", schema_snapshots={"ready": {"phase": "ready"}},
+                         atoms=[{"atom_id": "a1", "check": "night 2 starts"}])
+    assert '"assertion_kind"' in prompt
+    for kind in ("stillness", "invariance", "reachability", "final_state"):
+        assert kind in prompt
+    assert "UNKNOWN instead of FAIL" in prompt
+
+
+def test_a_plan_cannot_burn_unbounded_browser_time():
+    """A plan is untrusted; its frame counts must be bounded and the truncation reported.
+
+    Measured on T026: one snapshot is 21.4 KB and the game costs 3.5 ms per stepped frame. A plan
+    asking for 12,240 wait frames plus a 4,200-frame trace meant 55 s of blocked browser work and
+    15 MB of samples for ONE atom; twelve atoms looked like a hang.
+    """
+    from app.services.lean_assertion.state_pass import STEP_FRAME_BUDGET, STEP_SAMPLE_BUDGET
+
+    assert STEP_FRAME_BUDGET == 9000 and STEP_SAMPLE_BUDGET == 240
+    # A 60 s window at 60 fps still fits, so a legitimate reachability script is not truncated.
+    assert STEP_FRAME_BUDGET > 3600
+    # The sample count is what turns 21 KB per frame into megabytes.
+    assert STEP_FRAME_BUDGET * 21_400 / STEP_SAMPLE_BUDGET < 1_200_000
+
+
+@pytest.mark.parametrize("plan,expected", [
+    ({"steps": [{"trace": 10, "assert_trace_js": "frames => frames.every(f => f.S.phase === 'ready')"}]},
+     ["phase"]),
+    ({"assert_js": "S.nightNumber === 2 && S['phase'] === 'ready'"}, ["nightNumber", "phase"]),
+    ({"steps": [{"assert_trace_js": "frames => frames.some(f => f.S.trains.length > 0)"}]},
+     ["trains"]),
+    ({"assert_js": "S.phase === 'x'", "record": ["campaign.nights"]}, ["campaign", "phase"]),
+])
+def test_a_trace_projects_exactly_the_fields_its_predicate_reads(plan, expected):
+    """Measured on T026: a 700-sample trace is 15.0 MB and 25.2 s through the Playwright bridge;
+    the same trace projected to its 3 read fields is 0.06 MB and 14.0 s. End to end that is
+    18.3s -> 12.6s on the same plan, with an identical verdict."""
+    from app.services.lean_assertion.state_pass import projected_fields
+
+    assert projected_fields(plan) == expected
+
+
+@pytest.mark.parametrize("expression", [
+    "Object.keys(S).length > 3",
+    "S[someVariable] === 1",
+    "JSON.stringify(S).includes('x')",
+    "check(S)",
+    "for (const k in S) {}",
+    "const { phase } = S;",
+])
+def test_an_unprojectable_predicate_keeps_the_full_snapshot(expression):
+    """Speed never wins over correctness: a predicate whose field set is unknown must see every
+    field, because a dropped field reads as `undefined` and can turn a real PASS into a FAIL."""
+    from app.services.lean_assertion.state_pass import projected_fields
+
+    assert projected_fields({"assert_js": expression}) is None
+    assert projected_fields({"steps": [{"trace": 10, "assert_trace_js": expression}]}) is None
+
+
+def test_projection_is_recorded_so_a_reader_knows_what_the_trace_held():
+    from app.services.lean_assertion.state_pass import projected_fields
+
+    plan = {"atom_id": "a", "steps": [{"trace": 10, "assert_trace_js": "frames => frames.length > 0"}]}
+    # frames.length alone reads no field, so there is nothing to project and the full snapshot runs.
+    assert projected_fields(plan) is None
+
+
+def test_settle_polls_for_exported_state_and_still_falls_back_to_a_sleep():
+    """Under the stepped clock a fixed sleep waits for nothing: the game cannot advance.
+
+    Measured on T026: __arena_state exists 10 ms after goto returns, so the inherited 700 ms
+    sleep was 70x longer than needed and was paid once per atom (0.76 s of a 4.05 s atom).
+    A game that publishes its state later must not be left behind, so the poll falls back.
+    """
+    import asyncio
+
+    from app.services.lean_assertion.state_pass import settle
+
+    class Page:
+        def __init__(self, ready):
+            self.ready, self.slept = ready, None
+        async def wait_for_function(self, *a, **kw):
+            if not self.ready:
+                raise TimeoutError("state never appeared")
+        async def wait_for_timeout(self, ms):
+            self.slept = ms
+
+    fast = Page(ready=True)
+    assert asyncio.run(settle(fast)) == "exported_state" and fast.slept is None
+    slow = Page(ready=False)
+    # The fallback is the exact previous behaviour, so no game gets less waiting than before.
+    assert asyncio.run(settle(slow)) == "fixed_sleep" and slow.slept == 700
+
+
+@pytest.mark.parametrize("written,expected", [
+    ("ENTER", "Enter"), ("enter", "Enter"), ("Enter", "Enter"), ("Return", "Enter"),
+    ("SPACE", " "), ("space", " "), (" ", " "),
+    ("KeyK", "k"), ("k", "k"), ("Digit1", "1"),
+    ("ArrowUp", "ArrowUp"), ("arrowup", "ArrowUp"), ("up", "ArrowUp"),
+    ("ShiftLeft", "Shift"), ("shift", "Shift"), ("escape", "Escape"),
+])
+def test_a_planner_key_spelling_is_normalised_to_the_one_playwright_accepts(written, expected):
+    """Playwright accepts exactly one spelling per key and raises "Unknown key" otherwise.
+
+    Measured while building the agent loop: a controller wrote ENTER, every press threw, and the
+    game never left its ready screen for seventeen turns. The fixed pipeline had the same latent
+    bug -- it worked only because the plans happened to say "Enter".
+    """
+    from app.services.lean_assertion.state_pass import normalise_key
+
+    assert normalise_key(written) == expected
+
+
+def test_a_stillness_predicate_is_never_decimated():
+    """Decimation inverts stillness: a per-frame delta becomes a per-gap delta.
+
+    Measured with node: a world drifting 4e-4 per frame against a 1e-3 tolerance passes at
+    every=1 and every=2, and FAILS at every=3. Reachability predicates are immune (a 3-frame
+    event was still found at every=60), so the two shapes must not share a sampling policy.
+    """
+    import inspect
+
+    from app.services.lean_assertion import state_pass
+
+    source = inspect.getsource(state_pass._run_plan)
+    assert "stillness\", \"invariance\"" in source, "the stillness guard is gone"
+    assert "would falsify a stillness/invariance" in source
+
+
+def test_a_source_search_cannot_establish_a_runtime_reading():
+    """False-PASS rule removed: 4 of the 7 PASS verdicts it produced were wrong.
+
+    Measured on the real corpus. Atoms whose text says "read window.__arena_state.gate and compare
+    it against the actual state after the door opens" were judged PASS merely because the string
+    appears in the source. The requirement is a runtime reading with a value comparison; the only
+    honest thing a source search can report is that the export exists, which is necessary but
+    never sufficient.
+    """
+    from app.services.lean_assertion.determinism import judge_static
+
+    atom = {"id": "a", "check": "读取 window.__arena_state.gate，并与封印和开门完成后的实际状态对照",
+            "contract": {"evidence": [{"kind": "source"}]}}
+    facts = {"bytes": 1000, "math_random": 0, "cjk_chars": 0, "local_three": 1,
+             "arena_state": 1, "src_files": []}
+    verdict = judge_static(atom, facts)
+    assert verdict["status"] == "UNKNOWN"
+    assert "runtime reading" in verdict["reasoning"]
+
+
+def test_an_empty_planner_reply_degrades_the_batch_instead_of_killing_the_pass():
+    """Measured twice on real runs: the call succeeded but returned an empty string (reasoning
+    consumed the whole output budget). Because only the call was guarded, the parse raised past the
+    handler and killed the pass -- every later batch lost with it.
+
+    The parse now lives in the same handler as the call, and it names the cause. The batch handler
+    is asserted structurally because exercising it needs a live browser to reach the planner.
+    """
+    import inspect
+
+    from app.services.lean_assertion import state_pass
+
+    try:
+        state_pass._parse_plan_reply("")
+    except ValueError as error:
+        assert "reasoning_tokens" in str(error), str(error)
+    else:
+        raise AssertionError("an empty reply must raise")
+
+    source = inspect.getsource(state_pass.evaluate_lean_atoms)
+    assert "_parse_plan_reply(reply)" in source
+    # Both the call and the parse must sit inside the try that degrades the batch.
+    guard = source[source.index("try:"):source.index("except Exception as error:")]
+    assert "_parse_plan_reply(reply)" in guard, "the parse escaped the batch handler"
+    assert "planner_call_failed" in source
+
+
+def test_a_source_only_label_cannot_decide_a_runtime_requirement():
+    """Measured over the corpus: 116 of 215 source-only atoms (54%) describe runtime behaviour.
+
+    T051's nine atoms labelled source-only describe damage, positions over frames and HUD text --
+    and all nine were published PASS from term searches before this guard existed. A search cannot
+    establish behaviour only a run can show, whatever terms the model proposes.
+    """
+    from app.services.lean_assertion.determinism import (apply_static_search,
+                                                         describes_runtime_behaviour)
+
+    runtime_atom = {"contract": {"expected": "该矛不造成伤害，出现clean-dodge霜花，Rime恰增加1。"}}
+    assert describes_runtime_behaviour(runtime_atom) == "伤害"
+    verdict = apply_static_search({"verdict": "PASS", "terms": ["damage"]}, "damage", atom=runtime_atom)
+    assert verdict["status"] == "UNKNOWN"
+    assert verdict["unknown_reason"] == "runtime_behaviour_not_source"
+
+    # A genuinely source-shaped requirement still decides.
+    source_atom = {"contract": {"expected": "完整游戏实现保持单一index.html。"}}
+    assert describes_runtime_behaviour(source_atom) is None
+    ok = apply_static_search({"verdict": "PASS", "terms": ["<script"]}, "plain html", atom=source_atom)
+    assert ok["status"] == "FAIL"   # the term is absent

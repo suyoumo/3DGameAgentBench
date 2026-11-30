@@ -23,6 +23,7 @@ asserted. A run that could not produce a state snapshot is UNKNOWN, not PASS.
 """
 from __future__ import annotations
 
+from app.services.lean_assertion.state_pass import settle
 import hashlib
 import json
 import re
@@ -46,6 +47,36 @@ REFERENCE_PATTERNS = {
     "audio_context": r"AudioContext",
     "shader_material": r"ShaderMaterial",
 }
+
+
+# A source-only label is not the same as "only the source can decide it". Measured over the
+# corpus: 116 of 215 source-only atoms (54%) describe RUNTIME behaviour in their own expected text
+# -- damage, positions over frames, HUD, playback. A term search over the source cannot establish
+# any of that, so a verdict from one is a false PASS regardless of how good the search terms were.
+_RUNTIME_TELLTALES = (
+    "伤害", "血量", "HP", "位置", "速度", "录像", "采样", "逐帧", "复活", "天气",
+    "距离", "坐标", "播放", "显示", "可见", "画面", "HUD", "读取",
+    "damage", "health", "position", "velocity", "frame", "video", "visible", "playback",
+    "read ", "__arena_state", "respawn", "weather",
+)
+
+
+def describes_runtime_behaviour(atom: dict) -> str | None:
+    """The runtime word that makes a source-only label unable to decide this atom, or None.
+
+    This guards the ATOM, not the search: it says "no source search can settle this", which holds
+    whatever terms the model proposes.
+    """
+    contract = atom.get("contract") or {}
+    template = atom.get("template") or {}
+    text = " ".join(str(value or "") for value in (
+        contract.get("expected"), contract.get("input_or_trigger"),
+        template.get("observable"), template.get("property")))
+    lowered = text.lower()
+    for word in _RUNTIME_TELLTALES:
+        if word.lower() in lowered:
+            return word
+    return None
 
 
 def static_facts(entry: Path) -> dict:
@@ -103,8 +134,21 @@ def static_search_prompt(atom: dict, facts: dict, source_text: str = "", budget:
             "\n\n=== SOURCE TEXT (search this) ===\n" + body)
 
 
-def apply_static_search(verdict: dict, source_text: str) -> dict:
-    """Turn a search plan into a verdict by actually searching the file."""
+def apply_static_search(verdict: dict, source_text: str, *, atom: dict | None = None) -> dict:
+    """Turn a search plan into a verdict by actually searching the file.
+
+    ``atom`` enables the runtime guard: when the atom's own text describes behaviour only a run can
+    show, no search is accepted, however decisive the terms look. Measured on T051, where nine
+    atoms labelled source-only described damage, positions over frames and HUD text, and were all
+    published PASS from term searches.
+    """
+    if atom is not None:
+        runtime = describes_runtime_behaviour(atom)
+        if runtime:
+            return {"status": "UNKNOWN", "unknown_reason": "runtime_behaviour_not_source",
+                    "reasoning": ("the atom's expected text describes runtime behaviour ("
+                                  + repr(runtime) + "), which a source search cannot establish; "
+                                  "its source-only evidence label cannot decide it")}
     status = verdict.get("verdict")
     terms = [t for t in (verdict.get("terms") or []) if isinstance(t, str) and t.strip()]
     # The search result, not the model's self-reported verdict, decides. A model that names good
@@ -127,7 +171,8 @@ def apply_static_search(verdict: dict, source_text: str) -> dict:
 
 def judge_static(atom: dict, facts: dict) -> dict:
     """Decide a static atom from the facts, or say why it cannot be decided this way."""
-    check = (atom.get("check") or "").lower()
+    from app.services.lean_assertion import atom_text
+    check = atom_text(atom).lower()
     status, reason = "UNKNOWN", "no static rule matches this atom"
     if "math.random" in check:
         # The requirement is about the game's own source, so a hit anywhere is decisive only
@@ -148,8 +193,18 @@ def judge_static(atom: dict, facts: dict) -> dict:
         else:
             reason = f"{facts['cjk_chars']} CJK characters present; needs a rendered check to know if it is UI"
     elif "__arena_state" in check:
-        status = "PASS" if facts["arena_state"] else "FAIL"
-        reason = f"__arena_state references: {facts['arena_state']}"
+        # A FALSE-PASS RULE, removed. Measured on the real corpus: atoms whose text says
+        # "read window.__arena_state.gate and compare it against the actual state after the door
+        # opens" were judged PASS merely because the string appears in the source. Four of the
+        # seven PASS verdicts this rule produced were exactly that shape -- the requirement is a
+        # RUNTIME reading and a value comparison, neither of which a source search can establish.
+        #
+        # The only thing a source search can honestly say here is that the export exists. That is
+        # necessary, never sufficient, so the verdict is UNKNOWN with the finding recorded.
+        status, reason = "UNKNOWN", (
+            f"__arena_state is referenced {facts['arena_state']} time(s) in the source, but the "
+            f"requirement is a runtime reading with a value comparison; a source search cannot "
+            f"establish it")
     return {"status": status, "reasoning": reason, "facts": {k: facts[k] for k in
             ("bytes", "math_random", "cjk_chars", "local_three", "arena_state", "src_files")}}
 
@@ -171,7 +226,7 @@ async def _sample(context, url, snapshot_js):
     page = await context.new_page()
     try:
         await page.goto(url, wait_until="load", timeout=30000)
-        await page.wait_for_timeout(700)
+        await settle(page)
         await page.evaluate("window.__step(20)")
         for frames, event in SCRIPT:
             if event:
@@ -256,4 +311,5 @@ def diagnostic_for(atom: dict, outcome: dict) -> dict:
     }
 
 
-__all__ = ["static_facts", "judge_static", "evaluate_determinism", "diagnostic_for"]
+__all__ = ["static_facts", "judge_static", "evaluate_determinism", "diagnostic_for",
+           "describes_runtime_behaviour"]
