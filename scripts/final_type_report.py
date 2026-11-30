@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from scripts.type_outcome_matrix import archive_atoms, failure_class  # noqa: E402
 
-VERDICT_LINE = re.compile(r"^(?P<atom>[^\[\]]+?) \[(?P<status>PASS|FAIL|UNKNOWN)\]")
+VERDICT_LINE = re.compile(r"^(?P<atom>[^\[\]]+?) \[(?P<status>PASS|FAIL|UNKNOWN)\](?::\s*(?P<reason>.*))?$")
 
 FIXES = [
     ("浏览器未安装", "安装 Playwright chromium + headless shell，实测启动"),
@@ -56,6 +56,7 @@ def main() -> None:
     judged_atoms = defaultdict(dict)
     disagree_total = 0
     subset_stability = defaultdict(list)
+    disagree_atoms = Counter()
     reports = list(args.spec_root.glob("*/*/parent_shards/*/report*/*.json"))
     reports += list(args.spec_root.glob("*/*/parent_shards/*/atom_splits/*/*/report*/*.json"))
     for path in reports:
@@ -74,16 +75,26 @@ def main() -> None:
         evidence = ((row.get("run") or {}).get("metrics") or {}).get("scene_evidence") or {}
         repeat = evidence.get("repeat_summary") or {}
         verdicts = {}
+        reasons = {}
         for entry in (row.get("run") or {}).get("judge_results") or []:
             for line in (entry.get("judge_reasoning") or "").splitlines():
                 match = VERDICT_LINE.match(line.strip())
                 if match:
-                    verdicts[match.group("atom").split("/")[0]] = match.group("status")
+                    atom = match.group("atom").split("/")[0]
+                    verdicts[atom] = match.group("status")
+                    reasons[atom] = (match.group("reason") or "").strip()
         subset = "/atom_splits/" in path.as_posix()
         if state == "completed" and verdicts:
             for atom, verdict in verdicts.items():
                 kind = index.get((task, atom), {}).get("kind", "unknown")
-                (subset_out if subset else atom_out)[(kind, verdict)] += 1
+                bucket = kind
+                if verdict == "UNKNOWN":
+                    # A disagreement is an evaluator fact, not a game verdict. Keep it apart so
+                    # "the judge could not agree" never reads as "the game missed the check".
+                    if reasons.get(atom, "").lower().startswith("independent judgments disagree"):
+                        bucket = f"{kind}\u0000disagree"
+                        disagree_atoms[subset] += 1
+                (subset_out if subset else atom_out)[(bucket, verdict)] += 1
                 judged_atoms[f"{task}/{model}"][atom] = verdict
                 if repeat.get("stability") is not None:
                     (subset_stability if subset else stability)[kind].append(float(repeat["stability"]))
@@ -177,24 +188,29 @@ def main() -> None:
              f"- 已写报告：**{sum(status.values())}**（" +
              "、".join(f"{k} {v}" for k, v in status.most_common()) + "）", "",
              "## 1. 类型 × 结果", "",
-             "| 证据类型 | 已判父项 | PASS | FAIL | UNKNOWN | 可判定率 | 双判稳定性 | 主要失败原因 |",
-             "|---|---:|---:|---:|---:|---:|---:|---|"]
+             "| 证据类型 | 已判父项 | PASS | FAIL | UNKNOWN(分歧) | UNKNOWN(其他) | 可判定率 | 双判稳定性 | 主要失败原因 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     for kind in kinds:
         p, f, u = atom_out[(kind, "PASS")], atom_out[(kind, "FAIL")], atom_out[(kind, "UNKNOWN")]
-        total = p + f + u
+        ud = atom_out[(f"{kind}\u0000disagree", "UNKNOWN")]
+        total = p + f + u + ud
         rate = f"{(p + f) / total:.0%}" if total else "-"
         st = f"{sum(stability[kind]) / len(stability[kind]):.2f}" if stability[kind] else "-"
         top = [f"{reason}×{n}" for (k, reason), n in failures.most_common() if k == kind][:2]
-        lines.append(f"| {kind} | {len(stability[kind])} | {p} | {f} | {u} | {rate} | {st} | "
+        lines.append(f"| {kind} | {len(stability[kind])} | {p} | {f} | {ud} | {u} | {rate} | {st} | "
                      f"{'; '.join(top) or '-'} |")
     if subset_out:
         lines += ["", "### 1.1 原子子集样本（把大父项按类型拆开后的结果，不计入父项口径）", "",
-                  "| 证据类型 | PASS | FAIL | UNKNOWN | 双判稳定性 |", "|---|---:|---:|---:|---:|"]
-        for kind in sorted({k for k, _ in subset_out}):
+                  "| 证据类型 | PASS | FAIL | UNKNOWN(分歧) | UNKNOWN(其他) | 双判稳定性 |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for kind in sorted({k for k, _ in subset_out if "\u0000" not in k} |
+                           {k.split("\u0000")[0] for k, _ in subset_out if "\u0000" in k}):
             st = (f"{sum(subset_stability[kind]) / len(subset_stability[kind]):.2f}"
                   if subset_stability[kind] else "-")
+            disagree = subset_out[(f"{kind}\u0000disagree", "UNKNOWN")]
+            other = subset_out[(kind, "UNKNOWN")]
             lines.append(f"| {kind} | {subset_out[(kind, 'PASS')]} | {subset_out[(kind, 'FAIL')]} | "
-                         f"{subset_out[(kind, 'UNKNOWN')]} | {st} |")
+                         f"{disagree} | {other} | {st} |")
     combined = Counter()
     for (kind, verdict), n in atom_out.items():
         combined[(kind, "parent")] += n
