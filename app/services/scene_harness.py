@@ -2762,10 +2762,23 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # Kept so a lean row that the evidence contract cannot describe is dropped instead of
         # discarding a judgment the judge already produced.
         judged_results = copy.deepcopy(results)
-        results, recovery_summary = await lean_recovery.recover(
+        # The agent route runs FIRST for state atoms, ahead of the scripted plan: measured, the
+        # scripted plan produced 0 decisive verdicts on 12 atoms across four providers while
+        # returning a valid 2-3 KB plan every time, so it is the architecture and not the model.
+        # It stays after this for the bindings a fixed plan expresses better.
+        recovery_summary = {}
+        if lean_recovery.state_agent_candidates(rubric_specification, results):
+            results, state_agent_summary = await lean_recovery.recover_state_agent(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-state-agent")
+            recovery_summary["state_agent"] = state_agent_summary
+        results, scripted_summary = await lean_recovery.recover(
             results=results, specification=rubric_specification, criteria=criteria,
             source=source, entry=entry, task_prompt=task_prompt,
             model_call=lean_model_call, harness_id=harness_id, timeout=timeout)
+        recovery_summary["state"] = scripted_summary
         if lean_recovery.arrival_candidates(results):
             results, arrival_summary = await lean_recovery.recover_arrival(
                 results=results, specification=rubric_specification, criteria=criteria,
