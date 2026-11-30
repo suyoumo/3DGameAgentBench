@@ -20,8 +20,6 @@ REAL_FAILURE = ("invalid attempts", "review not published", "acquisition")
 # An evaluator edit, a killed client or a restart is not a verdict about the game: retry it.
 # Throttling, infrastructure, a provider that rejects its own model name, and token-accounting
 # errors are not verdicts either; they are retried when capacity or configuration returns.
-# A judgment cut off by the provider's output limit is an evaluator limit, not a game verdict:
-# the judge now retries such a slot once with a compact reply, so the shard deserves a re-run.
 INFRASTRUCTURE = ("evaluator code changed", "incomplete", "uncertain prior post", "quota", "429",
                   "could not resolve host", "curl failed", "connection",
                   "supported api model names", "invalid_request_error", "model_not_found",
@@ -43,6 +41,14 @@ def verdict(report: dict) -> tuple[str, str]:
     return status, text
 
 
+def adapter_blocked(report: dict) -> bool:
+    """A withheld adapter route is a diagnosis, not an interruption: a retry rebuilds it the same."""
+    rounds = report.get("rounds") or []
+    row = rounds[-1] if rounds else {}
+    evidence = ((row.get("run") or {}).get("metrics") or {}).get("scene_evidence") or {}
+    return str(evidence.get("admission_status") or "") == "blocked"
+
+
 def report_paths(root: Path):
     for pattern in REPORT_GLOBS:
         yield from root.glob(pattern)
@@ -51,6 +57,8 @@ def report_paths(root: Path):
 def is_stale(report: dict) -> bool:
     status, text = verdict(report)
     if status in KEEP:
+        return False
+    if adapter_blocked(report):
         return False
     if any(marker in text.lower() for marker in INFRASTRUCTURE):
         return True

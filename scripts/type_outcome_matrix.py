@@ -58,12 +58,14 @@ def failure_class(report: dict) -> str | None:
     if status == "completed":
         return None
     run_error = str(((row.get("run") or {}).get("error") or ""))
-    if run_error == "incomplete_scene_judgments":
-        return "incomplete_judgments"
     admission = str(((((row.get("run") or {}).get("metrics") or {}).get("scene_evidence") or {})
                      .get("admission_status")) or "")
     if admission == "blocked":
+        # The auditor withheld the adapter route: no scene ran, so the host only sees an
+        # incomplete judgment. The cause is the route, not a lost judgment slot.
         return "adapter_blocked"
+    if run_error == "incomplete_scene_judgments":
+        return "incomplete_judgments"
     spec = str(row.get("specification_error") or "")
     attempt = str(((row.get("run") or {}).get("metrics") or {}).get("evaluation_attempt") or "")
     text = spec + " " + attempt

@@ -64,3 +64,13 @@ def test_a_truncated_judgment_is_retried(tmp_path):
     error = ("invalid_scene_attempt: 2 invalid attempts; no result updated. "
              "Last error: truncated: Judge output reached its token limit")
     assert is_stale(json.loads(report(tmp_path, "unmeasurable", error).read_text())) is True
+
+
+def test_a_withheld_adapter_route_is_not_retried(tmp_path):
+    path = (tmp_path / "T001" / "model" / "parent_shards" / "p" / "report_x" / "s.json")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"rounds": [{
+        "task_status": "unmeasurable",
+        "run": {"error": "incomplete_scene_judgments",
+                "metrics": {"scene_evidence": {"admission_status": "blocked"}}}}]}))
+    assert is_stale(json.loads(path.read_text())) is False
