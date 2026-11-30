@@ -253,6 +253,12 @@ If the requirement is purely visual, your job is not to reach a state but to CAP
 ANSWERS IT: look, and if the frame does not show what the requirement names, step or press and look
 again. Then use "verdict" and cite that one screenshot.
 
+If the requirement needs BOTH a state reading AND a frame (the contract lists both kinds), cover
+both halves and cite both: assert the state half with `assert`, then submit `answer` citing that
+predicate's reading AND the screenshot. A citation set covering only one half is refused. Measured
+over the corpus, 3,708 of 11,715 state-bearing atoms (32%) are exactly this shape, so it is the
+common case, not an edge case.
+
 - If the frame does not show what the requirement names, DO NOT answer yet: you have turns left,
   so step or press to get a clearer view and look again. Answer UNKNOWN only when you have
   genuinely run out of ways to see it. Measured: an agent arrived at the correct spot, said the
