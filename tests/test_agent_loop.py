@@ -254,7 +254,8 @@ def test_an_audit_that_agrees_accepts_the_claim(tmp_path):
 # {"status":"PASS","cites":["L9"]} was accepted over a reading that said the opposite. For the
 # ~1,058 state-only atoms in the corpus that made the whole channel a narrative.
 # --------------------------------------------------------------------------------------------
-from app.services.lean_assertion.agent_loop import (assert_status, predicate_fields,  # noqa: E402
+from app.services.lean_assertion.agent_loop import (_audit_predicate, assert_status,  # noqa: E402
+                                                   predicate_fields,
                                                     trigger_is_required)
 
 
@@ -423,3 +424,53 @@ def test_a_state_only_answer_that_skipped_the_predicate_cannot_publish_a_verdict
     assert _is_state_only(alternatives, None) is False
     assert _is_state_only(None, ["state"]) is True
     assert _is_state_only(None, ["state", "image"]) is False
+
+
+# --------------------------------------------------------------------------------------------
+# The predicate audit: the mechanical half cannot see MEANING.
+#
+# Measured hole found by reviewing my own gate: `S.phase !== '__never__'` reads a real field and
+# survives the constant check, and `S.score_a >= 0` is a well-formed predicate for an atom about
+# ball speed. Both evaluate to a value; neither establishes the requirement. A second reader is
+# asked the narrow question "if this returns true, does the requirement follow?", and fails closed.
+# --------------------------------------------------------------------------------------------
+def test_the_predicate_audit_fails_closed_when_it_cannot_run():
+    import asyncio
+
+    async def broken_call(*args, **kwargs):
+        raise RuntimeError("provider down")
+
+    audit = asyncio.run(_audit_predicate(
+        model_call=broken_call, harness_id="h", timeout=10,
+        atom={"check": "吊球明显慢于扣球"}, expr="S.score_a >= 0",
+        observed={"truthy": True}))
+    assert audit["ok"] is False and "could not run" in audit["why"]
+
+
+def test_the_predicate_audit_accepts_a_faithful_formalisation():
+    import asyncio
+
+    async def faithful_call(messages, harness_id, timeout, images=None):
+        return json.dumps({"faithful": "yes", "requirement_it_actually_checks":
+                           "the tip's horizontal speed is below the spike's",
+                           "why": "same quantity, same comparison"})
+
+    audit = asyncio.run(_audit_predicate(
+        model_call=faithful_call, harness_id="h", timeout=10,
+        atom={"check": "吊球明显慢于扣球"}, expr="S.ball_speed < S.spike_speed * 0.6",
+        observed={"truthy": True}))
+    assert audit["ok"] is True
+
+
+def test_the_predicate_audit_refuses_a_tautology_and_a_wrong_quantity():
+    import asyncio
+
+    async def refusal_call(messages, harness_id, timeout, images=None):
+        return json.dumps({"faithful": "no", "requirement_it_actually_checks":
+                           "that the score is non-negative",
+                           "why": "the requirement is about ball speed; this holds always"})
+
+    audit = asyncio.run(_audit_predicate(
+        model_call=refusal_call, harness_id="h", timeout=10,
+        atom={"check": "吊球明显慢于扣球"}, expr="S.score_a >= 0", observed={"truthy": True}))
+    assert audit["ok"] is False and "not a faithful" in audit["why"]

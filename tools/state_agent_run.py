@@ -106,6 +106,7 @@ async def main():
     started = time.time()
     for atom in atoms:
         turn_started = time.time()
+        print(f"  -- {atom['atom_id']} starting: {atom['check'][:70]}", flush=True)
         try:
             outcome = await run_agent(
                 entry=args.game / "index.html",
@@ -114,7 +115,8 @@ async def main():
                       "contract": atom["contract"]},
                 target="", model_call=model_call, harness_id="state-agent-run",
                 timeout=args.timeout,
-                budget={"max_turns": args.turns, "max_frames": 3000, "max_screenshots": 4})
+                budget={"max_turns": args.turns, "max_frames": 3000, "max_screenshots": 4},
+                log=lambda msg: print(f"     {msg}", flush=True))
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             rows.append({"atom_id": atom["atom_id"], "status": "RUN_ERROR",
                          "error": f"{type(error).__name__}: {error}"[:300]})

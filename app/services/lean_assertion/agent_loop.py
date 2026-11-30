@@ -218,6 +218,13 @@ to get a decisive state verdict: YOU write the predicate, the HOST evaluates it 
 and derives PASS/FAIL from the value, ignoring any status you write yourself. An `answer` that
 only cites a state reading is treated as an unproven narrative.
 
+Your predicate is then checked by a second reader for ONE thing: does it actually establish what
+the atom asks? These are refused, with the reason returned to you:
+  - a predicate true no matter what ("S.score >= 0", "S.phase !== '__never__'");
+  - a predicate about a different quantity than the requirement names;
+  - a predicate so weak that the requirement could fail while it holds.
+Write the predicate to be exactly as strong as the requirement, no stronger and no weaker.
+
 `expr` is a JavaScript expression over `S`, the artifact's exported state -- exactly the field
 names your `read` calls return. Examples:
   "S.phase === 'battle' && S.enemies.length === 0"
@@ -657,12 +664,18 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 A predicate already true here cannot be evidence of what the atom's trigger did.
                 One extra page in the same context -- no second browser, no second server, and the
                 page is closed immediately.
+
+                The probe advances the SAME number of frames the agent has used, because the only
+                difference that matters is the agent's INPUT: under the stepped clock nothing moves
+                until frames are stepped, so a frame-matched probe isolates the input exactly. A
+                fixed 20-frame probe would miss a predicate that becomes true after a long idle
+                warm-up and would refuse it as vacuous only by luck.
                 """
                 probe = await context.new_page()
                 try:
                     await probe.goto(url, wait_until="load", timeout=30000)
                     await settle(probe)
-                    await probe.evaluate("window.__step(20)")
+                    await probe.evaluate(f"window.__step({max(frame, 20)})")
                     return await _evaluate_predicate(probe, expr)
                 finally:
                     try:
@@ -701,12 +714,38 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                  + error[:200]}]
                     continue
                 transcript.append({"turn": used["turns"], "action": action})
+                if log is not None:
+                    # Measured need: a run that only reports per-atom is unobservable while it
+                    # runs, so a stalled run and a slow-but-working run look identical. `log` was
+                    # in the signature and never called.
+                    try:
+                        log(f"turn {used['turns']}/{budget['max_turns']} "
+                            f"frame={frame} tool={action.get('tool')!r} "
+                            f"detail={json.dumps({k: v for k, v in action.items() if k != 'tool'}, ensure_ascii=False)[:200]}")
+                    except Exception:  # noqa: BLE001 - logging must never break a run
+                        pass
                 tool = str(action.get("tool") or "")
 
                 if tool in {"answer", "verdict"}:
                     submission = {"status": str(action.get("status") or "UNKNOWN").upper(),
                                   "claim": str(action.get("claim") or "")[:1000],
                                   "cites": action.get("cites") or []}
+                    # A state-only atom cannot be decided by a narrative, and the exit gate would
+                    # downgrade this answer anyway. Refusing it HERE and saying what to do instead
+                    # turns a wasted run into a retry the agent can act on: otherwise it submits,
+                    # the run ends, and the atom is UNKNOWN for a reason the agent never saw.
+                    if (submission["status"] in {"PASS", "FAIL"}
+                            and _is_state_only(atom, required_kinds)
+                            and used["turns"] < budget["max_turns"]):
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "state_verdict_needs_predicate"})
+                        last_results = [{"rejected": (
+                            "this atom must be decided by exported state, so a status you write "
+                            "yourself cannot be accepted -- only the HOST evaluating a predicate "
+                            "can. Use {\"tool\": \"assert\", \"expr\": \"S.<field> <comparison>\", "
+                            "\"claim\": \"...\", \"cites\": [...]} now, citing the state readings "
+                            "you already have. You still have turns.")}]
+                        continue
                     # An UNKNOWN that names what it could not see is a request for more work, not
                     # a final answer -- as long as turns remain. Measured on T023: the agent said
                     # "the cited frame does not clearly confirm the required golden glow" and
@@ -786,13 +825,29 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                       "citations_ok": citation_check["ok"],
                                       "citations_why": citation_check["why"]}
                             last_results.append(record)
-                            if status in {"PASS", "FAIL"} and citation_check["ok"]:
-                                answer = {"status": status,
-                                          "claim": str(action.get("claim") or "")[:1000],
-                                          "cites": cites,
-                                          "verdict_basis": "host_evaluated_predicate",
-                                          "predicate": record}
-                                break
+                            decisive = status in {"PASS", "FAIL"}
+                            if decisive and citation_check["ok"]:
+                                # The mechanical half proved what the predicate RETURNED. It
+                                # cannot see that the predicate is a tautology or is about a
+                                # different quantity, so the semantic half runs before the value
+                                # is allowed to mean anything.
+                                audit = await _audit_predicate(
+                                    model_call=model_call, harness_id=harness_id, timeout=timeout,
+                                    atom=atom, expr=expr, observed=now)
+                                record["predicate_audit"] = audit
+                                transcript.append({"turn": used["turns"], "action": action,
+                                                   "predicate_audit": audit})
+                                if audit["ok"]:
+                                    answer = {"status": status,
+                                              "claim": str(action.get("claim") or "")[:1000],
+                                              "cites": cites,
+                                              "verdict_basis": "host_evaluated_predicate",
+                                              "predicate": record}
+                                    break
+                                status, unknown_reason = "UNKNOWN", (
+                                    "predicate_not_faithful: " + str(audit["why"])[:200])
+                                record["status"] = status
+                                record["unknown_reason"] = unknown_reason
                             if status == "UNKNOWN":
                                 last_results.append({
                                     "note": "the host did not accept a verdict from this "
@@ -959,6 +1014,62 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
             "ledger": ledger.to_json(), "budget_used": used, "budget": budget,
             "turns": used["turns"], "error": error, "transcript": transcript,
             "screenshots": [e.payload for e in ledger.entries if e.kind == "screenshot"]}
+
+
+PREDICATE_AUDIT_PROMPT = """You check whether a JavaScript predicate is a FAITHFUL formalisation of a requirement.
+
+You are NOT asked whether the requirement holds. You are asked one narrow question: if the
+predicate returns true, does that establish the requirement as written -- or could the predicate
+be true while the requirement is false?
+
+Flag these, all of which I have measured models writing:
+  - a predicate that is true regardless of the game (a field compared to an impossible value, a
+    tautology, a length check on something that always exists);
+  - a predicate about a DIFFERENT quantity than the requirement names;
+  - a predicate so weak that the requirement could fail while it holds ("the ball exists" for
+    "the tip lands short");
+  - a predicate that hard-codes the observation instead of expressing the condition.
+
+Reply with JSON only:
+{"faithful": "yes" | "no" | "unclear",
+ "requirement_it_actually_checks": "one sentence: what this predicate really establishes",
+ "why": "one sentence naming the gap, or why there is none"}"""
+
+
+async def _audit_predicate(*, model_call, harness_id, timeout, atom, expr, observed) -> dict:
+    """Ask whether the predicate means what the atom says, before its value is published.
+
+    The mechanical half of this channel proves only that a predicate returned a value at a
+    moment. It cannot see that ``S.score_a >= 0`` is always true, or that a predicate about the
+    score is being used for a requirement about ball speed: both are well-formed and both were
+    written by real runs. This is the semantic half, and it fails closed.
+    """
+    requirement = (atom.get("check") or atom.get("expect") or "")[:1200]
+    contract = (atom or {}).get("contract") or {}
+    if not requirement and contract.get("expected"):
+        requirement = str(contract["expected"])[:1200]
+    prompt = (PREDICATE_AUDIT_PROMPT
+              + "\n\n=== REQUIREMENT (the atom's own text) ===\n" + requirement
+              + "\n\n=== PREDICATE ===\n" + expr[:800]
+              + "\n\n=== VALUE IT RETURNED, AT THE MOMENT OF THE CLAIM ===\n"
+              + json.dumps(observed, ensure_ascii=False)[:400])
+    try:
+        reply = await model_call({"system": PREDICATE_AUDIT_PROMPT,
+                                  "messages": [{"role": "user", "content": prompt}]},
+                                 harness_id, timeout)
+        verdict = parse_model_json(reply, "predicate audit")
+    except Exception as error:  # noqa: BLE001 - an audit that cannot run must not pass a claim
+        return {"ok": False, "why": f"the predicate audit could not run: "
+                                    f"{type(error).__name__}: {error}"[:200]}
+    faithful = str(verdict.get("faithful") or "").lower()
+    if faithful != "yes":
+        return {"ok": False,
+                "why": ("the predicate is not a faithful formalisation of the requirement: "
+                        + str(verdict.get("why") or verdict.get("requirement_it_actually_checks")
+                              or faithful)[:300])}
+    return {"ok": True,
+            "actually_checks": str(verdict.get("requirement_it_actually_checks") or "")[:300],
+            "why": str(verdict.get("why") or "faithful")[:300]}
 
 
 def _is_state_only(atom, required_kinds) -> bool:
