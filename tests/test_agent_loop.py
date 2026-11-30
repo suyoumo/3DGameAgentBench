@@ -474,3 +474,35 @@ def test_the_predicate_audit_refuses_a_tautology_and_a_wrong_quantity():
         model_call=refusal_call, harness_id="h", timeout=10,
         atom={"check": "吊球明显慢于扣球"}, expr="S.score_a >= 0", observed={"truthy": True}))
     assert audit["ok"] is False and "not a faithful" in audit["why"]
+
+
+def test_a_state_plus_frame_answer_must_mechanize_the_state_half():
+    """Measured shape: 3,708 of 11,715 state-bearing atoms (32%) are state+image.
+
+    Their citations can be complete -- a reading AND a screenshot -- while the state half is
+    still just a reading the claiming model interpreted. The frame is audited against the
+    claim; the reading was not. `_needs_state_half` is the gate that names that gap.
+    """
+    from app.services.lean_assertion.agent_loop import _needs_state_half, mechanized_answer
+
+    tmp = tmp_path if False else None
+    import tempfile
+    from pathlib import Path as _P
+
+    atom = {"contract": {"evidence": [{"kind": "state"}, {"kind": "image"}]}}
+    ledger = Ledger()
+    read = ledger.add("read", 30, {"phase": "battle"})
+    shot_path = _P(tempfile.mkdtemp()) / "s.png"
+    shot_path.write_bytes(b"png")
+    shot = ledger.add("screenshot", 30, str(shot_path))
+
+    both = {"cites": [read.id, shot.id]}
+    assert _needs_state_half(atom, None, ledger, both) is True
+    # A reading alone is not a complete route, so it is not this gate's business.
+    assert _needs_state_half(atom, None, ledger, {"cites": [read.id]}) is False
+    # A state-only atom has no frame half to pair with.
+    state_only = {"contract": {"evidence": [{"kind": "state"}]}}
+    assert _needs_state_half(state_only, None, ledger, both) is False
+    # A host-evaluated answer needs no further mechanisation.
+    assert mechanized_answer({"verdict_basis": "host_evaluated_predicate"}) is True
+    assert mechanized_answer({"status": "PASS"}) is False

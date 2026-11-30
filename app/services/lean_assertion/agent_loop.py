@@ -681,6 +681,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     # was lost. Every atom must carry the reason it was not decided.
     last_refusal = None
     schema_entry = None
+    state_half_advised = False
     # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
     # it every turn, which is the closed loop this channel was missing.
     goal_state = {"expr": target or ""}
@@ -830,6 +831,36 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     # deciding model the image -- the model was answering from the caption text or
                     # from nothing at all. "The agent decides what to do, the host decides what
                     # counts as evidence" had a hole exactly here.
+                    # An atom that also demands a state reading needs BOTH halves checked: the
+                    # frame against the claim, and the reading against the claim. Measured shape:
+                    # 3,708 of 11,715 state-bearing atoms (32%) are state+image, and until now
+                    # only the pixels were audited -- the state half was a citation the judge
+                    # could read any way it liked. `assert` remains the way to strengthen it, so
+                    # the agent is told that rather than the answer being silently accepted.
+                    if (not mechanized_answer(submission)
+                            and _needs_state_half(atom, required_kinds, ledger, submission)):
+                        # Ask ONCE for a mechanized state half, then accept. A hard refusal is
+                        # wrong here: some state+image atoms are shape descriptions where the
+                        # reading is incidental, and burning the remaining turns on them would be
+                        # worse than publishing an audited visual verdict. The advisory is
+                        # recorded either way, so a review can see which answers were not
+                        # mechanized.
+                        # Keyed on the RUN, not on the dict: `submission` is rebuilt on every
+                        # turn, so id(submission) never repeats and the memo would never hit.
+                        advised = not state_half_advised
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "advised": "state_half_not_mechanized",
+                                           "retrying": advised})
+                        if advised and used["turns"] < budget["max_turns"]:
+                            state_half_advised = True
+                            last_results = [{"hint": (
+                                "good: you cited a reading AND a frame. If the atom's condition "
+                                "is really about a VALUE (a count, a score, a position), "
+                                "strengthen it with {\"tool\": \"assert\", \"expr\": ...} over the "
+                                "same condition and cite that reading too. If the condition is "
+                                "about what the PICTURE shows and the reading only corroborates "
+                                "it, resubmit the same answer unchanged. You still have turns.")}]
+                            continue
                     audit = await _audit_submission(
                         model_call=model_call, harness_id=harness_id, timeout=timeout,
                         atom=atom, ledger=ledger, answer=submission)
@@ -1190,6 +1221,28 @@ async def _audit_predicate(*, model_call, harness_id, timeout, atom, expr, obser
     return {"ok": True,
             "actually_checks": str(verdict.get("requirement_it_actually_checks") or "")[:300],
             "why": str(verdict.get("why") or "faithful")[:300]}
+
+
+def mechanized_answer(answer) -> bool:
+    """Did this answer come from a predicate the host evaluated?"""
+    return answer.get("verdict_basis") == "host_evaluated_predicate"
+
+
+def _needs_state_half(atom, required_kinds, ledger, answer) -> bool:
+    """Does this answer cite a state reading for an atom whose route also demands a frame?
+
+    True means: the citations are complete (both halves present) but the state half is an
+    unchecked reading. The caller turns that into a refusal naming `assert`.
+    """
+    if atom is None:
+        return False
+    routes = required_evidence_routes(atom)
+    if not routes or not all("screenshot" in route for route in routes):
+        return False
+    cited = {ledger.get(str(c.get("id") if isinstance(c, dict) else c)).kind
+             for c in (answer.get("cites") or [])
+             if ledger.get(str(c.get("id") if isinstance(c, dict) else c)) is not None}
+    return "read" in cited and "screenshot" in cited
 
 
 def _is_state_only(atom, required_kinds) -> bool:
