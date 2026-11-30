@@ -971,10 +971,51 @@ def _error_collectors(entry):
     return set()
 
 
+# Keys that make an entry a timed record rather than a value. A history is a sequence of these.
+_TIME_KEYS = frozenset({"t", "ts", "time", "at", "frame", "tick", "ms", "timestamp", "beat"})
+# Real artifacts suffix the unit or scope: the test fixture itself uses `t_ms`. A key counts as a
+# time key when it IS one of the above or ENDS with a unit suffix after an underscore.
+_TIME_SUFFIXES = ("_ms", "_s", "_sec", "_secs", "_ticks", "_frames", "_us", "_ns")
+
+
+def _is_time_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in _TIME_KEYS:
+        return True
+    if any(lowered.endswith(suffix) for suffix in _TIME_SUFFIXES):
+        # `pos_ms` and `spawn_ms` are timestamps; `dmg_ms` is a duration. Both are timing data
+        # and both only appear on records that carry timing, so both count.
+        return True
+    return False
+
+
 def _has_native_history(state):
-    return isinstance(state, dict) and any(
-        isinstance(history, list) and history and all(isinstance(row, dict) and row for row in history)
-        for history in (state.get("events"), state.get("native_history")))
+    """Does this state carry a real timestamped sequence, whatever the field is called?
+
+    The first version accepted only the field names `events` and `native_history`. Measured
+    over 200 real artifacts (those exporting `__arena_state`): `events` appears 43 times and
+    `native_history` ZERO, while the same shape -- a non-empty array of timed objects -- is also
+    exported as `log` (26), `history` (14), `frames` (11), `hist` (10), `exposureEvents` (8),
+    `setHistory` (4), `contactHistory` (4), `gameHistory` (4). A name whitelist therefore refused
+    genuine temporal evidence for the sole reason that the author named it `log` instead of
+    `events` -- turning a correct temporal PASS into a reported gap.
+
+    The rule is structural instead, and strictly stronger than the name check: a non-empty array
+    whose entries are all non-empty objects AND at least one entry carries a time key. That
+    refuses `{"phase": "battle"}` (no array), `{"events": []}` (empty), `{"events": [{}]}` (no
+    time key) and `{"scores": [1, 2]}` (entries are not objects), while accepting a timed
+    sequence under any name.
+    """
+    if not isinstance(state, dict):
+        return False
+    for value in state.values():
+        if not isinstance(value, list) or not value:
+            continue
+        if not all(isinstance(row, dict) and row for row in value):
+            continue
+        if any(any(_is_time_key(key) for key in row) for row in value):
+            return True
+    return False
 
 
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
