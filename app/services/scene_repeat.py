@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from app.services.atomic_scene import _UNJUDGED_GAP_REASONS
 from app.services.judge_repeat_metrics import summarize_atoms, summarize_repeats
 
 
@@ -190,7 +191,14 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
         parent.update(
             required_case_count=len(required), completed_case_count=len(required) - len(incomplete),
             missing_case_ids=incomplete, judgments_completed=(
-                bool(required) and not incomplete and not parent.get("unresolved_requirement_count")))
+                bool(required) and not incomplete and not parent.get("unresolved_requirement_count")),
+            # Fusion may replace a FAIL with UNKNOWN, so re-read the fused statuses here.
+            # A sibling that was never testable (unplannable route, unresolved spec, missing
+            # capability) is a test-design gap, not an unjudged case: the run stays incomplete.
+            decided_by_required_failure=(
+                any(part.get("status") == "FAIL" for part in required)
+                and not parent.get("unresolved_requirement_count")
+                and not any(part.get("unknown_reason") in _UNJUDGED_GAP_REASONS for part in required)))
     repeat_summary = {
         # Compatibility keys from summarize_atoms (atom_count, *_atoms, etc.)
         # count executed atom/case pairs here, not distinct rubric atoms. In the

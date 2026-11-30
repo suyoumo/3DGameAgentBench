@@ -1,0 +1,541 @@
+{
+ "source": "T149 cp5 per-parent pilot, task 805cf392-b251-4f04-8e59-28526f4aa3c6, parents/<NNN>/parent-outcome.json result rows (2026-11-25). Trimmed to the fields re-acquisition reads; texts unchanged.",
+ "rows": {
+  "001": {
+   "criterion_id": "C5#R01",
+   "passed": false,
+   "evidence_type": "undiscover",
+   "scene_status": "UNKNOWN",
+   "judge_reasoning": "T149.cp5.C5#R01.a01/default [PASS]: The original source defines REST_LENGTH as 1.0 and consumes it in the adjacent-particle correction inside bridge 1's constraint iterations. The animation calls that simulation and exports the same particles as ropeParticles. After the first 60-second wait, the native state still identifies the ten bridge 1 particles, with fixed endpoints at (-5, 10, 0) and (5, 10, 0). The subsequent designed-sag adjustment is present, but the contract asks for the nominal constraint target rather than the resulting segment lengths.\nT149.cp5.C5#R01.a02/default [UNKNOWN]: The original and subsequent observations show the bridge unloaded and intact. Its sampled particle positions are close over the two waits, although small x-coordinate changes remain: particle 1 is approximately -3.880550 at the first sample and -3.880547 at the last. The approximately one-second samples can miss or alias motion between reads, and they contain no velocity history. They therefore do not establish that natural evolution has reached rest or ceased oscillating; the small observed changes alone also do not establish a violation.",
+   "required_case_count": 2,
+   "completed_case_count": 2,
+   "judgments_completed": true,
+   "unresolved_requirement_count": 0,
+   "diagnostics": [
+    {
+     "id": "T149.cp5.C5#R01.a01/default",
+     "criterion_id": "C5#R01",
+     "atom_id": "T149.cp5.C5#R01.a01",
+     "case_id": "default",
+     "scenario_id": "bridge1_rest_and_settling",
+     "status": "PASS",
+     "reasoning": "The original source defines REST_LENGTH as 1.0 and consumes it in the adjacent-particle correction inside bridge 1's constraint iterations. The animation calls that simulation and exports the same particles as ropeParticles. After the first 60-second wait, the native state still identifies the ten bridge 1 particles, with fixed endpoints at (-5, 10, 0) and (5, 10, 0). The subsequent designed-sag adjustment is present, but the contract asks for the nominal constraint target rather than the resulting segment lengths.",
+     "unknown_reason": null,
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "PASS",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R01.a01",
+        "case_id": "default",
+        "status": "PASS",
+        "reasoning": "The original source defines REST_LENGTH as 1.0 and consumes it in the adjacent-particle correction inside bridge 1's constraint iterations. The animation calls that simulation and exports the same particles as ropeParticles. After the first 60-second wait, the native state still identifies the ten bridge 1 particles, with fixed endpoints at (-5, 10, 0) and (5, 10, 0). The subsequent designed-sag adjustment is present, but the contract asks for the nominal constraint target rather than the resulting segment lengths.",
+        "unknown_reason": null
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "PASS",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R01.a01",
+        "case_id": "default",
+        "status": "PASS",
+        "reasoning": "The original source defines REST_LENGTH as 1.0 and consumes it in bridge 1's intact adjacent-particle constraint correction. The animation loop calls that simulation and exports the same bridge 1 particles as ropeParticles. The original and later native observations contain those ten particles; their actual distances are not used as the nominal parameter oracle. The subsequent designed-sag adjustment does not change the nominal value consumed by the constraint pass.",
+        "unknown_reason": null
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "PASS",
+       "PASS"
+      ]
+     }
+    },
+    {
+     "id": "T149.cp5.C5#R01.a02/default",
+     "criterion_id": "C5#R01",
+     "atom_id": "T149.cp5.C5#R01.a02",
+     "case_id": "default",
+     "scenario_id": "bridge1_rest_and_settling",
+     "status": "UNKNOWN",
+     "reasoning": "The original and subsequent observations show the bridge unloaded and intact. Its sampled particle positions are close over the two waits, although small x-coordinate changes remain: particle 1 is approximately -3.880550 at the first sample and -3.880547 at the last. The approximately one-second samples can miss or alias motion between reads, and they contain no velocity history. They therefore do not establish that natural evolution has reached rest or ceased oscillating; the small observed changes alone also do not establish a violation.",
+     "unknown_reason": "insufficient_evidence",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R01.a02",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The original and subsequent observations show the bridge unloaded and intact. Its sampled particle positions are close over the two waits, although small x-coordinate changes remain: particle 1 is approximately -3.880550 at the first sample and -3.880547 at the last. The approximately one-second samples can miss or alias motion between reads, and they contain no velocity history. They therefore do not establish that natural evolution has reached rest or ceased oscillating; the small observed changes alone also do not establish a violation.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R01.a02",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The native observations show an unloaded, intact bridge on the title screen over roughly two minutes. Particle positions remain close, but they are not exactly identical: for example, particle 1's x coordinate is approximately -3.880550 at the first sample and -3.880547 at the last. One-second samples and capture gaps can miss or alias motion between reads, and no native velocity or trajectory history establishes that oscillation has ceased. The contract supplies no stillness threshold with which to resolve the residual variation.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "UNKNOWN",
+       "UNKNOWN"
+      ]
+     }
+    }
+   ]
+  },
+  "003": {
+   "criterion_id": "C5#R06",
+   "passed": false,
+   "evidence_type": "undiscover",
+   "scene_status": "UNKNOWN",
+   "judge_reasoning": "T149.cp5.C5#R06.a01/default [UNKNOWN]: Independent judgments disagree: PASS, UNKNOWN.",
+   "required_case_count": 1,
+   "completed_case_count": 1,
+   "judgments_completed": true,
+   "unresolved_requirement_count": 0,
+   "diagnostics": [
+    {
+     "id": "T149.cp5.C5#R06.a01/default",
+     "criterion_id": "C5#R06",
+     "atom_id": "T149.cp5.C5#R06.a01",
+     "case_id": "default",
+     "scenario_id": "bridge2_unloaded_period",
+     "status": "UNKNOWN",
+     "reasoning": "Independent judgments disagree: PASS, UNKNOWN.",
+     "unknown_reason": "repeat_disagreement",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "PASS",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R06.a01",
+        "case_id": "default",
+        "status": "PASS",
+        "reasoning": "The sampled bridge 2 center particle has three successive positive peaks near page times 1.142, 5.131, and 9.107 seconds, with z values approximately 1.477, 1.477, and 1.476. Their adjacent intervals are approximately 3.990 and 3.975 seconds, averaging 3.982 seconds, within [3.5, 4.5] seconds. The intervening samples show troughs between the peaks; the sampled player and crate load flags remain false and the bridge remains intact.",
+        "unknown_reason": null,
+        "temporal_evidence": {
+         "basis": "sampled_state",
+         "reasoning": "During the native 30-second wait, timed state observations sampled the center position approximately every 53–55 ms. The cited peaks and intervening troughs establish three consecutive cycles over the approximately 1.14–9.11-second measurement window. Sampling uncertainty is small relative to the allowed period range."
+        }
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R06.a01",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The sampled bridge 2 center z values have apparent successive peaks near page times 1.142 s, 5.131 s, and 9.107 s, giving an average sampled peak interval of about 3.98 s, within the required 3.5–4.5 s range. The sampled states show no player or crate 2 on bridge 2 and no broken segments. However, the observations do not include windActive or another native measurement establishing that wind remained active during the interval; oscillation alone does not establish the force condition.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "PASS",
+       "UNKNOWN"
+      ]
+     }
+    }
+   ]
+  },
+  "004": {
+   "criterion_id": "C5#R07",
+   "passed": false,
+   "evidence_type": "scene_harness",
+   "scene_status": "FAIL",
+   "judge_reasoning": "T149.cp5.C5#R07.a01/default [FAIL]: The title-screen observations show bridge 2 intact and unloaded, with wind active. The sampled center-particle trajectory includes repeated oscillations over more than three cycles. At sample 51, its z coordinate is approximately -1.477u, below the permitted -1.0u lower bound.\nT149.cp5.C5#R07.a02/default [UNKNOWN]: The sampled unloaded trajectory contains repeated cycles, and the observed positive peaks are approximately 1.477u, below 4.0u. However, the roughly 50 ms state samples do not capture every physics update or establish the exact maximum between observations. The frozen contract requires the maximum over the complete trajectory, and its evidence route does not authorize source-supported interpolation.",
+   "required_case_count": 2,
+   "completed_case_count": 2,
+   "judgments_completed": true,
+   "unresolved_requirement_count": 0,
+   "diagnostics": [
+    {
+     "id": "T149.cp5.C5#R07.a01/default",
+     "criterion_id": "C5#R07",
+     "atom_id": "T149.cp5.C5#R07.a01",
+     "case_id": "default",
+     "scenario_id": "bridge2_unloaded_sway",
+     "status": "FAIL",
+     "reasoning": "The title-screen observations show bridge 2 intact and unloaded, with wind active. The sampled center-particle trajectory includes repeated oscillations over more than three cycles. At sample 51, its z coordinate is approximately -1.477u, below the permitted -1.0u lower bound.",
+     "unknown_reason": null,
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "FAIL",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R07.a01",
+        "case_id": "default",
+        "status": "FAIL",
+        "reasoning": "The title-screen observations show bridge 2 intact and unloaded, with wind active. The sampled center-particle trajectory includes repeated oscillations over more than three cycles. At sample 51, its z coordinate is approximately -1.477u, below the permitted -1.0u lower bound.",
+        "unknown_reason": null
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "FAIL",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R07.a01",
+        "case_id": "default",
+        "status": "FAIL",
+        "reasoning": "During the unloaded title-screen wait, the bridge 2 center particle was observed at z = -1.0852 u, below the permitted -1.0 u lower bound. The sampled trajectory spans more than three oscillations; the observed violation does not depend on estimating an extremum between samples.",
+        "unknown_reason": null
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "FAIL",
+       "FAIL"
+      ]
+     }
+    },
+    {
+     "id": "T149.cp5.C5#R07.a02/default",
+     "criterion_id": "C5#R07",
+     "atom_id": "T149.cp5.C5#R07.a02",
+     "case_id": "default",
+     "scenario_id": "bridge2_unloaded_sway",
+     "status": "UNKNOWN",
+     "reasoning": "The sampled unloaded trajectory contains repeated cycles, and the observed positive peaks are approximately 1.477u, below 4.0u. However, the roughly 50 ms state samples do not capture every physics update or establish the exact maximum between observations. The frozen contract requires the maximum over the complete trajectory, and its evidence route does not authorize source-supported interpolation.",
+     "unknown_reason": "insufficient_evidence",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R07.a02",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The sampled unloaded trajectory contains repeated cycles, and the observed positive peaks are approximately 1.477u, below 4.0u. However, the roughly 50 ms state samples do not capture every physics update or establish the exact maximum between observations. The frozen contract requires the maximum over the complete trajectory, and its evidence route does not authorize source-supported interpolation.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R07.a02",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The sampled center-particle values include a positive peak near 1.477 u, within the 4.0 u upper bound. The 50 ms observations leave gaps between updates, however, so they do not establish the actual maximum across the required complete trajectory. The frozen contract does not authorize source-supported interpolation.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "UNKNOWN",
+       "UNKNOWN"
+      ]
+     }
+    }
+   ]
+  },
+  "008": {
+   "criterion_id": "C5#R11",
+   "passed": false,
+   "evidence_type": "undiscover",
+   "scene_status": "UNKNOWN",
+   "judge_reasoning": "T149.cp5.C5#R11.a01/default [UNKNOWN]: The new game started and native movement and push inputs were recorded. The player subsequently attempted bridge 1 with the crate still on it, the bridge broke, and the run ended at 0 seconds with bridgesCrossed still 0 and the player at x=-8. Long adaptive decision gaps consumed substantial game time, and the recorded attempt did not establish the conservative route through all three bridges. The terminal loss therefore does not establish that the intended route cannot be completed.\nT149.cp5.C5#R11.a02/default [UNKNOWN]: The terminal state and HUD show 0 seconds and a loss, rather than a completion. There is no completion-time timeRemaining value to compare with the required minimum of 60 seconds.\nT149.cp5.C5#R11.a03/default [UNKNOWN]: The required completion was not reached. At the loss, current bridgesBroken is [true,false,false] and the cumulative break count is 2; those values do not provide the requested completion observation. The frozen description also conflicts with its endpoint-flag oracle because reconstructed flags are cleared.\nT149.cp5.C5#R11.a04/default [UNKNOWN]: The completion prerequisite was not reached. The final state has finalGrade=null and the rendered banner says TIME'S UP, so there is no completed-run grade or settlement display to assess against A.",
+   "required_case_count": 4,
+   "completed_case_count": 4,
+   "judgments_completed": true,
+   "unresolved_requirement_count": 0,
+   "diagnostics": [
+    {
+     "id": "T149.cp5.C5#R11.a01/default",
+     "criterion_id": "C5#R11",
+     "atom_id": "T149.cp5.C5#R11.a01",
+     "case_id": "default",
+     "scenario_id": "conservative_run",
+     "status": "UNKNOWN",
+     "reasoning": "The new game started and native movement and push inputs were recorded. The player subsequently attempted bridge 1 with the crate still on it, the bridge broke, and the run ended at 0 seconds with bridgesCrossed still 0 and the player at x=-8. Long adaptive decision gaps consumed substantial game time, and the recorded attempt did not establish the conservative route through all three bridges. The terminal loss therefore does not establish that the intended route cannot be completed.",
+     "unknown_reason": "insufficient_evidence",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a01",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The new game started and native movement and push inputs were recorded. The player subsequently attempted bridge 1 with the crate still on it, the bridge broke, and the run ended at 0 seconds with bridgesCrossed still 0 and the player at x=-8. Long adaptive decision gaps consumed substantial game time, and the recorded attempt did not establish the conservative route through all three bridges. The terminal loss therefore does not establish that the intended route cannot be completed.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a01",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The native attempt started, but the crate remained on bridge 1 when the player entered it, and the bridge broke. The run eventually ended with gameState lost, timeRemaining 0, player x = -8, and bridgesCrossed = 0. Long intervals also elapsed between adaptive decisions while the game continued. This failed attempt does not establish whether the specified conservative route can be completed; the recorded decision latency and incomplete route cannot themselves establish an artifact failure.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "UNKNOWN",
+       "UNKNOWN"
+      ]
+     }
+    },
+    {
+     "id": "T149.cp5.C5#R11.a02/default",
+     "criterion_id": "C5#R11",
+     "atom_id": "T149.cp5.C5#R11.a02",
+     "case_id": "default",
+     "scenario_id": "conservative_run",
+     "status": "UNKNOWN",
+     "reasoning": "The terminal state and HUD show 0 seconds and a loss, rather than a completion. There is no completion-time timeRemaining value to compare with the required minimum of 60 seconds.",
+     "unknown_reason": "unmet_completion_precondition",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a02",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The terminal state and HUD show 0 seconds and a loss, rather than a completion. There is no completion-time timeRemaining value to compare with the required minimum of 60 seconds.",
+        "unknown_reason": "unmet_completion_precondition"
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a02",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "There is no completion-time timeRemaining or completion HUD to compare with the ≥60-second requirement. The observed run ended in loss at 0 seconds without completing the route; it does not establish the remaining time of a completed conservative run.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "UNKNOWN",
+       "UNKNOWN"
+      ]
+     }
+    },
+    {
+     "id": "T149.cp5.C5#R11.a03/default",
+     "criterion_id": "C5#R11",
+     "atom_id": "T149.cp5.C5#R11.a03",
+     "case_id": "default",
+     "scenario_id": "conservative_run",
+     "status": "UNKNOWN",
+     "reasoning": "The required completion was not reached. At the loss, current bridgesBroken is [true,false,false] and the cumulative break count is 2; those values do not provide the requested completion observation. The frozen description also conflicts with its endpoint-flag oracle because reconstructed flags are cleared.",
+     "unknown_reason": "unmet_completion_precondition_and_ambiguous_specification",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a03",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The required completion was not reached. At the loss, current bridgesBroken is [true,false,false] and the cumulative break count is 2; those values do not provide the requested completion observation. The frozen description also conflicts with its endpoint-flag oracle because reconstructed flags are cleared.",
+        "unknown_reason": "unmet_completion_precondition_and_ambiguous_specification"
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a03",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The required endpoint after reaching the destination was not observed. During this unsuccessful run, bridgesBrokenCount reached 2, while the current bridge flags had cleared after the first reconstruction and later showed bridge 1 broken again. These observations do not supply the specified bridgesBroken count at completion.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "UNKNOWN",
+       "UNKNOWN"
+      ]
+     }
+    },
+    {
+     "id": "T149.cp5.C5#R11.a04/default",
+     "criterion_id": "C5#R11",
+     "atom_id": "T149.cp5.C5#R11.a04",
+     "case_id": "default",
+     "scenario_id": "conservative_run",
+     "status": "UNKNOWN",
+     "reasoning": "The completion prerequisite was not reached. The final state has finalGrade=null and the rendered banner says TIME'S UP, so there is no completed-run grade or settlement display to assess against A.",
+     "unknown_reason": "unmet_completion_precondition",
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a04",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The completion prerequisite was not reached. The final state has finalGrade=null and the rendered banner says TIME'S UP, so there is no completed-run grade or settlement display to assess against A.",
+        "unknown_reason": "unmet_completion_precondition"
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "UNKNOWN",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.C5#R11.a04",
+        "case_id": "default",
+        "status": "UNKNOWN",
+        "reasoning": "The prerequisite of completing all three bridges and reaching the destination was not established. At the observed loss, finalGrade was null and the rendered banner said TIME'S UP; neither is a completion result from which to judge the required A grade.",
+        "unknown_reason": "insufficient_evidence"
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "UNKNOWN",
+       "UNKNOWN"
+      ]
+     }
+    }
+   ]
+  },
+  "012": {
+   "criterion_id": "H03",
+   "passed": true,
+   "evidence_type": "scene_harness",
+   "scene_status": "PASS",
+   "judge_reasoning": "T149.cp5.H03.a01/default [PASS]: In the first trial, the playing-state observation places the player behind crate 1 at a horizontal distance of 1.3668u with facing dot 1. The native E hold lasted at least 3.001s, and the crate moved from x=-6 to x=-4.9996, a displacement of at least 1.0004u. After reload, the second trial independently established a distance of 1.336u and facing dot 1; its E hold lasted at least 3.001s and the crate moved from x=-6 to x=-4.9997, at least 1.0003u. Each exceeds the required 0.5u.",
+   "required_case_count": 1,
+   "completed_case_count": 1,
+   "judgments_completed": true,
+   "unresolved_requirement_count": 0,
+   "diagnostics": [
+    {
+     "id": "T149.cp5.H03.a01/default",
+     "criterion_id": "H03",
+     "atom_id": "T149.cp5.H03.a01",
+     "case_id": "default",
+     "scenario_id": "two_native_push_trials",
+     "status": "PASS",
+     "reasoning": "In the first trial, the playing-state observation places the player behind crate 1 at a horizontal distance of 1.3668u with facing dot 1. The native E hold lasted at least 3.001s, and the crate moved from x=-6 to x=-4.9996, a displacement of at least 1.0004u. After reload, the second trial independently established a distance of 1.336u and facing dot 1; its E hold lasted at least 3.001s and the crate moved from x=-6 to x=-4.9997, at least 1.0003u. Each exceeds the required 0.5u.",
+     "unknown_reason": null,
+     "judgment_completed": true,
+     "repeat_judgments": [
+      {
+       "repeat_index": 1,
+       "verdict": "PASS",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.H03.a01",
+        "case_id": "default",
+        "status": "PASS",
+        "reasoning": "In the first trial, the playing-state observation places the player behind crate 1 at a horizontal distance of 1.3668u with facing dot 1. The native E hold lasted at least 3.001s, and the crate moved from x=-6 to x=-4.9996, a displacement of at least 1.0004u. After reload, the second trial independently established a distance of 1.336u and facing dot 1; its E hold lasted at least 3.001s and the crate moved from x=-6 to x=-4.9997, at least 1.0003u. Each exceeds the required 0.5u.",
+        "unknown_reason": null
+       }
+      },
+      {
+       "repeat_index": 2,
+       "verdict": "PASS",
+       "judgment_completed": true,
+       "raw_judgment": {
+        "atom_id": "T149.cp5.H03.a01",
+        "case_id": "default",
+        "status": "PASS",
+        "reasoning": "Both native trials began in the playing state with the player behind crate 1, facing it with dot product 1. The respective horizontal distances were 1.3668u and 1.3360u. The recorded E holds lasted at least 3001.649 ms and 3001.172 ms. In the first trial the crate's x position changed from -6 to -4.9995966, a displacement along x of about 1.0004u; in the second it changed from -6 to -4.9996962, about 1.0003u. Each exceeds the required 0.5u displacement.",
+        "unknown_reason": null
+       }
+      }
+     ],
+     "repeat_summary": {
+      "verdicts": [
+       "PASS",
+       "PASS"
+      ]
+     }
+    }
+   ]
+  },
+  "013": {
+   "criterion_id": "H04",
+   "passed": false,
+   "evidence_type": "spec_unavailable",
+   "scene_status": "EVALUATION_BLOCKED",
+   "judge_reasoning": "T149.cp5.H04.a01/default [BLOCKED_ADAPTER]: Not executed: unsafe/invalid evaluator adapter was withheld. The planned 80 ms A turn immediately followed by an 80 ms D turn does not provide a meaningful recovery attempt from the initial crate obstruction. In index.html, updatePlayer cancels both movement coordinates when the player moves closer into the crate collider; a brief turn and return while continuing forward cannot establish that the player cannot recover. The probe is also unconditional even if the first 12 seconds do not establish a qualifying stall. Preserve the continuous-W run, and acquire a bounded native reverse or otherwise effective turning recovery attempt after an observed qualifying stall in a separate acquisition. Record the actual response without treating a failed short turn as proof of unrecoverability.\nT149.cp5.H04.a02/default [BLOCKED_ADAPTER]: Not executed: unsafe/invalid evaluator adapter was withheld. The planned 80 ms A turn immediately followed by an 80 ms D turn does not provide a meaningful recovery attempt from the initial crate obstruction. In index.html, updatePlayer cancels both movement coordinates when the player moves closer into the crate collider; a brief turn and return while continuing forward cannot establish that the player cannot recover. The probe is also unconditional even if the first 12 seconds do not establish a qualifying stall. Preserve the continuous-W run, and acquire a bounded native reverse or otherwise effective turning recovery attempt after an observed qualifying stall in a separate acquisition. Record the actual response without treating a failed short turn as proof of unrecoverability.",
+   "required_case_count": 2,
+   "completed_case_count": 0,
+   "judgments_completed": false,
+   "unresolved_requirement_count": 0,
+   "diagnostics": [
+    {
+     "id": "T149.cp5.H04.a01/default",
+     "criterion_id": "H04",
+     "atom_id": "T149.cp5.H04.a01",
+     "case_id": "default",
+     "scenario_id": "straight_run",
+     "status": "BLOCKED_ADAPTER",
+     "reasoning": "Not executed: unsafe/invalid evaluator adapter was withheld. The planned 80 ms A turn immediately followed by an 80 ms D turn does not provide a meaningful recovery attempt from the initial crate obstruction. In index.html, updatePlayer cancels both movement coordinates when the player moves closer into the crate collider; a brief turn and return while continuing forward cannot establish that the player cannot recover. The probe is also unconditional even if the first 12 seconds do not establish a qualifying stall. Preserve the continuous-W run, and acquire a bounded native reverse or otherwise effective turning recovery attempt after an observed qualifying stall in a separate acquisition. Record the actual response without treating a failed short turn as proof of unrecoverability.",
+     "unknown_reason": null,
+     "judgment_completed": false,
+     "cause": "evaluator_error"
+    },
+    {
+     "id": "T149.cp5.H04.a02/default",
+     "criterion_id": "H04",
+     "atom_id": "T149.cp5.H04.a02",
+     "case_id": "default",
+     "scenario_id": "straight_run",
+     "status": "BLOCKED_ADAPTER",
+     "reasoning": "Not executed: unsafe/invalid evaluator adapter was withheld. The planned 80 ms A turn immediately followed by an 80 ms D turn does not provide a meaningful recovery attempt from the initial crate obstruction. In index.html, updatePlayer cancels both movement coordinates when the player moves closer into the crate collider; a brief turn and return while continuing forward cannot establish that the player cannot recover. The probe is also unconditional even if the first 12 seconds do not establish a qualifying stall. Preserve the continuous-W run, and acquire a bounded native reverse or otherwise effective turning recovery attempt after an observed qualifying stall in a separate acquisition. Record the actual response without treating a failed short turn as proof of unrecoverability.",
+     "unknown_reason": null,
+     "judgment_completed": false,
+     "cause": "evaluator_error"
+    }
+   ]
+  }
+ }
+}

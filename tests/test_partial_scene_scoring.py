@@ -34,6 +34,17 @@ def test_valid_unknown_can_complete_without_claiming_an_exact_score():
     assert (outcome.score_lower, outcome.score_upper) == (0, 1)
 
 
+def test_all_withheld_parents_are_unjudged_scene_results():
+    criteria = [{"id": "a"}, {"id": "b"}]
+    rows = [{"criterion_id": c["id"], "passed": False, "evidence_type": "adapter_withheld",
+             "judgments_completed": True} for c in criteria]
+    outcome, stored = score_run(criteria, rows)
+    assert stored == rows
+    assert outcome.judged == 0 and outcome.not_evaluated == ["a", "b"]
+    assert outcome.evaluation_completed is False and outcome.score is None
+    assert (outcome.score_lower, outcome.score_upper) == (0, 1)
+
+
 def test_parent_zero_keeps_missing_sibling_pending():
     rows = [{"criterion_id": "r1", "passed": False, "evidence_type": "scene_harness",
              "judgments_completed": False, "missing_case_ids": ["r1.a2/default"]}]
@@ -119,3 +130,36 @@ def test_invalid_weight_is_an_unmeasurable_run(weight):
         score_run([{"id": "p", "weight": weight}],
                   [{"criterion_id": "p", "passed": True, "evidence_type": "scene_harness"}])
     assert caught.value.kind == "invalid_weights"
+
+
+def test_failed_required_case_settles_the_clause_despite_a_missing_sibling():
+    """一条必需条件已判失败，条款就定了；缺的兄弟项只可能加分，救不回这条。
+
+    改动前：missing_case_ids 让整条停在未完成，只能给区间分。
+    """
+    rows = [{"criterion_id": "r1", "passed": False, "evidence_type": "scene_harness",
+             "judgments_completed": False, "missing_case_ids": ["r1.a2/default"],
+             "required_case_count": 2, "completed_case_count": 1,
+             "decided_by_required_failure": True}]
+    outcome, _ = score_run([{"id": "r1"}], rows)
+    assert outcome.evaluation_completed is True
+    assert outcome.score == 0 and outcome.score_available is True
+    assert outcome.score_exact is True
+    assert (outcome.score_lower, outcome.score_upper) == (0, 0)
+
+
+def test_missing_sibling_still_blocks_a_parent_that_has_not_failed():
+    rows = [{"criterion_id": "r1", "passed": False, "evidence_type": "undiscover",
+             "judgments_completed": False, "missing_case_ids": ["r1.a2/default"],
+             "required_case_count": 2, "completed_case_count": 1}]
+    outcome, _ = score_run([{"id": "r1"}], rows)
+    assert outcome.evaluation_completed is False and outcome.score is None
+    assert (outcome.score_lower, outcome.score_upper) == (0, 1)
+
+
+def test_decided_failure_only_completes_a_failed_verdict_in_round_summaries():
+    from app.services.trajectory_eval import _judgments_completed
+    row = {"criterion_id": "r1", "passed": False, "evidence_type": "scene_harness",
+           "decided_by_required_failure": True, "missing_case_ids": ["r1.a2/default"]}
+    assert _judgments_completed(row, "FAIL") is True
+    assert _judgments_completed(row, "UNKNOWN") is False

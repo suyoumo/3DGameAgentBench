@@ -40,12 +40,22 @@ def freezes_preparation(scenario):
             and not any(action.kind == "reload" for action in scenario.actions))
 
 
-def freezes_decisions(scenario):
-    """Whether, under freeze_clock=decisions, the host also stops page time between this scene's
-    adaptive decisions: from the end of each fragment until the next fragment's first action.
+def pauses_for_decisions(scenario):
+    """Whether the host may stop this scene's page clock while its acquisition actor decides.
 
-    It applies to every adaptive scene, with or without preparation. Such a scene's actor cannot
-    reload (scene_adaptive.RELOAD_UNAVAILABLE), for the reason freezes_preparation gives.
+    Only an adaptive scene asks a model what to press next, so only there can decision latency be
+    charged to the game's own clock: a game that ends on a timer would otherwise be graded on how
+    fast the actor thinks. A fixed scene's inputs are known before it starts, so nothing but the
+    host's own screenshots separates them and a pause would buy nothing.
+
+
+# #168 introduced this as `freezes_decisions` under a `freeze_clock=decisions` switch; main already
+# provides the same capability as `pauses_for_decisions` under `clock_during_decisions=stopped`.
+# Keeping the alias means #168's call sites and tests work unchanged while there is exactly one
+# implementation -- two copies of "when may the host stop the clock" is how a policy setting ends
+# up honoured in one path and silently ignored in another.
+freezes_decisions = pauses_for_decisions
+
     """
     return scenario.acquisition_mode == "adaptive"
 

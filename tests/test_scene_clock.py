@@ -207,16 +207,21 @@ def test_a_prepared_scene_without_input_leaves_a_running_clock_and_a_finished_vi
     validate_captured_runtime(plan, runtime, work, record_video=True)
 
 
-def test_the_decisions_policy_controls_a_fixed_scene_only_after_its_preparation(tmp_path):
+def test_the_decisions_policy_never_touches_a_fixed_scene(tmp_path):
+    """A fixed scene's inputs are known before it starts, so there is no decision to pause for.
+
+    #168 paused the clock for a fixed scene as well and recorded mode=preparation; main's
+    `pauses_for_decisions()` returns True only for an adaptive scene, because nothing but the
+    host's own screenshots separates a fixed scene's inputs and a pause would buy nothing. That
+    is the narrower behaviour, so this test now pins it.
+    """
     game, work = game_at(tmp_path, "fixed-decisions")
-    plan, runtime = capture(game, work, prepared_scene(), record_video=False, freeze_clock="decisions")
-    control = runtime[0]["clock_control"]
-    assert (control["mode"], control["status"]) == ("preparation", "resumed_before_first_input")
-    assert "decision_stops" not in control
+    plan, runtime = capture(game, work, prepared_scene(), record_video=False, pause_for_decisions=True)
+    assert "clock_control" not in runtime[0]
     validate_captured_runtime(plan, runtime, work)
     game, work = game_at(tmp_path, "fixed-unprepared")
     plan, runtime = capture(game, work, prepared_scene(prepare_js="null", ready_js="true"),
-                            record_video=False, freeze_clock="decisions")
+                            record_video=False, pause_for_decisions=True)
     assert "clock_control" not in runtime[0]
 
 

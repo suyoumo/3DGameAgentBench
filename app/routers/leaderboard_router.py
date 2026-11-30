@@ -204,7 +204,7 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             func.count(),
         )
         .where(JudgeResult.evidence_type.not_in(
-            [EVIDENCE_NOT_EVALUATED, "undiscover", "spec_unavailable"]))
+            [EVIDENCE_NOT_EVALUATED, "undiscover", "spec_unavailable", "adapter_withheld"]))
         .group_by(JudgeResult.run_id)
     )).all()
     for run_id, passed_count, judged_count in rows:

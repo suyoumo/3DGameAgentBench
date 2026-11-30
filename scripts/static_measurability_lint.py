@@ -18,6 +18,8 @@ Rules (grounded in app/services/atomic_scene.py EVIDENCE_CAPABILITIES):
                    endpoint snapshots cannot prove the interior of the interval. [HIGH]
   SEQUENCE_NO_ALIGNMENT temporal_mode=sequence without sampling and without
                    event-kind evidence — ordering cannot be established. [MED]
+  UNBOUND_TEMPORAL_PROSE explicit interval/coverage language without structured
+                   timing metadata. Review the wording; do not infer a route. [MED]
   RESPONSE_DELAY_UNPROVABLE  response_delay is only provable for original
                    page-load (navigation); action-triggered response delay is
                    explicitly non-inferable. Flag unless trigger mentions
@@ -42,6 +44,8 @@ from collections import Counter
 from pathlib import Path
 
 NAV_HINTS = re.compile(r"导航|页面加载|初始加载|navigation|page.?load|刷新|首次打开", re.I)
+INTERVAL_EXPECTATION = re.compile(r"任意时刻|每一帧|\bat all times\b|\bat any (?:time|instant)\b|\bevery frame\b", re.I)
+PEAK_COVERAGE = re.compile(r"采样覆盖[^。；\n]{0,24}连续峰值|\bcover[^.;\n]{0,32}consecutive peaks\b", re.I)
 
 
 def iter_rubric_sets(doc: dict):
@@ -81,6 +85,12 @@ def lint_atom(atom: dict) -> list[tuple[str, str]]:
     if tpl.get("throughout") and not sampling and "event" not in kinds:
         findings.append(("THROUGHOUT_NO_STREAM", "throughout=true 但无采样/事件流；两端快照不能证明区间内部成立"))
 
+    if not (tmode or tpl.get("throughout")) and (
+        INTERVAL_EXPECTATION.search(contract.get("expected") or "")
+        or any(PEAK_COVERAGE.search(text or "") for text in (obs.get("start"), obs.get("sampling")))
+    ):
+        findings.append(("UNBOUND_TEMPORAL_PROSE", "正文要求时序覆盖，但没有结构化时序标记；请核对触发、时钟及采样范围，不自动改规则"))
+
     if evidence and all(not (e.get("requirement") or "").strip() for e in evidence if isinstance(e, dict)):
         findings.append(("NO_EVIDENCE_PLAN", "evidence 条目没有任何获取方案描述"))
     return findings
@@ -88,7 +98,7 @@ def lint_atom(atom: dict) -> list[tuple[str, str]]:
 
 SEVERITY = {"VIDEO_REQUIRES_FRAMES": "MED", "TEMPORAL_NO_CLOCK": "HIGH", "THROUGHOUT_NO_STREAM": "HIGH",
             "SEQUENCE_NO_ALIGNMENT": "MED", "RESPONSE_DELAY_UNPROVABLE": "MED",
-            "NO_EVIDENCE_PLAN": "LOW"}
+            "UNBOUND_TEMPORAL_PROSE": "MED", "NO_EVIDENCE_PLAN": "LOW"}
 
 
 def main():

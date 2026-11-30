@@ -559,7 +559,8 @@ $ARENA_DATA_DIR/trajectories/<report-id>.json
 | `judged_coverage` | 在有规格的项里，实际判定的比例 |
 | `end_to_end_coverage` | 端到端覆盖率（约等于 `spec_coverage × judged_coverage`） |
 | `counts.spec_unavailable` | 因没有冻结规格而无法判定的项数 |
-| `rubrics[].status` | 每个父项的 `pass`/`fail`/`unknown`；`cause` 可标 `spec_unavailable` |
+| `counts.adapter_withheld` | 已有冻结规格、因宿主扣留适配器而未判定的父项数。这些父项的权重计入已覆盖规格权重 |
+| `rubrics[].status` | 每个父项的 `pass`/`fail`/`unknown`，其中 `unknown` 的 `cause` 可标 `spec_unavailable` 或 `adapter_withheld` |
 | `trajectory` | 所有 CP 都有分时才有的轨迹分（CP 等权平均） |
 | `final` | 最后一个 CP 的分数 |
 | `complete` / `finished` | 报告是否完整结束 |

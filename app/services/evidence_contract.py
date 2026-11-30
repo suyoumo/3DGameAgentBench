@@ -99,6 +99,10 @@ EVALUATOR_FILES = (
     "app/services/evaluation_policies.json",
     # The host page-clock control changes what a captured scene's page time means.
     "app/services/scene_clock.py",
+    # Per-parent evidence: scheduling, the worker process and the merged evidence record.
+    "app/services/scene_by_parent.py",
+    "app/services/scene_parent_worker.py",
+    "app/services/scene_parent_merge.py",
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {
@@ -107,12 +111,28 @@ METHOD_MODES = {
     "component_test": "code",
     "manual_source_review": "code",
     "native_scene": "scene",
+    # A lean channel drives the artifact directly (stepped clock, exported state, screenshots)
+    # and writes its own trace instead of a scene plan + runtime pair. Same evidence class as a
+    # scene capture -- a real browser observation -- so it is reported under the scene mode.
+    "lean_channel": "scene",
     "source_runtime": "source_runtime",
     "human_review": "human",
 }
 VERDICTS = {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER", "SPEC_UNAVAILABLE"}
 EXECUTION_STATUSES = {"completed", "blocked_adapter", "unmeasurable", "not_executed", "partial"}
 ADMISSION_STATUSES = {"accepted", "diagnostic", "rejected"}
+# A diagnostic from one of these routes was not produced by the scene plan, so it cannot be
+# described by the scene contract (plan_sha256/runtime_sha256, native event/sample indices).
+# Keyed on both the route label and the scenario id: only state_pass sets evaluator_route, the
+# other channels identify themselves by scenario id alone.
+LEAN_ROUTES = frozenset({"lean_state_assertion", "lean_combined", "lean_visual", "lean_repeated",
+                         "lean_determinism", "lean_geometry"})
+LEAN_SCENARIOS = frozenset({"lean_state_assertion", "combined_state_screenshot", "geometry_probe",
+                            "geometry_proxy", "mechanical", "repeated_run"})
+# The trace each lean channel writes. A lean diagnostic cites one of these by name instead of an
+# event/sample index, because the trace file -- not a scene runtime record -- is its evidence.
+LEAN_TRACE_RECORDS = frozenset({"lean-assertion-trace", "lean-arrival-trace", "combined-log",
+                                "proxy-log", "mechanical-log", "repeated-run-log"})
 REQUIRED_FIELDS = (
     "contract_version", "protocol_version", "evaluation_mode", "evidence_method",
     "evidence_protocol", "judge_model", "judge_harness", "reasoning_effort",
@@ -230,8 +250,15 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
         if ref.get("kind") not in {"state", "event", "geometry", "image"}:
             raise ValueError("unsupported evidence reference kind")
         if "record" in ref:
+            # A scene judgment may only cite a named HOST record of kind event (navigation, the
+            # two error collectors). A lean channel writes its own trace, so the method decides
+            # which record names are legal -- never the judgment, which cannot choose its own
+            # method. Keeping it method-keyed is what stops a scene reply from borrowing a lean
+            # record name to skip the event/sample index requirement.
+            lean_records = LEAN_TRACE_RECORDS if contract["evidence_method"] == "lean_channel" else frozenset()
             if (not {"kind", "record"} <= set(ref) or set(ref) - {"kind", "record", "scenario_id"}
-                    or ref["kind"] != "event" or not isinstance(ref["record"], str) or not ref["record"]):
+                    or (ref["kind"] != "event" and ref["record"] not in lean_records)
+                    or not isinstance(ref["record"], str) or not ref["record"]):
                 raise ValueError("invalid host evidence record")
             continue
         indices = [key for key in ("event_index", "sample_index") if key in ref]
@@ -287,7 +314,17 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             has_source = any(ref.get("kind") == "source" for ref in refs)
             has_runtime = any(ref.get("kind") != "source" for ref in refs)
             temporal = diagnostic.get("temporal_evidence") or {}
-            if diagnostic.get("failure_basis") == "source_proven_missing":
+            # Keyed on the host-written evaluator_route ONLY. A builder chooses scenario ids and
+            # may legitimately name a native scenario "mechanical" or "geometry_probe"; letting
+            # that decide the method would let a native scene reply borrow a lean trace name and
+            # drop its own plan/runtime binding (measured: accepted with plan_sha256=None).
+            if diagnostic.get("evaluator_route") in LEAN_ROUTES:
+                # A lean channel's pass/fail is a real browser observation, but it has no scene
+                # plan or runtime record to describe, and its refs name a channel trace rather
+                # than an event/sample index. Validating them as scene refs would reject every
+                # lean verdict; describing them as such would be false.
+                method = "lean_channel"
+            elif diagnostic.get("failure_basis") == "source_proven_missing":
                 method = "static_source"
             elif temporal.get("basis") == "source_runtime" or (has_source and has_runtime):
                 method = "source_runtime"
@@ -322,8 +359,9 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
                 **identity,
                 "spec_sha256": spec_sha256,
                 "source_sha256": source_sha256,
-                "plan_sha256": plan_sha256,
-                "runtime_sha256": runtime_sha256,
+                # A lean channel is not described by the scene plan/runtime pair it never used.
+                "plan_sha256": None if method == "lean_channel" else plan_sha256,
+                "runtime_sha256": None if method == "lean_channel" else runtime_sha256,
                 "evidence_refs": refs,
                 "observed_verdict": status,
                 "execution_status": execution_status,
