@@ -39,6 +39,8 @@ CHECKPOINT_CAUSES = ("plugin", "native_reach", "evidence", "prerequisite", "spec
 ATOMIC_CAUSES = {
     "unresolved_specification": "specification",
     "unplannable_adapter_route": "native_reach",
+    # This planning pass left the test unbound. Its native reachability is still unknown.
+    "unplannable_capacity": "test_design",
     "unknown_prerequisite": "prerequisite",
 }
 ATOMIC_DEFAULT_CAUSE = "evidence"
@@ -69,6 +71,10 @@ def verdict(result: dict) -> str:
     fusion = result.get("fusion") or {}
     status = fusion.get("scene_status")
     if status not in PUBLISHED_STATUSES:
+        if result.get("evidence_type") == "adapter_withheld":
+            return "EVALUATION_BLOCKED"
+        if result.get("evidence_type") == "spec_unavailable":
+            return "SPEC_UNAVAILABLE"
         status = {"pass": "PASS", "fail": "FAIL", "unknown": "UNKNOWN"}.get(result.get("status"), "UNKNOWN")
     return "UNKNOWN" if status == "UNDISCOVER" else status
 
@@ -76,6 +82,8 @@ def verdict(result: dict) -> str:
 def combine(statuses) -> str:
     """atomic_scene._status / checkpoint_judge.parent_status order, applied to published rows."""
     statuses = set(statuses)
+    if "BLOCKED_ADAPTER" in statuses:
+        statuses.add("EVALUATION_BLOCKED")
     for status in ("FAIL", "EVALUATION_BLOCKED", "UNKNOWN", "SPEC_UNAVAILABLE", "PASS"):
         if status in statuses:
             return status
@@ -137,12 +145,14 @@ def criterion_weights(criteria: list[dict]) -> dict[str, float]:
     return {row["id"]: 1.0 if row.get("weight") is None else float(row["weight"]) for row in criteria}
 
 
-def coverage(items: dict[str, dict], expected: set[str], weights: dict[str, float]) -> dict:
+def coverage(items: dict[str, dict], expected: set[str], weights: dict[str, float], *, unpublished_parents=()) -> dict:
     judged = [record for record in items.values() if record["status"] in JUDGED]
     by_parent: dict[str, list[str]] = {}
     for record in items.values():
         by_parent.setdefault(record["parent"], []).append(record["status"])
     parents_judged = {parent for parent, statuses in by_parent.items() if combine(statuses) in JUDGED}
+    spec_missing = set(unpublished_parents) | {
+        parent for parent, statuses in by_parent.items() if combine(statuses) == "SPEC_UNAVAILABLE"}
     total_weight = sum(weights.values())
     return {
         "items_total": len(expected) or len(items),
@@ -155,8 +165,7 @@ def coverage(items: dict[str, dict], expected: set[str], weights: dict[str, floa
         "weight_judged": sum(weights.get(parent, 1.0) for parent in parents_judged),
         "weight_coverage": (sum(weights.get(parent, 1.0) for parent in parents_judged) / total_weight
                             if total_weight else None),
-        "spec_unavailable_weight": (sum(weights.get(record["parent"], 1.0) for record in items.values()
-                                        if record["status"] == "SPEC_UNAVAILABLE") / total_weight
+        "spec_unavailable_weight": (sum(weights.get(parent, 1.0) for parent in spec_missing) / total_weight
                                     if total_weight else None),
         "unknown_by_cause": {cause: sum(1 for record in items.values() if record["primary_cause"] == cause)
                              for cause in ALL_CAUSES},
@@ -394,7 +403,9 @@ def run_summary(row: dict, task: dict | None, manifest: dict, weights: dict[str,
                                     key=lambda start: (start is not None, start or ""))
         summary["starts"] = sorted({start for item in summary["items"].values() for start in item["starts"]},
                                    key=lambda start: (start is not None, start or ""))
-    summary["coverage"] = coverage(summary["items"], expected, weights)
+    # Unpublished parents have no atomic diagnostics and therefore no item rows.
+    unpublished = {r["criterion_id"] for r in run.get("judge_results") or [] if verdict(r) == "SPEC_UNAVAILABLE"}
+    summary["coverage"] = coverage(summary["items"], expected, weights, unpublished_parents=unpublished)
     summary["evaluation_modes"] = mode_statistics(summary["items"])
     if manifest.get("evidence_contract_version") and (
             summary["coverage"]["item_coverage"] is None or summary["coverage"]["item_coverage"] < 0.60):

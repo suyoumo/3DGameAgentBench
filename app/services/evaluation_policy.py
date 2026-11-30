@@ -18,13 +18,45 @@ DEFAULT = "default"
 SOURCES = ("command_line", "package", "task_rule", "default")
 # The behaviour of a run that carries no policy.
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
-          "shared_trigger_scope": False}
+          "shared_trigger_scope": False, "evidence_unit": "round", "reacquisition": "never",
+          "source_review_view": "serialized", "judging_clauses": "frozen",
+          "clock_during_decisions": "runs"}
 RANGES = {"advisory_model_rounds": range(1, 6)}
-CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation")}
+CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation"),
+           # "round": one plan, adapter and judgment for every parent of the round.
+           # "parent": each parent is planned, captured and judged on its own (scene_by_parent).
+           "evidence_unit": ("round", "parent"),
+           # "undecided": a parent that was judged but not decided is evaluated once more, told which
+           # evidence was missing. Only with per-parent evidence; a decided parent is never repeated.
+           "reacquisition": ("never", "undecided"),
+           # "unset_omitted": the audit reads source-acquisition scenes without the fields the host
+           # has already verified unset, so a serialised default is never mistaken for a binding.
+           "source_review_view": ("serialized", "unset_omitted"),
+           # "parent_anchored": the judge additionally reads the fixed clauses of
+           # atomic_scene.PARENT_ANCHORED_JUDGING_RULES (parent text decides which conditions count;
+           # default numeric reading; sampled and causal evidence). Same text for every task.
+           "judging_clauses": ("frozen", "parent_anchored"),
+           # "stopped": while an adaptive acquisition actor decides what to press next, page time
+           # is stopped, so decision latency is host time rather than game time. A game that ends
+           # on its own clock would otherwise be graded on how fast the actor thinks.
+           "clock_during_decisions": ("runs", "stopped")}
 FLAGS = ("shared_trigger_scope",)
+# Settings added after policies were first bound, with the behaviour that preceded each. A bound
+# policy names such a setting only when it departs from that behaviour, so every policy that
+# does not use it keeps the identity (and run IDs) it had before the setting existed.
+ADDED = {"evidence_unit": "round", "reacquisition": "never",
+         "source_review_view": "serialized", "judging_clauses": "frozen",
+         "clock_during_decisions": "runs"}
+_ABSENT = object()
+
+
+def _bound(settings):
+    return {name: value for name, value in settings.items() if ADDED.get(name, _ABSENT) != value}
 
 
 def _check_settings(settings):
+    if isinstance(settings, dict):
+        settings = {**{name: value for name, value in ADDED.items() if name not in settings}, **settings}
     if not isinstance(settings, dict) or set(settings) != set(LEGACY):
         raise ValueError(f"Evaluation policy settings must be exactly {sorted(LEGACY)}")
     for name, allowed in RANGES.items():
@@ -36,6 +68,8 @@ def _check_settings(settings):
     for name in FLAGS:
         if type(settings[name]) is not bool:
             raise ValueError(f"Evaluation policy {name} must be a boolean")
+    if settings["reacquisition"] != "never" and settings["evidence_unit"] != "parent":
+        raise ValueError("Evaluation policy reacquisition requires evidence_unit parent")
     return {name: copy.deepcopy(settings[name]) for name in LEGACY}
 
 
@@ -47,7 +81,7 @@ def validate_policy(policy):
         raise ValueError(f"Unsupported evaluation policy schema: {policy['schema']}")
     if not isinstance(policy["name"], str) or not policy["name"].strip():
         raise ValueError("An evaluation policy needs a name")
-    return {**policy, "settings": _check_settings(policy["settings"])}
+    return {**policy, "settings": _bound(_check_settings(policy["settings"]))}
 
 
 def bindable(policy):
@@ -158,9 +192,9 @@ def resolve(task=None, *, package=None, requested=None, rounds=None):
     if rounds is not None:
         settings["advisory_model_rounds"] = rounds
     return {"schema": SCHEMA, "name": base, "source": source,
-            "settings": _check_settings(settings)}
+            "settings": _bound(_check_settings(settings))}
 
 
 def policy_settings(policy):
-    """Validated settings, or the pre-policy behaviour when a run carries no policy."""
-    return _check_settings(LEGACY) if policy is None else validate_policy(policy)["settings"]
+    """Every setting's effective value, or the pre-policy behaviour when a run carries no policy."""
+    return _check_settings(LEGACY if policy is None else validate_policy(policy)["settings"])

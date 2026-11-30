@@ -510,6 +510,9 @@ function renderRuns(task) {
 
         const judgeHtml = run.judge_results.map(jr => {
             const conf = jr.confidence !== null ? `<span class="judge-confidence">${(jr.confidence*100).toFixed(0)}%</span>` : '';
+            const label = jr.fusion?.scene_status || (jr.status === 'unknown' ? 'UNKNOWN'
+                : jr.evidence_type === 'undiscover' ? 'UNDISCOVER' : jr.passed ? 'PASS' : 'FAIL');
+            const verdictClass = label === 'PASS' ? 'judge-pass' : label === 'FAIL' ? 'judge-fail' : 'judge-undiscover';
             // Fusion audit badges: disputed = deterministic channel and LLM disagreed
             // (human spot-check material); det = which channel decided the verdict.
             const det = jr.deterministic_verdict
@@ -519,7 +522,7 @@ function renderRuns(task) {
             const tm = (jr.fusion && jr.fusion.telemetry_mismatches && jr.fusion.telemetry_mismatches.length)
                 ? `<span style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:3px;margin-left:0.3rem;background:#606;color:#fcf" title="telemetry mismatch — 遥测被判不可信">telemetry⚠</span>` : '';
             return `<div class="judge-item">
-                <span class="${jr.evidence_type === 'undiscover' ? 'judge-undiscover' : jr.passed?'judge-pass':'judge-fail'}">${jr.status === 'unknown' ? 'UNKNOWN' : jr.evidence_type === 'undiscover' ? 'UNDISCOVER' : jr.passed?'PASS':'FAIL'}${conf}</span>
+                <span class="${verdictClass}">${esc(label)}${conf}</span>
                 <div><div>${esc(jr.criterion_description)}${det}${disp}${tm}</div>${jr.judge_reasoning?`<div class="judge-reasoning">${esc(jr.judge_reasoning)}</div>`:''}</div>
             </div>`;
         }).join('');

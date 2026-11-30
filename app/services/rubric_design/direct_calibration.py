@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from app.services.atomic_scene import UNPLANNABLE_ROUTE_REASONS
 from app.services.evidence_groups import calibration_evidence_groups
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import digest_files, evaluate_scenes, write_json
@@ -68,7 +69,7 @@ def measurement_feedback(results, trials):
             reason = row.get('unknown_reason')
             route = ('evaluator_adapter' if status == 'BLOCKED_ADAPTER' else
                      'rubric_interpretation' if reason == 'unresolved_specification' else
-                     'evaluator_route' if reason == 'unplannable_adapter_route' else
+                     'evaluator_route' if reason in UNPLANNABLE_ROUTE_REASONS else
                      'evidence_or_contract_diagnosis')
             feedback.append({'parent_id': cid, 'atom_id': row.get('atom_id'),
                 'case_id': row.get('case_id'), 'status': status, 'route': route,
@@ -225,7 +226,7 @@ async def calibrate_authored(specification, *, source, entry, destination, paren
             raise ValueError('malformed native evaluator rows')
         matches = [r for r in rows if r['criterion_id'] in group]
         if (any(type(r.get('passed')) is not bool or r.get('evidence_type') not in
-                {'scene_harness', 'undiscover', 'spec_unavailable'} for r in matches)
+                {'scene_harness', 'undiscover', 'spec_unavailable', 'adapter_withheld'} for r in matches)
                 or len(matches) != len(group)
                 or {r['criterion_id'] for r in matches} != set(group)):
             raise ValueError('native evaluator must return exactly one valid result per selected parent')
