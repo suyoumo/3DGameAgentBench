@@ -162,6 +162,36 @@ def trace_from_attempt(attempt: Path, scene_id: str) -> Trace:
 
 
 # --- host ledger: the only place an agent's observations can come from -----------------------
+#
+# RELATIONSHIP TO `lean_assertion.agent_loop` (read this before wiring this module anywhere).
+#
+# There are now two host ledgers in this codebase. They are not interchangeable:
+#
+#   lean_assertion.agent_loop.Ledger      driven by run_agent, WIRED INTO PRODUCTION
+#     - Entry.verify() re-hashes the payload (file bytes for screenshots, canonical JSON
+#       otherwise) and reports tampering, instead of only checking that a hash is non-empty
+#     - required_evidence_routes() expands the atom's `evidence_any_of` into COMPLETE routes,
+#       so a state+image atom cannot be answered with a state reading alone
+#     - _audit_submission() shows the cited frame to the deciding model and requires it to
+#       agree; measured, all three visual PASSes this channel produced before that gate
+#       contradicted their own cited screenshot
+#     - `assert` + _audit_predicate() + a vacuity probe: the host evaluates a predicate, so a
+#       state verdict is not the model's own reading of the values
+#     - freeze()/replay() for deterministic re-runs
+#
+#   this module's Ledger                driven by run_loop, EXPERIMENT ONLY (no production caller)
+#     - `sha256` is a field the caller supplies; validate_submission only checks it is non-empty,
+#       it does not recompute it -- a forged or stale hash passes
+#     - requires_image / requires_state are two booleans, not a complete evidence route
+#     - no visual audit, no predicate evaluation, no replay
+#
+# This module's distinctive value is `Trace` / `trace_from_attempt`: rebuilding a usable evidence
+# trace from an existing attempt directory, which the production channel cannot do. That is why it
+# is kept. If it is ever promoted to production, `validate_submission` must delegate to
+# `lean_assertion.agent_loop.check_citations` first -- otherwise it re-opens the false-PASS shapes
+# that channel was built to close.
+
+
 
 @dataclass
 class LedgerEntry:
@@ -170,6 +200,31 @@ class LedgerEntry:
     frame: int
     sha256: str
     payload: dict
+
+    def verify(self) -> bool:
+        """Does the recorded hash still match the recorded content?
+
+        A frame's hash is over the image BYTES; a state's is over its canonical JSON. Recomputing
+        here is what makes a citation checkable after the fact -- the production channel learned
+        this the hard way (see the note above): a hash that is merely non-empty proves only that
+        somebody wrote a string.
+        """
+        import hashlib
+        import json as _json
+
+        if self.kind == "frame":
+            path = (self.payload or {}).get("path")
+            if not path:
+                return False
+            try:
+                actual = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            except OSError:
+                return False
+            return actual == self.sha256
+        canonical = _json.dumps(self.payload or {}, sort_keys=True, ensure_ascii=False,
+                                separators=(",", ":"))
+        return (self.sha256
+                and hashlib.sha256(canonical.encode("utf-8")).hexdigest() == self.sha256)
 
 
 class Ledger:
@@ -225,6 +280,12 @@ def validate_submission(contract: EvidenceContract, ledger: Ledger, submission: 
         return {"verdict": "unknown", "reason": "no_state_cite", "atom_id": contract.atom_id}
     if any(not entry.sha256 for entry in frames):
         return {"verdict": "unknown", "reason": "frame_without_hash", "atom_id": contract.atom_id}
+    # A non-empty hash is not evidence; a hash that still matches its content is. Without this,
+    # a stale or forged digest passes a check whose whole purpose is to detect exactly that.
+    tampered = [entry.id for entry in resolved if entry.sha256 and not entry.verify()]
+    if tampered:
+        return {"verdict": "unknown", "reason": f"evidence_changed_after_recording:{tampered}",
+                "atom_id": contract.atom_id}
     return {"verdict": "ready_for_judgment", "atom_id": contract.atom_id,
             "evidence": [entry.__dict__ for entry in resolved]}
 

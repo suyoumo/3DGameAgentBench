@@ -1,3 +1,9 @@
+import hashlib
+import tempfile
+from pathlib import Path
+
+import pytest
+
 from app.services.agentic_acquisition import (
     EvidenceContract,
     Trace,
@@ -20,6 +26,29 @@ def complete_trace():
     trace.record_state("before_action", {"x": 0}, at_ms=95)
     trace.record_state("after_action", {"x": 3}, at_ms=205)
     return trace
+
+
+
+def _real_frame(ledger, tmp_path, label="a"):
+    """Record a frame whose hash actually matches the bytes it names.
+
+    The previous fixtures passed sha256="abc" with a path that did not exist. That made the whole
+    ledger unverifiable while every test still passed -- exactly the gap `verify()` now closes.
+    """
+    import hashlib
+    shot = tmp_path / f"{label}.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + label.encode())
+    digest = hashlib.sha256(shot.read_bytes()).hexdigest()
+    return ledger.record("frame", {"path": str(shot), "label": label}, frame=10, sha256=digest)
+
+
+def _real_state(ledger, payload=None, frame=10):
+    import hashlib
+    import json as _json
+    payload = payload if payload is not None else {"x": 1}
+    canonical = _json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return ledger.record("state", payload, frame=frame, sha256=digest)
 
 
 def test_a_full_trace_is_usable_for_judgment():
@@ -99,21 +128,21 @@ def test_a_state_only_claim_cannot_satisfy_an_image_atom():
     assert result["reason"] == "no_frame_cite"
 
 
-def test_a_complete_submission_is_ready_for_judgment_not_scored():
+def test_a_complete_submission_is_ready_for_judgment_not_scored(tmp_path):
     from app.services.agentic_acquisition import Ledger, validate_submission
     ledger = Ledger()
-    frame = ledger.record("frame", {"path": "/tmp/a.png"}, frame=10, sha256="abc")
-    state = ledger.record("state", {"x": 1}, frame=10)
+    frame = _real_frame(ledger, tmp_path)
+    state = _real_state(ledger)
     result = validate_submission(contract(), ledger, {"status": "FAIL", "cites": [frame, state]})
     assert result["verdict"] == "ready_for_judgment"
     assert "PASS" not in result and "FAIL" not in result
 
 
-def test_a_replayed_ledger_validates_identically():
+def test_a_replayed_ledger_validates_identically(tmp_path):
     from app.services.agentic_acquisition import Ledger, validate_submission
     ledger = Ledger()
-    frame = ledger.record("frame", {"path": "/tmp/a.png"}, frame=10, sha256="abc")
-    state = ledger.record("state", {"x": 1}, frame=10)
+    frame = _real_frame(ledger, tmp_path)
+    state = _real_state(ledger)
     submission = {"cites": [frame, state]}
     first = validate_submission(contract(), ledger, submission)
     second = validate_submission(contract(), Ledger.load(ledger.dump()), submission)
@@ -131,10 +160,18 @@ class ScriptedAgent:
 
 
 class FakePrimitives:
-    def __init__(self):
+    """Host-side primitives whose screenshots are real files with real hashes.
+
+    They used to return sha256="hash-<label>" against a path that did not exist, which made every
+    ledger in these tests unverifiable while the tests passed. `LedgerEntry.verify()` now
+    recomputes the digest, so the fake has to produce content that survives it.
+    """
+
+    def __init__(self, shot_dir=None):
         self.steps = []
         self.keys_sent = []
         self.shots = []
+        self.shot_dir = Path(shot_dir) if shot_dir else Path(tempfile.mkdtemp(prefix="acq-shots-"))
 
     def step(self, frames):
         self.steps.append(frames)
@@ -146,7 +183,10 @@ class FakePrimitives:
 
     def screenshot(self, label):
         self.shots.append(label)
-        return {"path": f"/tmp/{label}.png", "label": label, "sha256": f"hash-{label}"}
+        shot = self.shot_dir / f"{label}.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\n" + str(label).encode())
+        return {"path": str(shot), "label": label,
+                "sha256": hashlib.sha256(shot.read_bytes()).hexdigest()}
 
     def read(self, fields):
         return {field: 1 for field in fields}
@@ -188,7 +228,7 @@ def test_the_round_budget_stops_the_loop():
 
 
 def test_an_unsupported_primitive_is_refused():
-    import pytest
+    import hashlib
     from app.services.agentic_acquisition import PrimitiveError, run_loop
     agent = ScriptedAgent([{"primitive": "eval_js", "code": "1+1"}])
     with pytest.raises(PrimitiveError, match="unsupported primitive"):
@@ -350,3 +390,36 @@ def test_route_atoms_groups_ids():
     assert routes == {"agent": ["a1"], "source": ["a2"], "fixed": ["a3"]}
 
 
+
+
+def test_evidence_changed_after_recording_is_refused(tmp_path):
+    """A non-empty hash is not evidence; a hash that still matches its content is.
+
+    This is the hole `verify()` closes. Before it, `validate_submission` checked only that a
+    frame's `sha256` was non-empty, so a stale or forged digest passed a check whose entire
+    purpose is to detect exactly that.
+    """
+    from app.services.agentic_acquisition import Ledger, validate_submission
+
+    ledger = Ledger()
+    frame = _real_frame(ledger, tmp_path, "tampered")
+    state = _real_state(ledger)
+    assert validate_submission(contract(), ledger, {"cites": [frame, state]})["verdict"] == "ready_for_judgment"
+
+    # Overwrite the image the ledger recorded. The digest no longer matches.
+    Path(ledger.get(frame).payload["path"]).write_bytes(b"different bytes")
+    result = validate_submission(contract(), ledger, {"cites": [frame, state]})
+    assert result["verdict"] == "unknown"
+    assert "evidence_changed_after_recording" in result["reason"]
+
+
+def test_a_state_payload_edited_after_recording_is_refused():
+    from app.services.agentic_acquisition import Ledger, validate_submission
+
+    ledger = Ledger()
+    frame = _real_frame(ledger, Path(tempfile.mkdtemp()), "f2")
+    state = _real_state(ledger, {"x": 1})
+    ledger.get(state).payload["x"] = 999          # the value the claim rested on
+    result = validate_submission(contract(), ledger, {"cites": [frame, state]})
+    assert result["verdict"] == "unknown"
+    assert "evidence_changed_after_recording" in result["reason"]
