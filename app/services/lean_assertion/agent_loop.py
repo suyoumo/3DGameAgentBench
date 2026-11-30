@@ -1,0 +1,1497 @@
+"""An observing agent: it decides what to do next, the host decides what the evidence is.
+
+Why this exists
+---------------
+The fixed pipeline writes one script, runs it blind, and hands the transcript to a judge. Three
+measured failures share that shape: a controller latched the wrong key for 7,170 frames, a run
+reached a terminal phase and kept pressing for the rest of its budget, and a screenshot plan
+guessed the wrong frame. In all three the planner never saw what its own run did.
+
+This module closes that loop -- but only the search half of it. The agent may decide the next
+action; it may NOT decide what counts as evidence. Every observation is recorded by the host in a
+ledger, and the agent's answer is accepted only if it cites ledger entries that exist AND whose
+frames carry the evidence kind the atom demands. That split is the whole point: an agent that
+"looks at the screen" is a narrative, while an agent that cites a host-recorded frame is evidence.
+
+The primitives it may use, and nothing else:
+    step(n)              advance n frames under the stepped clock
+    keys(list, frames)   hold these keys for frames frames, then release
+    screenshot(label)    capture a PNG; the host stores it and returns the ledger id
+    read(fields)         read exported state; the host records the values it returned
+
+Every call returns a ledger id. A citation that does not resolve, or whose frame does not satisfy
+the atom's required evidence kinds, is refused -- see `check_citations`.
+"""
+from __future__ import annotations
+
+from app.services.lean_assertion import parse_model_json
+import json
+import re
+import time
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+
+# What the host accepts as evidence, per kind. An atom declares one or more kinds; a citation is
+# only usable for a kind the ledger entry actually carries.
+LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
+               "geometry": "read", "video": "screenshot", "audio": "screenshot",
+               # `source` and `code` had NO ledger representation, so an atom demanding
+               # {image, source, state} -- 1,043 of the corpus's 4,739 atoms, 22% -- could never
+               # satisfy its route in this channel no matter what the agent did. A source
+               # observation is host-read from the artifact's own bytes, so it is as
+               # unfabricatable as a screenshot.
+               "source": "source", "code": "source"}
+
+
+@dataclass
+class Entry:
+    """One host-recorded observation. `frame` is game time, not wall time.
+
+    ``sha256`` fixes the evidence: it hashes the recorded values, or the bytes of the image file,
+    so a citation points at content rather than at a path that could later change. ``verify()``
+    re-hashes and reports a mismatch, which is what makes "the agent cited frame N" checkable
+    after the fact instead of merely asserted.
+    """
+    id: str
+    kind: str            # "read" | "screenshot" | "action"
+    frame: int
+    payload: dict | str  # values for a read, path for a screenshot, description for an action
+    sha256: str = ""
+    ts: float = field(default_factory=time.time)
+
+    def verify(self) -> bool:
+        """Does the recorded content still hash to what was recorded?"""
+        return bool(self.sha256) and self.sha256 == _digest(self.kind, self.payload)
+
+    def public(self) -> dict:
+        """What the agent is told about its own action -- no hidden state."""
+        return {"id": self.id, "kind": self.kind, "frame": self.frame, "sha256": self.sha256,
+                **({"path": self.payload} if self.kind == "screenshot" else
+                   {"values": self.payload} if self.kind == "read" else
+                   {"did": self.payload})}
+
+
+def _digest(kind: str, payload) -> str:
+    """A content hash for one ledger entry: file bytes for an image, canonical JSON otherwise."""
+    import hashlib
+
+    if kind == "screenshot":
+        path = Path(payload if isinstance(payload, str) else (payload or {}).get("path", ""))
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return ""
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                                     default=str).encode()).hexdigest()
+
+class Ledger:
+    """Append-only record of what the host observed, and the only thing a verdict may cite."""
+
+    def __init__(self):
+        self.entries: list[Entry] = []
+
+    def add(self, kind: str, frame: int, payload) -> Entry:
+        entry = Entry(id=f"L{len(self.entries) + 1}", kind=kind, frame=frame, payload=payload,
+                      sha256=_digest(kind, payload))
+        self.entries.append(entry)
+        return entry
+
+    def get(self, entry_id: str) -> Entry | None:
+        for entry in self.entries:
+            if entry.id == entry_id:
+                return entry
+        return None
+
+    def to_json(self) -> dict:
+        return {"entries": [asdict(e) for e in self.entries]}
+
+
+def required_evidence_routes(atom: dict) -> list[set[str]]:
+    """The evidence this atom demands, read from its FROZEN contract, as complete routes.
+
+    Returns a list of routes, where satisfying ANY route is enough and every kind inside the
+    chosen route must be present. An atom declaring {state, image} with no alternatives therefore
+    yields [{state, image}]: a state reading alone is not enough, which is the same rule the
+    fixed pipeline enforces and the same hole this function exists to close.
+
+    Reading the contract rather than taking a caller-supplied list matters: passing
+    required_kinds=["state"] by hand let the experiment answer a state+image atom with a state
+    read, reproducing exactly the false-PASS shape fixed in recovery.merge() earlier.
+    """
+    contract = atom.get("contract") or {}
+    common = {LEDGER_KIND.get(_kind(e), _kind(e))
+              for e in (contract.get("evidence") or []) if _kind(e)}
+    alternatives = contract.get("evidence_any_of") or []
+    if not alternatives:
+        return [common] if common else []
+    routes = []
+    for route in alternatives:
+        kinds = {LEDGER_KIND.get(_kind(e), _kind(e)) for e in (route or []) if _kind(e)}
+        if kinds:
+            routes.append(kinds | common)
+    return routes or ([common] if common else [])
+
+
+def _kind(entry):
+    if isinstance(entry, dict):
+        return entry.get("kind")
+    return entry if isinstance(entry, str) else None
+
+
+def check_citations(ledger: Ledger, cites, atom: dict | None = None,
+                    required_kinds=None) -> dict:
+    """Is this answer supported by host-recorded evidence the atom actually demands?
+
+    Mechanical on purpose: no model is asked whether the citation supports the claim. The claim's
+    CONTENT still needs a judge; this only establishes that there is something real to judge, of
+    the right kind, at a recorded moment.
+
+    The atom's own contract decides what "the right kind" means. A citation set must cover one
+    complete route -- every kind in it, not merely one of them -- and every cited entry must still
+    hash to the content recorded at the time.
+    """
+    if not isinstance(cites, list) or not cites:
+        return {"ok": False, "why": "no citations: an answer without a ledger entry is a narrative"}
+    resolved, tampered = [], []
+    for raw in cites:
+        entry_id = raw.get("id") if isinstance(raw, dict) else raw
+        entry = ledger.get(str(entry_id))
+        if entry is None:
+            return {"ok": False, "why": f"citation {entry_id!r} does not exist in the ledger"}
+        if not entry.verify():
+            tampered.append(entry.id)
+        resolved.append(entry)
+    if tampered:
+        return {"ok": False, "why": f"cited evidence changed after it was recorded: {tampered}"}
+    routes = required_evidence_routes(atom) if atom is not None else (
+        [{LEDGER_KIND.get(k, k) for k in (required_kinds or [])}] if required_kinds else [])
+    if not routes:
+        # Nothing is declared, so nothing specific can be demanded -- but an ACTION entry is still
+        # not evidence: "I pressed a key" says nothing about the game. At least one observation
+        # (a read or a screenshot) must be cited even for an undeclared atom.
+        have_observation = {entry.kind for entry in resolved} & {"read", "screenshot"}
+        if not have_observation:
+            return {"ok": False, "why": "cited only actions; an action is not an observation"}
+        return {"ok": True, "why": "no evidence kind declared; an observation was cited"}
+    have = {entry.kind for entry in resolved}
+    if any(route <= have for route in routes):
+        return {"ok": True, "why": f"cited {sorted(have)} covering {sorted(routes[0])}"}
+    return {"ok": False,
+            "why": f"cited {sorted(have)} but the atom requires a complete route of "
+                   + " or ".join(str(sorted(r)) for r in routes)}
+
+
+AGENT_SYSTEM_PROMPT = """You drive a browser game to reach a target state, then answer whether a
+specific condition holds there. You act in small steps and SEE the result of every step.
+
+Every tool returns a ledger id and what the host observed:
+
+  step(n)               advance n frames (the host owns the clock; the game only moves when you do)
+  keys([...], frames)   hold these keys for that many frames, then release
+  screenshot(label)     capture the screen; the host stores it and tells you the ledger id
+  read([fields...])     read exported state; the host tells you the values
+
+Reply with ONE JSON action per turn:
+
+  {"tool": "fields"}                                   every exported field name + a sample
+  {"tool": "read", "fields": ["phase"]}
+  {"tool": "keys", "keys": ["k"], "frames": 60}       hold k for 60 frames, then release
+  {"tool": "hold", "keys": ["k"], "frames": 60}        press and KEEP holding, advancing frames
+  {"tool": "unhold", "keys": ["k"]}                    release held keys
+  {"tool": "unhold"}                                   release everything held
+  {"tool": "step", "frames": 30}
+  {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
+  {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
+  {"tool": "hints"}                                    the key prompts the game displays on screen
+  {"tool": "listeners"}                                which key names the game's code listens for
+  {"tool": "source", "pattern": "serve_charge", "context": 4}
+                                                       HOST-read lines from the artifact's own
+                                                       bytes (regex; numbered, unedited)
+  {"tool": "goal", "expr": "S.phase === 'serve' && S.ball.y > 0.5"}
+                                                       the PRE-state you are trying to reach;
+                                                       the host reports target_reached every
+                                                       turn while you work toward it
+  {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
+   "claim": "one sentence", "cites": ["L3", "L7"]}
+  {"tool": "verdict", "status": "PASS" | "FAIL" | "UNKNOWN",
+   "claim": "what the cited frame shows, in one sentence",
+   "cites": ["L3"]}                                   answer a purely visual requirement
+  {"tool": "assert", "expr": "S.charge >= 0.9", "claim": "one sentence", "cites": ["L9"]}
+
+WHEN THE REQUIREMENT IS A STATE CONDITION, USE `assert`, NOT `answer`. `assert` is the only way
+to get a decisive state verdict: YOU write the predicate, the HOST evaluates it in the live page
+and derives PASS/FAIL from the value, ignoring any status you write yourself. An `answer` that
+only cites a state reading is treated as an unproven narrative.
+
+Your predicate is then checked by a second reader for ONE thing: does it actually establish what
+the atom asks? These are refused, with the reason returned to you:
+  - a predicate true no matter what ("S.score >= 0", "S.phase !== '__never__'");
+  - a predicate about a different quantity than the requirement names;
+  - a predicate so weak that the requirement could fail while it holds.
+Write the predicate to be exactly as strong as the requirement, no stronger and no weaker.
+
+`expr` is a JavaScript expression over `S`, the artifact's exported state -- exactly the field
+names your `read` calls return. Examples:
+  "S.phase === 'battle' && S.enemies.length === 0"
+  "S.score >= 3 && S.lives === 1"
+  "S.ball.y < 0.5 && Math.abs(S.ball.vx) < 0.01"
+
+The host refuses a predicate in these cases, and the refusal arrives as a note you should act on:
+  - it already holds on a fresh page before any action, while the atom names a trigger: then it
+    cannot show what the trigger did. Perform the trigger first, then assert.
+  - it names a field the artifact does not export (you get `fields_absent` back: read the real
+    field names and try again).
+  - it errors, or returns undefined.
+Do not write a predicate that is true no matter what (`true`, `S.phase !== '__never__'`): the host
+checks and refuses it, and it is not evidence of anything.
+
+The atom below declares which kinds of evidence it needs. Your citations must cover ALL of them
+in one route: an atom that needs a state reading AND a visible confirmation cannot be answered
+with a state reading alone, however true it is. Read the contract before you plan your turns.
+
+If the requirement is purely visual, your job is not to reach a state but to CAPTURE A FRAME THAT
+ANSWERS IT: look, and if the frame does not show what the requirement names, step or press and look
+again. Then use "verdict" and cite that one screenshot.
+
+If the requirement needs BOTH a state reading AND a frame (the contract lists both kinds), cover
+both halves and cite both: assert the state half with `assert`, then submit `answer` citing that
+predicate's reading AND the screenshot. A citation set covering only one half is refused. Measured
+over the corpus, 3,708 of 11,715 state-bearing atoms (32%) are exactly this shape, so it is the
+common case, not an edge case.
+
+If the requirement is about a RELATIONSHIP over time -- "swings faster as speed increases", "banks
+as it turns", "the interval between two shakes", "the duration of the wind-up" -- ONE frame cannot
+show it, and answering from one is refused. Take TWO frames at moments you can describe, cite BOTH,
+and say what changed between them:
+  look at the slow state   -> L5
+  hold the faster input    -> L6
+  look at the fast state   -> L7
+  {"tool": "verdict", "status": "PASS", "claim": "tail swings ~2x faster at L7 than at L5, and
+   L6 is the sustained input that produced the change", "cites": ["L5", "L7"]}
+Measured: with a single frame, two such atoms (tail-rate, bank-motion) ended UNKNOWN after 11-12
+turns -- correctly, because a still picture cannot show a rate.
+
+- If the frame does not show what the requirement names, DO NOT answer yet: you have turns left,
+  so step or press to get a clearer view and look again. Answer UNKNOWN only when you have
+  genuinely run out of ways to see it. Measured: an agent arrived at the correct spot, said the
+  frame "does not clearly confirm the golden glow", and stopped with two turns unused.
+
+Rules that decide whether your answer is accepted:
+- Every answer MUST cite ledger ids. The host rejects an answer with no citations, with an
+  unknown id, or whose cited entries are the wrong kind (an atom that needs a picture cannot be
+  answered with a state reading).
+- If you cannot reach the target state, answer UNKNOWN and cite what you DID observe. Do not
+  invent a verdict, and do not claim to have seen something you did not.
+- Look before you conclude: one read or one look early saves ten wasted frames.
+- DO NOT GUESS FIELD NAMES. Call `fields` once and read the real vocabulary: measured, an agent
+  asked for player/self/me/pos/px/endline/serveZone and every one of them was absent, while the
+  artifact exports `players`. A read of a name that does not exist now returns
+  `__absent_fields__` naming exactly what was missing.
+- `hints` first if you do not know the controls. Games usually print their own key legend on
+  screen ("K", "SHIFT K", "SPACE"). Guessing keys costs turns; the legend costs one.
+- `listeners` reads the key names out of the game's own source, so you can see the alphabet it
+  responds to even when the screen shows no legend. Measured failure: an agent spent 25 turns
+  trying only Space and Enter because nothing on screen named the letter keys the game wanted.
+- The keys are whatever THIS game listens for. If a key does nothing, try another; say so in your
+  next read rather than pressing it again.
+- HOW TO TELL "nothing happened": compare the values a read returned before and after your action.
+  If the field you care about is identical, the action had no effect and repeating it will not help.
+  Measured failure: an agent pressed SPACE twelve times, saw `phase` stay `ready` every time, and
+  never tried another key. A game that has not started does not respond to gameplay keys: look for
+  a start/confirm key first (Enter is the common one) and only then use the gameplay keys.
+- The host re-evaluates the goal after every action and reports `target_reached` (true/false/null).
+  Trust it: when it turns true, stop exploring and answer. When it stays false while your action
+  clearly did nothing, change the action.
+
+WORK IN TWO PHASES, AND SAY WHERE YOU ARE. Almost every state requirement has a precondition:
+"press K in the air" means the ball must be in play first, and "tip lands in the front court"
+means you must have served and jumped. First reach the precondition, then assert.
+
+  {"tool": "goal", "expr": "S.phase === 'serve' && S.ball.y > 0.5"}
+  ...host now reports target_reached every turn...
+
+A false `target_reached` for many turns means you are not doing the right thing, not that the
+requirement fails: measured, an agent pressed Enter, reached the serve phase, pressed K, saw no
+change, and had no way to learn that the ball was never in play. Declaring the pre-state first
+turns that dead end into visible feedback.
+- You have a limited number of turns. Reading the same field repeatedly wastes them. Change one
+  thing per turn, then look.
+- SOME ACTIONS NEED TO BE HELD. A charge meter, a power bar, a wind-up, a jump: pressing for 2
+  frames and releasing does nothing, and the state will look identical each time. Before concluding
+  "that key does nothing", hold it for a few dozen frames and read the meter that should move.
+  `keys` with a large `frames` holds for that long; `hold`latch keeps it down across turns.
+- A value that moves (a charge from 0 to 0.4 to 1) is proof the key IS the right one, even if the
+  phase has not changed yet. Read the meter, not only the phase.
+"""
+
+
+def check_ok(answer, ledger, atom, required_kinds) -> bool:
+    return check_citations(ledger, answer.get("cites") or [], atom=atom,
+                           required_kinds=required_kinds)["ok"]
+
+AUDIT_PROMPT = """You check whether a cited screenshot actually supports a claimed verdict.
+
+You are given the requirement, the claim that was made, and the screenshot(s) the claim cites.
+Answer only from what is visible in the image(s). Do not infer behaviour or motion.
+
+Reply with JSON only:
+{"supported": "yes" | "no" | "unclear",
+ "what_is_visible": "one sentence",
+ "why": "why the claim does or does not follow from this frame (one sentence)"}"""
+
+
+async def _audit_submission(*, model_call, harness_id, timeout, atom, ledger, answer) -> dict:
+    """Re-examine the frames the answer cites, with the claim in hand.
+
+    A claim that cites a screenshot the agent captured but never looked at cannot be supported:
+    that is refused mechanically, with no model call. When the cited frames WERE looked at, the
+    deciding model is shown them together with the claim and must agree it is supported.
+    """
+    import json as _json
+
+    cites = answer.get("cites") or []
+    shots, looked = [], set()
+    for entry in ledger.entries:
+        if entry.kind != "screenshot":
+            continue
+        payload = entry.payload
+        path = payload.get("path") if isinstance(payload, dict) else payload
+        if isinstance(payload, dict) and payload.get("caption"):
+            looked.add(entry.id)
+        for cited in cites:
+            cid = cited.get("id") if isinstance(cited, dict) else cited
+            if str(cid) == entry.id and path:
+                shots.append((entry.id, path))
+    if not shots:
+        # A state-only atom: nothing visual to audit.
+        return {"ok": True, "why": "no screenshot cited"}
+    unseen = [sid for sid, _ in shots if sid not in looked]
+    if unseen:
+        return {"ok": False,
+                "why": (f"the answer cites {unseen} but the agent never looked at those frames; "
+                        f"a screenshot it did not examine cannot support a claim")}
+    requirement = (atom.get("check") or atom.get("expect") or "")[:1500]
+    prompt = (AUDIT_PROMPT + "\n\n=== REQUIREMENT ===\n" + requirement
+              + "\n\n=== CLAIM ===\n" + str(answer.get("claim") or "")[:800]
+              + "\n\n=== CITED FRAMES ===\n" + ", ".join(sid for sid, _ in shots))
+    try:
+        reply = await model_call({"system": AUDIT_PROMPT,
+                                  "messages": [{"role": "user", "content": prompt}]},
+                                 harness_id, timeout, images=[p for _, p in shots][:4])
+        verdict = parse_model_json(reply, "evidence audit")
+    except Exception as error:  # noqa: BLE001 - an audit that cannot run must not pass a claim
+        return {"ok": False, "why": f"the evidence audit could not run: {type(error).__name__}: "
+                                    f"{error}"[:200]}
+    supported = str(verdict.get("supported") or "").lower()
+    if supported != "yes":
+        return {"ok": False,
+                "why": f"the cited frame(s) do not support the claim: "
+                       f"{str(verdict.get('why') or verdict.get('what_is_visible') or supported)[:300]}"}
+    return {"ok": True, "why": str(verdict.get("why") or "claim supported by the cited frame")[:300]}
+
+def _answer_from_ledger(ledger: Ledger, atom: dict | None, required_kinds) -> dict | None:
+    """Build UNKNOWN-with-citations from what the ledger already holds, when the agent did not.
+
+    This does NOT decide anything: the status is UNKNOWN unless the goal predicate was evaluated
+    by the host and found true, which `run_agent` reports separately. What it recovers is the
+    citations, so an exploration that ran out of turns still leaves an auditable record instead of
+    "the agent never answered".
+    """
+    observation = next((e for e in reversed(ledger.entries)
+                        if e.kind in {"read", "screenshot"}), None)
+    if observation is None:
+        return None
+    cites = [observation.id]
+    # Try to also cover the other half of the evidence route, so the record is complete.
+    for entry in reversed(ledger.entries):
+        if entry.kind != observation.kind and entry.kind in {"read", "screenshot"}:
+            cites.append(entry.id)
+            break
+    return {"status": "UNKNOWN", "cites": cites,
+            "claim": "the agent ran out of turns without answering; this records what it observed"}
+
+def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dict,
+                       last_results: list[dict]) -> str:
+    """The per-turn user message: the goal, the budget, and what the last actions produced."""
+    routes = required_evidence_routes(atom) if atom else []
+    needed = " or ".join(" + ".join(sorted(r)) for r in routes) if routes else "(any observation)"
+    parts = [f"=== EVIDENCE YOU MUST CITE: {needed} ===",
+             "=== ATOM (what must be established) ===",
+             json.dumps({k: atom.get(k) for k in
+                         ("atom_id", "check", "do", "expect", "when", "tolerance")},
+                        ensure_ascii=False),
+             "", "=== TARGET STATE ===", target or "(none declared)",
+             "", "=== BUDGET LEFT ===", json.dumps(budget_left),
+             ""]
+    turns_left = (budget_left or {}).get("turns")
+    if isinstance(turns_left, int) and turns_left <= 3:
+        parts.insert(0, f"!! ONLY {turns_left} TURNS LEFT. Answer now with what you have, citing "
+                        f"the ledger. UNKNOWN with citations is a valid, useful answer; running "
+                        f"out of turns without answering is not.")
+    if last_results:
+        parts.append("=== RESULTS OF YOUR LAST ACTIONS ===")
+        for row in last_results:
+            parts.append(json.dumps(row, ensure_ascii=False)[:1200])
+        # Spell out whether anything moved: an agent that has to infer "still nothing" from two
+        # JSON blobs tends to keep doing the same thing, which is exactly what happened.
+        seen = [e.payload for e in ledger.entries if e.kind == "read"]
+        if len(seen) >= 2 and seen[-1] == seen[-2]:
+            parts.append("NOTE: the exported state did not change at all since your previous "
+                         "read. Whatever you just did had no effect; try a DIFFERENT key.")
+        parts.append("")
+    recent = ledger.entries[-8:]
+    if recent:
+        parts.append("=== RECENT LEDGER ENTRIES (cite these ids) ===")
+        for entry in recent:
+            parts.append(json.dumps(entry.public(), ensure_ascii=False)[:600])
+    parts += ["", "Reply with ONE JSON action."]
+    return "\n".join(parts)
+
+
+__all__ = ["Entry", "Ledger", "check_citations", "render_observation", "AGENT_SYSTEM_PROMPT",
+           "LEDGER_KIND"]
+
+# --------------------------------------------------------------------------------------------
+# The host-evaluated predicate: the missing half of "the host decides what counts as evidence".
+#
+# Measured hole: every state verdict this channel produced was the MODEL's own claim. Citations
+# proved that a state reading existed and was untampered, never that its values supported the
+# claim -- so `{"status":"PASS","cites":["L9"]}` passed on a reading that said the opposite. For
+# ~1,058 state-only atoms that made the whole channel a narrative.
+#
+# `assert` closes it: the model writes a predicate over the exported state, the HOST evaluates it
+# in the live page, and the verdict is the host's return value rather than the model's opinion.
+# --------------------------------------------------------------------------------------------
+PREDICATE_JS = r"""
+((expr) => {
+  const S = window.__arena_state;
+  if (!S || typeof S !== 'object') return {ok: false, err: 'the artifact exports no state'};
+  let f;
+  try { f = new Function('S', 'return (' + expr + '\n);'); }
+  catch (e) { return {ok: false, err: 'syntax: ' + String(e).slice(0, 200)}; }
+  let v;
+  try { v = f(S); } catch (e) { return {ok: false, err: 'runtime: ' + String(e).slice(0, 200)}; }
+  // Boolean-ness is decided by JS, not by a `=== true` test: `S.phase = 'battle'` is a legitimate
+  // predicate, and the shared eval_expr.js shape reports it as false.
+  const type = v === null ? 'null' : typeof v;
+  let raw;
+  try { raw = (type === 'object') ? JSON.stringify(v).slice(0, 300) : String(v); }
+  catch (e) { raw = 'unserialisable'; }
+  return {ok: true, truthy: !!v, type, raw};
+})
+"""
+
+
+async def _evaluate_predicate(page, expr: str) -> dict:
+    """Evaluate one predicate in the page; never raises."""
+    try:
+        outcome = await page.evaluate(PREDICATE_JS, expr)
+    except Exception as error:  # noqa: BLE001 - an unevaluable predicate decides nothing
+        return {"ok": False, "err": f"{type(error).__name__}: {error}"[:200]}
+    return outcome if isinstance(outcome, dict) else {"ok": False, "err": "no result"}
+
+
+def predicate_fields(expr: str) -> list[str] | None:
+    """Top-level state fields the predicate names, or None when they cannot be established."""
+    from app.services.lean_assertion.state_pass import projected_fields
+    return projected_fields({"assert_js": expr})
+
+
+def trigger_is_required(atom: dict | None) -> bool:
+    """Does this atom name an input/trigger that a PASS must be attributed to?
+
+    An atom about the state at load time legitimately holds before anything is pressed; one that
+    says "after jumping, press K" does not. Without this distinction the vacuity probe would throw
+    away every initial-state atom.
+    """
+    contract = (atom or {}).get("contract") or {}
+    text = str(contract.get("input_or_trigger") or (atom or {}).get("input_or_trigger") or "").strip()
+    if not text:
+        return False
+    return text.lower() not in {"无", "none", "n/a", "na", "-", "无需输入", "无输入"}
+
+
+def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr):
+    """Turn a host evaluation into a verdict, refusing every way it can be vacuous.
+
+    Returns ``(status, unknown_reason)``. The refusals are the point:
+
+      * a predicate that errored, or that read a field the artifact does not export, decides
+        nothing -- a missing field must never be reported as FAIL, which would punish the
+        implementation for the artifact's export gap;
+      * a predicate that names no state field is a constant dressed as a check;
+      * a predicate already true on a fresh page BEFORE any action cannot evidence what the
+        atom's trigger did, so a PASS from one is exactly the false PASS this probe exists for.
+    """
+    if not evaluation.get("ok"):
+        return "UNKNOWN", f"predicate_error: {str(evaluation.get('err'))[:160]}"
+    if evaluation.get("type") == "undefined":
+        return "UNKNOWN", "predicate_returned_undefined"
+    if absent:
+        return "UNKNOWN", "state_field_missing: " + ", ".join(absent)
+    if not fields and not re.search(r"\bS\b", expr):
+        return "UNKNOWN", "predicate_does_not_read_the_exported_state"
+    if evaluation.get("truthy"):
+        if trigger_required:
+            if not isinstance(vacuity, dict) or not vacuity.get("ok"):
+                return "UNKNOWN", ("vacuity_probe_failed: "
+                                   + str((vacuity or {}).get("err"))[:120])
+            if vacuity.get("truthy"):
+                return "UNKNOWN", ("predicate_already_held: true on a fresh page before any "
+                                   "action, so it cannot evidence this atom's trigger")
+        return "PASS", None
+    return "FAIL", None
+
+
+# --------------------------------------------------------------------------------------------
+# The executor. One page, hard budgets, every action through the ledger.
+# --------------------------------------------------------------------------------------------
+VISIBLE_HINTS_JS = r"""
+(() => {
+  const out = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.children.length) continue;
+    const txt = (el.textContent || '').trim();
+    if (!txt || txt.length > 60) continue;
+    if (/^(shift\s*)?(k|j|r|space|enter|w|a|s|d)$/i.test(txt) || /press|按/i.test(txt)) out.push(txt);
+  }
+  return [...new Set(out)].slice(0, 20);
+})()
+"""
+
+
+async def _visible_hints(page):
+    try:
+        return await page.evaluate(VISIBLE_HINTS_JS)
+    except Exception:  # noqa: BLE001 - a page that cannot report hints is not an error
+        return []
+
+
+async def _goal_reached(page, target):
+    """Evaluate the goal predicate in the page; None when it cannot be evaluated."""
+    if not target:
+        return None
+    try:
+        return await page.evaluate("(expr) => { try { return !!(new Function('S', "
+                                   "'return (' + expr + ')')(window.__arena_state)); } "
+                                   "catch (e) { return null; } }", target)
+    except Exception:  # noqa: BLE001
+        return None
+
+LISTENER_SCAN_JS = r"""
+(async () => {
+  // The game's own source names the keys it listens for. Fetching the entry document is enough:
+  // a single-file artifact carries its listener code inline, and this reads only, never executes.
+  // The patterns are one-liners on purpose: a multi-line regex literal in a template string is
+  // exactly the mistake that made the first version of this scan return an empty list.
+  try {
+    const html = await (await fetch(location.pathname, {cache: 'no-store'})).text();
+    const found = new Set();
+    const named = /['"](Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Enter|Space|Escape|Tab|Shift(?:Left|Right)?|Control(?:Left|Right)?|Alt)['"]/g;
+    for (const m of html.matchAll(named)) found.add(m[1]);
+    const single = /key\s*===?\s*['"]([a-zA-Z0-9])['"]/g;
+    for (const m of html.matchAll(single)) found.add(m[1].toLowerCase());
+    const listy = /(?:codes|keys)\s*[=:]\s*\[([^\]]{0,300})\]/g;
+    for (const m of html.matchAll(listy))
+      for (const s of m[1].matchAll(/['"]([^'"]{1,12})['"]/g)) found.add(s[1]);
+    return [...found].slice(0, 40);
+  } catch (e) { return []; }
+})()
+"""
+
+
+async def _game_listeners(page):
+    try:
+        return await page.evaluate(LISTENER_SCAN_JS)
+    except Exception:  # noqa: BLE001 - an artifact that cannot be scanned simply reports none
+        return []
+
+def _watch_fields(target: str, action: dict) -> list[str]:
+    """The fields worth reading after an action: those the goal names, plus a phase-like field."""
+    import re as _re
+    found = _re.findall(r"S[.]([A-Za-z_$][0-9A-Za-z_$]*)", target or "")
+    fields = []
+    for name in found + ["phase", "rally_state"]:
+        if name not in fields:
+            fields.append(name)
+    return fields[:8]
+
+# Playwright accepts exactly one spelling per key ("Enter", not "ENTER"/"enter"/"Return") and
+# raises "Unknown key" otherwise. Measured: an agent wrote ENTER, every press threw, and because
+# the failure was reported as a generic error it kept writing ENTER for seventeen turns.
+_KEY_ALIASES = {
+    "enter": "Enter", "return": "Enter", "numpadenter": "Enter",
+    "space": " ", "spacebar": " ", " ": " ",
+    "shift": "Shift", "shiftleft": "Shift", "shiftright": "Shift",
+    "control": "Control", "ctrl": "Control", "alt": "Alt", "tab": "Tab", "escape": "Escape",
+    "esc": "Escape", "backspace": "Backspace",
+    "arrowup": "ArrowUp", "arrowdown": "ArrowDown", "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown",
+    "left": "ArrowLeft", "right": "ArrowRight",
+}
+
+
+def normalise_key(raw: str) -> str:
+    """Map the many ways a key gets written onto the one spelling Playwright accepts."""
+    # A bare space IS the spacebar: stripping it would turn a legitimate key into nothing.
+    text = " " if str(raw) == " " else str(raw).strip()
+    if not text:
+        return text
+    low = text.lower().replace("-", "").replace("_", "").replace(" ", "")
+    if low in _KEY_ALIASES:
+        return _KEY_ALIASES[low]
+    if len(text) == 1:
+        return text            # a bare character: 'k', 'j', 's'
+    if low.startswith("key") and len(text) == 4:
+        return text[3].lower()  # KeyK -> k
+    if low.startswith("digit") and len(text) == 6:
+        return text[5]          # Digit1 -> 1
+    return text
+
+DEFAULT_BUDGET = {"max_turns": 20, "max_frames": 3000, "max_screenshots": 6}
+
+
+async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
+                    shot_dir=None, budget=None, required_kinds=None, log=None):
+    """Let the agent act, then validate its answer against the host's own record.
+
+    Returns ``{"status", "claim", "cites", "ledger", "budget_used", "turns", "error",
+    "transcript"}``. ``status`` is UNKNOWN whenever the host cannot substantiate the answer, which
+    is the only safe default: an agent that says PASS with no record gets nothing.
+    """
+    import tempfile
+
+    from playwright.async_api import async_playwright
+
+    from app.config import browser_launch_args
+    from app.services.lean_assertion import STEPPED_CLOCK_JS
+    from app.services.lean_assertion.state_pass import PROJECTED_SNAPSHOT_JS, _serve, settle
+
+    budget = {**DEFAULT_BUDGET, **(budget or {})}
+    shot_dir = Path(shot_dir) if shot_dir else Path(tempfile.mkdtemp(prefix="agent-shots-"))
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    ledger = Ledger()
+    held: set[str] = set()   # latched keys, survive across turns
+    used = {"turns": 0, "frames": 0, "screenshots": 0}
+    transcript, last_results = [], []
+    answer = {"status": "UNKNOWN", "claim": "the agent never answered", "cites": []}
+    # The last predicate the host refused, kept so the atom's reason survives the run. Measured:
+    # an atom whose predicate was already true on a fresh page ended as "the agent never
+    # answered" with predicate=None -- the vacuity refusal, the only interesting fact about it,
+    # was lost. Every atom must carry the reason it was not decided.
+    last_refusal = None
+    schema_entry = None
+    state_half_advised = False
+    # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
+    # it every turn, which is the closed loop this channel was missing.
+    goal_state = {"expr": target or ""}
+    error = None
+
+    entry_path = Path(entry).resolve()
+    server, url = _serve(entry_path)
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            context = await browser.new_context(viewport={"width": 1280, "height": 720})
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            page = await context.new_page()
+            await page.goto(url, wait_until="load", timeout=30000)
+            await settle(page)
+            await page.evaluate("window.__step(20)")
+            frame = 20
+
+            async def do_read(fields):
+                nonlocal frame
+                values = await page.evaluate(PROJECTED_SNAPSHOT_JS.strip() + "([%s])" %
+                                             ",".join(json.dumps(f) for f in fields))
+                values = values or {}
+                # A guessed field name that does not exist used to come back as an empty object
+                # with no explanation. Measured on T021: the agent asked for player/self/me/pos/
+                # px/endline/serveZone/... and spent four turns guessing, because silence was the
+                # only feedback. Naming the absent fields costs nothing and ends the guessing.
+                absent = [f for f in fields if f not in values]
+                if absent:
+                    values = {**values, "__absent_fields__": absent}
+                entry = ledger.add("read", frame, values)
+                return entry
+
+            async def vacuity_probe(expr):
+                """Evaluate the predicate on a FRESH page that has performed no action at all.
+
+                A predicate already true here cannot be evidence of what the atom's trigger did.
+                One extra page in the same context -- no second browser, no second server, and the
+                page is closed immediately.
+
+                The probe advances the SAME number of frames the agent has used, because the only
+                difference that matters is the agent's INPUT: under the stepped clock nothing moves
+                until frames are stepped, so a frame-matched probe isolates the input exactly. A
+                fixed 20-frame probe would miss a predicate that becomes true after a long idle
+                warm-up and would refuse it as vacuous only by luck.
+                """
+                probe = await context.new_page()
+                try:
+                    await probe.goto(url, wait_until="load", timeout=30000)
+                    await settle(probe)
+                    await probe.evaluate(f"window.__step({max(frame, 20)})")
+                    return await _evaluate_predicate(probe, expr)
+                finally:
+                    try:
+                        await probe.close()
+                    except Exception:  # noqa: BLE001 - a probe page that is already gone is fine
+                        pass
+
+            while used["turns"] < budget["max_turns"]:
+                used["turns"] += 1
+                left = {"turns": budget["max_turns"] - used["turns"],
+                        "frames": budget["max_frames"] - used["frames"],
+                        "screenshots": budget["max_screenshots"] - used["screenshots"]}
+                # The host evaluates the goal itself and shows the answer every turn. An agent
+                # that has to remember to read the goal field, and to interpret it, spends its
+                # turns guessing: measured, a run pressed Enter six times and never read
+                # rally_state once, then answered from a stale impression.
+                # The agent's own declared pre-state wins once it sets one: it is the thing it is
+                # actually driving toward, and the atom's `target` (when there is one) was only a
+                # first guess.
+                arrived = await _goal_reached(page, goal_state["expr"])
+                if arrived is not None:
+                    left["target_reached"] = arrived
+                    left["goal"] = goal_state["expr"][:200]
+                prompt = render_observation(atom, goal_state["expr"], ledger, left, last_results)
+                try:
+                    reply = await model_call(
+                        {"system": AGENT_SYSTEM_PROMPT,
+                         "messages": [{"role": "user", "content": prompt}]},
+                        harness_id, timeout)
+                except Exception as exc:  # noqa: BLE001
+                    error = f"{type(exc).__name__}: {exc}"[:400]
+                    break
+                try:
+                    action = reply if isinstance(reply, dict) else _loads(reply)
+                except Exception as exc:  # noqa: BLE001 - an unusable reply is a turn, not a crash
+                    error = f"{type(exc).__name__}: {exc}"[:400]
+                    transcript.append({"turn": used["turns"], "action": {"tool": "(unparseable)",
+                                                                        "error": error}})
+                    last_results = [{"rejected": "your last reply was not a JSON action: "
+                                                 + error[:200]}]
+                    continue
+                transcript.append({"turn": used["turns"], "action": action})
+                if log is not None:
+                    # Measured need: a run that only reports per-atom is unobservable while it
+                    # runs, so a stalled run and a slow-but-working run look identical. `log` was
+                    # in the signature and never called.
+                    try:
+                        log(f"turn {used['turns']}/{budget['max_turns']} "
+                            f"frame={frame} tool={action.get('tool')!r} "
+                            f"detail={json.dumps({k: v for k, v in action.items() if k != 'tool'}, ensure_ascii=False)[:200]}")
+                    except Exception:  # noqa: BLE001 - logging must never break a run
+                        pass
+                tool = str(action.get("tool") or "")
+
+                if tool in {"answer", "verdict"}:
+                    submission = {"status": str(action.get("status") or "UNKNOWN").upper(),
+                                  "claim": str(action.get("claim") or "")[:1000],
+                                  "cites": action.get("cites") or []}
+                    # A state-only atom cannot be decided by a narrative, and the exit gate would
+                    # downgrade this answer anyway. Refusing it HERE and saying what to do instead
+                    # turns a wasted run into a retry the agent can act on: otherwise it submits,
+                    # the run ends, and the atom is UNKNOWN for a reason the agent never saw.
+                    if (submission["status"] in {"PASS", "FAIL"}
+                            and _is_state_only(atom, required_kinds)
+                            and used["turns"] < budget["max_turns"]):
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "state_verdict_needs_predicate"})
+                        last_results = [{"rejected": (
+                            "this atom must be decided by exported state, so a status you write "
+                            "yourself cannot be accepted -- only the HOST evaluating a predicate "
+                            "can. Use {\"tool\": \"assert\", \"expr\": \"S.<field> <comparison>\", "
+                            "\"claim\": \"...\", \"cites\": [...]} now, citing the state readings "
+                            "you already have. You still have turns.")}]
+                        continue
+                    # An UNKNOWN that names what it could not see is a request for more work, not
+                    # a final answer -- as long as turns remain. Measured on T023: the agent said
+                    # "the cited frame does not clearly confirm the required golden glow" and
+                    # stopped with two of ten turns unused.
+                    unclear_unknown = (
+                        submission["status"] == "UNKNOWN"
+                        and submission["cites"]
+                        and used["turns"] < budget["max_turns"]
+                        and any(word in submission["claim"].lower()
+                                for word in ("not clearly", "unclear", "cannot see",
+                                             "does not show", "not visible", "misses")))
+                    if unclear_unknown:
+                        last_results = [{"retry": "you answered UNKNOWN because the evidence was not "
+                                                  "clear enough. You still have turns: take more "
+                                                  "actions and cite a clearer frame."}]
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "unclear_evidence_retry"})
+                        continue
+                    # The host checks the cited frames ITSELF before accepting the answer.
+                    # Measured by an independent review of this channel: every PASS it produced
+                    # contradicted its own cited frame, because the answer path never showed the
+                    # deciding model the image -- the model was answering from the caption text or
+                    # from nothing at all. "The agent decides what to do, the host decides what
+                    # counts as evidence" had a hole exactly here.
+                    # An atom that also demands a state reading needs BOTH halves checked: the
+                    # frame against the claim, and the reading against the claim. Measured shape:
+                    # 3,708 of 11,715 state-bearing atoms (32%) are state+image, and until now
+                    # only the pixels were audited -- the state half was a citation the judge
+                    # could read any way it liked. `assert` remains the way to strengthen it, so
+                    # the agent is told that rather than the answer being silently accepted.
+                    if (not mechanized_answer(submission)
+                            and _needs_state_half(atom, required_kinds, ledger, submission)):
+                        # Ask ONCE for a mechanized state half, then accept. A hard refusal is
+                        # wrong here: some state+image atoms are shape descriptions where the
+                        # reading is incidental, and burning the remaining turns on them would be
+                        # worse than publishing an audited visual verdict. The advisory is
+                        # recorded either way, so a review can see which answers were not
+                        # mechanized.
+                        # Keyed on the RUN, not on the dict: `submission` is rebuilt on every
+                        # turn, so id(submission) never repeats and the memo would never hit.
+                        advised = not state_half_advised
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "advised": "state_half_not_mechanized",
+                                           "retrying": advised})
+                        if advised and used["turns"] < budget["max_turns"]:
+                            state_half_advised = True
+                            last_results = [{"hint": (
+                                "good: you cited a reading AND a frame. If the atom's condition "
+                                "is really about a VALUE (a count, a score, a position), "
+                                "strengthen it with {\"tool\": \"assert\", \"expr\": ...} over the "
+                                "same condition and cite that reading too. If the condition is "
+                                "about what the PICTURE shows and the reading only corroborates "
+                                "it, resubmit the same answer unchanged. You still have turns.")}]
+                            continue
+                    audit = await _audit_submission(
+                        model_call=model_call, harness_id=harness_id, timeout=timeout,
+                        atom=atom, ledger=ledger, answer=submission)
+                    if not audit["ok"]:
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "evidence_audit",
+                                           "why": audit["why"]})
+                        last_results = [{"rejected": "your answer was not accepted: "
+                                                     + audit["why"]}]
+                        if used["turns"] < budget["max_turns"]:
+                            continue
+                        answer = {**submission, "status": "UNKNOWN",
+                                  "claim": f"[answer refused by the host audit: {audit['why']}] "
+                                           + submission["claim"]}
+                        break
+                    answer = submission
+                    break
+                last_results = []
+                try:
+                    if tool == "read":
+                        fields = [str(f) for f in (action.get("fields") or [])][:20]
+                        entry = await do_read(fields)
+                        last_results.append(entry.public())
+                    elif tool == "assert":
+                        # The host evaluates the predicate itself; the model's `status` is ignored.
+                        # This is the only way to a decisive state verdict, so a channel that
+                        # self-reports is structurally unable to publish one.
+                        expr = str(action.get("expr") or "").strip()
+                        cites = action.get("cites") or []
+                        if not expr:
+                            last_results.append({"rejected": "assert needs an `expr`, a JS "
+                                                            "predicate over the exported state"})
+                        else:
+                            wanted = predicate_fields(expr)
+                            try:
+                                live_keys = set(await page.evaluate(
+                                    "() => Object.keys(window.__arena_state || {})"))
+                            except Exception:  # noqa: BLE001
+                                live_keys = set()
+                            absent = sorted(f for f in (wanted or []) if f not in live_keys)
+                            now = await _evaluate_predicate(page, expr)
+                            needs_trigger = trigger_is_required(atom)
+                            vacuity = await vacuity_probe(expr) if needs_trigger else None
+                            status, unknown_reason = assert_status(
+                                evaluation=now, absent=absent, vacuity=vacuity,
+                                trigger_required=needs_trigger, fields=wanted, expr=expr)
+                            citation_check = check_citations(ledger, cites, atom=atom,
+                                                             required_kinds=required_kinds)
+                            record = {"predicate": expr[:400], "referenced_fields": wanted,
+                                      "fields_absent": absent, "evaluated": now,
+                                      "vacuity_probe": vacuity, "status": status,
+                                      "unknown_reason": unknown_reason,
+                                      "citations_ok": citation_check["ok"],
+                                      "citations_why": citation_check["why"]}
+                            last_results.append(record)
+                            last_refusal = record
+                            decisive = status in {"PASS", "FAIL"}
+                            if decisive and citation_check["ok"]:
+                                # The mechanical half proved what the predicate RETURNED. It
+                                # cannot see that the predicate is a tautology or is about a
+                                # different quantity, so the semantic half runs before the value
+                                # is allowed to mean anything.
+                                audit = await _audit_predicate(
+                                    model_call=model_call, harness_id=harness_id, timeout=timeout,
+                                    atom=atom, expr=expr, observed=now)
+                                record["predicate_audit"] = audit
+                                transcript.append({"turn": used["turns"], "action": action,
+                                                   "predicate_audit": audit})
+                                if audit["ok"]:
+                                    answer = {"status": status,
+                                              "claim": str(action.get("claim") or "")[:1000],
+                                              "cites": cites,
+                                              "verdict_basis": "host_evaluated_predicate",
+                                              "predicate": record}
+                                    break
+                                status, unknown_reason = "UNKNOWN", (
+                                    "predicate_not_faithful: " + str(audit["why"])[:200])
+                                record["status"] = status
+                                record["unknown_reason"] = unknown_reason
+                            if status == "UNKNOWN":
+                                last_results.append({
+                                    "note": "the host did not accept a verdict from this "
+                                            "predicate: " + str(unknown_reason)[:200]
+                                            + ". Change the predicate, or take the action the "
+                                              "atom's trigger names and assert again."})
+                            elif not citation_check["ok"]:
+                                last_results.append({
+                                    "note": "the predicate decided, but your citations do not "
+                                            "cover the evidence this atom requires: "
+                                            + citation_check["why"][:200]})
+                    elif tool == "step":
+                        frames = min(int(action.get("frames") or 1), max(0, left["frames"]))
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                        used["frames"] += frames
+                        entry = ledger.add("action", frame, {"step": frames})
+                        last_results.append(entry.public())
+                    elif tool == "keys":
+                        keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                        frames = min(int(action.get("frames") or 2), max(0, left["frames"]))
+                        for key in keys:
+                            if key not in held:
+                                await page.keyboard.down(key)
+                        await page.evaluate(f"window.__step({frames})")
+                        for key in reversed(keys):
+                            if key not in held:
+                                await page.keyboard.up(key)
+                        frame += frames
+                        used["frames"] += frames
+                        entry = ledger.add("action", frame, {"keys": keys, "frames": frames})
+                        last_results.append(entry.public())
+                    elif tool == "hold":
+                        keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                        for key in keys:
+                            if key not in held:
+                                await page.keyboard.down(key)
+                                held.add(key)
+                        # Holding must ALSO advance the clock, or the key is down while the game
+                        # is frozen. Measured on T124: the agent held W, then called hints (which
+                        # does not step), then looked -- both frames were the same instant, so the
+                        # "slow vs fast" comparison it had been asked for could not exist and it
+                        # answered UNKNOWN. Under the stepped clock nothing moves unless asked.
+                        frames = min(int(action.get("frames") or 30), max(0, left["frames"]))
+                        if frames:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                            used["frames"] += frames
+                        entry = ledger.add("action", frame,
+                                           {"holding": sorted(held), "stepped": frames})
+                        last_results.append(entry.public())
+                    elif tool == "unhold":
+                        keys = ([normalise_key(k) for k in action.get("keys")] if action.get("keys")
+                                else list(held))
+                        for key in keys:
+                            if key in held:
+                                await page.keyboard.up(key)
+                                held.discard(key)
+                        entry = ledger.add("action", frame, {"holding": sorted(held)})
+                        last_results.append(entry.public())
+                    elif tool == "hints":
+                        hints = await _visible_hints(page)
+                        entry = ledger.add("read", frame, {"visible_key_hints": hints})
+                        last_results.append(entry.public())
+                    elif tool == "listeners":
+                        names = await _game_listeners(page)
+                        entry = ledger.add("read", frame, {"source_key_names": names})
+                        last_results.append(entry.public())
+                    elif tool == "goal":
+                        # The agent declares the PRE-state it is trying to reach. The host then
+                        # evaluates it every turn and reports `target_reached`, which is the same
+                        # closed loop the visual channel gets for free from its target and that
+                        # the state channel lacked entirely: measured on T021, an agent pressed
+                        # Enter, reached the serve phase, pressed K, saw nothing change, and had no
+                        # way to know it had never put the ball in play -- 96.5% of state atoms
+                        # (11,307 of 11,715) name a gameplay trigger, so "reach the pre-state" is
+                        # the actual work, not an edge case.
+                        declared = str(action.get("expr") or "").strip()
+                        if not declared:
+                            last_results.append({"rejected": "goal needs an `expr`: the state "
+                                                            "condition you are trying to reach"})
+                        else:
+                            goal_state["expr"] = declared
+                            reached = await _goal_reached(page, declared)
+                            entry = ledger.add("read", frame, {"goal_declared": declared[:300],
+                                                               "reached": reached})
+                            last_results.append({**entry.public(),
+                                                 "target_reached": reached})
+                    elif tool == "fields":
+                        # The artifact already exports its state; enumerating the top-level keys
+                        # costs one call and ends name-guessing entirely. Measured on T021: four
+                        # turns were spent asking for player/self/me/pos/px/endline/serveZone,
+                        # every one of which does not exist, while the real field is `players`.
+                        # Served from the first answer: a schema does not change mid-run, and
+                        # measured, an agent called it three times in sixteen turns and each
+                        # repeat cost a full model turn.
+                        if schema_entry is None:
+                            shape = await page.evaluate(FIELD_SHAPE_JS)
+                            schema_entry = ledger.add("read", frame, shape or {})
+                        last_results.append({**schema_entry.public(),
+                                             "note": "cached: the schema does not change"})
+                    elif tool == "source":
+                        # Host reads the artifact's own bytes. `pattern` is a regex; the host
+                        # returns the real numbered lines, so a citation points at text the
+                        # artifact ships rather than at what the model believes it ships.
+                        found = read_source(entry_path, str(action.get("pattern") or ""),
+                                            context=int(action.get("context") or 3))
+                        entry = ledger.add("source", frame, found)
+                        last_results.append(entry.public())
+                    elif tool == "look":
+                        if used["screenshots"] >= budget["max_screenshots"]:
+                            last_results.append({"rejected": "screenshot budget exhausted"})
+                        else:
+                            label = str(action.get("label") or f"look{used['screenshots']}")
+                            path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}.png"
+                            await page.screenshot(path=str(path), type="png")
+                            used["screenshots"] += 1
+                            captioned = {"caption": None}
+                            try:
+                                # The agent has no eyes of its own; the model must be shown the
+                                # frame. Without this the agent was blind to the key legend the
+                                # game prints on screen ("K", "SHIFT K", "SPACE") and guessed keys
+                                # for twenty turns.
+                                described = await model_call(
+                                    {"system": "Describe only what is visible in this screenshot, "
+                                               "including any key prompts or instructions printed "
+                                               "on screen. One short paragraph, no guesses.",
+                                     "messages": [{"role": "user", "content": "What is on screen?"}]},
+                                    # A CAPTION is best-effort, so it gets its own short budget.
+                                    # Measured: a vision request against glmflash hung for 3+
+                                    # minutes mid-run while the screenshot itself had already been
+                                    # recorded. The frame is the evidence; the caption only helps
+                                    # the agent read a key legend, and a missing one is recorded
+                                    # as caption_error rather than costing the atom its turns.
+                                    harness_id, min(float(timeout or 60), 60.0),
+                                    images=[str(path)])
+                                captioned["caption"] = str(described)[:800]
+                            except Exception as exc:  # noqa: BLE001
+                                captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]
+                            entry = ledger.add("screenshot", frame, {**captioned, "path": str(path)})
+                            last_results.append(entry.public())
+                    elif tool == "screenshot":
+                        if used["screenshots"] >= budget["max_screenshots"]:
+                            last_results.append({"rejected": "screenshot budget exhausted"})
+                        else:
+                            label = str(action.get("label") or f"shot{used['screenshots']}")
+                            path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}.png"
+                            await page.screenshot(path=str(path), type="png")
+                            used["screenshots"] += 1
+                            entry = ledger.add("screenshot", frame, str(path))
+                            last_results.append(entry.public())
+                    else:
+                        last_results.append({"rejected": f"unknown tool {tool!r}; "
+                                                        f"use read/step/keys/screenshot/answer"})
+                except Exception as exc:  # noqa: BLE001 - a bad action is a data point
+                    last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
+                if tool not in {"answer", "source", "goal", "fields"}:
+                    # Every action's result includes what the state looks like now. An agent that
+                    # must remember to ask will not ask: measured, it pressed Enter twenty times
+                    # with no visible feedback between presses. `source` is excluded because a
+                    # source reading cannot change the game's state, and the extra read would
+                    # crowd the source excerpt out of the next turn's context.
+                    try:
+                        probe_fields = _watch_fields(target, action)
+                        observed = await do_read(probe_fields)
+                        last_results.append({"after_action": observed.public()})
+                    except Exception as exc:  # noqa: BLE001
+                        last_results.append({"after_action_error": f"{type(exc).__name__}: {exc}"[:200]})
+            for key in list(held):
+                try:
+                    await page.keyboard.up(key)
+                except Exception:  # noqa: BLE001 - a page that is already gone is fine
+                    pass
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # The atom's frozen contract decides what evidence is required; `required_kinds` remains for
+    # callers that have an atom-free budget probe.
+    if not answer["cites"]:
+        # The agent spent its turns exploring and never submitted. Its ledger still holds whatever
+        # it observed, so answer from that rather than reporting nothing: measured, three of five
+        # visual atoms did exactly this and were counted as failures even though their ledger
+        # already contained the evidence their contract asked for.
+        fallback = _answer_from_ledger(ledger, atom, required_kinds)
+        if fallback is not None:
+            answer = fallback
+    if last_refusal is not None and answer.get("verdict_basis") != "host_evaluated_predicate":
+        # The last thing the host said about this atom was WHY it would not accept a verdict.
+        # That reason outranks "the agent never answered", which says nothing about the atom.
+        answer = {**answer,
+                  "claim": (str(answer.get("claim") or "")
+                            + f" [last predicate refused: {last_refusal.get('unknown_reason')}]"
+                            ).strip(),
+                  "predicate": last_refusal}
+    check = check_citations(ledger, answer["cites"], atom=atom, required_kinds=required_kinds)
+    mechanized = answer.get("verdict_basis") == "host_evaluated_predicate"
+    # One exit gate, so no caller has to remember it: when an atom's evidence is exported state and
+    # the answer did not come from a predicate the HOST evaluated, a decisive status is the model's
+    # opinion and is downgraded here. This is the whole reason the channel exists -- before it,
+    # `{"status":"PASS","cites":["L9"]}` was accepted over a reading saying the opposite, for every
+    # one of the ~1,058 state-only atoms in the corpus.
+    state_only = _is_state_only(atom, required_kinds)
+    unmechanized = state_only and answer["status"] in {"PASS", "FAIL"} and not mechanized
+    status = answer["status"] if check["ok"] else "UNKNOWN"
+    if unmechanized:
+        status = "UNKNOWN"
+    why = None if check["ok"] else check["why"]
+    if unmechanized:
+        # Kept separate from `unsubstantiated_because`: the citations WERE valid, so this is not
+        # an evidence problem. It is the shape of the claim that is unusable.
+        why = ("state-only atom answered without a host-evaluated predicate: the status was the "
+               "model's own reading of the values, which is not checkable after the fact")
+    return {"status": status,
+            "claim": answer["claim"], "cites": answer["cites"],
+            "substantiated": check["ok"], "unsubstantiated_because": why,
+            # "mechanized" is the difference between a verdict and an opinion: it is True only
+            # when the HOST evaluated a predicate and derived the status from its return value.
+            "mechanized": mechanized,
+            "verdict_basis": answer.get("verdict_basis"),
+            "predicate": answer.get("predicate"),
+            "ledger": ledger.to_json(), "budget_used": used, "budget": budget,
+            "turns": used["turns"], "error": error, "transcript": transcript,
+            "screenshots": [e.payload for e in ledger.entries if e.kind == "screenshot"]}
+
+
+PREDICATE_AUDIT_PROMPT = """You check whether a JavaScript predicate is a FAITHFUL formalisation of a requirement.
+
+You are NOT asked whether the requirement holds. You are asked one narrow question: if the
+predicate returns true, does that establish the requirement as written -- or could the predicate
+be true while the requirement is false?
+
+Flag these, all of which I have measured models writing:
+  - a predicate that is true regardless of the game (a field compared to an impossible value, a
+    tautology, a length check on something that always exists);
+  - a predicate about a DIFFERENT quantity than the requirement names;
+  - a predicate so weak that the requirement could fail while it holds ("the ball exists" for
+    "the tip lands short");
+  - a predicate that hard-codes the observation instead of expressing the condition.
+
+Reply with JSON only:
+{"faithful": "yes" | "no" | "unclear",
+ "requirement_it_actually_checks": "one sentence: what this predicate really establishes",
+ "why": "one sentence naming the gap, or why there is none"}"""
+
+
+async def _audit_predicate(*, model_call, harness_id, timeout, atom, expr, observed) -> dict:
+    """Ask whether the predicate means what the atom says, before its value is published.
+
+    The mechanical half of this channel proves only that a predicate returned a value at a
+    moment. It cannot see that ``S.score_a >= 0`` is always true, or that a predicate about the
+    score is being used for a requirement about ball speed: both are well-formed and both were
+    written by real runs. This is the semantic half, and it fails closed.
+    """
+    requirement = (atom.get("check") or atom.get("expect") or "")[:1200]
+    contract = (atom or {}).get("contract") or {}
+    if not requirement and contract.get("expected"):
+        requirement = str(contract["expected"])[:1200]
+    prompt = (PREDICATE_AUDIT_PROMPT
+              + "\n\n=== REQUIREMENT (the atom's own text) ===\n" + requirement
+              + "\n\n=== PREDICATE ===\n" + expr[:800]
+              + "\n\n=== VALUE IT RETURNED, AT THE MOMENT OF THE CLAIM ===\n"
+              + json.dumps(observed, ensure_ascii=False)[:400])
+    try:
+        reply = await model_call({"system": PREDICATE_AUDIT_PROMPT,
+                                  "messages": [{"role": "user", "content": prompt}]},
+                                 harness_id, timeout)
+        verdict = parse_model_json(reply, "predicate audit")
+    except Exception as error:  # noqa: BLE001 - an audit that cannot run must not pass a claim
+        return {"ok": False, "why": f"the predicate audit could not run: "
+                                    f"{type(error).__name__}: {error}"[:200]}
+    faithful = str(verdict.get("faithful") or "").lower()
+    if faithful != "yes":
+        return {"ok": False,
+                "why": ("the predicate is not a faithful formalisation of the requirement: "
+                        + str(verdict.get("why") or verdict.get("requirement_it_actually_checks")
+                              or faithful)[:300])}
+    return {"ok": True,
+            "actually_checks": str(verdict.get("requirement_it_actually_checks") or "")[:300],
+            "why": str(verdict.get("why") or "faithful")[:300]}
+
+
+def mechanized_answer(answer) -> bool:
+    """Did this answer come from a predicate the host evaluated?"""
+    return answer.get("verdict_basis") == "host_evaluated_predicate"
+
+
+def _needs_state_half(atom, required_kinds, ledger, answer) -> bool:
+    """Does this answer cite a state reading for an atom whose route also demands a frame?
+
+    True means: the citations are complete (both halves present) but the state half is an
+    unchecked reading. The caller turns that into a refusal naming `assert`.
+    """
+    if atom is None:
+        return False
+    routes = required_evidence_routes(atom)
+    if not routes or not all("screenshot" in route for route in routes):
+        return False
+    cited = {ledger.get(str(c.get("id") if isinstance(c, dict) else c)).kind
+             for c in (answer.get("cites") or [])
+             if ledger.get(str(c.get("id") if isinstance(c, dict) else c)) is not None}
+    return "read" in cited and "screenshot" in cited
+
+
+def _is_state_only(atom, required_kinds) -> bool:
+    """Is exported state the only thing this atom's evidence route can carry?
+
+    An atom that also demands a frame keeps the visual audit path: its PASS is checked against
+    pixels, so it is not a bare narrative. Only the state-and-nothing-else case needs a
+    host-evaluated predicate to mean anything.
+    """
+    routes = required_evidence_routes(atom) if atom is not None else (
+        [{LEDGER_KIND.get(k, k) for k in (required_kinds or [])}] if required_kinds else [])
+    if not routes:
+        return False
+    visual = {"screenshot"}
+    return all("read" in route and not (route & visual) for route in routes)
+
+
+def _safe(label: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in label)[:40]
+
+
+SOURCE_WINDOW = 400          # lines returned per source observation
+_TAG_OR_SCRIPT = re.compile(r"<script\b", re.IGNORECASE)
+
+FIELD_SHAPE_JS = r"""
+(() => {
+  // The exported state's own vocabulary, so the agent can stop guessing names. Two levels deep:
+  // enough to see `players[0].y`, not so much that one call eats the turn's context.
+  const clip = (v, d) => {
+    if (v === null) return 'null';
+    const t = typeof v;
+    if (t === 'number') return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : String(v);
+    if (t === 'string') return v.slice(0, 60);
+    if (t === 'boolean') return v;
+    if (t !== 'object') return t;
+    if (Array.isArray(v)) return {type: 'array', length: v.length, sample: d < 1 && v.length ? clip(v[0], d + 1) : undefined};
+    if (d >= 2) return 'object(' + Object.keys(v).length + ')';
+    const o = {};
+    for (const k of Object.keys(v).slice(0, 40)) { try { o[k] = clip(v[k], d + 1); } catch (e) { o[k] = 'getter-threw'; } }
+    return o;
+  };
+  let s; try { s = window.__arena_state; } catch (e) { return {__error: String(e)}; }
+  if (!s || typeof s !== 'object') return {__error: '__arena_state is not exported'};
+  const out = {};
+  for (const k of Object.keys(s).slice(0, 80)) { try { out[k] = clip(s[k], 0); } catch (e) { out[k] = 'getter-threw'; } }
+  return {fields: Object.keys(s), shape: out};
+})()
+"""
+
+
+def read_source(entry_path, pattern: str, *, context: int = 3, max_matches: int = 8) -> dict:
+    """Host read of the artifact's OWN bytes, optionally filtered by a regex.
+
+    Returns ``{file, lines, matches, total_lines, searchable}``. This is deliberately not a page
+    read: the agent must cite the artifact as shipped, and a value the page computed at runtime
+    is not the source. Encoding is replaced rather than raised on -- a single-file game can carry
+    arbitrary bytes, and a decode error must not be reported as "the source says nothing".
+    """
+    from pathlib import Path as _Path
+
+    path = _Path(entry_path)
+    try:
+        raw = path.read_bytes()
+    except Exception as error:  # noqa: BLE001 - an unreadable artifact is a named gap
+        return {"error": f"{type(error).__name__}: {error}"[:200], "searchable": False}
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    compiled = None
+    if pattern:
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE)
+        except re.error as error:
+            return {"error": f"pattern is not a valid regex: {error}", "searchable": False,
+                    "total_lines": len(lines)}
+    if compiled is None:
+        window = lines[:SOURCE_WINDOW]
+        return {"file": path.name, "lines": _numbered(window, 1), "matches": 0,
+                "total_lines": len(lines), "searchable": bool(_TAG_OR_SCRIPT.search(text)),
+                "note": "no pattern given: the first " + str(len(window)) + " lines"}
+    hits, seen = [], set()
+    for index, line in enumerate(lines, 1):
+        if not compiled.search(line):
+            continue
+        low, high = max(1, index - context), min(len(lines), index + context)
+        if any(number in seen for number in range(low, high + 1)):
+            continue
+        seen.update(range(low, high + 1))
+        hits.append(_numbered(lines[low - 1:high], low))
+        if len(hits) >= max_matches:
+            break
+    return {"file": path.name, "matches": len(hits), "hits": hits, "total_lines": len(lines),
+            "searchable": bool(_TAG_OR_SCRIPT.search(text)),
+            **({"note": "no line matched the pattern"} if not hits else {})}
+
+
+def _numbered(window, first: int) -> list[str]:
+    return [f"{first + offset}: {line[:300]}" for offset, line in enumerate(window)]
+
+
+def _loads(text):
+    return parse_model_json(text, "agent reply")
+
+
+# --------------------------------------------------------------------------------------------
+# Freeze and replay: the agent runs once, the verdict is reproduced without it.
+#
+# This is what makes an uncertain search usable inside a benchmark that demands repeatability.
+# The agent's ledger already records every action WITH the frame it happened at, so the transcript
+# is itself a deterministic plan: replaying it under the stepped clock touches no random source
+# and calls no model. The only thing kept from the exploration is the action sequence -- the
+# verdict is re-derived from fresh observations each time, so a replay cannot inherit a
+# foregone conclusion.
+# --------------------------------------------------------------------------------------------
+def freeze(transcript: list[dict], *, meta: dict | None = None) -> dict:
+    """Turn an agent transcript into a deterministic replayable plan.
+
+    Only actions are kept. Reads and screenshots are dropped because replay re-observes; keeping
+    them would let a stale payload stand in for a fresh measurement.
+    """
+    steps = []
+    for row in transcript or []:
+        action = row.get("action") or {}
+        tool = str(action.get("tool") or "")
+        if tool == "step":
+            steps.append({"tool": "step", "frames": int(action.get("frames") or 1)})
+        elif tool == "keys":
+            steps.append({"tool": "keys", "keys": list(action.get("keys") or []),
+                          "frames": int(action.get("frames") or 2)})
+        elif tool == "hold":
+            steps.append({"tool": "hold", "keys": list(action.get("keys") or []),
+                          "frames": action.get("frames") or 30})
+        elif tool == "unhold":
+            steps.append({"tool": "unhold", "keys": list(action.get("keys") or [])})
+        # screenshot / look / hints / read / answer contribute nothing to a replayable plan:
+        # they are observations, and a replay takes its own.
+    return {"version": 1, "steps": steps, **(meta or {})}
+
+
+async def replay(*, entry, plan: dict, check, repeats: int = 3, shot_dir=None,
+                 budget=None, fields=None, shot_every: int = 0) -> dict:
+    """Execute a frozen plan `repeats` times and report whether the observations agree.
+
+    ``check`` receives each run's observations ({"reads": [...], "screenshots": [...]}) and returns
+    the verdict for that run, so the caller decides what "same conclusion" means. The result
+    reports every run and whether they all agree; a disagreement is reported, never averaged.
+
+    Determinism is the whole point: the stepped clock, real keyboard events, host-captured PNGs.
+    If two runs disagree, either the artifact reads something external (network, wall clock) or
+    the plan's timing is not actually pinned -- both are worth knowing before publishing.
+    """
+    import tempfile
+
+    from playwright.async_api import async_playwright
+
+    from app.config import browser_launch_args
+    from app.services.lean_assertion import STEPPED_CLOCK_JS
+    from app.services.lean_assertion.state_pass import (PROJECTED_SNAPSHOT_JS, _serve,
+                                                       normalise_key, settle)
+
+    shot_dir = Path(shot_dir) if shot_dir else Path(tempfile.mkdtemp(prefix="replay-shots-"))
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    budget = {**DEFAULT_BUDGET, **(budget or {})}
+    runs = []
+    entry_path = Path(entry).resolve()
+    server, url = _serve(entry_path)
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            for attempt in range(repeats):
+                context = await browser.new_context(viewport={"width": 1280, "height": 720})
+                await context.add_init_script(STEPPED_CLOCK_JS)
+                page = await context.new_page()
+                await page.goto(url, wait_until="load", timeout=30000)
+                await settle(page)
+                await page.evaluate("window.__step(20)")
+                frame, held = 20, set()
+                reads, shots = [], []
+                counter = {"frames": 0, "screenshots": 0}
+                try:
+                    for step in plan.get("steps") or []:
+                        tool = step.get("tool")
+                        frames = int(step.get("frames") or 0)
+                        room = max(0, budget["max_frames"] - counter["frames"])
+                        frames = min(frames, room)
+                        if tool == "step":
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                            counter["frames"] += frames
+                        elif tool == "keys":
+                            keys = [normalise_key(k) for k in (step.get("keys") or [])][:4]
+                            for key in keys:
+                                if key not in held:
+                                    await page.keyboard.down(key)
+                            await page.evaluate(f"window.__step({frames})")
+                            for key in reversed(keys):
+                                if key not in held:
+                                    await page.keyboard.up(key)
+                            frame += frames
+                            counter["frames"] += frames
+                        elif tool == "hold":
+                            for key in [normalise_key(k) for k in (step.get("keys") or [])][:4]:
+                                if key not in held:
+                                    await page.keyboard.down(key)
+                                    held.add(key)
+                            # Same clock advance as the exploration: a replay that holds without
+                            # stepping watches a frozen game and diverges from the run it replays.
+                            stepped = int(step.get("frames") or 30)
+                            if stepped:
+                                await page.evaluate(f"window.__step({stepped})")
+                        elif tool == "unhold":
+                            targets = ([normalise_key(k) for k in step["keys"]]
+                                       if step.get("keys") else list(held))
+                            for key in targets:
+                                if key in held:
+                                    await page.keyboard.up(key)
+                                    held.discard(key)
+                        if fields:
+                            reads.append({"frame": frame,
+                                          "values": await page.evaluate(
+                                              PROJECTED_SNAPSHOT_JS.strip() + "([%s])"
+                                              % ",".join(json.dumps(f) for f in fields))})
+                        if shot_every and counter["screenshots"] < budget["max_screenshots"]:
+                            path = shot_dir / f"r{attempt:02d}-{counter['screenshots']:02d}.png"
+                            await page.screenshot(path=str(path), type="png")
+                            counter["screenshots"] += 1
+                            shots.append({"frame": frame, "path": str(path),
+                                          "sha256": _digest("screenshot", str(path))})
+                    verdict = check({"reads": reads, "screenshots": shots, "frame": frame})
+                except Exception as error:  # noqa: BLE001 - a broken replay is a data point
+                    verdict = {"status": "ERROR", "error": f"{type(error).__name__}: {error}"[:300]}
+                finally:
+                    await context.close()
+                runs.append({"attempt": attempt + 1, "verdict": verdict,
+                             "frames": counter["frames"],
+                             "screenshots": counter["screenshots"],
+                             "final_read": reads[-1]["values"] if reads else None})
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    signatures = [json.dumps(run["verdict"], sort_keys=True, ensure_ascii=False) for run in runs]
+    finals = [json.dumps(run["final_read"], sort_keys=True, ensure_ascii=False) for run in runs]
+    return {"repeats": repeats, "runs": runs,
+            "verdicts": [run["verdict"].get("status") for run in runs],
+            "verdict_agreement": len(set(signatures)) == 1,
+            "final_state_agreement": len(set(finals)) == 1,
+            "plan": plan}
+
+
+__all__ += ["freeze", "replay"]
+

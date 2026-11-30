@@ -724,3 +724,38 @@ def test_checkpoint_rejudge_is_rejected():
     run = type("ArchivedRun", (), {"metrics_json": {"scoring_mode": "checkpoint_judge"}})()
     with pytest.raises(ValueError, match="cannot be rejudged"):
         orchestrator.run_scoring_mode(run)
+
+
+def test_readonly_baselines_snapshot_into_hidden_directory_without_polluting_web_files(
+        client, built, tmp_path, monkeypatch):
+    from app.services.folder_eval import web_files
+
+    api, _, _ = client
+    cp04 = tmp_path / "cp04"
+    cp04.mkdir()
+    (cp04 / "index.html").write_text("<html><script>const TIME_LIMIT = 120;</script></html>", encoding="utf-8")
+    observed = {}
+
+    async def evaluate(**kwargs):
+        source = Path(kwargs["source"])
+        observed["web_files"] = [p.relative_to(source).as_posix() for p in web_files(source)]
+        observed["baseline_html"] = (source / ".readonly_baseline/cp04/index.html").read_text(encoding="utf-8")
+        observed["manifest"] = json.loads((source / ".readonly_baseline/manifest.json").read_text(encoding="utf-8"))
+        return ([{"criterion_id": "r1", "passed": True, "evidence_type": "scene_harness",
+                  "scene_status": "PASS", "diagnostics": [{"id": "r1.a1", "status": "PASS"}],
+                  "judgments_completed": True, "judge_reasoning": "Observed"}], {"directory": "test"})
+
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", evaluate)
+    body = {
+        **frozen_payload(built),
+        "scoring_mode": "scene_harness",
+        "readonly_baselines": {"cp04": {"root": str(cp04), "entry": "index.html"}},
+    }
+    response = api.post("/api/folder-eval", json=body)
+    assert response.status_code == 200, response.text
+    assert observed["baseline_html"] == "<html><script>const TIME_LIMIT = 120;</script></html>"
+    assert observed["manifest"] == {
+        "schema": "arena-readonly-baseline/v1",
+        "baselines": {"cp04": {"entry": "index.html"}},
+    }
+    assert all(not name.startswith(".readonly_baseline") for name in observed["web_files"])

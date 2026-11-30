@@ -1,4 +1,7 @@
 import asyncio
+import hashlib
+import json
+import re
 import shutil
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -59,6 +62,20 @@ class CheckpointBinding(BaseModel):
         return value.strip()
 
 
+class ReadonlyBaseline(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    root: str
+    entry: str = "index.html"
+
+    @field_validator("root", "entry")
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError("Readonly baseline root and entry must not be empty")
+        return value.strip()
+
+
 class FolderEvalRequest(ScanRequest):
     entries: list[str] = Field(min_length=1, max_length=32)
     criteria: list[ImportedCriterion] = Field(min_length=1, max_length=200)
@@ -73,6 +90,7 @@ class FolderEvalRequest(ScanRequest):
     scene_harness: bool = False
     scoring_mode: str | None = None
     checkpoint_bindings: dict[str, CheckpointBinding] = Field(default_factory=dict)
+    readonly_baselines: dict[str, ReadonlyBaseline] = Field(default_factory=dict)
     decompose_rubrics: bool = False
     checkpoint: int = Field(default=1, ge=1)
     rubric_specification: dict | None = None
@@ -146,6 +164,8 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     scoring_mode = req.scoring_mode or "scene_harness"
     if req.checkpoint_bindings and scoring_mode != "scene_harness":
         raise HTTPException(400, "checkpoint_bindings 仅用于带冻结原子规格的 scene_harness")
+    if req.readonly_baselines and scoring_mode != "scene_harness":
+        raise HTTPException(400, "readonly_baselines 仅用于 scene_harness")
     if unknown := set(req.checkpoint_bindings) - set(req.entries):
         raise HTTPException(400, f"Checkpoint bindings contain unselected entries: {sorted(unknown)}")
     specification = None
@@ -210,6 +230,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             policy = evaluation_policy.validate_policy(req.evaluation_policy)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
+    baseline_snapshots = []
     try:
         root = folder_root(req.root)
         sandbox = settings.sandbox_dir.resolve()
@@ -220,7 +241,20 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if not set(entries).issubset(scan_result["entries"]):
             raise ValueError("所选入口无效或已变更，请重新扫描。")
         files = await asyncio.to_thread(web_files, root)
-        if sum(p.stat().st_size for p in files) * len(entries) > MAX_BYTES:
+        baseline_bytes = 0
+        for label, base in sorted(req.readonly_baselines.items()):
+            if not re.fullmatch(r"cp\d{2,3}", label):
+                raise ValueError(f"无效前轮基线标签：{label}")
+            b_root = folder_root(base.root)
+            if sandbox.is_relative_to(b_root) or b_root.is_relative_to(sandbox) or b_root == root:
+                raise ValueError("请选择当前产物与 sandbox 之外的前轮基线目录。")
+            b_scan = await asyncio.to_thread(scan_folder, str(b_root))
+            if base.entry not in b_scan["entries"]:
+                raise ValueError(f"前轮基线入口无效：{label}/{base.entry}")
+            b_files = await asyncio.to_thread(web_files, b_root)
+            baseline_bytes += sum(p.stat().st_size for p in b_files)
+            baseline_snapshots.append((label, b_root, base.entry, b_files))
+        if (sum(p.stat().st_size for p in files) + baseline_bytes) * len(entries) > MAX_BYTES:
             raise ValueError("本次快照总量超过 2 GiB，请缩小目录或减少所选产物。")
     except (ValueError, OSError) as error:
         raise HTTPException(400, str(error)) from error
@@ -235,6 +269,16 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     db.add(task)
     await db.flush()
     task_dir = sandbox / task.id
+    baseline_meta = ({
+        label: {
+            "entry": b_entry,
+            "sha256": object_sha256({
+                p.relative_to(b_root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in b_files
+            }),
+        }
+        for label, b_root, b_entry, b_files in baseline_snapshots
+    } if baseline_snapshots else None)
     try:
         for entry in entries:
             binding = req.checkpoint_bindings.get(entry)
@@ -245,6 +289,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                                **({"judge_api_sha256": req.judge_api_sha256} if direct else {}),
                                **({"evaluator_sha256": req.evaluator_sha256} if bound else {}),
                                **({"evaluation_policy": policy} if policy is not None else {}),
+                               **({"readonly_baselines": baseline_meta} if baseline_meta is not None else {}),
                                "checkpoint_binding": (binding.model_dump(
                                    exclude={"case_policies"} if binding.case_policies is None else set())
                                    if binding else None),
@@ -253,6 +298,15 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             await db.flush()
             destination = task_dir / run.id
             await asyncio.to_thread(snapshot, root, files, destination)
+            if baseline_snapshots:
+                baseline_dir = destination / ".readonly_baseline"
+                for label, b_root, _, b_files in baseline_snapshots:
+                    await asyncio.to_thread(snapshot, b_root, b_files, baseline_dir / label)
+                manifest = {"schema": "arena-readonly-baseline/v1",
+                            "baselines": {label: {"entry": b_entry}
+                                          for label, _, b_entry, _ in baseline_snapshots}}
+                (baseline_dir / "manifest.json").write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
             run.generated_html_path = str(destination / entry)
             run.files_created = [p.relative_to(root).as_posix() for p in files]
         await db.commit()

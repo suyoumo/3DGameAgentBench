@@ -1,0 +1,934 @@
+"""Recover UNKNOWN atom cases through the lean channels, then re-aggregate the parent.
+
+Why this exists
+---------------
+The general pipeline leaves an atom UNKNOWN with a reason that names a channel:
+``unplannable_adapter_route`` (the builder could not write a native-input route),
+``insufficient_evidence`` (the sampled window was too sparse), ``state_field_missing``, and so on.
+Until now those reasons were published and the atom stayed UNKNOWN -- the seven channels in this
+package were built and measured but nothing in the production flow called them.
+
+This module is the single place that connects them:
+
+    UNKNOWN atom case -> router.route_for() -> the channel that owns it -> decisive case or a
+    better-named gap -> atomic_scene.parent_row() re-aggregates the parent by the same rules
+
+What it deliberately does NOT do
+--------------------------------
+It never turns an UNKNOWN into a PASS without evidence: only a channel that actually executed
+and returned PASS/FAIL replaces a case. A channel that is unavailable, or that cannot reach the
+required game state, leaves the original diagnostic exactly as it was and records why.
+"""
+from __future__ import annotations
+
+import re
+from copy import deepcopy
+
+# Reasons whose atom the state-assertion channel may be able to decide after all: the builder
+# declined the route, but a scripted plan under the stepped clock may still reach it.
+STATE_ROUTE_REASONS = frozenset({"unplannable_adapter_route", "unplannable_capacity",
+                                 "insufficient_evidence", "state_field_missing"})
+
+
+def candidates(results, *, reasons=STATE_ROUTE_REASONS):
+    """Atom cases in ``results`` that a lean channel could still decide.
+
+    Returns ``[(criterion_id, atom_id, case_id, diagnostic, route)]``. Only cases the host
+    actually failed to judge are considered; a decisive case is never re-run.
+    """
+    from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
+
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN":
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason in NOT_A_CHANNEL_GAP:
+                continue  # a judging outcome; a channel has nothing to add
+            route = route_for({"feasible": False, "infeasible_reason": reason})
+            if not route["available"]:
+                continue
+            # The state channel is what this pass runs; a reason that routes anywhere else is
+            # reported in the summary instead of being run through the wrong channel.
+            if route["channel"] != "F1_state_assertion":
+                continue
+            if reasons is not None and reason not in reasons:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, route))
+    return out
+
+
+def atoms_for(specification, wanted):
+    """The frozen atom dicts (parent_id included) for the atom ids in ``wanted``."""
+    by_id = {}
+    for parent in specification["detailed_rubrics"]["rubrics"]:
+        for atom in parent.get("atoms") or []:
+            by_id[atom["id"]] = {**atom, "atom_id": atom["id"],
+                                 "parent_id": parent["criterion_id"]}
+    unique = list(dict.fromkeys(wanted))
+    missing = [atom_id for atom_id in unique if atom_id not in by_id]
+    if missing:
+        raise ValueError("atom ids are not in the frozen specification: " + ", ".join(sorted(set(missing))[:5]))
+    return [by_id[atom_id] for atom_id in unique]
+
+
+def merge(results, decided, *, criteria):
+    """Replace the diagnostics of atoms the lean pass decided, then re-aggregate their parents.
+
+    ``decided`` maps ``atom_id`` to the lean diagnostic. Two rules keep this from masking a
+    result the pipeline already produced:
+
+    * only PASS/FAIL replace anything -- an UNKNOWN from a channel is a named gap, not progress
+      over the gap the pipeline already named, so the original diagnostic stands;
+    * only an atom whose EVERY case was UNKNOWN is replaced. If one of an atom's cases was
+      already judged, a second channel must not overwrite that case set: a FAIL there would
+      disappear. Those atoms are reported as ``not_replaced`` instead.
+    """
+    from app.services.atomic_scene import parent_row
+
+    by_criterion = {row["id"]: row for row in criteria}
+    wanted = {atom_id for atom_id, part in decided.items()
+              if part.get("status") in {"PASS", "FAIL"}}
+    if not wanted:
+        return results, {}
+    out, notes, refused, blocked_reason = [], {}, set(), {}
+    for row in results:
+        criterion_id = row["criterion_id"]
+        parts = row.get("diagnostics") or []
+        if not any(part.get("atom_id") in wanted for part in parts):
+            out.append(row)
+            continue
+        # An atom is replaceable only when EVERY case of it was UNKNOWN and nothing else stands
+        # in the way. Three separate refusals, each measured as a false-PASS route:
+        #
+        #  * more than one frozen case: the channel decides ONE case (its own id), so replacing a
+        #    two-case atom would drop the other case and shrink required_case_count from 2 to 1 --
+        #    measured turning an UNKNOWN/UNKNOWN atom into PASS with coverage 1.0. In the golden20
+        #    corpus 80% of atoms with cases have more than one.
+        #  * score_status present: aggregate_atomic sets score_status="UNKNOWN" +
+        #    score_exclusion_reason="unmet_prerequisite" when a prerequisite did not PASS. Such an
+        #    atom is UNKNOWN only because something it depends on failed, so a channel verdict on
+        #    it would report a PASS behind a failed prerequisite -- measured score 0.0 -> 0.25.
+        #  * a non-UNKNOWN status anywhere: an already-decided case must never be overwritten.
+        by_atom = {}
+        for part in parts:
+            atom_id = part.get("atom_id")
+            if atom_id is None:
+                continue
+            by_atom.setdefault(atom_id, []).append(part)
+        replaceable = set()
+        for atom_id in wanted:
+            cases = by_atom.get(atom_id)
+            if not cases:
+                continue
+            statuses = {part.get("status") for part in cases}
+            if statuses != {"UNKNOWN"}:
+                blocked_reason[atom_id] = "a case of this atom is already decided"
+            elif len(cases) > 1:
+                blocked_reason[atom_id] = f"{len(cases)} frozen cases; the channel decides one"
+            elif any(part.get("score_status") or part.get("score_exclusion_reason")
+                     or part.get("prerequisite_cases") for part in cases):
+                blocked_reason[atom_id] = "the atom is UNKNOWN only because a prerequisite failed"
+            else:
+                replaceable.add(atom_id)
+        refused |= set(blocked_reason)
+        if not replaceable:
+            out.append(row)
+            continue
+        merged = []
+        for part in parts:
+            atom_id = part.get("atom_id")
+            if atom_id in replaceable:
+                # Each replaced atom contributes exactly one lean case, once. The frozen
+                # dimension/category/role come from the specification's diagnostic, not from the
+                # channel: a channel that names its own metadata could relabel the atom.
+                if not any(m.get("atom_id") == atom_id for m in merged if isinstance(m, dict)):
+                    # `contract` decides required_evidence at publication; dropping it
+                    # published required_evidence=[] for atoms whose frozen contract demands
+                    # rendered evidence. `case_text` is the frozen text, not the channel's None.
+                    # parent_row() reads dimension/category/role unconditionally, so those keys
+                    # must be present even when their value is None. Only case_text and contract
+                    # are taken from the frozen diagnostic when it has something to add.
+                    meta = {key: part.get(key) for key in ("dimension", "category", "role")}
+                    if part.get("case_text"):
+                        meta["case_text"] = part["case_text"]
+                    if part.get("contract"):
+                        meta["contract"] = part["contract"]
+                    replacement = {**decided[atom_id], **meta, "criterion_id": criterion_id}
+                    # parent_row() reads these unconditionally; a channel that forgot one must not
+                    # take the parent down with it.
+                    for key in ("id", "atom_id", "case_id", "status", "judgment_completed"):
+                        if key not in replacement:
+                            replacement[key] = (f"{atom_id}/{replacement.get('case_id') or 'unknown'}"
+                                                if key == "id" else None)
+                    merged.append(replacement)
+                    notes.setdefault(criterion_id, []).append(atom_id)
+            else:
+                merged.append(part)
+        try:
+            out.append(parent_row(by_criterion[criterion_id], merged))
+        except Exception as error:  # noqa: BLE001 - one parent must not discard the others
+            # Keep the parent's pre-merge row and name the failure, rather than letting one bad
+            # diagnostic raise out of merge() and lose every verdict the channel reached.
+            notes.setdefault("parent_merge_failed", {})[criterion_id] = (
+                f"{type(error).__name__}: {error}"[:300])
+            out.append(row)
+    if refused:
+        notes["not_replaced"] = sorted(refused)
+    if blocked_reason:
+        notes["not_replaced_reasons"] = blocked_reason
+    return out, notes
+
+
+def recovery_summary(before, after, decided):
+    """What the pass changed, in the terms the coverage report uses.
+
+    ``routed`` is the part that matters for the next round: atoms the channel itself declined,
+    carrying the channel that owns them and the reason, so a gap is never just "UNKNOWN" again.
+    """
+    from app.services.lean_assertion.router import route_for
+
+    def decided_parents(rows):
+        return sum(1 for row in rows if row.get("scene_status") in {"PASS", "FAIL"})
+
+    routed = {}
+    for atom_id, part in decided.items():
+        if part.get("status") in {"PASS", "FAIL"}:
+            continue
+        reason = (part.get("unknown_reason") or part.get("not_planned_reason") or "unclear")
+        route = route_for({"feasible": False, "infeasible_reason": reason})
+        if route["channel"] in {"F1_state_assertion", "unclassified"}:
+            continue  # it already had its turn, or nothing owns it
+        routed.setdefault(route["channel"], []).append(atom_id)
+    return {
+        "attempted": len(decided),
+        "decisive": sum(1 for part in decided.values() if part.get("status") in {"PASS", "FAIL"}),
+        "unavailable": sum(1 for part in decided.values() if part.get("status") not in {"PASS", "FAIL"}),
+        "parents_decided_before": decided_parents(before),
+        "parents_decided_after": decided_parents(after),
+        "by_status": {status: sum(1 for part in decided.values() if part.get("status") == status)
+                      for status in ("PASS", "FAIL", "UNKNOWN", "NOT_PLANNED")},
+        "routed": {channel: sorted(atom_ids) for channel, atom_ids in sorted(routed.items())},
+    }
+
+
+async def recover(*, results, specification, criteria, source, entry, task_prompt, model_call,
+                  harness_id, timeout=600, batch_size=14, reasons=STATE_ROUTE_REASONS):
+    """Run the state-assertion channel over the recoverable UNKNOWN cases, then re-aggregate.
+
+    Returns ``(results, summary)``. Callers should publish the leaned results only when the
+    summary says something was actually decided; otherwise the input is returned unchanged.
+    """
+    from app.services.lean_assertion.state_pass import evaluate_lean_atoms
+
+    todo = candidates(results, reasons=reasons)
+    if not todo:
+        return results, recovery_summary(results, results, {})
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _, _ in todo])
+    try:
+        outcome = await evaluate_lean_atoms(
+            source=source, entry=entry, atoms=atoms, task_prompt=task_prompt,
+            model_call=model_call, harness_id=harness_id, timeout=timeout, batch_size=batch_size)
+    except Exception as error:  # noqa: BLE001 - a broken recovery must not void a valid judgment
+        return results, {**recovery_summary(results, results, {}),
+                         "error": f"{type(error).__name__}: {error}"[:2000]}
+    decided = {row.get("atom_id"): row for row in outcome.get("diagnostics") or []
+               if row.get("atom_id")}
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = recovery_summary(results, merged, decided)
+    summary["channel_stats"] = outcome.get("stats") or {}
+    return merged, summary
+
+
+# --------------------------------------------------------------------------------------------
+# The arrival channel: drive the game into the state the atom needs, then assert from there.
+#
+# This is the largest gap measured anywhere in this work: precondition_unreachable is 59% of the
+# planner's infeasible reasons, and in the 8-atom T026 real run every one of the 4 infeasible
+# atoms was this class. A scripted plan cannot reach "night 2", "boss phase 3" or "score 500";
+# a state-feedback controller can, because it reads the exported state every frame and decides
+# what to press from what it sees.
+# --------------------------------------------------------------------------------------------
+ARRIVAL_REASONS = frozenset({"unmet_completion_precondition", "precondition_unreachable"})
+
+
+def arrival_candidates(results, *, reasons=ARRIVAL_REASONS):
+    """Atom cases whose reachability gap the arrival channel can address."""
+    from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
+
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN":
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason in NOT_A_CHANNEL_GAP or reason not in reasons:
+                continue
+            route = route_for({"feasible": False, "infeasible_reason": reason})
+            if route["channel"] != "arrival" or not route["available"]:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, route))
+    return out
+
+
+async def recover_arrival(*, results, specification, criteria, source, entry, task_prompt,
+                          model_call, harness_id, timeout=600, shot_root=None,
+                          max_atoms=None, reasons=ARRIVAL_REASONS):
+    """Drive each unreached atom to its pre-state, then assert from there.
+
+    Two model calls per atom: one writes the controller + the assertion, one is not needed for
+    the assertion because the controller plan carries its own `state_assert_js`.
+
+    Discipline, the same as the state channel:
+      * a controller that never arrives produces NOTHING -- the original diagnostic stands;
+      * an unprojectable / missing-field predicate is refused before the browser runs;
+      * a crash leaves the judgment untouched and is reported in the summary.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from app.services.lean_assertion.combined import (arrival_fields_missing, arrival_usable,
+                                                     combined_prompt, run_combined,
+                                                     verdict_from_shots)
+
+    todo = arrival_candidates(results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "arrival_attempted": 0}
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _, _ in todo])
+    by_id = {atom["atom_id"]: atom for atom in atoms}
+    decided, reports = {}, []
+    shot_root = Path(shot_root) if shot_root else Path(tempfile.mkdtemp(prefix="lean-arrival-"))
+    # One shallow visit buys the real field names for every atom in this batch. Without it the
+    # planner invents them and the pre-flight check rejects the whole attempt (measured twice,
+    # most recently inventing awaitingEnter/readyCard/currentNight on T026).
+    snapshots = None
+    try:
+        snapshot = await probe_state(Path(source) / entry)
+        if isinstance(snapshot, dict) and snapshot:
+            snapshots = {"initial": snapshot}
+    except Exception as error:  # noqa: BLE001 - a failed probe only costs field names
+        reports.append({"atom_id": None, "status": "PROBE_FAILED",
+                        "error": f"{type(error).__name__}: {error}"[:300]})
+    try:
+        for criterion_id, atom_id, case_id, part, route in todo:
+            atom = by_id[atom_id]
+            try:
+                plan = await _plan_arrival(atom, task_prompt, model_call, harness_id, timeout,
+                                           snapshots=snapshots)
+            except Exception as error:  # noqa: BLE001
+                reports.append({"atom_id": atom_id, "status": "PLAN_ERROR",
+                                "error": f"{type(error).__name__}: {error}"[:400]})
+                continue
+            if not arrival_usable(plan):
+                reports.append({"atom_id": atom_id, "status": "FEASIBLE_FALSE",
+                                "reason": plan.get("infeasible_reason") or "no controller returned"})
+                continue
+            if not (plan.get("state_assert_js") or plan.get("shot_checks")):
+                # Arriving is only half the job. A controller with no assertion would drive the
+                # game into the target state and then have nothing to check, and the atom would
+                # come back as an unexplained UNKNOWN after paying for the whole run. Measured on
+                # the first real T026 arrival attempt: both atoms returned state_assert_js=None.
+                reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
+                                "reason": "the plan arrived with neither state_assert_js nor "
+                                          "shot_checks, so arriving would decide nothing"})
+                continue
+            record = await run_combined(entry=Path(source) / entry, plan=plan,
+                                        shot_dir=shot_root / atom_id.replace("/", "_"),
+                                        arrival=plan)
+            arrival = record.get("arrival") or {}
+            if not arrival.get("reached"):
+                reports.append({"atom_id": atom_id, "status": "NOT_REACHED",
+                                "frames_used": arrival.get("frames_used"),
+                                "end_phase": arrival.get("end_phase"),
+                                "stalled_frames": arrival.get("stalled_frames"),
+                                "fields_missing": arrival.get("fields_missing"),
+                                "controller_error": arrival.get("error")})
+                continue
+            # Arrived: the assertion now runs on the state the atom actually names.
+            verdict = verdict_from_shots(plan, record, {})
+            reports.append({"atom_id": atom_id, "status": verdict["status"],
+                            "reasoning": str(verdict.get("reasoning"))[:300],
+                            "frames_used": arrival.get("frames_used")})
+            if verdict["status"] in {"PASS", "FAIL"}:
+                decided[atom_id] = {
+                    "id": f"{atom_id}/arrival", "scenario_id": "lean_arrival",
+                    "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "arrival",
+                    "case_text": atom.get("check"), "status": verdict["status"],
+                    "reasoning": str(verdict.get("reasoning"))[:1000],
+                    "judgment_completed": True, "unknown_reason": None,
+                    "evidence_refs": [{"scenario_id": "lean_arrival", "kind": "state",
+                                       "record": "lean-arrival-trace"}],
+                    "evaluator_route": "lean_state_assertion",
+                    "arrival": {"reached": True, "frames_used": arrival.get("frames_used")},
+                }
+    finally:
+        pass
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "arrival_attempted": len(todo),
+               "arrival_reports": reports}
+    return merged, summary
+
+
+async def _plan_arrival(atom, task_prompt, model_call, harness_id, timeout, snapshots=None):
+    """One model call that writes the controller and the assertion for this atom.
+
+    ``snapshots`` must carry the artifact's REAL exported state. Measured twice: without it the
+    planner invented `battleStarted` / `gameState` / `allShips`, and on the real T026 run it
+    invented `awaitingEnter` / `readyCard` / `currentNight`, so `arrive_when` could never be true
+    and the pre-flight check rejected every atom with "field(s) this artifact does not export".
+    """
+    from app.services.lean_assertion import parse_model_json
+    from app.services.lean_assertion.combined import arrival_prompt
+
+    prompt = arrival_prompt(atom, task_prompt, schema_snapshots=snapshots)
+    reply = await model_call({"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+    # parse_model_json names an empty reply instead of letting it surface as a JSON decode error
+    # two frames later (measured on T021: reasoning consumed the whole output budget).
+    plan = parse_model_json(reply, "arrival plan")
+    return normalize_assertion(plan)
+
+
+async def probe_state(entry, *, steps: int = 20):
+    """One shallow browser visit that returns the artifact's exported state.
+
+    Separate from the driving run because the planner call happens before any controller exists,
+    and the planner cannot name fields it has not seen.
+    """
+    from pathlib import Path as _Path
+
+    from playwright.async_api import async_playwright
+
+    from app.config import browser_launch_args
+    from app.services.lean_assertion import STEPPED_CLOCK_JS
+    from app.services.lean_assertion.state_pass import SNAPSHOT_JS, _serve, settle
+
+    server, url = _serve(_Path(entry).resolve())
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            context = await browser.new_context(viewport={"width": 1280, "height": 720})
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            page = await context.new_page()
+            try:
+                await page.goto(url, wait_until="load", timeout=30000)
+                await settle(page)
+                await page.evaluate(f"window.__step({int(steps)})")
+                return await page.evaluate(SNAPSHOT_JS)
+            finally:
+                await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def normalize_assertion(plan: dict) -> dict:
+    """Accept the two shapes a planner actually writes for `state_assert_js`.
+
+    The prompt asks for ``function check(S, trace) { ... }``, but measured on the real T026 run
+    the planner wrote the bare expression ``S.phase === 'ready'``. The predicate runner treats a
+    non-function literal as a constant, so a bare expression referencing S threw
+    "ReferenceError: S is not defined" and every arrived atom came back UNKNOWN. This wraps the
+    expression shape into the function shape rather than rejecting the plan: the meaning is
+    unambiguous and identical.
+    """
+    if not isinstance(plan, dict):
+        return plan
+    expression = plan.get("state_assert_js")
+    if not isinstance(expression, str) or not expression.strip():
+        return plan
+    body = expression.strip()
+    if re.match(r"^(function\b|\(?\s*[\w$,\s\[\]{}]*\)?\s*=>)", body):
+        return plan  # already a function
+    plan = dict(plan)
+    plan["state_assert_js"] = ("function check(S, trace) { return (" + body + "); }")
+    plan["assertion_wrapped"] = True
+    return plan
+
+
+__all__ = ["STATE_ROUTE_REASONS", "ARRIVAL_REASONS", "candidates", "arrival_candidates",
+           "atoms_for", "merge", "normalize_assertion", "recover", "recover_arrival",
+           "recovery_summary"]
+
+
+# --------------------------------------------------------------------------------------------
+# The visual channel: drive once, screenshot at the moment the atom names, ask a VLM.
+#
+# This is the largest bucket measured by static triage: 1,896 of 4,639 atoms (40.9%) require a
+# state reading AND a screenshot from the SAME run. A state-only route cannot decide them and a
+# screenshot pass afterwards would land in a different state, so they need combined.py -- which
+# existed but was never called from production.
+# --------------------------------------------------------------------------------------------
+VISUAL_REASONS = frozenset({"needs_visual", "insufficient_evidence", "unplannable_adapter_route",
+                            "target_state_not_reached", "unmet_completion_precondition"})
+
+
+def visual_candidates(results, *, reasons=VISUAL_REASONS):
+    """Atom cases whose evidence demand includes a rendered frame."""
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN":
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason and reason not in reasons:
+                continue
+            out.append((row["criterion_id"], atom_id, case_id, part))
+            seen.add((atom_id, case_id))
+    return out
+
+
+async def recover_visual(*, results, specification, criteria, source, entry, task_prompt,
+                         model_call, harness_id, timeout=600, shot_root=None,
+                         max_atoms=None, reasons=VISUAL_REASONS):
+    """Drive once per atom, capture the screenshot it names, and judge state + frame together.
+
+    Discipline, unchanged from the other two channels:
+      * a missing screenshot is ``capture_failed`` and decides nothing;
+      * an "unknown" VLM answer decides nothing, and is never outvoted by a good state half;
+      * a crash leaves the judgment untouched and is reported.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from app.services.lean_assertion.combined import (combined_prompt, run_combined,
+                                                     shot_prompt, verdict_from_shots)
+    from app.services.lean_assertion.visual import verdict_from_answer
+
+    todo = visual_candidates(results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "visual_attempted": 0}
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
+    by_id = {atom["atom_id"]: atom for atom in atoms}
+    shot_root = Path(shot_root) if shot_root else Path(tempfile.mkdtemp(prefix="lean-visual-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part in todo:
+        atom = by_id[atom_id]
+        try:
+            prompt = combined_prompt(atom, task_prompt)
+            reply = await model_call({"messages": [{"role": "user", "content": prompt}]},
+                                     harness_id, timeout)
+            plan = reply if isinstance(reply, dict) else _json_loads(reply, "visual plan")
+        except Exception as error:  # noqa: BLE001
+            reports.append({"atom_id": atom_id, "status": "PLAN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        if plan.get("feasible") is False:
+            reports.append({"atom_id": atom_id, "status": "NOT_FEASIBLE",
+                            "reason": plan.get("infeasible_reason")})
+            continue
+        if not (plan.get("shot_checks") or plan.get("state_assert_js")):
+            reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
+                            "reason": "the plan neither screenshots nor asserts"})
+            continue
+        try:
+            record = await run_combined(entry=Path(source) / entry, plan=plan,
+                                        shot_dir=shot_root / atom_id.replace("/", "_"),
+                                        image_format="png")
+        except Exception as error:  # noqa: BLE001
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        if record.get("capture_failed"):
+            reports.append({"atom_id": atom_id, "status": "CAPTURE_FAILED",
+                            "failures": record["capture_failed"][:3]})
+            continue
+        # One VLM question per planned screenshot, carrying the image itself.
+        answers = {}
+        for spec in plan.get("shot_checks") or []:
+            label = spec.get("shot")
+            image = (record.get("shots") or {}).get(label)
+            if not image:
+                answers[label] = None
+                continue
+            try:
+                answer_reply = await model_call(
+                    {"messages": [{"role": "user", "content": shot_prompt(spec.get("check") or "")}]},
+                    harness_id, timeout, images=[image])
+                answers[label] = (answer_reply if isinstance(answer_reply, dict)
+                                  else _json_loads(answer_reply, "visual answer"))
+            except Exception as error:  # noqa: BLE001
+                answers[label] = None
+                reports.append({"atom_id": atom_id, "status": "VLM_ERROR",
+                                "error": f"{type(error).__name__}: {error}"[:300]})
+        verdict = verdict_from_shots(plan, record, answers)
+        reports.append({"atom_id": atom_id, "status": verdict["status"],
+                        "reasoning": str(verdict.get("reasoning"))[:300]})
+        if verdict["status"] in {"PASS", "FAIL"}:
+            decided[atom_id] = {
+                "id": f"{atom_id}/visual", "scenario_id": "lean_visual",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual",
+                "case_text": atom.get("check"), "status": verdict["status"],
+                "reasoning": str(verdict.get("reasoning"))[:1000],
+                "judgment_completed": True, "unknown_reason": None,
+                "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "visual": {"shots": sorted((record.get("shots") or {})),
+                           "state_half": verdict.get("state_half")},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "visual_attempted": len(todo), "visual_reports": reports}
+    return merged, summary
+
+
+def _json_loads(reply, what):
+    import json
+
+    if isinstance(reply, str) and not reply.strip():
+        raise ValueError(f"the {what} call returned an empty reply; a truncated output budget "
+                         f"(reasoning_tokens == max_tokens) is the usual cause")
+    return parse_model_json(reply, what)
+
+
+__all__ = [name for name in __all__ if name not in ("__all__",)] + ["VISUAL_REASONS",
+                                                                   "visual_candidates",
+                                                                   "recover_visual"]
+
+# --------------------------------------------------------------------------------------------
+# The agent variant of the visual channel.
+#
+# Measured on five visual atoms, two repeats each: the blind combined plan produced 0/10 decisive
+# because it guessed the screenshot moment, while the observing agent produced 4/10 with two atoms
+# at 2/2 -- and the two successes cited a state reading AND a screenshot, which is exactly what
+# their contracts demand.
+#
+# The two channels are kept side by side rather than replacing one with the other: the agent costs
+# a model call per turn and does not converge on atoms that need skilled multi-step play (three of
+# five exhausted 18 turns), so the caller chooses per atom rather than switching globally.
+# --------------------------------------------------------------------------------------------
+async def recover_visual_agent(*, results, specification, criteria, source, entry, task_prompt,
+                               model_call, harness_id, timeout=600, shot_root=None,
+                               max_atoms=None, turns=14, reasons=VISUAL_REASONS):
+    """Recover UNKNOWN visual atoms with the observing agent instead of a blind plan."""
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.services.lean_assertion.agent_loop import run_agent
+
+    todo = visual_candidates(results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "visual_agent_attempted": 0}
+    atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
+    by_id = {atom["atom_id"]: atom for atom in atoms}
+    shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-visual-agent-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part in todo:
+        atom = by_id[atom_id]
+        contract = atom.get("contract") or {}
+        # The agent must be told, in the atom's own terms, what reaching the state looks like.
+        target = (contract.get("expected") or atom.get("expect") or "")[:400]
+        try:
+            outcome = await run_agent(
+                entry=_Path(source) / entry,
+                atom={"atom_id": atom_id, "check": atom.get("check") or "",
+                      "expect": contract.get("expected") or "", "contract": contract},
+                target=target, model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_dir=shot_root / atom_id.replace("/", "_"),
+                budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6})
+        except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        reports.append({"atom_id": atom_id, "status": outcome["status"],
+                        "substantiated": outcome["substantiated"],
+                        "turns": outcome["turns"],
+                        "reason": outcome.get("unsubstantiated_because"),
+                        "claim": outcome["claim"][:200]})
+        if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"]:
+            decided[atom_id] = {
+                "id": f"{atom_id}/visual-agent", "scenario_id": "lean_visual_agent",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual-agent",
+                "case_text": atom.get("check"), "status": outcome["status"],
+                "reasoning": outcome["claim"][:1000],
+                "judgment_completed": True, "unknown_reason": None,
+                # No trace record is claimed: the evidence is the ledger plus the archived frames,
+                # and inventing a record name nothing writes would be an unresolvable pointer.
+                "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
+                          "ledger": len((outcome.get("ledger") or {}).get("entries") or [])},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "visual_agent_attempted": len(todo), "visual_agent_reports": reports}
+    return merged, summary
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["recover_visual_agent"]
+
+# --------------------------------------------------------------------------------------------
+# The state-agent channel: state atoms decided by a HOST-EVALUATED predicate.
+#
+# Why this exists next to `recover` (the scripted state route): measured on T021 and T026 across
+# four providers, the fixed plan produced 0 decisive verdicts on 6 atoms per task -- the planner
+# returned valid 2-3 KB plans, so this was the architecture, not the model. And the agent route it
+# fed had a hole of its own: `run_agent` accepted `{"status":"PASS"}` citing a state reading
+# without ever checking the VALUES in that reading, so every state verdict was the model's opinion
+# with a hash attached. `assert` closes that: the model writes a predicate, the host evaluates it
+# and derives the status. This channel therefore refuses a decisive answer that is not mechanized.
+# --------------------------------------------------------------------------------------------
+STATE_AGENT_REASONS = frozenset({
+    "unplannable_adapter_route", "unplannable_capacity", "insufficient_evidence",
+    "state_field_missing", "unclear", "precondition_unreachable",
+    "target_state_not_reached", "unmet_completion_precondition", "unclassified",
+})
+
+
+def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASONS):
+    """UNKNOWN atom cases whose contract asks for exported state and nothing a read cannot give."""
+    wanted = {}
+    for parent in specification["detailed_rubrics"]["rubrics"]:
+        for atom in parent.get("atoms") or []:
+            contract = atom.get("contract") or {}
+            kinds = {e.get("kind") for e in (contract.get("evidence") or [])
+                     if isinstance(e, dict) and e.get("kind")}
+            routes = contract.get("evidence_any_of") or []
+            per_route = [{e.get("kind") for e in (r or []) if isinstance(e, dict) and e.get("kind")}
+                         for r in routes]
+            # The SAME rule the channel's own exit gate uses, checked here instead of after a
+            # model run. Measured mismatch: this candidate filter accepted every atom whose
+            # evidence merely INCLUDED state -- 11,715 atoms, of which 6,563 also demand geometry,
+            # a frame or a video -- while run_agent refuses to publish a decisive verdict for any
+            # atom whose route carries a screenshot. The atoms were driven through a full agent
+            # run and then discarded. 5,139 atoms (44%) are genuinely state-only.
+            from app.services.lean_assertion.agent_loop import _is_state_only
+            if not _is_state_only({"contract": contract}, None):
+                continue
+            from app.services.lean_assertion import atom_text
+            wanted[atom["id"]] = {"atom_id": atom["id"],
+                                  "parent_id": parent["criterion_id"],
+                                  "check": atom_text(atom),
+                                  "expect": contract.get("expected") or "",
+                                  "input_or_trigger": contract.get("input_or_trigger") or "",
+                                  "contract": contract,
+                                  "parent_text": (parent.get("original_text") or "")[:600]}
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN" or atom_id not in wanted:
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason and reason not in reasons:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
+    return out
+
+
+async def recover_state_agent(*, results, specification, criteria, source, entry, task_prompt,
+                              model_call, harness_id, timeout=600, shot_root=None,
+                              max_atoms=None, turns=14, reasons=STATE_AGENT_REASONS):
+    """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.services.lean_assertion.agent_loop import run_agent
+
+    todo = state_agent_candidates(specification, results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "state_agent_attempted": 0}
+    shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-state-agent-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part, atom in todo:
+        contract = atom.get("contract") or {}
+        try:
+            outcome = await run_agent(
+                entry=_Path(source) / entry,
+                atom={"atom_id": atom_id, "check": atom.get("check") or "",
+                      "expect": atom.get("expect") or "",
+                      "input_or_trigger": atom.get("input_or_trigger") or "",
+                      "contract": contract},
+                target="", model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_dir=shot_root / str(atom_id).replace("/", "_"),
+                budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 4})
+        except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        mechanized = bool(outcome.get("mechanized"))
+        reports.append({"atom_id": atom_id, "status": outcome["status"],
+                        "substantiated": outcome["substantiated"], "mechanized": mechanized,
+                        "turns": outcome["turns"],
+                        "reason": outcome.get("unsubstantiated_because"),
+                        "predicate_status": (outcome.get("predicate") or {}).get("status"),
+                        "predicate_reason": (outcome.get("predicate") or {}).get("unknown_reason"),
+                        "claim": outcome["claim"][:200]})
+        # A decisive status the MODEL produced is exactly the opinion this channel exists to
+        # replace; only a host-evaluated predicate may publish PASS or FAIL here.
+        if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and mechanized:
+            predicate = outcome.get("predicate") or {}
+            decided[atom_id] = {
+                "id": f"{atom_id}/state-agent", "scenario_id": "lean_state_agent",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "state-agent",
+                "case_text": atom.get("check"), "status": outcome["status"],
+                "reasoning": (str(predicate.get("predicate") or "")[:300] + " -> "
+                              + str((predicate.get("evaluated") or {}).get("raw"))[:200]),
+                "judgment_completed": True, "unknown_reason": None,
+                "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
+                          "ledger": len((outcome.get("ledger") or {}).get("entries") or []),
+                          "predicate": predicate},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "state_agent_attempted": len(todo), "state_agent_reports": reports}
+    return merged, summary
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["recover_state_agent",
+                                                             "state_agent_candidates",
+                                                             "STATE_AGENT_REASONS"]
+
+# --------------------------------------------------------------------------------------------
+# F3: atoms whose evidence is ONLY a rendered frame.
+#
+# 401 atoms (8.6%) by static triage. These have no state half to assert, so the failure mode is
+# purely "the screenshot was not taken at the moment that mattered" -- the old data's most common
+# reason is literally screenshot_of_required_state_missing. The agent is the right driver because
+# it can look, notice the frame does not show the thing, and keep going; a fixed plan cannot.
+# --------------------------------------------------------------------------------------------
+F3_REASONS = frozenset({"needs_visual", "insufficient_evidence", "capture_failed",
+                        "screenshot_of_required_state_missing", "unclear",
+                        "unplannable_adapter_route"})
+
+
+def f3_candidates(specification, results, *, reasons=F3_REASONS):
+    """UNKNOWN atom cases whose frozen contract asks for rendered evidence and no state."""
+    wanted = {}
+    for parent in specification["detailed_rubrics"]["rubrics"]:
+        for atom in parent.get("atoms") or []:
+            contract = atom.get("contract") or {}
+            kinds = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
+            routes = contract.get("evidence_any_of") or []
+            state_anywhere = "state" in kinds or any(
+                "state" in {e.get("kind") for e in (route or []) if isinstance(e, dict)}
+                for route in routes)
+            # Excluding only `state` let 46 of 53 "pure visual" atoms through (86.8%) even though
+            # they also demand geometry (10/10 on T011) -- and the ledger maps `geometry` onto a
+            # plain state read, so those verdicts were substantiated by nothing. A channel may only
+            # claim an atom whose ENTIRE contract it can produce evidence for.
+            beyond_frames = kinds - {"image", "video", "hud", "source", "code"}
+            if (kinds & {"image", "video", "hud"} and not state_anywhere
+                    and not beyond_frames):
+                # A frozen v5 atom has no `check`: the same information lives in the contract.
+                from app.services.lean_assertion import atom_text
+                wanted[atom["id"]] = {"atom_id": atom["id"],
+                                      "parent_id": parent["criterion_id"],
+                                      "check": atom_text(atom),
+                                      "expect": contract.get("expected") or "",
+                                      "contract": contract,
+                                      "parent_text": (parent.get("original_text") or "")[:600]}
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN" or atom_id not in wanted:
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason and reason not in reasons:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
+    return out
+
+
+async def recover_f3(*, results, specification, criteria, source, entry, task_prompt,
+                     model_call, harness_id, timeout=600, shot_root=None, max_atoms=None,
+                     turns=12, reasons=F3_REASONS):
+    """Capture a frame that answers a purely visual atom, then judge it from that frame.
+
+    The answer must cite the screenshot itself, so a claim cannot be supported by a state reading
+    the atom never asked for.
+    """
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.services.lean_assertion.agent_loop import check_citations, run_agent
+
+    todo = f3_candidates(specification, results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "f3_attempted": 0}
+    shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-f3-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part, atom in todo:
+        # A pure-visual atom has no state predicate, so the "target" is the requirement itself in
+        # the agent's own terms; the host cannot evaluate it, and must not pretend to.
+        target = (atom["expect"] or atom["check"])[:400]
+        try:
+            outcome = await run_agent(
+                entry=_Path(source) / entry, atom=atom, target=target,
+                model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_dir=shot_root / atom_id.replace("/", "_"),
+                budget={"max_turns": turns, "max_frames": 2400, "max_screenshots": 6},
+                required_kinds=[e.get("kind") for e in
+                                (atom["contract"].get("evidence") or []) if isinstance(e, dict)])
+        except Exception as error:  # noqa: BLE001
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        # A visual verdict must be backed by a screenshot, whatever else it cites.
+        cites = outcome.get("cites") or []
+        ledger = _LedgerView(outcome.get("ledger") or {})
+        has_shot = any(ledger.kind_of(cid) == "screenshot" for cid in cites)
+        reports.append({"atom_id": atom_id, "status": outcome["status"],
+                        "substantiated": outcome["substantiated"], "turns": outcome["turns"],
+                        "screenshot_cited": has_shot, "claim": outcome["claim"][:200],
+                        "reason": outcome.get("unsubstantiated_because")})
+        if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and has_shot:
+            decided[atom_id] = {
+                "id": f"{atom_id}/f3", "scenario_id": "lean_f3_visual",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "f3-visual",
+                "case_text": atom.get("check"), "status": outcome["status"],
+                "reasoning": outcome["claim"][:1000], "judgment_completed": True,
+                "unknown_reason": None, "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "f3": {"turns": outcome["turns"], "cites": cites},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "f3_attempted": len(todo), "f3_reports": reports}
+    return merged, summary
+
+
+class _LedgerView:
+    """Read kinds out of a serialised ledger without rebuilding the whole class."""
+
+    def __init__(self, ledger: dict):
+        self.kinds = {entry.get("id"): entry.get("kind")
+                      for entry in (ledger.get("entries") or [])}
+
+    def kind_of(self, entry_id):
+        return self.kinds.get(str(entry_id))
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["F3_REASONS", "f3_candidates",
+                                                              "recover_f3"]

@@ -30,6 +30,17 @@ def freezes_preparation(scenario):
             and not any(action.kind == "reload" for action in scenario.actions))
 
 
+def pauses_for_decisions(scenario):
+    """Whether the host may stop this scene's page clock while its acquisition actor decides.
+
+    Only an adaptive scene asks a model what to press next, so only there can decision latency be
+    charged to the game's own clock: a game that ends on a timer would otherwise be graded on how
+    fast the actor thinks. A fixed scene's inputs are known before it starts, so nothing but the
+    host's own screenshots separates them and a pause would buy nothing.
+    """
+    return scenario.acquisition_mode == "adaptive"
+
+
 async def page_date(page):
     return await page.evaluate("Date.now()")
 
