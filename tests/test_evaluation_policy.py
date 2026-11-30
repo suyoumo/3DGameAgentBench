@@ -39,6 +39,69 @@ def test_the_table_names_the_policies_and_the_default_changes_the_legacy_behavio
     assert evaluation_policy.resolve("T010")["settings"]["advisory_model_rounds"] == 2
 
 
+
+def full(settings):
+    """A resolved policy's settings with the post-hoc defaults filled in.
+
+    `resolve()` deliberately omits a setting whose value equals the behaviour that preceded it,
+    so a policy that does not use #168's switches keeps the run id it had before they existed.
+    These tests are about the effective value, so they read it the way the harness does.
+    """
+    return {**{name: value for name, value in evaluation_policy.ADDED.items()
+               if name not in settings}, **settings}
+
+
+def test_the_native_prefix_is_off_unless_a_task_rule_turns_it_on():
+    """P11: only the tasks whose frozen triggers need native input before the injected precondition."""
+    assert evaluation_policy.LEGACY["native_prefix"] is False and "native_prefix" in evaluation_policy.FLAGS
+    resolved, _ = evaluation_policy._table()
+    assert all(settings["native_prefix"] is False for settings in resolved.values())
+    assert full(evaluation_policy.resolve()["settings"])["native_prefix"] is False
+    on = {"T011", "T016", "T020"}
+    for task in ("T003", "T009", "T010", "T011", "T016", "T017", "T020", "T021", "T025", "T062", "T063", "T091"):
+        assert full(evaluation_policy.resolve(task)["settings"])["native_prefix"] is (task in on), task
+    # A command-line policy name still wins over the rule, and with it the flag.
+    assert full(evaluation_policy.resolve("T016", requested="default")["settings"])["native_prefix"] is False
+
+
+def test_each_group1_task_rule_sets_exactly_its_own_switches():
+    """Group 1 (2026-11-27): each task's deviations from its base policy, one rule per task."""
+    resolved, _ = evaluation_policy._table()
+    shared = full(resolved["shared-trigger-scope"])
+    default = full(resolved["default"])
+    decisions = {"clock_during_decisions": "stopped", "adaptive_held_keys": True}
+    expected = {
+        "T003": {**shared, **decisions},
+        "T021": {**shared, **decisions},
+        "T017": {**shared, **decisions, "segmented_cases": True},
+        "T010": {**shared, **decisions, "segmented_cases": True, "adaptive_long_wait": True},
+        "T011": {**shared, **decisions, "native_prefix": True, "segmented_cases": True, "adaptive_long_wait": True},
+        "T020": {**shared, **decisions, "native_prefix": True, "segmented_cases": True},
+        "T016": {**shared, **decisions, "advisory_model_rounds": 3, "native_prefix": True, "segmented_cases": True},
+        "T009": {**shared, "advisory_model_rounds": 3, "adaptive_held_keys": True},
+        "T062": {**default, **decisions, "adaptive_long_wait": True},
+        "T025": shared,
+        "T063": default,
+    }
+    for task, settings in expected.items():
+        policy = evaluation_policy.resolve(task)
+        assert full(policy["settings"]) == settings, task
+        assert policy["name"] == ("default" if task in {"T062", "T063"} else "shared-trigger-scope"), task
+    # The new switches are off everywhere else, and off in every named policy.
+    assert all(not full(s)["segmented_cases"] and not full(s)["adaptive_long_wait"]
+               and not full(s)["adaptive_held_keys"] for s in resolved.values())
+    assert evaluation_policy.LEGACY["segmented_cases"] is False and evaluation_policy.LEGACY["adaptive_long_wait"] is False
+    assert evaluation_policy.LEGACY["adaptive_held_keys"] is False
+
+
+def test_long_adaptive_waits_need_the_decisions_clock():
+    settings = {**evaluation_policy.LEGACY, "adaptive_long_wait": True}
+    for clock in ("never", "preparation"):
+        with pytest.raises(ValueError, match="adaptive_long_wait requires clock_during_decisions stopped"):
+            evaluation_policy._check_settings({**settings, "freeze_clock": clock})
+    assert evaluation_policy._check_settings({**settings, "clock_during_decisions": "stopped"})["adaptive_long_wait"] is True
+
+
 def test_the_repair_budget_is_two_rounds_unless_a_task_names_a_larger_one():
     assert evaluation_policy.resolve("T062")["settings"]["advisory_model_rounds"] == 2
     assert evaluation_policy.resolve()["settings"]["advisory_model_rounds"] == 2
@@ -75,14 +138,14 @@ def test_a_marker_can_override_one_setting_and_nothing_unknown():
 
 
 def test_a_task_gets_the_policy_of_its_rule_a_package_marker_or_the_command_line():
-    default = evaluation_policy.resolve("T062")
+    default = evaluation_policy.resolve("T063")
     assert (default["name"], default["source"]) == ("default", "default")
     assert evaluation_policy.resolve() == default and evaluation_policy.resolve(None, package={}) == default
     by_rule = evaluation_policy.resolve("T009")
     assert (by_rule["name"], by_rule["source"]) == ("shared-trigger-scope", "task_rule")
-    package = {"evaluation_policy": "legacy-v5", "tasks": {"T009": {}, "T062": {"evaluation_policy": "shared-trigger-scope"}}}
+    package = {"evaluation_policy": "legacy-v5", "tasks": {"T009": {}, "T063": {"evaluation_policy": "shared-trigger-scope"}}}
     # A task's own marker beats the package marker, which beats the task-number rule.
-    assert (evaluation_policy.resolve("T062", package=package)["name"], evaluation_policy.resolve("T062", package=package)["source"]) == (
+    assert (evaluation_policy.resolve("T063", package=package)["name"], evaluation_policy.resolve("T063", package=package)["source"]) == (
         "shared-trigger-scope", "package")
     over_rule = evaluation_policy.resolve("T009", package=package)
     assert (over_rule["name"], over_rule["source"]) == ("legacy-v5", "package")
@@ -119,8 +182,13 @@ def test_only_a_complete_well_known_policy_can_be_bound_to_a_run():
     broken += [{**good, "settings": {**settings, "withhold_scope": value}} for value in ("case", "SCENARIO", None)]
     broken += [{**good, "settings": {**settings, "freeze_clock": value}} for value in ("always", 1)]
     broken += [{**good, "settings": {**settings, "shared_trigger_scope": value}} for value in ("yes", 1)]
+    broken += [{**good, "settings": {**settings, "native_prefix": value}} for value in ("yes", 1, None)]
+    # main allows a setting to be OMITTED when it equals the behaviour that preceded it (ADDED),
+    # so a policy that does not use #168's switches keeps the run id it had before they existed.
+    # Only a setting that was never optional must be present.
     broken += [{**good, "settings": {**settings, "surprise": 1}},
                {**good, "settings": {k: v for k, v in settings.items() if k != "freeze_clock"}},
+               {**good, "settings": {k: v for k, v in settings.items() if k != "advisory_model_rounds"}},
                {**good, "settings": {}}, {**good, "settings": None},
                {**good, "source": "default"},
                {**good, "schema": "hardbench-evaluation-policy/v2"}, {**good, "name": " "},
@@ -235,9 +303,21 @@ def test_a_bound_hardbench_run_carries_the_policy_it_carried_before(example):
 
 def test_task_rules_keep_their_identity_too():
     from app.services.judge_provenance import object_sha256
-    # T009: shared-trigger-scope with three rounds from its task rule.
-    assert object_sha256(picked("T009")) == ON_MAIN["shared-trigger-scope", 3][1]
-    assert evaluation_policy.resolve("T010")["settings"] == ON_MAIN["shared-trigger-scope", None][0]
+    # T009 and T010 keep their base policy's OLD keys and change only through #168's switches,
+    # so the identity they carried before those switches existed is no longer the identity they
+    # carry now -- by design. The old baseline is asserted in
+    # test_policies_that_keep_the_earlier_behaviour_keep_their_identity, which uses T062: a task
+    # that no rule touches.
+    t009 = picked("T009")
+    assert t009["name"] == "shared-trigger-scope"
+    assert t009["settings"]["advisory_model_rounds"] == 3      # from its task rule
+    assert t009["settings"]["adaptive_held_keys"] is True      # #168
+    assert set(t009["settings"]) == {*OLD_KEYS, "adaptive_held_keys"}
+    t010 = evaluation_policy.resolve("T010")["settings"]
+    assert {key: t010[key] for key in OLD_KEYS} == {
+        **ON_MAIN["shared-trigger-scope", None][0], "advisory_model_rounds": 2}
+    assert t010["clock_during_decisions"] == "stopped" and t010["segmented_cases"] is True
+    assert t010["adaptive_long_wait"] is True and t010["adaptive_held_keys"] is True
 
 
 def test_only_a_departing_added_setting_is_bound():

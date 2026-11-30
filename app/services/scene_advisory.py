@@ -49,6 +49,9 @@ This is advisory-mode scene auditing, not an approved/rejected vote. Return JSON
 schema.json: checked_scenario_ids must cover every scenario exactly once; bridge_safety is
 inert|unsafe|uncertain, with bridge_reason; issues each have kind, scenario_ids, reason.
 No approved field. Empty scenario_ids means global scope; name concrete source and repair.
+Use global scope only for a defect every scenario shares, such as the bridge or a shared insertion
+they all use. A defect of particular checks or cases, including a coverage gap in a case some
+scenario owns, names the scenarios that own them, so the others are not withheld with it.
 
 Classify precisely:
 - adapter: untrustworthy or invalid execution — wrong source bindings, invalid preparations,
@@ -177,7 +180,10 @@ def validate_scene_audit(raw, plan, *, scope="scenario"):
     ids = {s.id for s in plan.scenarios}
     if len(audit.checked_scenario_ids) != len(ids) or set(audit.checked_scenario_ids) != ids:
         raise ValueError("scene advisory audit must inspect every scenario exactly once")
-    owners = {(c.atom_id, c.case_id): s.id for s in plan.scenarios for c in s.atomic_checks}
+    owners = {}   # (atom_id, case_id) -> its scenes: several only for a segmented case
+    for s in plan.scenarios:
+        for c in s.atomic_checks:
+            owners.setdefault((c.atom_id, c.case_id), set()).add(s.id)
     for issue in audit.issues:
         if len(issue.scenario_ids) != len(set(issue.scenario_ids)) or not set(issue.scenario_ids) <= ids:
             raise ValueError("scene advisory finding refers to duplicate or unknown scenarios")
@@ -185,7 +191,7 @@ def validate_scene_audit(raw, plan, *, scope="scenario"):
         if checks:
             keys = [(c.atom_id, c.case_id) for c in checks]
             if (issue.kind != "adapter" or len(set(keys)) != len(keys)
-                    or any(key not in owners or owners[key] not in issue.scenario_ids for key in keys)):
+                    or any(not owners.get(key, set()) & set(issue.scenario_ids) for key in keys)):
                 raise ValueError("scene advisory affected_checks must name distinct checks of the finding's adapter scenes")
     return audit
 
@@ -272,6 +278,8 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
     Every check of a named scene is withheld, except under the atom scope when the finding names
     affected_checks: then only those checks are. A scene that keeps none of its primary
     criterion's checks is withheld whole, and so is every scene that depends on a withheld one.
+    A segmented case (policy segmented_cases, atom scope only) is withheld whole: once one of its
+    segments is withheld, every segment is, and its one ledger row lists all their scenes.
     """
     from app.services.scene_harness import Plan
 
@@ -280,6 +288,13 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
     if scope != "atom" and any(getattr(issue, "affected_checks", None) for issue in audit.issues):
         # Never narrow a finding silently: check-level findings exist only under the atom scope.
         raise ValueError("scene advisory affected_checks require the atom withhold scope")
+    segments = {}   # segmented (atom_id, case_id) -> the scenes holding its segments, in plan order
+    for scenario in plan.scenarios:
+        for check in scenario.atomic_checks:
+            if check.segment is not None:
+                segments.setdefault((check.atom_id, check.case_id), []).append(scenario.id)
+    if segments and scope != "atom":
+        raise ValueError("segmented cases require the atom withhold scope")
     overlap_scenes = set()
     if missing_overlap_recovery is not None:
         if missing_overlap_recovery != _missing_overlap_binding(plan):
@@ -296,6 +311,7 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
         global_reasons.append("Shared bridge safety is uncertain: " + audit.bridge_reason)
     blocked = {}    # scene id -> why none of its checks may run
     withheld = {}   # (atom_id, case_id) -> why this check alone may not run
+    named = {}      # segmented (atom_id, case_id) -> the scenes whose finding named it
     for scenario in plan.scenarios:
         reasons = list(global_reasons)
         for issue in audit.issues:
@@ -310,6 +326,8 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
                 for check in checks:
                     if (check.atom_id, check.case_id) in own:
                         withheld.setdefault((check.atom_id, check.case_id), issue.reason)
+                        if (check.atom_id, check.case_id) in segments:
+                            named.setdefault((check.atom_id, check.case_id), set()).add(scenario.id)
             else:
                 reasons.append(issue.reason)
         if scenario.id in overlap_scenes:
@@ -328,7 +346,18 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
     prerequisite = "Necessary adapter prerequisite was withheld; not measured."
     unserved = ("The scene keeps no check of its primary criterion after atom-level withholding; "
                 "every check is withheld.")
+    origin = {}     # segmented (atom_id, case_id) -> the scene of its first withheld segment
     while True:
+        for key, scenes in segments.items():
+            if key in origin:
+                continue
+            first = next((sid for sid in scenes if sid in blocked or sid in named.get(key, ())),
+                         scenes[0] if key in withheld else None)
+            if first is not None:
+                # One withheld segment withholds the case, so its check leaves every scene.
+                origin[key] = first
+                if key not in withheld:
+                    withheld[key] = blocked[first]
         blocked_keys = set(withheld)
         for scenario in plan.scenarios:
             if scenario.id in blocked:
@@ -361,6 +390,8 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
     ledger = []
     for s in plan.scenarios:
         for c in s.atomic_checks:
+            if (c.atom_id, c.case_id) in segments and origin.get((c.atom_id, c.case_id)) != s.id:
+                continue    # a segmented case has one row, at its first withheld segment
             if s.id in blocked:
                 # A check named by the finding keeps its own reason in front of the scene's.
                 reason = blocked[s.id]
@@ -372,7 +403,9 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
             else:
                 continue
             ledger.append({"scenario_id": s.id, "criterion_id": c.criterion_id or s.criterion_id, "atom_id": c.atom_id,
-                           "case_id": c.case_id, "cause": "evaluator_error", "reason": reason})
+                           "case_id": c.case_id, "cause": "evaluator_error", "reason": reason,
+                           **({"segment_scenario_ids": list(segments[c.atom_id, c.case_id])}
+                              if (c.atom_id, c.case_id) in segments else {})})
     payload = plan.model_dump()
     if withheld:
         for scenario in payload["scenarios"]:

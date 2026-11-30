@@ -1070,3 +1070,114 @@ def test_source_bundle_deduplicates_byte_identical_js_copies(tmp_path):
     sources, omitted = source_bundle(tmp_path, "index.html")
     assert set(sources) == {"index.html", "assets/a.js", "dist/other.js"}
     assert omitted == {"dist/a.js": "duplicate_content_of:assets/a.js"}
+
+
+# --- the native prefix (Scenario.prepare_after_actions; evaluation policy native_prefix) -----
+
+def prefixed(**changes):
+    scene = {"id": "rally", "criterion_id": "C1", "goal": "native start, then the injected precondition",
+             "tests": "the rally continues natively", "forbidden": ["assign the tested result"],
+             "source_evidence": ["index.html:1"], "prepare_js": "window.__prepare()",
+             "ready_js": "window.score === 10", "prepare_after_actions": 1,
+             "actions": [{"kind": "press", "key": "Enter"}, {"kind": "wait", "ms": 100}]}
+    scene.update(changes)
+    return {"summary": "native prefix", "scenarios": [scene]}
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"prepare_after_actions": 3}, "exceeds the scene's 2 actions"),
+    ({"prepare_js": "null"}, "requires a real preparation"),
+    ({"prepare_js": " void 0 "}, "requires a real preparation"),
+    ({"prepare_js": "undefined"}, "requires a real preparation"),
+    ({"acquisition_mode": "source"}, "source and adaptive acquisition have no native prefix"),
+    ({"acquisition_mode": "adaptive", "actions": [], "adaptive_policy": {"harness_id": "codex+gpt-6.1-terra"}},
+     "source and adaptive acquisition have no native prefix"),
+    ({"actions": [{"kind": "reload"}, {"kind": "wait", "ms": 100}]}, "action 0 is reload"),
+    ({"actions": [{"kind": "blur", "key": "a"}, {"kind": "wait", "ms": 100}]}, "action 0 is blur"),
+    # Released only after the prefix, so held across preparation.
+    ({"actions": [{"kind": "key_down", "key": "Enter"}, {"kind": "key_up", "key": "Enter"}]}, "leaves key Enter held"),
+    ({"prepare_after_actions": 2, "actions": [{"kind": "key_down", "key": "Shift+K"}, {"kind": "key_up", "key": "K"}]},
+     "leaves key Shift held"),
+    ({"actions": [{"kind": "mouse_down", "button": "right"}, {"kind": "mouse_up", "button": "right"}]},
+     "leaves right mouse button held"),
+    ({"prepare_after_actions": 2, "actions": [{"kind": "mouse_down"}, {"kind": "mouse_up", "button": "right"}]},
+     "leaves left mouse button held"),
+    ({"prepare_after_actions": -1}, "greater than or equal to 0"),
+    ({"prepare_after_actions": "1"}, "valid integer"),
+    ({"prepare_after_actions": True}, "valid integer"),
+    ({"prepare_after_actions": 1.0}, "valid integer"),
+])
+def test_a_native_prefix_defect_is_refused_when_the_plan_is_read(changes, message):
+    with pytest.raises(ValueError, match=message):
+        Plan.model_validate(prefixed(**changes))
+
+
+def test_a_native_prefix_holds_released_native_input_and_appears_only_where_used():
+    from app.services.scene_harness import plan_schema_for_request
+    actions = [{"kind": "key_down", "key": "Shift+K"}, {"kind": "key_up", "key": "Shift+K"},
+               {"kind": "mouse_down", "x": 10, "y": 10}, {"kind": "move", "x": 20, "y": 20},
+               {"kind": "mouse_up", "x": 20, "y": 20}, {"kind": "hold", "key": "3+Enter", "ms": 50},
+               {"kind": "press", "key": "J"}, {"kind": "click"}, {"kind": "wheel", "dy": 5},
+               {"kind": "wait", "ms": 500, "until_js": "window.started === true"}]
+    plan = Plan.model_validate(prefixed(prepare_after_actions=len(actions), actions=actions))
+    dump = plan.model_dump()
+    assert dump["scenarios"][0]["prepare_after_actions"] == len(actions)
+    assert Plan.model_validate(dump).model_dump() == dump
+    # Without a prefix the scene serializes exactly as before the field existed.
+    plain = Plan.model_validate(prefixed(prepare_after_actions=0))
+    assert "prepare_after_actions" not in plain.model_dump()["scenarios"][0]
+    assert "prepare_after_actions" not in plain.model_dump(mode="json")["scenarios"][0]
+    assert "prepare_after_actions" not in json.dumps(Plan.model_json_schema())
+    # Only a run whose frozen policy enables the prefix sees the field in its schema.
+    request = {"progress_harness": "codex+gpt-6.1-terra"}
+    assert "prepare_after_actions" not in json.dumps(plan_schema_for_request(request))
+    off = {**request, "evaluation_policy": {"settings": {"native_prefix": False}}}
+    assert plan_schema_for_request(off) == plan_schema_for_request(request)
+    on = plan_schema_for_request({**request, "evaluation_policy": {"settings": {"native_prefix": True}}})
+    properties = on["$defs"]["Scenario"]["properties"]
+    assert list(properties)[list(properties).index("prepare_js") + 1] == "prepare_after_actions"
+    assert properties["prepare_after_actions"]["minimum"] == 0
+    del properties["prepare_after_actions"]
+    assert on == plan_schema_for_request(request)
+
+
+def test_only_a_policy_with_native_prefix_admits_a_prefixed_plan(tmp_path):
+    from app.services.scene_harness import execute_plan, validate_plan_native_prefix
+    plan = Plan.model_validate(prefixed())
+    validate_plan_native_prefix(plan, True)
+    for enabled in (False, None):
+        with pytest.raises(InvalidAttempt, match="rally: prepare_after_actions is unavailable"):
+            validate_plan_native_prefix(plan, enabled)
+    validate_plan_native_prefix(Plan.model_validate(prefixed(prepare_after_actions=0)), False)
+    # The executor refuses it as well, before any browser starts.
+    (tmp_path / "game").mkdir()
+    with pytest.raises(InvalidAttempt, match="does not enable native_prefix"):
+        asyncio.run(execute_plan(tmp_path / "game", "index.html", plan, tmp_path, record_video=False))
+    assert not (tmp_path / "screenshots").exists()
+
+
+def test_a_run_without_a_policy_repairs_a_prefixed_plan_instead_of_running_it(tmp_path, monkeypatch):
+    source = tmp_path / "original"
+    source.mkdir()
+    (source / "index.html").write_text("original")
+    builds, executed = [], []
+
+    async def model(work, prompt, name, *args):
+        if name == "build":
+            builds.append(json.loads((work / "request.json").read_text()))
+            assert "prepare_after_actions" not in (work / "schema.json").read_text()
+            return prefixed() if len(builds) == 1 else prefixed(prepare_after_actions=0)
+        if name == "review":
+            return {"approved": True, "issues": []}
+        return {"valid": True, "scenarios": [{"id": "rally", "status": "PASS", "reasoning": "runtime"}]}
+
+    async def run(source, entry, plan, work, record_video, **kwargs):
+        assert "native_prefix" not in kwargs
+        executed.append([s.prepare_after_actions for s in plan.scenarios])
+        return []
+    monkeypatch.setattr("app.services.scene_harness.execute_plan", run)
+    results, proof = asyncio.run(evaluate_scenes(
+        source=source, entry="index.html", criteria=[{"id": "C1"}], prompt="rally",
+        destination=tmp_path / "attempts", harness_id="mock", model_call=model))
+    assert results[0]["passed"] and proof["attempt"] == 2 and executed == [[0]]
+    assert "prepare_after_actions is unavailable" in builds[1]["repair_feedback"][0]["error"]

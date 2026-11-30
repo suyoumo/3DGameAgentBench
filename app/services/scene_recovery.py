@@ -10,8 +10,9 @@ from pathlib import Path
 from app.services.atomic_scene import atomic_cases
 from app.services.rubric_specification import specification_hash, validate_rubric_specification
 from app.services.scene_harness import (
-    InvalidAttempt, Plan, digest_files, insert_bytes, post_capture_timeouts_only,
-    source_bundle, validate_captured_runtime, write_json,
+    InvalidAttempt, Plan, digest_files, insert_bytes, native_prefix_enabled, post_capture_timeouts_only,
+    segmented_cases_policy, source_bundle, validate_captured_runtime, validate_plan_native_prefix,
+    validate_plan_segments, write_json,
 )
 
 
@@ -90,6 +91,9 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
     raw_plan, review = _read(work, "plan.json"), _read(work, "review.json")
     plan = Plan.model_validate(raw_plan)
     plan.check_coverage(criteria, spec)
+    # A captured native prefix is admitted only under the policy its own frozen request carried.
+    validate_plan_native_prefix(plan, native_prefix_enabled(request))
+    validate_plan_segments(plan, *segmented_cases_policy(request))
     if spec.get('assurance_mode') == 'advisory_audit':
         from app.services.scene_advisory import adapter_findings, validate_scene_audit
         try:

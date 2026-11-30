@@ -1,10 +1,14 @@
-"""Host control of the page clock between a scene's preparation and its first native input.
+"""Host control of the page clock between a scene's preparation and its first action,
+and, under freeze_clock=decisions, between an adaptive scene's decisions.
 
 The clock is Playwright's page clock, installed before navigation. Once the prepared state has
 been published, page time stops: requestAnimationFrame, timers, Date and performance.now do not
-advance, so the prepared observation and screenshot show the state the first input acts on. Host
-operations (evaluate, screenshot, input) still work. Page time runs again immediately before the
-first input. Everything the host did to the clock is recorded in the scenario's runtime row and
+advance, so the prepared observation and screenshot show the state the first action starts from.
+Host operations (evaluate, screenshot, input) still work. Page time runs again immediately before
+the first action of any kind (a wait counts: scene_harness resumes before whichever action comes
+first). Under the native_prefix policy a scene's leading prepare_after_actions actions run before
+its preparation, with page time running; the stop then lasts from preparation until the next
+action. Everything the host did to the clock is recorded in the scenario's runtime row and
 disclosed to the judge.
 """
 from __future__ import annotations
@@ -16,6 +20,12 @@ SOURCE = "playwright_page_clock"
 FRAME_MS = 16             # one native frame of page time per publication step
 PUBLICATION_STEPS = 60    # the existing one-second bound on publishing the prepared state
 PAST = "Cannot fast-forward to the past"
+NO_PREPARATION = frozenset({"null", "void 0", "undefined"})
+
+
+def prepares_state(scenario):
+    """Whether the scene's prepare_js does anything: a real preparation, not a null expression."""
+    return scenario.prepare_js.strip() not in NO_PREPARATION
 
 
 def freezes_preparation(scenario):
@@ -25,7 +35,7 @@ def freezes_preparation(scenario):
     document whose time origin equals the old one, which the reload evidence forbids, so a scene
     containing one keeps a running clock.
     """
-    return (scenario.prepare_js.strip() not in {"null", "void 0", "undefined"}
+    return (prepares_state(scenario)
             and scenario.acquisition_mode != "source"
             and not any(action.kind == "reload" for action in scenario.actions))
 
@@ -37,6 +47,15 @@ def pauses_for_decisions(scenario):
     charged to the game's own clock: a game that ends on a timer would otherwise be graded on how
     fast the actor thinks. A fixed scene's inputs are known before it starts, so nothing but the
     host's own screenshots separates them and a pause would buy nothing.
+
+
+# #168 introduced this as `freezes_decisions` under a `freeze_clock=decisions` switch; main already
+# provides the same capability as `pauses_for_decisions` under `clock_during_decisions=stopped`.
+# Keeping the alias means #168's call sites and tests work unchanged while there is exactly one
+# implementation -- two copies of "when may the host stop the clock" is how a policy setting ends
+# up honoured in one path and silently ignored in another.
+freezes_decisions = pauses_for_decisions
+
     """
     return scenario.acquisition_mode == "adaptive"
 

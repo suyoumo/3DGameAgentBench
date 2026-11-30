@@ -20,7 +20,11 @@ SOURCES = ("command_line", "package", "task_rule", "default")
 LEGACY = {"advisory_model_rounds": 2, "withhold_scope": "scenario", "freeze_clock": "never",
           "shared_trigger_scope": False, "evidence_unit": "round", "reacquisition": "never",
           "source_review_view": "serialized", "judging_clauses": "frozen",
-          "clock_during_decisions": "runs"}
+          "clock_during_decisions": "runs",
+          # --- from #168; the clock switch it also carried already exists above as
+          # clock_during_decisions, so it is not duplicated here ---
+          "native_prefix": False, "adaptive_long_wait": False,
+          "segmented_cases": False, "adaptive_held_keys": False}
 RANGES = {"advisory_model_rounds": range(1, 6)}
 CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "preparation"),
            # "round": one plan, adapter and judgment for every parent of the round.
@@ -40,18 +44,24 @@ CHOICES = {"withhold_scope": ("scenario", "atom"), "freeze_clock": ("never", "pr
            # is stopped, so decision latency is host time rather than game time. A game that ends
            # on its own clock would otherwise be graded on how fast the actor thinks.
            "clock_during_decisions": ("runs", "stopped")}
-FLAGS = ("shared_trigger_scope",)
+FLAGS = ("shared_trigger_scope", "native_prefix", "adaptive_long_wait",
+         "segmented_cases", "adaptive_held_keys")
 # Settings added after policies were first bound, with the behaviour that preceded each. A bound
 # policy names such a setting only when it departs from that behaviour, so every policy that
 # does not use it keeps the identity (and run IDs) it had before the setting existed.
 ADDED = {"evidence_unit": "round", "reacquisition": "never",
          "source_review_view": "serialized", "judging_clauses": "frozen",
-         "clock_during_decisions": "runs"}
+         "clock_during_decisions": "runs",
+          # --- from #168; the clock switch it also carried already exists above as
+          # clock_during_decisions, so it is not duplicated here ---
+          "native_prefix": False, "adaptive_long_wait": False,
+          "segmented_cases": False, "adaptive_held_keys": False}
 _ABSENT = object()
 
 
 def _bound(settings):
     return {name: value for name, value in settings.items() if ADDED.get(name, _ABSENT) != value}
+
 
 
 def _check_settings(settings):
@@ -70,6 +80,11 @@ def _check_settings(settings):
             raise ValueError(f"Evaluation policy {name} must be a boolean")
     if settings["reacquisition"] != "never" and settings["evidence_unit"] != "parent":
         raise ValueError("Evaluation policy reacquisition requires evidence_unit parent")
+    # A long actor wait is only safe when page time is stopped while the actor decides; otherwise
+    # the wait is charged to the game. #168 spelled this as freeze_clock=decisions, which main
+    # already provides as clock_during_decisions=stopped.
+    if settings["adaptive_long_wait"] and settings["clock_during_decisions"] != "stopped":
+        raise ValueError("Evaluation policy adaptive_long_wait requires clock_during_decisions stopped")
     return {name: copy.deepcopy(settings[name]) for name in LEGACY}
 
 

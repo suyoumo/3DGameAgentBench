@@ -60,8 +60,11 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
     when the first two judgments disagree. Its verdict is a third independent slot and
     the final per-check decision is the majority; without it (or when the majority is
     still not reached) the check stays UNKNOWN with repeat_disagreement.
+
+    The segments of a segmented case (policy segmented_cases) are fused within each
+    slot first; the slots are then compared, and a majority taken, on that case verdict.
     """
-    from app.services.atomic_scene import aggregate_atomic
+    from app.services.atomic_scene import aggregate_atomic, fuse_segment_statuses
     from app.services.scene_harness import InvalidAttempt, aggregate
 
     if len(accepted) < 2:
@@ -90,10 +93,29 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
     merged["host_fusion"] = {"policy": "majority_of_independent_judgments" if expected > 2 else "two_independent_judgments",
                              "expected_repeats": expected}
     metrics, records = {}, {}
+    segments = {}   # segmented (atom_id, case_id) -> the scenes holding its segments, in plan order
+    for plan_scenario in plan.scenarios if atomic else []:
+        for binding in plan_scenario.atomic_checks:
+            if binding.segment is not None:
+                segments.setdefault((binding.atom_id, binding.case_id), []).append(plan_scenario.id)
+
+    def replacement_for(summary):
+        reason = "missing_judgment" if not summary["judgments_completed"] else "repeat_disagreement"
+        return {
+            "status": "UNKNOWN" if atomic else "UNDISCOVER",
+            "unknown_reason": reason,
+            "reasoning": ("Independent judgment is missing; the retained judgment cannot establish consensus."
+                          if reason == "missing_judgment" else
+                          "Independent judgments disagree: " + ", ".join(summary["verdicts"]) + "."),
+            "evidence_refs": [],
+        }
+
     for scenario in merged["scenarios"]:
         targets = scenario["checks"] if atomic else [scenario]
         for position, check in enumerate(targets):
             key = (scenario["id"], check["atom_id"], check["case_id"]) if atomic else (scenario["id"], None, None)
+            if atomic and key[1:] in segments:
+                continue
             raw = [checks.get(key) for checks in indexed]
             rows = _repeat_rows(raw, attempts)
             summary = summarize_repeats(rows, expected_repeats=expected)
@@ -106,15 +128,7 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
                 if atomic:
                     targets[position] = deepcopy(winner)
             elif not summary["all_state_agreement"]:
-                reason = "missing_judgment" if not summary["judgments_completed"] else "repeat_disagreement"
-                replacement = {
-                    "status": "UNKNOWN" if atomic else "UNDISCOVER",
-                    "unknown_reason": reason,
-                    "reasoning": ("Independent judgment is missing; the retained judgment cannot establish consensus."
-                                  if reason == "missing_judgment" else
-                                  "Independent judgments disagree: " + ", ".join(summary["verdicts"]) + "."),
-                    "evidence_refs": [],
-                }
+                replacement = replacement_for(summary)
                 if atomic:
                     targets[position] = {"atom_id": key[1], "case_id": key[2], **replacement}
                 else:
@@ -123,6 +137,40 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
                 # Dependency score states are host-derived from the fused predecessors.
                 scenario.pop("score_status", None)
                 scenario.pop("dependency_policy", None)
+    for (atom_id, case_id), scenes in segments.items():
+        # The case's one diagnostic carries its first segment's scenario_id (aggregate_atomic).
+        key = (scenes[0], atom_id, case_id)
+        raw = []
+        for checks in indexed:
+            parts = [checks.get((sid, atom_id, case_id)) for sid in scenes]
+            raw.append(None if any(part is None for part in parts) else {
+                "atom_id": atom_id, "case_id": case_id,
+                "status": fuse_segment_statuses(part["status"] for part in parts),
+                "segments": [{"scenario_id": sid, **deepcopy(part)} for sid, part in zip(scenes, parts)]})
+        rows = _repeat_rows(raw, attempts)
+        summary = summarize_repeats(rows, expected_repeats=expected)
+        majority = _majority(raw)
+        summary["majority"] = majority
+        metrics[key], records[key] = summary, rows
+        if majority is not None:
+            # Arbitration acts on the fused case verdict: the winning slot's segments replace
+            # the retained ones together, so one case never mixes segments of different slots.
+            winner = indexed[next(index for index, row in enumerate(raw)
+                                  if row is not None and row.get("status") == majority)]
+            for scenario in merged["scenarios"]:
+                if scenario["id"] in scenes:
+                    scenario["checks"] = [
+                        deepcopy(winner[(scenario["id"], atom_id, case_id)])
+                        if (check["atom_id"], check["case_id"]) == (atom_id, case_id) else check
+                        for check in scenario["checks"]]
+        elif not summary["all_state_agreement"]:
+            replacement = replacement_for(summary)
+            for scenario in merged["scenarios"]:
+                if scenario["id"] in scenes:
+                    scenario["checks"] = [
+                        {"atom_id": atom_id, "case_id": case_id, **replacement}
+                        if (check["atom_id"], check["case_id"]) == (atom_id, case_id) else check
+                        for check in scenario["checks"]]
     results = aggregate_verdict(merged)
     case_summaries = []
     for parent in results:

@@ -66,7 +66,9 @@ def progress_catalog(task_id, run):
                                "criterion": criteria[scene.criterion_id], "goal": scene.goal,
                                "prepare_js": scene.prepare_js, "ready_js": scene.ready_js,
                                "forbidden": scene.forbidden, "source_evidence": scene.source_evidence,
-                               "next_action": scene.actions[0].model_dump() if scene.actions else None,
+                               # The action after preparation: under a native prefix, action n.
+                               "next_action": (scene.actions[scene.prepare_after_actions].model_dump()
+                                               if len(scene.actions) > scene.prepare_after_actions else None),
                                "prepared_state": prepared["state"],
                                "screenshot_url": prefix + prepared["screenshot"]})
             if scenes:
