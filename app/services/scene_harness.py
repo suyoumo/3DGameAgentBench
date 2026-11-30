@@ -1894,6 +1894,14 @@ Do not infer a natural stage transition, Broken accumulation, damage or recovery
 installed by preparation. Plugin arrival/resume errors are evaluator failures, not game FAIL.
 """
 
+COMPACT_REPLY_RULES = """
+The previous attempt was cut off by the provider's output token limit, so this attempt must be
+shorter. Return the same judgment as one compact JSON object matching schema.json: no prose, no
+commentary, no repeated evidence dumps. Keep every required check and its verdict; shorten only
+the free-text reasoning and cite the smallest sufficient evidence reference for each check.
+Do not weaken, merge or drop checks to save space.
+"""
+
 
 def _atomic_plugin_material(context):
     return {"metadata": context.metadata,
@@ -2542,6 +2550,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
         judgment_waits, slot_retries, slot_transient_only = [], {}, True
+        compact_retry = False
         for repair_attempt in range(1, max_judgment_attempts + 1):
             check_integrity()
             judgment_number += 1
@@ -2601,6 +2610,14 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 if isinstance(call_error, JudgeUnmeasurable):
                     if call_error.kind in {"model_mismatch", "process_cleanup", "quota", "usage_limit"}:
                         raise call_error
+                    # Repeating the identical prompt through a provider that already cut the
+                    # answer off reproduces the truncation. Spend the next attempt on a compact
+                    # reply instead; only then give up.
+                    if call_error.kind == "truncated" and not compact_retry:
+                        compact_retry = True
+                        write_json(archive / "compact-retry.json", {"reason": str(call_error)})
+                        invocation_prompt = judge_prompt + COMPACT_REPLY_RULES
+                        continue
                 if isinstance(call_error, JudgeUnmeasurable) and not call_error.retryable:
                     break
                 continue

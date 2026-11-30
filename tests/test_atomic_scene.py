@@ -890,6 +890,41 @@ def test_frozen_specification_is_supplied_to_all_stages_and_all_retries(tmp_path
     assert all(value == original for _, value in seen)
 
 
+def test_truncated_judgment_retries_once_with_a_compact_reply(tmp_path, monkeypatch):
+    from app.services.scoring import JudgeUnmeasurable
+    spec = specification()
+    source = tmp_path / "game"
+    source.mkdir()
+    (source / "index.html").write_text("original")
+    prompts = []
+
+    async def model(work, prompt, name, harness, timeout):
+        if name == "build":
+            return candidate(spec)
+        if name == "review":
+            return {"approved": True, "issues": []}
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            raise JudgeUnmeasurable("truncated", "Judge output reached its token limit")
+        return verdict(spec)
+
+    async def run(*args, judge_harness=None):
+        assert judge_harness == "mock"
+        return records()
+
+    monkeypatch.setattr("app.services.scene_harness.execute_plan", run)
+    results, proof = asyncio.run(evaluate_scenes(
+        source=source, entry="index.html", criteria=criteria(spec), prompt="Click to shoot",
+        destination=tmp_path / "attempts", harness_id="mock", model_call=model,
+        rubric_specification=spec))
+    assert results[0]["passed"]
+    assert len(prompts) == 3  # slot 1: truncated + compact retry; slot 2: first attempt
+    assert "cut off by the provider's output token limit" not in prompts[0]
+    assert "cut off by the provider's output token limit" in prompts[1]
+    assert any((tmp_path / "attempts").glob("*/judgment-attempts/*/compact-retry.json"))
+    assert proof["independent_judgments"] == 2
+
+
 def test_all_model_stages_receive_identical_actual_acquisition_limits(tmp_path, monkeypatch):
     from app.services.atomic_scene import BUILD_RULES, REVIEW_RULES, JUDGE_PROMPT
     from app.services.scene_harness import BUILD_PROMPT, REVIEW_PROMPT, invoke_json
