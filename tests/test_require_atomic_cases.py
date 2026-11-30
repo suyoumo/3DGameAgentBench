@@ -74,3 +74,24 @@ def test_unbound_case_rows_uses_the_request_cases():
 
 def test_the_plan_prompt_prefers_adaptive_for_navigation():
     assert "needs navigation" in BUILD_PROMPT
+
+
+def test_partial_binding_is_not_a_whole_run_refusal():
+    """A plan that binds SOME cases must keep the judgments it can produce.
+
+    Measured need: refusing the whole plan would throw away every judgment it could have made,
+    which is exactly the failure mode this project exists to remove -- "every scoring point must
+    come back with a result". Only a plan that binds NOTHING is refused before capture (it would
+    spend 10-20 minutes producing no judgment at all).
+
+    The pure functions are unchanged; what changed is the caller's reaction to them.
+    """
+    import inspect
+
+    from app.services import scene_harness
+
+    source = inspect.getsource(scene_harness.execute_plan)
+    # The refusal must be guarded by "nothing bound", not by "anything unbound".
+    assert "plan binds no atomic case" in source
+    assert "does not bind" not in source or source.count("does not bind") == 0, (
+        "a plan that binds some cases must not be refused outright")

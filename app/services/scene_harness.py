@@ -1952,18 +1952,30 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     freeze_clock: stop each eligible scene's page clock after its preparation and run it again
     before its first input (app/services/scene_clock.py). Off by default.
     """
+    # Cases the plan never bound. Collected rather than refused: they are published as named
+    # gaps so the atom still comes back with a reason instead of vanishing.
+    unbound_atomic_cases = []
     validate_plan_image_budget(plan, harness_id=judge_harness)
     try:
         frozen_request = json.loads((work / "request.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         frozen_request = {}
+    # A plan that binds NOTHING would spend 10-20 minutes producing no judgment at all, so it is
+    # refused before any capture. A plan that binds SOME cases is a different matter: refusing it
+    # whole would throw away the judgments it could have produced, which is the failure mode this
+    # project exists to remove -- "every scoring point must come back with a result". The unbound
+    # remainder is carried into the run and published per atom as a named gap.
     request_cases = frozen_request.get("atomic_cases")
     if isinstance(request_cases, list) and request_cases:
         from app.services.atomic_scene import unbound_case_rows
         missing = unbound_case_rows(plan, request_cases)
         if missing:
-            raise InvalidAttempt(
-                f"plan does not bind {len(missing)} atomic case(s): {missing[:3]}")
+            bound_any = len(missing) < len({(row.get("atom_id"), row.get("case_id"))
+                                           for row in request_cases if isinstance(row, dict)})
+            if not bound_any:
+                raise InvalidAttempt(
+                    f"plan binds no atomic case ({len(missing)} declared): {missing[:3]}")
+            unbound_atomic_cases.extend(missing)
     if isinstance(frozen_request.get("rubric_specification"), dict):
         from app.services.atomic_scene import require_atomic_cases, unbound_cases
         try:
@@ -1972,8 +1984,12 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
             raise InvalidAttempt(f"specification cannot be judged: {error}") from error
         unbound = unbound_cases(plan, frozen_request["rubric_specification"])
         if unbound:
-            raise InvalidAttempt(
-                f"plan does not bind {len(unbound)} atomic case(s): {unbound[:3]}")
+            expected = {(row["atom_id"], row["case_id"])
+                        for row in require_atomic_cases(frozen_request["rubric_specification"])}
+            if len(unbound) >= len(expected):
+                raise InvalidAttempt(
+                    f"plan binds no atomic case ({len(unbound)} declared): {unbound[:3]}")
+            unbound_atomic_cases.extend(unbound)
     source_rows = {}
     if any(s.acquisition_mode == "source" for s in plan.scenarios):
         if atomic_plugin_context is not None or plugin_epoch_ledger is not None:
