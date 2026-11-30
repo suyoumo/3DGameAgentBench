@@ -49,6 +49,13 @@ def test_agreement_between_runs_is_read_within_one_sampling_interval():
     assert "a difference larger than that is a deviation" in text
 
 
+def test_regular_samples_do_not_establish_absence_between_samples():
+    text = flat(PARENT_ANCHORED_JUDGING_RULES)
+    assert "does not exclude a brief violation between samples" in text
+    assert 'even if it never says "per frame" or "per step"' in text
+    assert "a valid in-scope counterexample can still establish FAIL" in text
+
+
 def picked(name):
     return evaluation_policy.bindable(evaluation_policy.resolve("T149", requested=name))
 

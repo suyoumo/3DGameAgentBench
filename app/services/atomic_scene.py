@@ -326,13 +326,16 @@ When the measurement uncertainty is larger than the stated quantity itself, the 
 resolve the requirement: UNKNOWN with insufficient_evidence. A requirement that names no number
 keeps the qualitative rule above; this clause never creates a threshold.
 
-C. Sampled evidence. State samples taken at the scene's regular interval that span the whole
-contract window are adequate evidence of the sampled quantity over that window. Do not report
-UNKNOWN merely because the samples are not every frame or physics step, or because an event
-time has to be located between two adjacent samples: the time lies between them and its
-uncertainty is that one interval (clause B). This holds unless the parent text itself demands
-per-frame or per-step evidence. Endpoints alone, a gap inside the window longer than twice the
-sampling interval, and samples that stop before the window ends remain insufficient.
+C. Sampled evidence. Regular state samples can establish sampled values and bracket a transition
+when adjacent observations establish that the transition occurred. Use the bracketing interval
+as measurement uncertainty (clause B). A regular trace alone does not exclude a brief violation
+between samples when the contract requires absence or a bound throughout, even if it never says
+"per frame" or "per step". For such a PASS, show why the observations rule out violations in
+the gaps: contract-authorized complete native coverage or a verified bound/invariant tied to
+the measured window. The shape of a timestamped log alone does not establish such coverage.
+Otherwise report UNKNOWN; a valid in-scope counterexample can still establish FAIL. Endpoints
+alone, a gap longer than twice the sampling interval, and samples that stop before the window
+ends remain insufficient for a sampled window claim.
 
 D. An outcome the artifact itself produces. When contract.expected says the artifact reacts once
 a quantity crosses a limit (a reset, respawn, break, damage or state change), the crossing is
