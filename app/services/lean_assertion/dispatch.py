@@ -61,6 +61,14 @@ ROUTING = {
     "artifact_gap": ("none", "the artifact does not export the quantity", False),
     "transition_gap": ("none", "the atom IS the transition; jumping destroys the evidence", False),
     "geometry": ("geometry", "probe exists; never produced a decisive verdict", False),
+    # Measured twice on T124 with a real browser and a real model, after the agent had been
+    # taught to take two frames and after `hold` was fixed to advance the clock: tail-rate
+    # ("swings faster as speed increases") and bank-motion ("banks as it turns") both ended
+    # UNKNOWN at 11-12 turns even WITH a stationary frame and an 11.0 m/s frame cited together.
+    # A rate is not a property of either frame, so this is not a coverage hole a better prompt
+    # closes -- it needs sampled frames or a video, which is what the `video` evidence kind is for.
+    "rate_or_period": ("none", "a rate/period is not visible in any frame; needs sampled frames",
+                       False),
     "unwired": ("none", "video-only: motion cannot be proven from a single frame", False),
 }
 
