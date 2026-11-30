@@ -259,6 +259,18 @@ predicate's reading AND the screenshot. A citation set covering only one half is
 over the corpus, 3,708 of 11,715 state-bearing atoms (32%) are exactly this shape, so it is the
 common case, not an edge case.
 
+If the requirement is about a RELATIONSHIP over time -- "swings faster as speed increases", "banks
+as it turns", "the interval between two shakes", "the duration of the wind-up" -- ONE frame cannot
+show it, and answering from one is refused. Take TWO frames at moments you can describe, cite BOTH,
+and say what changed between them:
+  look at the slow state   -> L5
+  hold the faster input    -> L6
+  look at the fast state   -> L7
+  {"tool": "verdict", "status": "PASS", "claim": "tail swings ~2x faster at L7 than at L5, and
+   L6 is the sustained input that produced the change", "cites": ["L5", "L7"]}
+Measured: with a single frame, two such atoms (tail-rate, bank-motion) ended UNKNOWN after 11-12
+turns -- correctly, because a still picture cannot show a rate.
+
 - If the frame does not show what the requirement names, DO NOT answer yet: you have turns left,
   so step or press to get a clearer view and look again. Answer UNKNOWN only when you have
   genuinely run out of ways to see it. Measured: an agent arrived at the correct spot, said the
