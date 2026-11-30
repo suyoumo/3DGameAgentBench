@@ -608,6 +608,30 @@ def atomic_cases(specification):
     return rows
 
 
+def unbound_case_rows(plan, rows):
+    """Same check against the request's explicit atomic_cases rows."""
+    expected = {(row.get("atom_id"), row.get("case_id")) for row in rows if isinstance(row, dict)}
+    bound = {(check.atom_id, check.case_id)
+             for scenario in plan.scenarios for check in scenario.atomic_checks}
+    return sorted(expected - bound)
+
+
+def require_atomic_cases(specification):
+    """A frozen specification without atoms has nothing to judge."""
+    cases = atomic_cases(specification)
+    if not cases:
+        raise ValueError("frozen specification carries no atomic cases")
+    return cases
+
+
+def unbound_cases(plan, specification):
+    """Atomic cases the frozen specification declares but the plan never binds."""
+    expected = {(row["atom_id"], row["case_id"]) for row in atomic_cases(specification)}
+    bound = {(check.atom_id, check.case_id)
+             for scenario in plan.scenarios for check in scenario.atomic_checks}
+    return sorted(expected - bound)
+
+
 def check_coverage(plan, specification, *, blocked_cases=None):
     expected = {(r["atom_id"], r["case_id"]): r for r in atomic_cases(specification)}
     blocked = set()

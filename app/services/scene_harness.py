@@ -244,7 +244,7 @@ class Scenario(StrictModel):
         default=None, min_length=1,
         description="Optional read-only expression for intermediate state samples. Used only when sample_interval_ms enables sampling; otherwise inactive. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.")
     actions: list[Action] = Field(default_factory=list, max_length=60)
-    acquisition_mode: Literal["fixed", "adaptive", "source"] = "fixed"
+    acquisition_mode: Literal["fixed", "adaptive", "source", "agent"] = "fixed"
     adaptive_policy: AdaptivePolicy | None = None
     missing_reason: str = Field(default="", description="Unverified source-grounded missing-feature hint, not a verdict. Actions still execute; no-action hints collect no runtime evidence.")
     atomic_checks: list[AtomicCheck] = Field(default_factory=list)
@@ -258,6 +258,14 @@ class Scenario(StrictModel):
     def sampling_interval(self):
         if self.acquisition_mode == "source":
             validate_source_shape(self)
+        if self.acquisition_mode == "agent":
+            if not self.atomic_checks:
+                raise ValueError("agent acquisition requires explicit atomic_checks")
+            if self.actions or self.adaptive_policy is not None or self.missing_reason:
+                raise ValueError("agent acquisition picks its own actions: no fixed actions, policy or missing hint")
+            if any(check.observe_before_action is not None or check.input_duration is not None
+                   or check.action_response is not None for check in self.atomic_checks):
+                raise ValueError("agent acquisition does not support fixed action-index timing bindings")
         if self.acquisition_mode == "adaptive":
             if self.adaptive_policy is None or self.actions or self.missing_reason:
                 raise ValueError("adaptive acquisition requires its frozen policy, no fixed actions or missing hint")
@@ -331,8 +339,13 @@ class Plan(StrictModel):
     def check_coverage(self, criteria, rubric_specification=None, *, blocked_cases=None):
         ids = [s.id for s in self.scenarios]
         declared = {c["id"] for c in criteria}
-        if self.version != 1 or len(set(ids)) != len(ids):
-            raise InvalidAttempt("unsupported plan or duplicate scenario IDs")
+        if self.version != 1:
+            raise InvalidAttempt(f"unsupported plan version: {self.version}")
+        duplicates = sorted({scenario_id for scenario_id in ids if ids.count(scenario_id) > 1})
+        if duplicates:
+            raise InvalidAttempt(
+                f"duplicate scenario IDs: {', '.join(duplicates[:5])} "
+                f"({len(ids)} scenarios, {len(set(ids))} distinct)")
         if rubric_specification is not None:
             from app.services.atomic_scene import check_coverage
             check_coverage(self, rubric_specification, blocked_cases=blocked_cases)
@@ -423,8 +436,11 @@ def insert_bytes(old: bytes, edit: Insertion) -> bytes:
     anchor = edit.before.encode("utf-8")
     if not old.count(anchor) and b"\r\n" in old:
         anchor = edit.before.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
-    if old.count(anchor) != 1:
-        raise InvalidAttempt(f"insertion anchor must be unique: {edit.path}")
+    occurrences = old.count(anchor)
+    if occurrences != 1:
+        raise InvalidAttempt(
+            f"insertion anchor must be unique: {edit.path} (anchor occurs {occurrences} times; "
+            f"use a longer anchor that appears exactly once)")
     return old.replace(anchor, edit.code.encode("utf-8") + b"\n" + anchor, 1)
 
 
@@ -496,6 +512,14 @@ available evidence and sampling limits; do not design tests around unavailable m
 Fixed hold/wait inputs may last up to 60000 ms continuously. Use until_js to end an input
 early only for a reachable acquisition precondition; it must return a JSON boolean.
 Do not make the tested successful outcome a required precondition for collecting evidence.
+ROUTING BY EVIDENCE KIND: an atom that declares only image evidence (optionally with state)
+is reached far more reliably by observing the real screen than by replaying a guessed route;
+for such criteria prefer acquisition_mode="adaptive" with the frozen policy and keep every
+atomic_check bound to that scenario. An atom that declares only source evidence belongs in
+acquisition_mode="source". Keep the fixed plan only when the measured property IS the exact input
+timing, geometry or event ordering. If reaching the tested state needs navigation (turning to a
+heading, walking to a target, following a route), prefer adaptive even for an event atom: review
+rejects fixed routes that cannot reliably arrive, and an actor that sees the screen can steer.
 For ordinary visual exploration you may explicitly choose acquisition_mode="adaptive"
 with adaptive_policy.harness_id=request.progress_harness, bounded decisions/actions and
 actions=[]. The actor sees actual images and selects short complete native fragments;
@@ -503,7 +527,8 @@ it never edits this plan or judges the game. Do not combine adaptive mode with a
 missing_reason hint or fixed action-index timing bindings. Keep precise short timing
 measurements fixed. Fixed mode remains the default; do not make every scene adaptive.
 The game continues during model latency; native game pause is optional, never injected.
-Each executed scenario must fit driver_contract.image_budget: 2 initial/prepared images
+A scenario may declare at most 60 actions, and each executed scenario must fit
+driver_contract.image_budget: 2 initial/prepared images
 plus one per action. The whole plan is rejected before browser startup if any
 executed scenario exceeds this limit. Design shorter independently valid scenarios that
 preserve every frozen check, prerequisite and evidence interval; never drop checks,
@@ -517,7 +542,9 @@ them. A condition-based input must have a source-grounded reachable route: const
 input on a damped system may settle below the desired threshold. Use bounded native
 feedback actions when needed; never inject energy, lower the contract or call updaters.
 reload performs a real Playwright page.reload navigation and waits for boot_js before
-the next observation. It reinstalls the inert bridge from the disposable game copy but
+the next observation. A reload starts a NEW document: it never supplies a second independent
+trial of behavior that must be observed in one continuous session. For repeated trials use
+separate scenarios or repeated actions inside one session, never reload as an independence claim. It reinstalls the inert bridge from the disposable game copy but
 NEVER repeats prepare_js or ready_js. F5/Ctrl+R key presses are not reload actions and
 do not reliably navigate in headless Chromium. Use reload for a native reload contract.
 Total supplied source/request/plan/runtime and prompt text must fit 950000 characters.
@@ -525,8 +552,10 @@ Read only compact contract-relevant fields directly from live objects; do not re
 dump every mesh/model matrix or unrelated geometry. Bind sampling to the contract and
 retain required observations and all screenshots. Never trim already captured evidence,
 cache earlier observations as current state, or weaken a throughout claim to fit the limit.
-For atomic_checks, use trigger_phase=navigation only when the frozen contract is triggered
-by opening the page; navigation_deadline_ms must come from that original contract.
+Every atomic case declared by the frozen specification must be bound by exactly one scenario's
+atomic_checks (atom_id + case_id); a plan that covers the parent rubric but binds no atoms is
+rejected before capture. For atomic_checks, use trigger_phase=navigation only when the frozen
+contract is triggered by opening the page; navigation_deadline_ms must come from that original contract.
 No state mutations after preparation. A fresh page is used for EVERY scenario.
 
 Do NOT use preparation to bypass a necessary missing feature. Past progression CAN be
@@ -1924,6 +1953,27 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     before its first input (app/services/scene_clock.py). Off by default.
     """
     validate_plan_image_budget(plan, harness_id=judge_harness)
+    try:
+        frozen_request = json.loads((work / "request.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        frozen_request = {}
+    request_cases = frozen_request.get("atomic_cases")
+    if isinstance(request_cases, list) and request_cases:
+        from app.services.atomic_scene import unbound_case_rows
+        missing = unbound_case_rows(plan, request_cases)
+        if missing:
+            raise InvalidAttempt(
+                f"plan does not bind {len(missing)} atomic case(s): {missing[:3]}")
+    if isinstance(frozen_request.get("rubric_specification"), dict):
+        from app.services.atomic_scene import require_atomic_cases, unbound_cases
+        try:
+            require_atomic_cases(frozen_request["rubric_specification"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise InvalidAttempt(f"specification cannot be judged: {error}") from error
+        unbound = unbound_cases(plan, frozen_request["rubric_specification"])
+        if unbound:
+            raise InvalidAttempt(
+                f"plan does not bind {len(unbound)} atomic case(s): {unbound[:3]}")
     source_rows = {}
     if any(s.acquisition_mode == "source" for s in plan.scenarios):
         if atomic_plugin_context is not None or plugin_epoch_ledger is not None:
