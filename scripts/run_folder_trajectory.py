@@ -674,7 +674,15 @@ async def execute(args, data, path):
         async def run(item):
             async with semaphore:
                 if item.get("submitting") and not item.get("task_id"):
-                    raise RuntimeError("Uncertain prior POST; inspect Tasks and reconcile task_id before resuming")
+                    if getattr(args, "reconcile_uncertain_post", False) and item.get("submit_error"):
+                        # The operator has checked Arena for the recorded task title and found no
+                        # task: the POST never landed. Clear the flag so this shard can be retried.
+                        item["submitting"] = False
+                        item["reconciled_submit_error"] = item.pop("submit_error")
+                        save(path, data)
+                    else:
+                        raise RuntimeError("Uncertain prior POST; inspect Tasks and reconcile "
+                                           "task_id before resuming")
                 if rubric:
                     require_loaded_evaluator(data["evaluator_sha256"])
                     try:
@@ -705,6 +713,11 @@ async def execute(args, data, path):
                             error = EvaluatorMismatch(detail.get("message", "Arena rejected the evaluator fingerprint"))
                             record_mismatch(item, error)
                             raise error
+                    if response.status_code >= 400:
+                        # Keep the status: a definite HTTP answer is what a later reconciliation
+                        # needs, and a transport error without one stays genuinely uncertain.
+                        item["submit_error"] = f"HTTP {response.status_code}"
+                        save(path, data)
                     response.raise_for_status()
                     task = response.json()
                     task_id = task["id"]
@@ -846,6 +859,9 @@ def main():
     parser.add_argument("--allow-arena-version-difference", action="store_true",
                         help="Allow an independently attested Arena version for rubric_cp_v1; pin it in the report")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--reconcile-uncertain-post", action="store_true",
+                        help="With --resume: clear an uncertain POST whose HTTP status was recorded, "
+                             "after the operator has confirmed Arena holds no such task")
     parser.add_argument("--accept-evaluation-code-change", action="store_true",
                         help="With --resume, audit evaluator code changes only before any result is published")
     args = parser.parse_args()

@@ -106,7 +106,7 @@ def trajectory_for(shard: Path, provider: str | None, harness: str | None) -> Pa
 
 
 def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
-        harness: str | None = None) -> dict:
+        harness: str | None = None, reconcile_uncertain_post: bool = False) -> dict:
     log_root.mkdir(parents=True, exist_ok=True)
     task, model = shard.parent.parent.parent.name, shard.parent.parent.name
     suffix = f"_{provider}" if provider else ""
@@ -116,6 +116,8 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
             "--api", api, "--report-dir", str(shard / f"report{suffix}")]
     if report_path(shard, provider).is_file():
         argv += ["--resume", "--accept-evaluation-code-change"]
+        if reconcile_uncertain_post:
+            argv.append("--reconcile-uncertain-post")
     started = time.time()
     with log.open("w") as stream:
         code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT).returncode
@@ -157,6 +159,9 @@ def main() -> None:
                         help="only shards whose parent owns at most this many atoms")
     parser.add_argument("--easy-first", action="store_true",
                         help="start with parents that own the fewest atoms, which plan most reliably")
+    parser.add_argument("--reconcile-uncertain-post", action="store_true",
+                        help="clear an uncertain POST whose HTTP status was recorded, after the "
+                             "operator has confirmed Arena holds no task for that shard")
     parser.add_argument("--breadth", action="store_true",
                         help="take one shard per task in turn, so every task is sampled early")
     parser.add_argument("--share", type=int, nargs=2, metavar=("INDEX", "OF"),
@@ -213,7 +218,8 @@ def main() -> None:
             return {"task": shard.parent.parent.parent.name, "model": shard.parent.parent.name,
                     "provider": args.provider or "default", "parent": shard.name,
                     "exit": None, "status": "skipped", "seconds": 0}
-        return run(shard, args.api, log_root, args.provider, args.harness)
+        return run(shard, args.api, log_root, args.provider, args.harness,
+                   args.reconcile_uncertain_post)
 
     results = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
