@@ -79,6 +79,11 @@ def failure_class(report: dict) -> str | None:
     if any(marker in text for marker in ("502 bad gateway", "503 service unavailable",
                                          "504 gateway", "gateway time-out", "gateway timeout")):
         return "gateway_timeout"
+    if "evaluator code" in text or "does not attest" in text:
+        return "evaluator_code_changed"
+    if "token limit" in text or "truncated" in text:
+        # The judge's own output cap is an evaluator limit, not a plan the builder failed to write.
+        return "judge_truncated"
     if "review not published" in text:
         return "adapter_review_rejected"
     if "invalid attempts" in text:
