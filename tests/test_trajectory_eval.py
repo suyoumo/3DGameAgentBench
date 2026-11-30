@@ -100,11 +100,29 @@ def test_checkpoint_unknown_keeps_original_weight_and_blocks_exact_trajectory():
     assert result["rounds"][0]["coverage"] == pytest.approx(2 / 3)
     assert result["rounds"][0]["weighted_coverage"] == .8
     assert result["rounds"][0]["counts"] == {"passed": 1, "failed": 1, "unknown": 1,
-                                             "spec_unavailable": 0, "evaluated": 2, "total": 3}
+                                             "spec_unavailable": 0, "adapter_withheld": 0, "evaluated": 2, "total": 3}
     assert result["rounds"][0]["rubrics"][2]["status"] == "unknown"
     assert result["rounds"][0]["rubrics"][2]["reason"] == "Target unreachable"
     assert not result["complete"] and result["finished"]
     assert result["trajectory"] is None and result["final"] == 0
+
+
+def test_only_genuinely_missing_spec_weight_is_removed_from_judged_denominator():
+    rounds = rubric_rounds()
+    judged(rounds, [{"a": False, "b": False, "c": True}, {"d": True}])
+    blocked, missing, _ = rounds[0]["run"]["judge_results"]
+    blocked.update(evidence_type="adapter_withheld", judgments_completed=True)
+    missing.update(evidence_type="spec_unavailable")
+    cp = summarize(rounds)["rounds"][0]
+    assert cp["spec_unavailable_weight"] == 1
+    assert cp["unknown_weight"] == 3
+    assert cp["spec_coverage"] == 4 / 5
+    assert cp["judged_coverage"] == 1 / 4
+    assert cp["evaluation_completed"] is False
+    assert cp["counts"] == {"passed": 1, "failed": 0, "unknown": 2, "spec_unavailable": 1,
+                            "adapter_withheld": 1, "evaluated": 1, "total": 3}
+    assert [(r["cause"], r["status"], r["judgments_completed"]) for r in cp["rubrics"]] == [
+        ("adapter_withheld", "unknown", False), ("spec_unavailable", "unknown", False), (None, "pass", True)]
 
 
 @pytest.mark.parametrize("missing", ["queued", "failed", "unmeasurable", "all_unknown"])

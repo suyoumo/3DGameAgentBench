@@ -462,7 +462,7 @@ def test_a_segmented_case_runs_in_two_scenes_and_is_fused(game, tmp_path, monkey
     _execute(monkeypatch, options)
     results, proof = run(game, tmp_path, spec, _model(spec, [two_segment_plan().model_dump()], prompts, builds),
                          policy=segmented_policy())
-    assert len(builds) == 1 and options == [{'freeze_clock': 'decisions', 'segmented_cases': True}]
+    assert len(builds) == 1 and options == [{'freeze_clock': True, 'pause_for_decisions': True, 'segmented_cases': True}]
     for name in ('build', 'review'):
         assert POLICY_SEGMENTED_CASES_RULES in prompts[name] and 'not a requirement' in prompts[name]
     assert 'SEGMENTED CASES: a check with a segment' in prompts['judge']
@@ -486,7 +486,7 @@ def test_with_the_flag_off_the_prompts_are_byte_identical_and_a_segment_is_repai
         (tmp_path / label).mkdir()
         results, _ = run(game, tmp_path / label, spec, _model(spec, [unsegmented_plan()], prompts, builds),
                          policy=policy)
-        assert results[0]['scene_status'] == 'PASS' and options == [{'freeze_clock': 'decisions'}]
+        assert results[0]['scene_status'] == 'PASS' and options == [{'freeze_clock': True, 'pause_for_decisions': True}]
         runs[label] = prompts
     # The rules are the only difference, and the judge reads the same text without a segmented plan.
     for name in ('build', 'review'):
@@ -501,7 +501,7 @@ def test_with_the_flag_off_the_prompts_are_byte_identical_and_a_segment_is_repai
     results, _ = run(game, tmp_path / 'refused', spec,
                      _model(spec, [two_segment_plan().model_dump(), unsegmented_plan()], prompts, builds),
                      policy=segmented_policy(False))
-    assert len(builds) == 2 and options == [{'freeze_clock': 'decisions'}]
+    assert len(builds) == 2 and options == [{'freeze_clock': True, 'pause_for_decisions': True}]
     assert 'segment is unavailable in this run' in builds[1]['repair_feedback'][0]['error']
     assert builds[1]['previous_candidate']['scenarios'][1]['atomic_checks'][0]['segment']['index'] == 2
     assert results[0]['scene_status'] == 'PASS'

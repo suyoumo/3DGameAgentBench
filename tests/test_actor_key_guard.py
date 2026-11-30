@@ -17,7 +17,11 @@ def test_group_one_tasks_enable_the_guard_and_other_tasks_keep_their_settings():
     for task in ("T003", "T010", "T011", "T016", "T017", "T020", "T021", "T025", "T062"):
         assert evaluation_policy.resolve(task)["settings"]["actor_key_guard"] is True, task
     other = evaluation_policy.resolve("T089")
-    assert other["name"] == "shared-trigger-scope" and other["settings"]["actor_key_guard"] is False
+    # actor_key_guard=False equals the behaviour before the flag existed, so a bound
+    # policy omits it; read the effective value the way the harness does.
+    effective = {**{k: v for k, v in evaluation_policy.ADDED.items()
+                    if k not in other["settings"]}, **other["settings"]}
+    assert other["name"] == "shared-trigger-scope" and effective["actor_key_guard"] is False
     assert evaluation_policy.resolve("T025")["name"] == "shared-trigger-scope"
     assert evaluation_policy.LEGACY["actor_key_guard"] is False
 

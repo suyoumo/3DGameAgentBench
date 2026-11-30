@@ -1335,6 +1335,37 @@ def test_the_policy_budget_pays_for_a_second_targeted_repair(game, tmp_path, mon
     assert results[0]['scene_status'] == 'PASS'
 
 
+def test_the_decision_clock_policy_reaches_the_executor_and_a_plain_policy_does_not(
+        game, tmp_path, monkeypatch):
+    spec, plan = two_scene_spec()
+    original = plan.model_dump()
+    pauses = []
+
+    async def model(work, prompt, name, *args):
+        if name == 'build':
+            return original
+        if name == 'review':
+            ids = [s['id'] for s in json.loads((work / 'plan.json').read_text())['scenarios']]
+            return review_of(ids, [])
+        return verdict_for_plan(work, spec)
+
+    async def execute(source, entry, safe, work, record_video, *, judge_harness, **options):
+        pauses.append(options.get('pause_for_decisions'))
+        return runtime_for([s.id for s in safe.scenarios])
+    monkeypatch.setattr('app.services.scene_harness.execute_plan', execute)
+
+    timed = evaluation_policy.bindable(evaluation_policy.resolve('T149', requested='per-parent-anchored-timed'))
+    run(game, tmp_path, spec, model, policy=timed)
+    # Only the policy that names it stops page time while the actor decides.
+    assert pauses == [True]
+    plain = evaluation_policy.bindable(evaluation_policy.resolve('T149', requested='per-parent-anchored'))
+    pauses.clear()
+    second = tmp_path / 'plain'
+    second.mkdir()
+    run(game, second, spec, model, policy=plain)
+    assert pauses == [None]
+
+
 def test_without_a_policy_the_budget_still_stops_after_one_repair(game, tmp_path, monkeypatch):
     spec, plan = two_scene_spec()
     original = plan.model_dump()
@@ -1489,7 +1520,7 @@ def test_the_native_prefix_policy_admits_a_prefix_and_tells_builder_reviewer_and
     policy = evaluation_policy.bindable(evaluation_policy.resolve('T016'))
     assert policy['settings']['native_prefix'] is True
     _, proof = run(game, tmp_path, spec, model, policy=policy)
-    assert options == [{'freeze_clock': 'decisions', 'native_prefix': True}]
+    assert options == [{'freeze_clock': True, 'pause_for_decisions': True, 'native_prefix': True}]
     for name in ('build', 'review'):
         assert 'settings.native_prefix = true' in prompts[name] and 'not a requirement' in prompts[name]
     assert 'prepare_after_actions' in schemas[0]['$defs']['Scenario']['properties']

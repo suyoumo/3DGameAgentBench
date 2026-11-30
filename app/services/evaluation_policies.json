@@ -29,11 +29,40 @@
         "actor_key_guard": false
       }
     },
+    "per-parent": {
+      "description": "在默认策略上把取证单位从整轮改为父条款：每条父条款单独写方案、审查、执行、判分，一条出错只影响自己；判分规则、汇总规则和算分不变。",
+      "extends": "default",
+      "settings": {
+        "evidence_unit": "parent"
+      }
+    },
+    "per-parent-reacquire": {
+      "description": "在 per-parent 上加一次补采：第一次评估已判分但没判出的父条款，带着“缺哪项证据”再完整评估一次；第二次判出才采用，判出的父条款不重跑。",
+      "extends": "per-parent",
+      "settings": {
+        "reacquisition": "undecided"
+      }
+    },
+    "per-parent-anchored": {
+      "description": "在 per-parent（不带补采）上改两处：审查读到的源码取证场景不再带主机已核实为未设置的字段（默认值不会被当成绑定扣下）；判分追加一段固定条文：原子比父条款多加的前置条件、取证方式、变量名不作为判未知的理由，原文没写容差时按固定默认口径读数，等间隔采样和游戏自身的因果结果算有效证据。判据（expected）和阈值不变，所有题同一段条文。",
+      "extends": "per-parent",
+      "settings": {
+        "source_review_view": "unset_omitted",
+        "judging_clauses": "parent_anchored"
+      }
+    },
     "shared-trigger-scope": {
       "description": "在默认策略上启用「共享触发范围」解读：同一父项的原子共用同一段触发流程时，每个原子只对自己 check 声明的观察项负责。用于 v5 导出时原子继承父项整段触发流程的题。",
       "extends": "default",
       "settings": {
         "shared_trigger_scope": true
+      }
+    },
+    "per-parent-anchored-timed": {
+      "description": "在 per-parent-anchored 上再改一处：写方案的模型每次决定下一步动作时要思考十几秒，这段时间现在算在游戏自己的计时里——一道 180 秒的限时关，实际只给了动作大约 23 秒。本策略在模型决定期间暂停页面时钟，把思考时间从游戏计时中拿掉。判据、阈值、扣下范围都不变，所有模型同一规则。",
+      "extends": "per-parent-anchored",
+      "settings": {
+        "clock_during_decisions": "stopped"
       }
     }
   },
@@ -46,7 +75,7 @@
         "T021"
       ],
       "settings": {
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "adaptive_held_keys": true,
         "actor_key_guard": true
       }
@@ -58,7 +87,7 @@
         "T017"
       ],
       "settings": {
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "segmented_cases": true,
         "adaptive_held_keys": true,
         "actor_key_guard": true
@@ -71,7 +100,7 @@
         "T010"
       ],
       "settings": {
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "segmented_cases": true,
         "adaptive_long_wait": true,
         "adaptive_held_keys": true,
@@ -85,7 +114,7 @@
         "T011"
       ],
       "settings": {
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "native_prefix": true,
         "segmented_cases": true,
         "adaptive_long_wait": true,
@@ -100,7 +129,7 @@
         "T020"
       ],
       "settings": {
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "native_prefix": true,
         "segmented_cases": true,
         "adaptive_held_keys": true,
@@ -115,7 +144,7 @@
       ],
       "settings": {
         "advisory_model_rounds": 3,
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "native_prefix": true,
         "segmented_cases": true,
         "adaptive_held_keys": true,
@@ -141,7 +170,7 @@
         "T062"
       ],
       "settings": {
-        "freeze_clock": "decisions",
+        "clock_during_decisions": "stopped",
         "adaptive_long_wait": true,
         "adaptive_held_keys": true,
         "actor_key_guard": true

@@ -126,7 +126,15 @@ def _validate_capture(source_attempt: Path, *, source: Path, entry: str, criteri
                 if isinstance(content, str) and content.encode("utf-8") == (work / "source" / name).read_bytes():
                     sources[name] = content
                     del omitted[name]
-    if (reviewed.get("request.json") != request or reviewed.get("plan.json") != raw_plan
+    # Under the unset_omitted view the audit read source scenes without their host-verified unset
+    # fields. That view is a fixed projection of the plan, so the same comparison binds the plan.
+    shown_plan = raw_plan
+    if request.get("evaluation_policy") is not None:
+        from app.services.evaluation_policy import policy_settings
+        from app.services.scene_source_acquisition import source_review_view
+        if policy_settings(request["evaluation_policy"])["source_review_view"] == "unset_omitted":
+            shown_plan = source_review_view(raw_plan)[0]
+    if (reviewed.get("request.json") != request or reviewed.get("plan.json") != shown_plan
             or reviewed.get("source_files") != sources or reviewed.get("omitted_source_files") != omitted):
         raise InvalidAttempt("recovery request/plan/source differs from material actually reviewed")
     source_hashes = digest_files(source)

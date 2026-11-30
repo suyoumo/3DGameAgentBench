@@ -26,6 +26,13 @@ from urllib.parse import unquote, urlsplit
 from app.services.lean_assertion import (EVAL_EXPR_JS, INFEASIBLE_ROUTES, STEPPED_CLOCK_JS,
                                          classify_result, infeasible_route, plan_prompt)
 
+# Bounds on what one plan may ask the browser to do. A plan is untrusted code and its
+# frame counts are unbounded; these are generous next to a real reachability script
+# (60 s at 60 fps = 3,600 frames) and are reported when they bite.
+STEP_FRAME_BUDGET = 9000
+STEP_SAMPLE_BUDGET = 240
+
+
 SNAPSHOT_JS = r"""
 (() => {
   const clip = (v, d) => {
@@ -45,6 +52,75 @@ SNAPSHOT_JS = r"""
   try { return clip(window.__arena_state, 0); } catch (e) { return {__error: String(e)}; }
 })()
 """
+
+# The same clip, restricted to the top-level fields a plan's predicates actually read.
+# Measured on T026 (914 exported fields): a full trace of 700 samples is 15.0 MB through the
+# Playwright bridge and 25.2 s; the same trace projected to 3 fields is 0.06 MB and 14.0 s --
+# 45% faster, 256x smaller payload. Identical `clip` semantics, so a predicate that reads a
+# projected field sees exactly what it saw before.
+PROJECTED_SNAPSHOT_JS = r"""
+((fields) => {
+  const clip = (v, d) => {
+    if (v === null) return null; const t = typeof v;
+    if (t === 'string') return v.slice(0, 80);
+    if (t === 'number') return Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : String(v);
+    if (t === 'boolean') return v;
+    if (t !== 'object') return undefined;
+    if (d >= 5) return Array.isArray(v) ? 'array(' + v.length + ')' : 'object(' + Object.keys(v).length + ')';
+    if (Array.isArray(v)) return v.slice(0, 4).map(x => clip(x, d + 1));
+    const o = {};
+    for (const k of Object.keys(v).slice(0, 80)) {
+      try { const c = clip(v[k], d + 1); if (c !== undefined) o[k] = c; } catch (e) { o[k] = 'getter-threw'; }
+    }
+    return o;
+  };
+  let s; try { s = window.__arena_state; } catch (e) { return {__error: String(e)}; }
+  if (!s || typeof s !== 'object') return null;
+  const o = {};
+  for (const k of fields) {
+    if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
+    try { const c = clip(s[k], 1); if (c !== undefined) o[k] = c; } catch (e) { o[k] = 'getter-threw'; }
+  }
+  return o;
+})
+"""
+
+# A predicate that reaches the state any way other than `S.field` / `S['field']` cannot be
+# projected: its field set is unknown at snapshot time. Those keep the full snapshot.
+_DYNAMIC_STATE_ACCESS = re.compile(
+    r"\bS\s*\[\s*(?!['\"])"                       # S[expr]
+    r"|Object\.(?:keys|values|entries|assign|fromEntries)\s*\(\s*S\b"
+    r"|for\s*\(\s*(?:const|let|var)\s+\w+\s+in\s+S\b"
+    r"|JSON\.stringify\s*\(\s*S\b"
+    r"|\{\s*[\w$\s,]+\}\s*=\s*S\b"                # destructuring
+    r"|[\w$.]+\s*\(\s*S\s*[,)]"                   # S passed into a helper
+    r"|[,]\s*S\s*[,)]")
+_STATE_FIELD = re.compile(r"\bS\s*\.\s*([A-Za-z_$][\w$]*)")
+_STATE_INDEX = re.compile(r"\bS\s*\[\s*['\"]([A-Za-z_$][\w$]*)['\"]\s*\]")
+
+
+def projected_fields(plan: dict) -> list[str] | None:
+    """The top-level state fields this plan's predicates read, or None to keep the full snapshot.
+
+    None is returned whenever the field set cannot be established statically: an unprojectable
+    snapshot is slower, but a wrongly projected one makes a predicate read ``undefined`` and
+    could turn a real PASS into FAIL. Speed never wins that trade.
+    """
+    expressions = [plan.get("assert_js"), plan.get("precondition_js"), plan.get("arrive_when")]
+    expressions += [step.get("assert_trace_js") for step in plan.get("steps") or []
+                    if isinstance(step, dict)]
+    text = "\n".join(str(expr) for expr in expressions if expr)
+    if not text.strip():
+        return None
+    if _DYNAMIC_STATE_ACCESS.search(text):
+        return None
+    names = set(_STATE_FIELD.findall(text)) | set(_STATE_INDEX.findall(text))
+    # A plan may also declare what it records; union it in rather than trusting one source.
+    for path in plan.get("record") or []:
+        head = str(path).split(".", 1)[0].split("[", 1)[0].strip()
+        if head and re.fullmatch(r"[A-Za-z_$][\w$]*", head):
+            names.add(head)
+    return sorted(names) or None
 
 
 class _Handler(SimpleHTTPRequestHandler):
@@ -78,13 +154,49 @@ def _serve(entry: Path):
     return server, url
 
 
+# Playwright accepts exactly one spelling per key ("Enter", not "ENTER"/"enter"/"Return") and
+# raises "Unknown key" otherwise. The planner writes the natural spelling, so every plan that said
+# ENTER or Return silently pressed nothing. Measured while building the agent loop: a controller
+# pressed ENTER seventeen times and the game never left its ready screen, with the failure reported
+# only as "Unknown key" inside a per-step error.
+_KEY_ALIASES = {
+    "enter": "Enter", "return": "Enter", "numpadenter": "Enter",
+    "space": " ", "spacebar": " ", " ": " ",
+    "shift": "Shift", "shiftleft": "Shift", "shiftright": "Shift",
+    "control": "Control", "ctrl": "Control", "alt": "Alt", "tab": "Tab", "escape": "Escape",
+    "esc": "Escape", "backspace": "Backspace",
+    "arrowup": "ArrowUp", "arrowdown": "ArrowDown", "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown",
+    "left": "ArrowLeft", "right": "ArrowRight",
+}
+
+
+def normalise_key(raw) -> str:
+    """Map the many ways a key gets written onto the one spelling Playwright accepts."""
+    # A bare space IS the spacebar: stripping it would turn a legitimate key into nothing.
+    text = " " if str(raw) == " " else str(raw).strip()
+    if not text:
+        return text
+    low = text.lower().replace("-", "").replace("_", "").replace(" ", "")
+    if low in _KEY_ALIASES:
+        return _KEY_ALIASES[low]
+    if len(text) == 1:
+        return text
+    if low.startswith("key") and len(text) == 4:
+        return text[3].lower()
+    if low.startswith("digit") and len(text) == 6:
+        return text[5]
+    return text
+
 async def _press(page, key, hold_frames):
+    key = normalise_key(key)
     await page.keyboard.down(key)
     await page.evaluate(f"window.__step({int(hold_frames)})")
     await page.keyboard.up(key)
 
 
 async def _hold(page, keys, frames):
+    keys = [normalise_key(k) for k in keys]
     for key in keys:
         await page.keyboard.down(key)
     await page.evaluate(f"window.__step({int(frames)})")
@@ -96,11 +208,37 @@ async def _eval(page, expression, arg_name=None, arg=None):
     return await page.evaluate(EVAL_EXPR_JS, [expression, arg_name, arg])
 
 
+async def settle(page, timeout_ms=2500, fallback_ms=700):
+    """Wait until the artifact has exported its state, instead of sleeping a fixed 700 ms.
+
+    The fixed sleep was inherited from free-running pages, where the game keeps playing while the
+    host waits. Under the stepped clock the game CANNOT advance during a sleep -- nothing runs
+    until __step is called -- so the only thing the sleep ever waited for is the load, and
+    ``wait_until="load"`` already awaited that. Measured on T026: __arena_state exists 10 ms after
+    goto returns, so a 700 ms sleep was 70x longer than needed, paid once per atom.
+
+    Games that publish their state only after some frames are not left behind: the poll times out,
+    the old fixed sleep runs, and the caller's own "__step(20)" follows either way.
+    """
+    try:
+        await page.wait_for_function(
+            "() => window.__arena_state && typeof window.__arena_state === 'object'",
+            timeout=timeout_ms, polling=25)
+        return "exported_state"
+    except Exception:  # noqa: BLE001 - any failure falls back to the previous behaviour
+        await page.wait_for_timeout(fallback_ms)
+        return "fixed_sleep"
+
+
 async def _run_plan(page, url, plan) -> dict:
     """Execute one assertion plan in a fresh page; returns a raw verdict record."""
-    record = {"atom_id": plan.get("atom_id"), "trace": None, "error": None}
+    record = {"atom_id": plan.get("atom_id"), "trace": None, "error": None,
+              # What a false assertion means. Only the planner knows whether it wrote "the world
+              # must stay still" or "a later state must be reached", and the two must not be
+              # scored the same way. Missing means "final_state" (the historical reading).
+              "_assertion_kind": (plan.get("assertion_kind") or "final_state")}
     await page.goto(url, wait_until="load", timeout=30000)
-    await page.wait_for_timeout(700)
+    record["settle"] = await settle(page)
     await page.evaluate("window.__step(20)")
     # The precondition names the state the ATOM's action starts from, which is usually after the
     # game has been started. Evaluate it in two places and accept either:
@@ -108,6 +246,12 @@ async def _run_plan(page, url, plan) -> dict:
     #   (b) right after the leading start press(es) -- for atoms that need a running game.
     # Evaluating only at (a) made every "phase === 'battle'" atom UNKNOWN even though the plan's
     # own first step was the Enter that reaches battle (measured on T012/C5#1).
+    # Vacuity probe, BEFORE any plan step: does the assertion already hold on a fresh page?
+    # A predicate that is true before the atom's own action cannot show that the action caused
+    # anything. Measured risk: this is how a "predicate is always true" plan turns into a PASS.
+    baseline_assert = await _eval(page, plan.get("assert_js") or "undefined")
+    record["vacuity"] = {"assert_true_at_start": baseline_assert.get("v") is True,
+                         "ok": baseline_assert.get("ok")}
     precondition = await _eval(page, plan.get("precondition_js") or "true")
     if precondition.get("ok") and precondition.get("v") is not True:
         start_keys = {"Enter", "NumpadEnter", "Space"}
@@ -140,26 +284,91 @@ async def _run_plan(page, url, plan) -> dict:
         return record
     trace_error = None
     already = int(record.get("steps_already_run") or 0)
+    # A plan is untrusted code and its frame counts are unbounded. Measured on T026 (914 exported
+    # fields): one snapshot is 21.4 KB and the game costs 3.5 ms per stepped frame, so the plan
+    # below -- 12,240 wait frames plus a 4,200-frame trace at every=6 -- meant 55 s of blocked
+    # browser work and 15 MB of samples for ONE atom. Twelve atoms then looked like a hang.
+    # These caps are generous relative to what a reachability script actually needs (a 60 s
+    # window at 60 fps is 3,600 frames) and are reported when they bite, never silently applied.
+    budget = {"max_frames": STEP_FRAME_BUDGET, "max_samples": STEP_SAMPLE_BUDGET,
+              "frames": 0, "truncated": []}
+    # A trace is the only step that samples hundreds of times, so it is the only one projected.
+    # A trace predicate that cannot be projected statically keeps the full snapshot: reading a
+    # field the projection dropped would see `undefined` and could turn a real PASS into FAIL.
+    projection = projected_fields(plan)
+    if projection is not None:
+        record["trace_projection"] = projection
+
+    def remaining():
+        return max(0, budget["max_frames"] - budget["frames"])
+
+    def take(asked, what):
+        """The frames this step may actually run, recording what was cut."""
+        ran = min(int(asked), remaining())
+        budget["frames"] += ran
+        if ran < int(asked):
+            budget["truncated"].append({"step": what, "asked": int(asked), "ran": ran,
+                                        "reason": f"the plan's total stepped frames would exceed "
+                                                  f"{budget['max_frames']}"})
+        return ran
+
     for step in (plan.get("steps") or [])[already:]:
         if "wait" in step:
-            await page.evaluate(f"window.__step({int(step['wait'])})")
+            # A wait is charged like any other step: measured on T026 a plan asked for 12,240 wait
+            # frames, which is 36 s of stepping for a state it never reached. Truncating only the
+            # trace let the waits eat the whole budget and left the predicate zero samples.
+            await page.evaluate(f"window.__step({take(step['wait'], 'wait')})")
         elif "press" in step:
             await _press(page, step["press"], int(step.get("hold_frames", 2)))
+            take(step.get("hold_frames") or 0, "press")
         elif "hold" in step:
             await _hold(page, list(step["hold"]), int(step.get("hold_frames", 30)))
+            take(step.get("hold_frames") or 0, "hold")
         elif "trace" in step:
-            # SNAPSHOT_JS is an already-invoked arrow, so embedding it directly would store the
-            # snapshot VALUE and calling it would throw "snap is not a function". Keep the arrow.
-            snapshot_body = SNAPSHOT_JS.strip()
-            if snapshot_body.endswith("()"):
-                snapshot_body = snapshot_body[:-2]
-            frames = await page.evaluate(
-                """([n, every]) => { const snap = %s; const out = [];
-                     for (let i = 0; i < n; i += every) {
-                       window.__step(every);
-                       out.push({t: window.__det ? window.__det.virt : i, S: snap()});
-                     } return out; }""" % snapshot_body,
-                [int(step["trace"]), max(1, int(step.get("every", 1)))])
+            frames_n = take(step["trace"], "trace")
+            every = max(1, int(step.get("every", 1)))
+            # Keep the sample count bounded too: with 21 KB per sample, `every` decides whether a
+            # trace is 1.5 MB or 15 MB, and the predicate only needs enough points to see motion.
+            #
+            # BUT decimation falsifies stillness/invariance predicates. Measured: a world drifting
+            # 4e-4 per frame against a 1e-3 tolerance passes at every=1 and every=2 and FAILS at
+            # every=3, because decimation turns a per-frame delta into a per-gap delta. Reachability
+            # predicates survive any decimation (a 3-frame event was still found at every=60), so
+            # the two shapes must not share a policy.
+            raised_for_budget = -(-frames_n // budget["max_samples"])
+            if raised_for_budget > every and plan.get("assertion_kind") in ("stillness", "invariance"):
+                # Refuse to decimate a predicate whose meaning is "nothing moved": halving the
+                # sampling rate there can invert a true PASS into a false FAIL, which is worse than
+                # a slower run. The trace is shortened instead, and that is reported.
+                keep = max(1, min(frames_n, budget["max_samples"] * every))
+                budget["truncated"].append(
+                    {"step": "trace", "asked": frames_n, "ran": keep,
+                     "reason": "sampling more coarsely would falsify a stillness/invariance "
+                               "predicate; the window was shortened instead"})
+                frames_n = keep
+                raised_for_budget = every
+            every = max(every, raised_for_budget)
+            if projection is None:
+                # SNAPSHOT_JS is an already-invoked arrow, so embedding it directly would store
+                # the snapshot VALUE and calling it would throw "snap is not a function".
+                snapshot_body = SNAPSHOT_JS.strip()
+                if snapshot_body.endswith("()"):
+                    snapshot_body = snapshot_body[:-2]
+                frames = await page.evaluate(
+                    """([n, every]) => { const snap = %s; const out = [];
+                         for (let i = 0; i < n; i += every) {
+                           window.__step(every);
+                           out.push({t: window.__det ? window.__det.virt : i, S: snap()});
+                         } return out; }""" % snapshot_body,
+                    [frames_n, every])
+            else:
+                frames = await page.evaluate(
+                    """([n, every, fields]) => { const snap = %s; const out = [];
+                         for (let i = 0; i < n; i += every) {
+                           window.__step(every);
+                           out.push({t: window.__det ? window.__det.virt : i, S: snap(fields)});
+                         } return out; }""" % PROJECTED_SNAPSHOT_JS.strip(),
+                    [frames_n, every, projection])
             if step.get("assert_trace_js"):
                 result = await _eval(page, step["assert_trace_js"], "frames", frames)
                 record["trace"] = {"ok": result.get("ok"), "value": result.get("v"),
@@ -168,6 +377,10 @@ async def _run_plan(page, url, plan) -> dict:
                 record["_trace_frames"] = frames[-3:]
                 if not result.get("ok"):
                     trace_error = result.get("err")
+    if budget["truncated"]:
+        # Published, never silent: a truncated plan measures less than it asked for, and a
+        # reader deciding whether FAIL means anything needs to know which window actually ran.
+        record["budget_truncated"] = budget["truncated"]
     if trace_error:
         record["verdict"] = "ASSERT_ERROR"
         record["error"] = trace_error
@@ -175,18 +388,54 @@ async def _run_plan(page, url, plan) -> dict:
         if not record["trace"]["ok"]:
             record["verdict"] = "ASSERT_ERROR"
             record["error"] = record["trace"]["err"]
+        elif not record["trace"].get("samples"):
+            # An empty window satisfies every `frames.every(...)` predicate in JS, so a trace the
+            # frame budget left with zero samples would publish PASS ("nothing moved" -- because
+            # nothing was looked at). Measured with steps [{wait:12000},{trace:600}]: verdict PASS,
+            # samples 0. No samples means nothing was measured, which is UNKNOWN.
+            record["verdict"] = "NO_SAMPLES"
+            record["error"] = ("the trace collected no samples (the frame budget was already "
+                               "spent), so the predicate was evaluated against an empty window")
+        elif record["trace"]["value"]:
+            record["verdict"] = "PASS"
+        elif record.get("_assertion_kind") in ("stillness", "invariance"):
+            # A still/invariant property holds from the start and degrades; false after the run
+            # means the world moved or the quantity drifted -- a real violation.
+            record["verdict"] = "FAIL"
         else:
-            record["verdict"] = "PASS" if record["trace"]["value"] else "FAIL"
+            # A reachability assertion is false whenever the steps never reached the target, and
+            # only the game knows whether that is a violation or a plan that gave up. Measured on
+            # T026: three atoms asserted "now at night 2/3 ready" and the trace never got there;
+            # scoring that as FAIL would report the plan's shortfall as the game's defect.
+            record["verdict"] = "TARGET_NOT_REACHED"
+            record["error"] = ("the assertion names a later state that this scripted run never "
+                               "reached; that is not a game failure")
     else:
         assertion = await _eval(page, plan.get("assert_js") or "undefined")
         record["assert"] = {"ok": assertion.get("ok"), "value": assertion.get("v"),
                             "err": assertion.get("err")}
         # eval_expr.js reports the value as "v"; using the wrong key here silently raised KeyError
         # and every atom landed as runtime_error.
-        record["verdict"] = (("PASS" if assertion.get("v") else "FAIL")
-                             if assertion.get("ok") else "ASSERT_ERROR")
         if not assertion.get("ok"):
+            record["verdict"] = "ASSERT_ERROR"
             record["error"] = assertion.get("err")
+        elif assertion.get("v"):
+            vacuous = (record.get("vacuity") or {}).get("assert_true_at_start")
+            if vacuous and (record.get("_assertion_kind") or "final_state") != "stillness":
+                # The predicate held before the plan did anything, so this PASS does not show the
+                # atom's action produced the required state. Report the fact; a human or a second
+                # channel must decide whether the requirement is genuinely satisfied.
+                record["verdict"] = "PASS_VACUOUS"
+                record["error"] = ("the assertion was already true on a fresh page, before any "
+                                   "plan step; a PASS from it does not demonstrate the requirement")
+            else:
+                record["verdict"] = "PASS"
+        elif record.get("_assertion_kind") == "reachability":
+            record["verdict"] = "TARGET_NOT_REACHED"
+            record["error"] = ("the assertion names a later state that this scripted run never "
+                               "reached; that is not a game failure")
+        else:
+            record["verdict"] = "FAIL"
     record["final_state"] = await page.evaluate(SNAPSHOT_JS)
     return record
 
@@ -237,7 +486,7 @@ def _geometry_vs_tolerance(expression: str) -> str | None:
             "requirement must compare each sample against the previous one")
 
 
-def _self_consistency(trace_expression: str, frames: list) -> str | None:
+def _self_consistency(trace_expression: str, frames: list, *, assertion_kind: str = "final_state") -> str | None:
     """Run the predicate on a trivially satisfied reference shape and see if it can ever be true.
 
     A predicate that cannot return true even when handed a hand-built, obviously-correct sample is
@@ -247,9 +496,18 @@ def _self_consistency(trace_expression: str, frames: list) -> str | None:
 
     We do not try to decide the atom this way. We only refuse to publish a FAIL that the predicate
     would produce for *any* input.
+
+    A reachability predicate is exempt: it is EXPECTED to be false on the state the run starts
+    from, so a frozen initial sample proves nothing about it. Measured on T026: three atoms
+    asserted "now at night 2/3 ready", the run had not got there, and this control turned all
+    three into assertion_error -- which would have hidden that they were simply not reached.
     """
     if not trace_expression or not frames:
         return None
+    if assertion_kind not in ("stillness", "invariance"):
+        # Only a property that must hold from the start can be checked against a frozen sample.
+        if assertion_kind == "reachability":
+            return None
     import json as _json
     import shutil
     import subprocess
@@ -303,7 +561,8 @@ def _plan_sanity(record: dict) -> dict:
         bad = _geometry_vs_tolerance(expression)
         if bad:
             return {"ok": False, "why": bad}
-        vacuous = _self_consistency(expression, record.get("_trace_frames") or [])
+        vacuous = _self_consistency(expression, record.get("_trace_frames") or [],
+                                    assertion_kind=record.get("_assertion_kind"))
         if vacuous:
             return {"ok": False, "why": vacuous}
     assertion = record.get("assert")
@@ -320,6 +579,9 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
     reason = None
     if status == "UNKNOWN":
         reason = {"PRECONDITION_UNMET": "precondition_unreached",
+                  "TARGET_NOT_REACHED": "target_state_not_reached",
+                  "NO_SAMPLES": "trace_window_empty",
+                  "PASS_VACUOUS": "assertion_true_before_action",
                   "ASSERT_ERROR": "assertion_error",
                   "PLAN_DISAGREEMENT": "plan_disagreement",
                   "RUNTIME_ERROR": "runtime_error"}.get(outcome["verdict"],
@@ -346,6 +608,12 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
            if verdict_record else {}),
     }
 
+
+def _parse_plan_reply(reply):
+    """A planner reply as a dict, or a ValueError that names the real cause."""
+    from app.services.lean_assertion import parse_model_json
+
+    return parse_model_json(reply, "state-route planner reply")
 
 async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], task_prompt: str,
                              model_call, harness_id: str, timeout: int = 600,
@@ -378,7 +646,7 @@ async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], ta
             await context.add_init_script(STEPPED_CLOCK_JS)
             probe = await context.new_page()
             await probe.goto(url, wait_until="load", timeout=30000)
-            await probe.wait_for_timeout(700)
+            await settle(probe)
             await probe.evaluate("window.__step(20)")
             snapshots = {"ready": await probe.evaluate(SNAPSHOT_JS)}
             await _press(probe, "Enter", 2)
@@ -398,9 +666,24 @@ async def evaluate_lean_atoms(*, source: Path, entry: str, atoms: list[dict], ta
             for start in range(0, len(atoms), batch_size):
                 batch = atoms[start:start + batch_size]
                 prompt = plan_prompt(task_prompt=task_prompt, schema_snapshots=snapshots, atoms=batch)
-                reply = await model_call(
-                    {"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
-                raw = reply if isinstance(reply, dict) else json.loads(reply)
+                # The call AND the parse are inside one handler. Measured twice: the call itself
+                # succeeded but returned an empty string (reasoning consumed the whole output
+                # budget), and because only the call was guarded the parse raised past the handler
+                # and killed the whole pass -- every later batch lost with it.
+                try:
+                    reply = await model_call(
+                        {"messages": [{"role": "user", "content": prompt}]}, harness_id, timeout)
+                    raw = _parse_plan_reply(reply)
+                except Exception as error:  # noqa: BLE001 - one batch must not abort the pass
+                    for atom in batch:
+                        diagnostics.append(_diagnostic(atom, {
+                            "verdict": "NOT_PLANNED", "feasible": False,
+                            "not_planned_reason": f"planner_call_failed: {type(error).__name__}",
+                            "error": f"{type(error).__name__}: {error}"[:300]}, None))
+                        stats["not_planned"] += 1
+                    plans.extend([{} for _ in batch])
+                    stats["planned"] += len(batch)
+                    continue
                 by_id = {row.get("atom_id"): row for row in raw.get("plans") or [] if isinstance(row, dict)}
                 extra_maps = []
                 for extra in plan_calls or []:

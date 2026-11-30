@@ -70,13 +70,32 @@ Reply with JSON only:
 
 ARRIVAL_PROMPT = """You write a short controller that drives the game from load into a target state.
 
-The host steps the clock one frame at a time; your controller is called every frame and returns
-the keys to hold. Return ["Enter"] first to start. Use a field from the exported state as the
-"arrived" signal.
+The host steps the clock one frame at a time; your controller is called every frame.
+
+Return one of these shapes:
+  ["KeyW"]                       hold exactly these keys for this frame (others are released)
+  {"hold": ["k"]}                LATCH k: it stays down every following frame until you unhold it
+  {"unhold": ["k"]}              release a latched key
+  {"release": true}              release everything latched
+
+Use latching for anything that is press-and-hold. Measured failure on a serve mechanic: the
+planner wrote "return [] to release and serve", but returning [] IS the release, so the charge
+reset every frame and the serve never fired.
+
+Return ["Enter"] in the first frames to start. Your controller must also carry
+`state_assert_js`: the condition to check AFTER arriving. A run that arrives but has nothing to
+check decides nothing and is rejected before it starts.
+
+Write the code in ONE pass. Do not trace the game frame by frame in your head and do not simulate
+what each key does over time -- that reasoning is unbounded and two models each spent 40,000
+tokens on it and returned nothing. Pick the 2-4 state fields that name the target, write a policy
+that moves toward them, and stop. A short controller that runs is worth more than an exhaustively
+reasoned one that never gets written.
 
 Reply with JSON only:
 {"controller": "function control(S, frame, mem) { ... }",
  "arrive_when": "(S) => <boolean: the state this atom needs>",
+ "state_assert_js": "function check(S, trace) { return <boolean: what must hold here>; }",
  "max_frames": 3600,
  "note": "one sentence on how it gets there"}
 If the target is not reachable by keyboard within a few minutes of game time, reply
@@ -138,11 +157,11 @@ def shot_prompt(check: str) -> str:
 
 
 async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn=None,
-                       arrival: dict | None = None) -> dict:
+                       arrival: dict | None = None, image_format: str = "jpeg") -> dict:
     """Drive one session, sampling state every N frames and saving the planned screenshots."""
     from playwright.async_api import async_playwright
     from app.config import browser_launch_args
-    from app.services.lean_assertion.state_pass import SNAPSHOT_JS, _press, _hold, _serve
+    from app.services.lean_assertion.state_pass import settle, SNAPSHOT_JS, _press, _hold, _serve
 
     entry = Path(entry).resolve()
     shot_dir.mkdir(parents=True, exist_ok=True)
@@ -155,7 +174,7 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
             await page.goto(url, wait_until="load", timeout=30000)
-            await page.wait_for_timeout(700)
+            await settle(page)
             await page.evaluate("window.__step(20)")
             trace_cfg = plan.get("trace") or {}
             every = max(1, int(trace_cfg.get("every", 6)))
@@ -184,22 +203,75 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
                            || (c.startsWith('Key') ? c.slice(3).toLowerCase() : c));
                          const fire = (t, code) => (document.body || document).dispatchEvent(
                            new KeyboardEvent(t, {code, key: keyName(code), bubbles: true}));
-                         const held = new Set(), mem = {}; let error = null, reached = false, used = 0;
+                         // A controller can express "hold this key until I say stop" only by
+                         // returning it every frame, and the driver releases anything not returned.
+                         // Measured on T021: the planner wrote `if (S.serve_charge > 0.5) return []`
+                         // to "release and serve", but releasing IS what returning [] does, so the
+                         // charge dropped to 0 and the controller pressed again -- the serve never
+                         // fired and the run sat in phase 'serve' for the whole budget.
+                         // `hold: ["k"]` lets a controller latch a key without re-deciding each
+                         // frame, and `release: true` drops everything it latched.
+                         const held = new Set(), latched = new Set(), mem = {}; let error = null, reached = false, used = 0;
+                         let stalledSince = null, stallFrames = 0, endPhase = null;
+                         const signature = S => { try { return JSON.stringify(S); } catch (e) { return null; } };
+                         let last = null;
+                         // A controller that keeps a key held while the game ignores it looks like
+                         // progress in the frame count. Measured on T021: the plan latched KeyJ but
+                         // the serve charge only listens for 'k', so serve_charge stayed 0 for
+                         // 7,170 frames while keys kept going down. Track the fields the plan's own
+                         // arrive_when names: if NONE of them ever changes, the controller is not
+                         // affecting this game, whatever it is pressing.
+                         const lookAt = (() => {
+                           const found = String(arriveExpr).match(/S[.][A-Za-z_$][0-9A-Za-z_$]*|S[.][A-Za-z_$]/g) || [];
+                           return [...new Set(found.map(x => x.slice(2)))].slice(0, 12);
+                         })();
+                         const progress = {};
+                         let changedFields = 0;
                          for (let f = 0; f < maxFrames; f++) {
                            used = f;
                            const S = window.__arena_state;
                            let want;
                            try { const r = control(S, f, mem);
-                                 want = new Set(Array.isArray(r) ? r : (r && r.keys) || []); }
+                                 want = new Set(Array.isArray(r) ? r : (r && r.keys) || []);
+                                 if (r && !Array.isArray(r)) {
+                                   if (r.release === true) latched.clear();
+                                   for (const k of r.hold || []) latched.add(k);
+                                   for (const k of r.unhold || []) latched.delete(k);
+                                 } }
                            catch (e) { error = String(e).slice(0, 200); break; }
-                           for (const k of [...held]) if (!want.has(k)) { held.delete(k); fire('keyup', k); }
-                           for (const k of want) if (!held.has(k)) { held.add(k); fire('keydown', k); }
+                           for (const k of [...held]) if (!want.has(k) && !latched.has(k)) { held.delete(k); fire('keyup', k); }
+                           for (const k of new Set([...want, ...latched])) if (!held.has(k)) { held.add(k); fire('keydown', k); }
                            window.__step(1);
                            try { if (arrived(window.__arena_state)) { reached = true;
                                    for (const k of held) fire('keyup', k); break; } } catch (e) {}
+                           // A terminal phase or a frozen state means no further keypress can
+                           // help. Measured on T026: after ~96 s of game time the game entered
+                           // phase 'blocked' and every field stopped changing, yet the controller
+                           // kept pressing for the full 3600 frames -- 20 s of blocked browser
+                           // time per atom that could never succeed.
+                           const now = window.__arena_state;
+                           endPhase = (now && typeof now.phase === 'string') ? String(now.phase).toLowerCase() : null;
+                           if (endPhase && (endPhase === 'blocked' || endPhase === 'gameover'
+                                            || endPhase === 'game_over' || endPhase === 'failed')) break;
+                           const sig = signature(now);
+                           if (sig !== null && sig === last) { stallFrames++; }
+                           else { stallFrames = 0; last = sig; }
+                           // Did any field the plan itself names move since the first frame?
+                           if (now) {
+                             for (const k of lookAt) {
+                               const v = signature(now[k]);
+                               if (!(k in progress)) { progress[k] = v; }
+                               else if (progress[k] !== v) { progress[k] = v; changedFields++; }
+                             }
+                           }
+                           // 900 unchanged frames at 60 fps is 15 s of game time with no change in
+                           // ANY exported field: nothing the controller does is taking effect.
+                           if (stallFrames >= 900) break;
                          }
                          for (const k of held) fire('keyup', k);
-                         return {reached, error, frames_used: used};
+                         return {reached, error, frames_used: used, end_phase: endPhase,
+                                 stalled_frames: stallFrames,
+                                 watched_fields: lookAt, watched_field_changes: changedFields};
                        }""",
                     [arrival["controller"], arrival["arrive_when"], int(arrival.get("max_frames", 3600))])
                 record["trace"].append(await page.evaluate(body))
@@ -208,9 +280,16 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
             for index, step in enumerate(plan.get("steps") or []):
                 if "screenshot" in step:
                     label = str(step["screenshot"])
-                    path = shot_dir / f"{index:02d}-{label}.jpg"
+                    path = shot_dir / f"{index:02d}-{label}.{image_format}"
                     try:
-                        await page.screenshot(path=str(path), type="jpeg", quality=72)
+                        # The production worker accepts images only as PNG, so a caller that will
+                        # send these to the judge must ask for PNG here. JPEG is the default
+                        # because it is much smaller and the visual verdict does not need lossless.
+                        if image_format == "png":
+                            path = path.with_suffix(".png")
+                            await page.screenshot(path=str(path), type="png")
+                        else:
+                            await page.screenshot(path=str(path), type="jpeg", quality=72)
                         record["shots"][label] = str(path)
                     except Exception as error:  # noqa: BLE001 - record, never substitute
                         record["capture_failed"].append({"label": label, "error": str(error)[:200]})
