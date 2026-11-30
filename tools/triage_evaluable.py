@@ -122,6 +122,12 @@ def classify_atom(atom: dict, exported: set[str], field_spec: dict) -> dict:
         channel, why = "F6_static", "source/code evidence only: zero browser needed"
     elif "video" in kinds or "audio" in kinds:
         channel, why = "unwired", "video/audio evidence has no channel yet"
+    elif "geometry" in kinds:
+        # Before `rendered`: a {image, geometry} atom is rendered AND needs the scene graph, and
+        # F3 can only produce frames. Routing it to F3 was how the "pure visual" bucket reached
+        # 401 atoms when only 361 are truly frames-only -- the other 40 also demanded geometry,
+        # which no channel in this codebase can supply.
+        channel, why = "geometry", "needs scene geometry"
     elif rendered and not runtime:
         channel, why = "F3_visual", "rendered evidence only"
     elif rendered and runtime:
@@ -136,8 +142,6 @@ def classify_atom(atom: dict, exported: set[str], field_spec: dict) -> dict:
         channel, why = "transition_gap", "the atom IS the transition; jumping would destroy it"
     elif deep:
         channel, why = "arrival", "needs a deep pre-state reached by a controller"
-    elif "geometry" in kinds and not runtime:
-        channel, why = "geometry", "needs scene geometry"
     else:
         channel, why = "state", "exported fields cover what it asks about"
 
