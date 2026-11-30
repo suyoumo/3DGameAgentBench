@@ -38,9 +38,18 @@ def main():
     # "Has a channel" is not "will be decided". Each channel's measured decisive rate is applied,
     # because quoting the routing number alone would claim coverage the measurements do not
     # support: visual_agent was 40% decisive, arrival none at all.
-    MEASURED = {"static": 0.942, "state": 0.80, "visual_agent": 0.40, "f3": 0.40, "arrival": 0.0}
+    # Measured decisive rate per channel. `static` was 94.2% here until the measurement was
+    # redone: 3 of 215 source-only atoms are decidable by a mechanical search (1.4%), and the
+    # 94.2% figure had come from counting atoms whose text describes RUNTIME behaviour, which no
+    # source search can establish. `state_agent` was missing entirely, so its atoms contributed 0
+    # to the projection while `state`'s 80% (also unmeasured) inflated the rest -- wrong in both
+    # directions. Anything not listed here is reported as unmeasured rather than assumed.
+    MEASURED = {"static": 0.014, "state_agent": None, "state": None,
+                "visual_agent": 0.40, "f3": None, "arrival": 0.0}
     projected = sum(int(r["buckets"].get(ch, 0) * rate) for r in reports
-                    for ch, rate in MEASURED.items())
+                    for ch, rate in MEASURED.items() if rate is not None)
+    unmeasured = sum(r["buckets"].get(ch, 0) for r in reports
+                     for ch, rate in MEASURED.items() if rate is None)
     bucket_totals = Counter()
     gap_totals = Counter()
     for r in reports:
@@ -52,6 +61,9 @@ def main():
     print(f"has a channel    : {total_evaluable}  ({100*total_evaluable/max(total_atoms,1):.1f}%)")
     print(f"projected decided: {projected}  ({100*projected/max(total_atoms,1):.1f}%)"
           f"   <- routing x each channel's MEASURED decisive rate")
+    if unmeasured:
+        print(f"unmeasured       : {unmeasured} atoms sit on channels with no decisive-rate "
+              f"measurement (excluded from the projection, not counted as 0)")
     print()
     print("dispatch by channel (each with its measured basis):")
     for channel, n in bucket_totals.most_common():
