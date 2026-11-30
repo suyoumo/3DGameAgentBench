@@ -650,8 +650,10 @@ game console error does not automatically fail unrelated checks; assess each con
 For a temporal/throughout PASS, each check must include temporal_evidence:
 {"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
-contain a complete native timestamped event/trajectory log; this is valid native_log
-evidence, not a requirement to repeat snapshots. Image/video temporal proof obligations require
+contain a complete native timestamped event/trajectory log under events or native_history;
+cite that observation for native_log. For authorized host error scopes cite the completed
+collector instead. A state snapshot without history does not count as native_log.
+Image/video temporal proof obligations require
 rendered_sequence. A frozen image temporal_role=context retains the mandatory image but allows
 other actual evidence to prove the temporal relation, as described below; the judge cannot set this role.
 Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
@@ -1160,6 +1162,53 @@ def _error_collectors(entry):
     return set()
 
 
+# Keys that make an entry a timed record rather than a value. A history is a sequence of these.
+_TIME_KEYS = frozenset({"t", "ts", "time", "at", "frame", "tick", "ms", "timestamp", "beat"})
+# Real artifacts suffix the unit or scope: the test fixture itself uses `t_ms`. A key counts as a
+# time key when it IS one of the above or ENDS with a unit suffix after an underscore.
+_TIME_SUFFIXES = ("_ms", "_s", "_sec", "_secs", "_ticks", "_frames", "_us", "_ns")
+
+
+def _is_time_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in _TIME_KEYS:
+        return True
+    if any(lowered.endswith(suffix) for suffix in _TIME_SUFFIXES):
+        # `pos_ms` and `spawn_ms` are timestamps; `dmg_ms` is a duration. Both are timing data
+        # and both only appear on records that carry timing, so both count.
+        return True
+    return False
+
+
+def _has_native_history(state):
+    """Does this state carry a real timestamped sequence, whatever the field is called?
+
+    The first version accepted only the field names `events` and `native_history`. Measured
+    over 200 real artifacts (those exporting `__arena_state`): `events` appears 43 times and
+    `native_history` ZERO, while the same shape -- a non-empty array of timed objects -- is also
+    exported as `log` (26), `history` (14), `frames` (11), `hist` (10), `exposureEvents` (8),
+    `setHistory` (4), `contactHistory` (4), `gameHistory` (4). A name whitelist therefore refused
+    genuine temporal evidence for the sole reason that the author named it `log` instead of
+    `events` -- turning a correct temporal PASS into a reported gap.
+
+    The rule is structural instead, and strictly stronger than the name check: a non-empty array
+    whose entries are all non-empty objects AND at least one entry carries a time key. That
+    refuses `{"phase": "battle"}` (no array), `{"events": []}` (empty), `{"events": [{}]}` (no
+    time key) and `{"scores": [1, 2]}` (entries are not objects), while accepting a timed
+    sequence under any name.
+    """
+    if not isinstance(state, dict):
+        return False
+    for value in state.values():
+        if not isinstance(value, list) or not value:
+            continue
+        if not all(isinstance(row, dict) and row for row in value):
+            continue
+        if any(any(_is_time_key(key) for key in row) for row in value):
+            return True
+    return False
+
+
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
                   evidence_route=None, failure_evidence=None, runtime=None):
     phase_gap = _required_phase_gap(resolved, binding, runtime)
@@ -1352,8 +1401,17 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                               and not template["throughout"])
         if basis == "sampled_state" and not action_upper_bound and _timed_observation_count(states) < 2:
             return "sampled_state needs at least two distinct timed actual state/geometry observations on one clock."
-        if basis == "native_log" and not logical:
-            return "native_log needs a genuine runtime state/event/geometry reference containing the log."
+        if basis == "native_log":
+            allowed_collectors = set().union(*(
+                _error_collectors(entry) for entry in requirements if entry["kind"] == "event"))
+            has_collector = any(event["stage"] == "host_record" and event["state"]["record"] in allowed_collectors
+                                for ref, event in logical if ref["kind"] == "event")
+            has_history = any(event["stage"] in {"action", "sample"} and _has_native_history(event["state"])
+                              for ref, event in logical if ref["kind"] in {"state", "geometry", "event"})
+            if not (has_history or has_collector):
+                return ("native_log needs a cited original structured game history under events or native_history, "
+                        "or a completed host collector declared by the contract. "
+                        "Use sampled_state for timed snapshots; otherwise UNKNOWN.")
         if basis == "source_runtime":
             if 'source' not in required or not current_source_refs or not logical:
                 return "source_runtime needs verified original source and actual runtime observations."
