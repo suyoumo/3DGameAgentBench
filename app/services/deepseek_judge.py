@@ -35,6 +35,30 @@ TRANSPORT = "deepseek-openai-chat"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 MAX_OUTPUT_TOKENS = 8_192  # P0 fix: 4096 caused truncation; 8192 is DeepSeek's documented ceiling
 MINIMAX_MODEL = "MiniMax-M3.1-Flash"
+
+# Direct third-party API judges share one transport: the model name selects the model and the
+# server's JUDGE_BASE_URL selects the provider. Kept as an allow-list rather than "any model
+# name" so a typo cannot silently point a run at an endpoint nobody vetted. This list already
+# ran a production batch on the runtime copy; main had only the Terra/Kimi path until now.
+EXTERNAL_JUDGE_MODELS = {
+    "MiniMax-M3.1-Flash",       # production judge for the HardBench batch
+    "step-5-preview",
+    "k3.1-pro-highspeed",
+    "k3.1-pro",
+    "kimi-for-coding",          # faster Kimi tier
+    "glm-5.4",
+    # GLM-5.3-FlashX answers HTTP 429 on the same key from the second request onward, while
+    # GLM-5.3-Flash answers in 1.3-2.2 s three times out of three. Both names are accepted so a
+    # lane can use whichever one the endpoint actually serves.
+    "GLM-5.3-FlashX",
+    "GLM-5.3-Flash",
+}
+
+
+def external_api_harness(name: str) -> bool:
+    """A `deepseek-api+<model>` harness whose model this code has vetted for direct API use."""
+    prefix, _, model = name.partition("+")
+    return prefix == "deepseek-api" and model in EXTERNAL_JUDGE_MODELS
 MINIMAX_MESSAGES_URL = "https://api.minimax.cn/anthropic/v1/messages"
 MINIMAX_CONTEXT_TOKENS = 1_000_000
 MINIMAX_OUTPUT_RESERVE = 65_536

@@ -210,7 +210,8 @@ def test_rubric_cp_v1_preflight_still_rejects_a_claude_harness(tmp_path, key):
     spec[key] = CLAUDE
     path.write_text(json.dumps(spec), encoding="utf-8")
 
-    with pytest.raises(ValueError, match=f"rubric_cp_v1 requires a Codex or direct Terra @xhigh {key}"):
+    with pytest.raises(ValueError,
+                       match=f"rubric_cp_v1 requires a Codex.*for {key}"):
         runner.prepare(path)
 
 
