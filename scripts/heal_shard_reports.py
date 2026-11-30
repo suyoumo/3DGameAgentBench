@@ -16,17 +16,20 @@ from collections import Counter
 from pathlib import Path
 
 KEEP = ("completed", "failed")
-REAL_FAILURE = ("invalid attempts", "review not published", "acquisition", "truncated")
+REAL_FAILURE = ("invalid attempts", "review not published", "acquisition")
 # An evaluator edit, a killed client or a restart is not a verdict about the game: retry it.
 # Throttling, infrastructure, a provider that rejects its own model name, and token-accounting
 # errors are not verdicts either; they are retried when capacity or configuration returns.
+# A judgment cut off by the provider's output limit is an evaluator limit, not a game verdict:
+# the judge now retries such a slot once with a compact reply, so the shard deserves a re-run.
 INFRASTRUCTURE = ("evaluator code changed", "incomplete", "uncertain prior post", "quota", "429",
                   "could not resolve host", "curl failed", "connection",
                   "supported api model names", "invalid_request_error", "model_not_found",
                   "502 bad gateway", "503 service unavailable", "504 gateway", "gateway time-out",
                   "gateway timeout", "http 401", "http 403", "unauthorized", "authentication",
                   "nodename nor servname", "name or service not known", "errno 8",
-                  "temporary failure in name resolution", "failed to resolve")
+                  "temporary failure in name resolution", "failed to resolve",
+                  "token limit")
 REPORT_GLOBS = ("*/*/parent_shards/*/report*/*.json",
                 "*/*/parent_shards/*/atom_splits/*/*/report*/*.json")
 

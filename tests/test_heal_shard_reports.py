@@ -58,3 +58,9 @@ def test_an_auth_failure_is_retried(tmp_path):
     error = ('HardBench v5 review not published: auth: Judge HTTP 401: '
              '{"type":"error","error":{"type":"authentication_error"}}')
     assert is_stale(json.loads(report(tmp_path, "unmeasurable", error).read_text())) is True
+
+
+def test_a_truncated_judgment_is_retried(tmp_path):
+    error = ("invalid_scene_attempt: 2 invalid attempts; no result updated. "
+             "Last error: truncated: Judge output reached its token limit")
+    assert is_stale(json.loads(report(tmp_path, "unmeasurable", error).read_text())) is True
