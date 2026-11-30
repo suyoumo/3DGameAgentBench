@@ -1,11 +1,13 @@
 """Code identity for the HardBench rubric trajectory, including its Arena worker."""
 from importlib.util import find_spec
+import logging
 import os
 from pathlib import Path
 
 from app.services.evidence_contract import EVALUATOR_FILES, REPOSITORY, canonical_hash, file_sha256
 
 LOCAL_PACKAGES = {"arena_runtime": "runtime_module", "arena_authoring": "authoring_module"}
+logger = logging.getLogger(__name__)
 
 
 def evaluator_files():
@@ -54,17 +56,31 @@ EVALUATOR_MISMATCH = "evaluator_mismatch"
 LOADED_EVALUATOR_SHA256 = evaluator_sha256()
 
 
+def drift_warn_only():
+    """ARENA_EVALUATOR_DRIFT=warn: report fingerprint drift instead of refusing work.
+
+    Long batches must not stall because an evaluator file was edited mid-run. Every report
+    still records the evaluator_sha256 it ran under, so drifted results stay traceable.
+    """
+    return os.environ.get("ARENA_EVALUATOR_DRIFT", "strict") == "warn"
+
+
+def _drift(message):
+    if not drift_warn_only():
+        raise EvaluatorMismatch(message)
+    logger.warning("evaluator drift (ARENA_EVALUATOR_DRIFT=warn, continuing): %s", message)
+
+
 def require_loaded_evaluator(expected):
     if expected != LOADED_EVALUATOR_SHA256:
-        raise EvaluatorMismatch(
-            f"Evaluator code mismatch: expected {expected}, Arena loaded {LOADED_EVALUATOR_SHA256}. "
-            "Start Arena from the same release checkout as the evaluator.")
+        _drift(f"Evaluator code mismatch: expected {expected}, Arena loaded {LOADED_EVALUATOR_SHA256}. "
+               "Start Arena from the same release checkout as the evaluator.")
     try:
         unchanged = evaluator_sha256() == LOADED_EVALUATOR_SHA256
     except OSError as error:
         raise EvaluatorMismatch("Cannot verify Arena evaluator files; restart from the release checkout.") from error
     if not unchanged:
-        raise EvaluatorMismatch("Arena evaluator files changed since startup; restart Arena from the release checkout.")
+        _drift("Arena evaluator files changed since startup; restart Arena from the release checkout.")
     for package, directory in LOCAL_PACKAGES.items():
         spec = find_spec(package)
         expected_path = REPOSITORY / directory / package / "__init__.py"
