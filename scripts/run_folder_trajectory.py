@@ -21,6 +21,7 @@ from app.config import settings
 from app.routers.folder_eval_router import FolderEvalRequest
 from app.services.atomic_plugin import validate_case_policies
 from app.services import evaluation_policy, terra_judge
+from app.services.deepseek_judge import external_api_harness
 from app.services.judge_provenance import object_sha256
 from app.services.folder_eval import scan_folder, web_files, folder_root
 from app.services.start_mapping import select_plugin
@@ -164,8 +165,11 @@ def prepare(spec_path):
         spec.setdefault("title", spec.get("game_title", spec_path.stem))
         for key in MODEL_ROLES:
             harness = spec.setdefault(key, DEFAULT_RUBRIC_HARNESS)
-            if harness != terra_judge.HARNESS and not scene_codex_model(harness, allow_xhigh=True):
-                raise ValueError(f"rubric_cp_v1 requires a Codex or direct Terra @xhigh {key}")
+            if (harness not in terra_judge.HARNESSES
+                    and not external_api_harness(harness)
+                    and not scene_codex_model(harness, allow_xhigh=True)):
+                raise ValueError(f"rubric_cp_v1 requires a Codex, a direct Terra @xhigh, or a "
+                                 f"vetted deepseek-api model (MiniMax/Step/Kimi/GLM) for {key}")
         spec.setdefault("judge_timeout", 3600)
         spec.setdefault("record_video", True)
         spec.setdefault("task_timeout", 21600)

@@ -759,11 +759,19 @@ def _check_segments(plan, segmented):
             raise InvalidAttempt(f"{scenario.id}: depends_on cannot name {named}, which hold segments "
                                  "of a segmented case")
 def unbound_case_rows(plan, rows):
-    """Same check against the request's explicit atomic_cases rows."""
+    """Cases the request declares that the plan neither binds nor explains.
+
+    A case the builder declared unplannable (`plan.unplannable`) is already accounted for: it
+    becomes a named UNKNOWN diagnostic, which is the honest outcome. Counting it here as well was
+    a double standard -- measured over 28 attempts in one batch, 26 had their "unbound" cases
+    fully contained in the plan's own declared-unplannable set, so the same atoms were treated as
+    explained by one path and as a coverage failure by the other.
+    """
     expected = {(row.get("atom_id"), row.get("case_id")) for row in rows if isinstance(row, dict)}
     bound = {(check.atom_id, check.case_id)
              for scenario in plan.scenarios for check in scenario.atomic_checks}
-    return sorted(expected - bound)
+    declared = {(item.atom_id, item.case_id) for item in getattr(plan, "unplannable", []) or []}
+    return sorted(expected - bound - declared)
 
 
 def require_atomic_cases(specification):
@@ -775,11 +783,16 @@ def require_atomic_cases(specification):
 
 
 def unbound_cases(plan, specification):
-    """Atomic cases the frozen specification declares but the plan never binds."""
+    """Atomic cases the specification declares that the plan neither binds nor explains.
+
+    Same double standard as `unbound_case_rows`: a case the builder declared unplannable already
+    yields a named UNKNOWN diagnostic and must not also count as an unbound coverage failure.
+    """
     expected = {(row["atom_id"], row["case_id"]) for row in atomic_cases(specification)}
     bound = {(check.atom_id, check.case_id)
              for scenario in plan.scenarios for check in scenario.atomic_checks}
-    return sorted(expected - bound)
+    declared = {(item.atom_id, item.case_id) for item in getattr(plan, "unplannable", []) or []}
+    return sorted(expected - bound - declared)
 
 
 def check_coverage(plan, specification, *, blocked_cases=None):

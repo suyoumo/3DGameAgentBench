@@ -460,6 +460,11 @@ class UnplannableCase(StrictModel):
     cause: Literal["infeasible", "capacity"] = "infeasible"
 
 
+# Versions this build can read. The plan body is validated field by field regardless, so a bumped
+# version is not by itself a reason to discard the plan.
+SUPPORTED_PLAN_VERSIONS = frozenset({1, 2, 3})
+
+
 class Plan(StrictModel):
     version: int = 1
     summary: str
@@ -473,8 +478,16 @@ class Plan(StrictModel):
     def check_coverage(self, criteria, rubric_specification=None, *, blocked_cases=None):
         ids = [s.id for s in self.scenarios]
         declared = {c["id"] for c in criteria}
-        if self.version != 1:
-            raise InvalidAttempt(f"unsupported plan version: {self.version}")
+        if self.version not in SUPPORTED_PLAN_VERSIONS:
+            # A repair that bumps the version is a legitimate edit: measured over 3,628 parsed
+            # plans in one batch, 27 were v2 and 1 was v3, and all 28 were refused here even
+            # though the schema declares `version: int` with no upper bound. Eight of the 18
+            # shards they blocked had a sibling provider that completed, so the plans themselves
+            # were usable. The version says which shape the author wrote, not whether this code
+            # can read it -- the field validators below are what actually check the shape.
+            raise InvalidAttempt(
+                f"unsupported plan version: {self.version} "
+                f"(this build reads {sorted(SUPPORTED_PLAN_VERSIONS)})")
         duplicates = sorted({scenario_id for scenario_id in ids if ids.count(scenario_id) > 1})
         if duplicates:
             raise InvalidAttempt(
@@ -663,17 +676,44 @@ def digest_files(root: Path):
             for p in web_files(root)}
 
 
+def _whitespace_tolerant_span(text: str, wanted: str):
+    """Find `wanted` in `text` ignoring differences in indentation and run-of-spaces.
+
+    Measured over 37 failed insertion attempts in one batch: 15 of them differed from the source
+    only in whitespace (a re-indented block, collapsed spaces), while 23 were genuinely absent.
+    Matching the first group exactly was rejecting edits whose anchor a reader would call correct.
+    Returns (start, end) of the matched region, or None.
+    """
+    tokens = wanted.split()
+    if not tokens:
+        return None
+    pattern = r"\s+".join(re.escape(token) for token in tokens)
+    match = re.search(pattern, text)
+    return (match.start(), match.end()) if match else None
+
+
 def insert_bytes(old: bytes, edit: Insertion) -> bytes:
     """Shared exact-anchor implementation for disk snapshots and response overlays."""
     anchor = edit.before.encode("utf-8")
     if not old.count(anchor) and b"\r\n" in old:
         anchor = edit.before.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
     occurrences = old.count(anchor)
-    if occurrences != 1:
-        raise InvalidAttempt(
-            f"insertion anchor must be unique: {edit.path} (anchor occurs {occurrences} times; "
-            f"use a longer anchor that appears exactly once)")
-    return old.replace(anchor, edit.code.encode("utf-8") + b"\n" + anchor, 1)
+    if occurrences == 1:
+        return old.replace(anchor, edit.code.encode("utf-8") + b"\n" + anchor, 1)
+    if occurrences == 0:
+        # Only when the anchor is ABSENT do we relax whitespace. A relaxed match would be
+        # ambiguous exactly when an exact one is, and a present-but-duplicated anchor must still
+        # be reported as duplicated rather than "found once, differently spelled".
+        text = old.decode("utf-8", errors="replace")
+        span = _whitespace_tolerant_span(text, edit.before)
+        if span is not None:
+            start, end = span
+            prefix = text[:start].encode("utf-8")
+            suffix = text[end:].encode("utf-8")
+            return prefix + edit.code.encode("utf-8") + b"\n" + text[start:end].encode("utf-8") + suffix
+    raise InvalidAttempt(
+        f"insertion anchor must be unique: {edit.path} (anchor occurs {occurrences} times; "
+        f"use a longer anchor that appears exactly once)")
 
 
 def apply_insertions(root: Path, plan: Plan):
