@@ -105,7 +105,8 @@ def score_tracks(design, results, checkpoint):
                 if r["checkpoint"] == checkpoint}
     if not set(by_id) <= declared:
         raise ValueError("result refers to an undeclared design rubric")
-    if any(r.get("evidence_type") not in {"scene_harness", "undiscover", "spec_unavailable"} for r in results):
+    if any(r.get("evidence_type") not in {"scene_harness", "undiscover", "spec_unavailable", "adapter_withheld"}
+           for r in results):
         raise ValueError("track aggregation requires validated native scene results")
     criteria = [{"id": r["id"], "description": r["text"], "weight": r.get("weight", 1.0),
                  "rubric_track": name} for name in ("public", "hidden")

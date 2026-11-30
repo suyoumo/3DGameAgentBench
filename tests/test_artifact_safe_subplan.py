@@ -137,7 +137,7 @@ def test_blocked_cases_keep_denominator_and_are_never_judged(tmp_path, monkeypat
     assert len(blocked) == 2 - expected // 2
     assert all(d["cause"] == "evaluator_error" and not d["judgment_completed"] for d in blocked)
     assert result["scene_status"] == "EVALUATION_BLOCKED"
-    assert result["evidence_type"] == "spec_unavailable"
+    assert result["evidence_type"] == "adapter_withheld"
     status = driver.read(work / "resume-status.json")
     assert status["status"] == "NEEDS_ATTENTION"
     identity = driver.read(work / "resume-identity.json")

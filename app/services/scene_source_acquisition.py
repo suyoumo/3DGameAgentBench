@@ -59,6 +59,59 @@ def validate_source_shape(scenario):
             raise ValueError("source acquisition cannot satisfy native timing or phase bindings")
 
 
+# What validate_source_shape requires a source scene to leave unset, with the value each such
+# field is serialised as. "action" and "" are schema defaults, not bindings or hints.
+UNSET_SOURCE_SCENE_FIELDS = {"missing_reason": "", "sample_observe_js": None, "adaptive_policy": None}
+UNSET_SOURCE_CHECK_FIELDS = {"trigger_phase": "action", "navigation_deadline_ms": None,
+                             "observe_before_action": None, "required_phase": None,
+                             "input_duration": None, "action_response": None}
+
+SOURCE_REVIEW_VIEW_RULES = """
+SOURCE SCENE VIEW (request.evaluation_policy.settings.source_review_view):
+Before this audit the host verified, for every acquisition_mode="source" scene, that
+missing_reason, sample_observe_js, adaptive_policy and each check's native timing/phase
+bindings (trigger_phase, navigation_deadline_ms, observe_before_action, required_phase,
+input_duration, action_response) are unset. plan.json shows those scenes without these
+fields. Their absence is the source-mode representation the host accepts and executes: it is
+not a missing binding, and no finding may ask to add, remove or change any of them. Every
+other field of a source scene, its source_evidence and its case bindings are audited as before.
+"""
+
+
+def source_review_view(plan):
+    """A plan dump as the audit reads it: source scenes without their host-verified unset fields.
+
+    Returns (view, omitted). The plan itself is not changed and nothing is repaired: a source
+    scene that carries a real value in one of these fields is an error, never stripped.
+    """
+    view, omitted = deepcopy(plan), []
+    for scenario in view.get("scenarios") or []:
+        if scenario.get("acquisition_mode") != "source":
+            continue
+
+        def drop(row, fields, owner):
+            names = []
+            for name, unset in fields.items():
+                if name not in row:
+                    continue
+                if row[name] != unset:
+                    raise ValueError(f"{scenario['id']}: source acquisition {owner} carries {name}")
+                del row[name]
+                names.append(name)
+            return names
+
+        entry = {"scenario_id": scenario["id"],
+                 "scenario_fields": drop(scenario, UNSET_SOURCE_SCENE_FIELDS, "scene"), "checks": []}
+        for check in scenario.get("atomic_checks") or []:
+            names = drop(check, UNSET_SOURCE_CHECK_FIELDS, "check")
+            if names:
+                entry["checks"].append({"atom_id": check["atom_id"], "case_id": check["case_id"],
+                                        "fields": names})
+        if entry["scenario_fields"] or entry["checks"]:
+            omitted.append(entry)
+    return view, omitted
+
+
 def validate_source_scenario(scenario, cases):
     """Use atomic_cases' existing (atom_id, case_id) index and evidence router.
 

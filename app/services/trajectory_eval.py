@@ -161,8 +161,12 @@ def summarize(rounds, *, final_checkpoint=None, scope=None):
 
 def _judgments_completed(row, verdict):
     """Read native sibling completion before turning a settled parent into a score."""
-    if not row or row.get("evidence_type") == "spec_unavailable":
+    if not row or row.get("evidence_type") in {"spec_unavailable", "adapter_withheld"}:
         return False
+    if (row.get("decided_by_required_failure") and verdict == "FAIL"
+            and not row.get("unresolved_requirement_count")):
+        # A failed required condition settles the clause; missing siblings cannot restore it.
+        return True
     if "required_case_count" in row or "completed_case_count" in row:
         required, completed = row.get("required_case_count"), row.get("completed_case_count")
         if not (type(required) is int and type(completed) is int and required > 0
@@ -215,8 +219,9 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
             cid = criterion["id"]
             row = rows.get(cid, {}) if cid not in duplicates else {}
             spec_unavailable = row.get("evidence_type") == "spec_unavailable"
+            withheld = row.get("evidence_type") == "adapter_withheld"
             unknown = (row.get("evidence_type") in {"not_evaluated", "undiscover", "unknown"}
-                       or spec_unavailable or row.get("status") in {"unknown", "UNKNOWN"})
+                       or spec_unavailable or withheld or row.get("status") in {"unknown", "UNKNOWN"})
             verdict = "UNKNOWN" if unknown or type(row.get("passed")) is not bool else (
                 "PASS" if row["passed"] else "FAIL")
             completed = _judgments_completed(row, verdict)
@@ -228,7 +233,7 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
             parents.append(parent)
             atom_inputs.append({"weight": weight, "diagnostics": judge_diagnostics(row)})
             outcomes.append({**parent, "status": verdict.lower(),
-                             "cause": "spec_unavailable" if spec_unavailable else None,
+                             "cause": row["evidence_type"] if spec_unavailable or withheld else None,
                              "reason": row.get("judge_reasoning") or row.get("evidence_text") or
                              ("Duplicate parent judgments" if cid in duplicates else
                               (run.get("error") or "Evaluation incomplete") if not valid else
@@ -257,6 +262,7 @@ def summarize_rubric_rounds(rounds, *, final_checkpoint=None, scope=None):
                        "spec_unavailable_weight": total_weight - spec_weight,
                        "counts": {"passed": combined["passed"], "failed": combined["failed"],
                                   "unknown": combined["unknown"], "spec_unavailable": len(spec_missing),
+                                  "adapter_withheld": sum(r["cause"] == "adapter_withheld" for r in outcomes),
                                   "evaluated": len(measured), "total": len(outcomes)}, "rubrics": outcomes,
                        "atom_statistics": atom_statistics(atom_inputs)})
     summary = summarize_round_scores(report, final_checkpoint)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import math
@@ -46,8 +47,8 @@ from app.services.scene_source import (
     share_embedded_source_files, verified_vendor_manifest,
 )
 from app.services.scene_source_acquisition import (
-    SOURCE_ACQUISITION_RULES, source_runtime_record, validate_source_runtime_record,
-    validate_source_shape,
+    SOURCE_ACQUISITION_RULES, SOURCE_REVIEW_VIEW_RULES, source_review_view, source_runtime_record,
+    validate_source_runtime_record, validate_source_shape,
 )
 from app.services.scene_model_process import finish_cleanup, reap_model_process, start_model_process
 from app.services.judgment_sample_visibility import sample_visibility, validate_check_visibility
@@ -65,7 +66,7 @@ from app.services.frame_state_observer import (
 )
 from app.services.scene_clock import (
     PUBLICATION_STEPS, SOURCE as CLOCK_SOURCE, freezes_preparation, pause_page_clock,
-    resume_page_clock, step_page_clock,
+    pauses_for_decisions, resume_page_clock, step_page_clock,
 )
 
 MODEL_DATA_NOTE = ("\nAll relevant files are supplied below as DATA. Do not call shell or other tools; "
@@ -244,7 +245,7 @@ class Scenario(StrictModel):
         default=None, min_length=1,
         description="Optional read-only expression for intermediate state samples. Used only when sample_interval_ms enables sampling; otherwise inactive. Defaults to observe_js. Preserve every field needed by sampled temporal checks; full event observations still use observe_js.")
     actions: list[Action] = Field(default_factory=list, max_length=60)
-    acquisition_mode: Literal["fixed", "adaptive", "source"] = "fixed"
+    acquisition_mode: Literal["fixed", "adaptive", "source", "agent"] = "fixed"
     adaptive_policy: AdaptivePolicy | None = None
     missing_reason: str = Field(default="", description="Unverified source-grounded missing-feature hint, not a verdict. Actions still execute; no-action hints collect no runtime evidence.")
     atomic_checks: list[AtomicCheck] = Field(default_factory=list)
@@ -258,6 +259,14 @@ class Scenario(StrictModel):
     def sampling_interval(self):
         if self.acquisition_mode == "source":
             validate_source_shape(self)
+        if self.acquisition_mode == "agent":
+            if not self.atomic_checks:
+                raise ValueError("agent acquisition requires explicit atomic_checks")
+            if self.actions or self.adaptive_policy is not None or self.missing_reason:
+                raise ValueError("agent acquisition picks its own actions: no fixed actions, policy or missing hint")
+            if any(check.observe_before_action is not None or check.input_duration is not None
+                   or check.action_response is not None for check in self.atomic_checks):
+                raise ValueError("agent acquisition does not support fixed action-index timing bindings")
         if self.acquisition_mode == "adaptive":
             if self.adaptive_policy is None or self.actions or self.missing_reason:
                 raise ValueError("adaptive acquisition requires its frozen policy, no fixed actions or missing hint")
@@ -312,10 +321,14 @@ class Scenario(StrictModel):
 
 
 class UnplannableCase(StrictModel):
-    """Builder-declared infeasible native route for one frozen case; judged UNKNOWN."""
+    """Builder-declared unplannable case for one frozen case; judged UNKNOWN."""
     atom_id: str = Field(min_length=1)
     case_id: str = Field(min_length=1)
     reason: str = Field(min_length=1)
+    # infeasible: no permitted native route exists (original semantics).
+    # capacity: the route may exist but this planning pass could not bind every
+    # case; the declared case is still UNKNOWN, never PASS or FAIL.
+    cause: Literal["infeasible", "capacity"] = "infeasible"
 
 
 class Plan(StrictModel):
@@ -331,8 +344,13 @@ class Plan(StrictModel):
     def check_coverage(self, criteria, rubric_specification=None, *, blocked_cases=None):
         ids = [s.id for s in self.scenarios]
         declared = {c["id"] for c in criteria}
-        if self.version != 1 or len(set(ids)) != len(ids):
-            raise InvalidAttempt("unsupported plan or duplicate scenario IDs")
+        if self.version != 1:
+            raise InvalidAttempt(f"unsupported plan version: {self.version}")
+        duplicates = sorted({scenario_id for scenario_id in ids if ids.count(scenario_id) > 1})
+        if duplicates:
+            raise InvalidAttempt(
+                f"duplicate scenario IDs: {', '.join(duplicates[:5])} "
+                f"({len(ids)} scenarios, {len(set(ids))} distinct)")
         if rubric_specification is not None:
             from app.services.atomic_scene import check_coverage
             check_coverage(self, rubric_specification, blocked_cases=blocked_cases)
@@ -423,8 +441,11 @@ def insert_bytes(old: bytes, edit: Insertion) -> bytes:
     anchor = edit.before.encode("utf-8")
     if not old.count(anchor) and b"\r\n" in old:
         anchor = edit.before.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
-    if old.count(anchor) != 1:
-        raise InvalidAttempt(f"insertion anchor must be unique: {edit.path}")
+    occurrences = old.count(anchor)
+    if occurrences != 1:
+        raise InvalidAttempt(
+            f"insertion anchor must be unique: {edit.path} (anchor occurs {occurrences} times; "
+            f"use a longer anchor that appears exactly once)")
     return old.replace(anchor, edit.code.encode("utf-8") + b"\n" + anchor, 1)
 
 
@@ -496,6 +517,14 @@ available evidence and sampling limits; do not design tests around unavailable m
 Fixed hold/wait inputs may last up to 60000 ms continuously. Use until_js to end an input
 early only for a reachable acquisition precondition; it must return a JSON boolean.
 Do not make the tested successful outcome a required precondition for collecting evidence.
+ROUTING BY EVIDENCE KIND: an atom that declares only image evidence (optionally with state)
+is reached far more reliably by observing the real screen than by replaying a guessed route;
+for such criteria prefer acquisition_mode="adaptive" with the frozen policy and keep every
+atomic_check bound to that scenario. An atom that declares only source evidence belongs in
+acquisition_mode="source". Keep the fixed plan only when the measured property IS the exact input
+timing, geometry or event ordering. If reaching the tested state needs navigation (turning to a
+heading, walking to a target, following a route), prefer adaptive even for an event atom: review
+rejects fixed routes that cannot reliably arrive, and an actor that sees the screen can steer.
 For ordinary visual exploration you may explicitly choose acquisition_mode="adaptive"
 with adaptive_policy.harness_id=request.progress_harness, bounded decisions/actions and
 actions=[]. The actor sees actual images and selects short complete native fragments;
@@ -503,7 +532,8 @@ it never edits this plan or judges the game. Do not combine adaptive mode with a
 missing_reason hint or fixed action-index timing bindings. Keep precise short timing
 measurements fixed. Fixed mode remains the default; do not make every scene adaptive.
 The game continues during model latency; native game pause is optional, never injected.
-Each executed scenario must fit driver_contract.image_budget: 2 initial/prepared images
+A scenario may declare at most 60 actions, and each executed scenario must fit
+driver_contract.image_budget: 2 initial/prepared images
 plus one per action. The whole plan is rejected before browser startup if any
 executed scenario exceeds this limit. Design shorter independently valid scenarios that
 preserve every frozen check, prerequisite and evidence interval; never drop checks,
@@ -517,7 +547,9 @@ them. A condition-based input must have a source-grounded reachable route: const
 input on a damped system may settle below the desired threshold. Use bounded native
 feedback actions when needed; never inject energy, lower the contract or call updaters.
 reload performs a real Playwright page.reload navigation and waits for boot_js before
-the next observation. It reinstalls the inert bridge from the disposable game copy but
+the next observation. A reload starts a NEW document: it never supplies a second independent
+trial of behavior that must be observed in one continuous session. For repeated trials use
+separate scenarios or repeated actions inside one session, never reload as an independence claim. It reinstalls the inert bridge from the disposable game copy but
 NEVER repeats prepare_js or ready_js. F5/Ctrl+R key presses are not reload actions and
 do not reliably navigate in headless Chromium. Use reload for a native reload contract.
 Total supplied source/request/plan/runtime and prompt text must fit 950000 characters.
@@ -525,8 +557,10 @@ Read only compact contract-relevant fields directly from live objects; do not re
 dump every mesh/model matrix or unrelated geometry. Bind sampling to the contract and
 retain required observations and all screenshots. Never trim already captured evidence,
 cache earlier observations as current state, or weaken a throughout claim to fit the limit.
-For atomic_checks, use trigger_phase=navigation only when the frozen contract is triggered
-by opening the page; navigation_deadline_ms must come from that original contract.
+Every atomic case declared by the frozen specification must be bound by exactly one scenario's
+atomic_checks (atom_id + case_id); a plan that covers the parent rubric but binds no atoms is
+rejected before capture. For atomic_checks, use trigger_phase=navigation only when the frozen
+contract is triggered by opening the page; navigation_deadline_ms must come from that original contract.
 No state mutations after preparation. A fresh page is used for EVERY scenario.
 
 Do NOT use preparation to bypass a necessary missing feature. Past progression CAN be
@@ -821,6 +855,159 @@ def source_prompt_chars(source_dir: Path, entry: str) -> int:
     return len(json.dumps(transport, ensure_ascii=False, separators=(",", ":")))
 
 
+READONLY_BASELINE_SAFETY_MARGIN = 20_000
+
+
+def _attach_readonly_baselines(material: dict, source_dir: Path, prefix_len: int, *,
+                               in_scope_atoms: set[str] | None = None,
+                               limit: int = 950_000) -> dict:
+    """Attach referenced prior-checkpoint sources to judgment material within real remaining budget."""
+    if "source_files" not in material or "readonly_baseline_sources" in material:
+        return material
+    request = material.get("request.json") or {}
+    selected_baselines = _selected_readonly_baselines(
+        source_dir, request.get("rubric_specification"), in_scope_atoms)
+    if not selected_baselines:
+        return material
+    packed = compact_judgment_material(material, drop_history=_drop_judgment_history())
+    base_chars = prefix_len + len(json.dumps(packed, ensure_ascii=False, separators=(",", ":")))
+    available_chars = (limit - READONLY_BASELINE_SAFETY_MARGIN) - base_chars
+    readonly_sources, extra_hashes, skipped_baselines = {}, {}, []
+    for label, b_entry in selected_baselines:
+        b_dir = (source_dir / ".readonly_baseline" / label).resolve()
+        b_raw, _ = source_bundle(b_dir, b_entry)
+        b_projected, _ = project_source_for_model(b_raw)
+        prefixed = {f"readonly_baseline/{label}/{rel}": text for rel, text in b_projected.items()}
+        hashes = {f"readonly_baseline/{label}/{rel}": hashlib.sha256((b_dir / rel).read_bytes()).hexdigest()
+                  for rel in b_raw}
+        added_chars = (len(json.dumps(prefixed, ensure_ascii=False, separators=(",", ":")))
+                       + len(json.dumps(hashes, ensure_ascii=False, separators=(",", ":"))))
+        if added_chars <= available_chars:
+            readonly_sources.update(prefixed)
+            extra_hashes.update(hashes)
+            available_chars -= added_chars
+        else:
+            skipped_baselines.append(label)
+    if not readonly_sources:
+        return material
+    notice = (
+        "READ-ONLY PRIOR CHECKPOINT BASELINE: readonly_baseline_sources contains unmodified "
+        "browser source from earlier checkpoint(s) for cross-round retention/comparison only. "
+        "They are NOT part of the live served game; only source_files executes at runtime. "
+        "When citing a prior checkpoint in evidence_refs, use kind='source' with "
+        "path='readonly_baseline/<cp>/<file>', its source_file_sha256, and an exact contiguous "
+        "quote (do not use line_start/line_end on readonly_baseline/*). Citing "
+        "readonly_baseline/* alone never satisfies current-checkpoint source obligations; "
+        "always pair baseline comparisons with current-checkpoint source_files or runtime evidence."
+    )
+    if skipped_baselines:
+        notice += f" Earlier baseline(s) {skipped_baselines} were omitted to fit prompt budget."
+    return {
+        **material,
+        "source_file_sha256": {**material.get("source_file_sha256", {}), **extra_hashes},
+        "readonly_baseline_sources": readonly_sources,
+        "readonly_baseline_notice": notice,
+    }
+
+
+def _copy_readonly_baselines(source: Path, destination: Path) -> None:
+    baseline_root = Path(source) / ".readonly_baseline"
+    if not baseline_root.is_dir() or baseline_root.is_symlink():
+        return
+    manifest_path = baseline_root / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    baselines = manifest.get("baselines") if isinstance(manifest, dict) else None
+    if not isinstance(baselines, dict) or not baselines:
+        return
+    target_root = Path(destination) / ".readonly_baseline"
+    target_root.mkdir(parents=True, exist_ok=False)
+    from app.services.evaluation_copy import copy_evaluation_file
+    copy_evaluation_file(manifest_path, target_root / "manifest.json")
+    for label in sorted(baselines):
+        if not re.fullmatch(r"cp\d{2,3}", label):
+            raise InvalidAttempt(f"invalid readonly baseline label: {label}")
+        sub = baseline_root / label
+        if not sub.is_dir() or sub.is_symlink():
+            raise InvalidAttempt(f"missing readonly baseline directory: {label}")
+        snapshot(sub, web_files(sub), target_root / label)
+
+
+def _selected_readonly_baselines(source_dir: Path, specification: dict | None,
+                                 in_scope_atom_ids: set[str] | None = None) -> list[tuple[str, str]]:
+    """Select prior checkpoints referenced by in-scope rubrics, newest first."""
+    manifest_path = Path(source_dir) / ".readonly_baseline" / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink() or not isinstance(specification, dict):
+        return []
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    baselines = manifest.get("baselines") if isinstance(manifest, dict) else None
+    if not isinstance(baselines, dict) or not baselines:
+        return []
+    available = {
+        int(label[2:]): (label, info["entry"])
+        for label, info in baselines.items()
+        if isinstance(label, str) and re.fullmatch(r"cp\d{2,3}", label)
+        and isinstance(info, dict) and isinstance(info.get("entry"), str) and info["entry"]
+    }
+    if not available:
+        return []
+    raw_cp = (specification.get("input") or {}).get("checkpoint") if isinstance(specification.get("input"), dict) else None
+    current_cp = raw_cp if type(raw_cp) is int else max(available) + 1
+    prior_available = {k: v for k, v in available.items() if 1 <= k < current_cp}
+    if not prior_available:
+        return []
+    pieces = []
+    for parent in specification.get("detailed_rubrics", {}).get("rubrics", []):
+        if not isinstance(parent, dict):
+            continue
+        atoms = [a for a in parent.get("atoms", []) if isinstance(a, dict)
+                 and (in_scope_atom_ids is None or a.get("id") in in_scope_atom_ids)]
+        if in_scope_atom_ids is not None and not atoms:
+            continue
+        if isinstance(parent.get("original_text"), str):
+            pieces.append(parent["original_text"])
+        for atom in atoms:
+            for key in ("template", "contract", "source_refs"):
+                if key in atom:
+                    pieces.append(json.dumps(atom[key], ensure_ascii=False))
+    corpus = "\n".join(pieces)
+    if not corpus:
+        return []
+    matched = set()
+    for rng in re.finditer(
+        r"(?<![0-9A-Za-z_])(?:C|cp0?)(\d{1,2})\s*[-–—~～至到]\s*(?:C|cp0?)?(\d{1,2})(?![0-9A-Za-z_])",
+        corpus,
+    ):
+        lo, hi = int(rng.group(1)), int(rng.group(2))
+        if lo <= hi:
+            matched.update(k for k in range(lo, hi + 1) if k in prior_available)
+    for m in re.finditer(r"(?<![0-9A-Za-z_])C(\d{1,2})(?:#\w+|(?![0-9A-Za-z_]))", corpus):
+        k = int(m.group(1))
+        if k in prior_available:
+            matched.add(k)
+    for m in re.finditer(r"(?<![0-9A-Za-z_])(?:cp0?|checkpoint\s*)(\d{1,2})(?![0-9A-Za-z_])",
+                         corpus, re.IGNORECASE):
+        k = int(m.group(1))
+        if k in prior_available:
+            matched.add(k)
+    for m in re.finditer(r"第\s*(\d{1,2})\s*(?:轮|关|阶段)", corpus):
+        k = int(m.group(1))
+        if k in prior_available:
+            matched.add(k)
+    if not matched and re.search(
+        r"上一轮|前一轮|前轮|前序轮次|原有规则|previous\s+(?:round|checkpoint)|"
+        r"prior\s+(?:round|checkpoint)|earlier\s+(?:round|checkpoint)",
+        corpus,
+        re.IGNORECASE,
+    ):
+        matched.add(max(prior_available))
+    return [prior_available[k] for k in sorted(matched, reverse=True)]
+
+
 def source_inventory(source_dir: Path, sources, omitted):
     """Describe the complete runnable snapshot; filenames confer no library trust."""
     references = _engine_library_references()
@@ -1059,7 +1246,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     full_chars = 0
     if name == 'judgment':
         image_material, _ = judgment_image_material(work, sorted((work / 'screenshots').glob('*.png')))
-        full_material = compact_judgment_material({**material, **image_material},
+        single_material = ({**material, **image_material} if data_only else
+                           _attach_readonly_baselines({**material, **image_material}, source_dir, len(prompt)))
+        full_material = compact_judgment_material(single_material,
                                                   drop_history=_drop_judgment_history())
         full_chars = len(prompt) + len(json.dumps(full_material, ensure_ascii=False, separators=(',', ':')))
         if full_chars > 950_000:
@@ -1079,6 +1268,11 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             image_material, _ = judgment_image_material(work, [work / path for path in wanted])
             scoped = {**scope_judgment_material(material, ids), "judgment_scope": ids, **image_material}
             prefix = prompt + batch_note
+            if not data_only:
+                batch_atoms = {c["atom_id"] for s in scoped.get("plan.json", {}).get("scenarios", [])
+                               if s["id"] in ids for c in s.get("atomic_checks", [])}
+                scoped = _attach_readonly_baselines(
+                    scoped, source_dir, len(prefix), in_scope_atoms=batch_atoms or None)
             encoded, visibility = _encode_judgment(scoped, prefix, allow_fit=not token_capacity)
             chars = len(prefix) + len(encoded)
             measured[key] = {"scenarios": ids, "prompt_chars": chars, "images": len(wanted),
@@ -1143,6 +1337,16 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             raise InvalidAttempt(f"split evaluation: more than {image_limit} judgment images")
         image_material, images = judgment_image_material(work, images)
         material.update(image_material)
+        if not data_only:
+            in_scope_atoms = (
+                {atomic_scope[0]} if atomic_scope is not None else
+                {key[1] for key in check_scope} if check_scope is not None else
+                ({c["atom_id"] for s in material.get("plan.json", {}).get("scenarios", [])
+                  if s["id"] in scenario_ids for c in s.get("atomic_checks", [])} or None)
+                if scenario_ids is not None else None
+            )
+            material = _attach_readonly_baselines(
+                material, source_dir, len(prompt), in_scope_atoms=in_scope_atoms)
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
     visibility = None
@@ -1894,6 +2098,14 @@ Do not infer a natural stage transition, Broken accumulation, damage or recovery
 installed by preparation. Plugin arrival/resume errors are evaluator failures, not game FAIL.
 """
 
+COMPACT_REPLY_RULES = """
+The previous attempt was cut off by the provider's output token limit, so this attempt must be
+shorter. Return the same judgment as one compact JSON object matching schema.json: no prose, no
+commentary, no repeated evidence dumps. Keep every required check and its verdict; shorten only
+the free-text reasoning and cite the smallest sufficient evidence reference for each check.
+Do not weaken, merge or drop checks to save space.
+"""
+
 
 def _atomic_plugin_material(context):
     return {"metadata": context.metadata,
@@ -1917,13 +2129,52 @@ def _check_atomic_plugin_plan(context, plan):
 async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_video=True, on_frame=None,
                        *, atomic_plugin_context=None, plugin_epoch_ledger=None, acquisition_model_call=None,
                        acquisition_request_slot=None, scene_checkpoints=None, judge_harness=None,
-                       freeze_clock=False):
+                       freeze_clock=False, pause_for_decisions=False):
     """Capture native inputs or explicit original-source scenes without browser work.
 
     freeze_clock: stop each eligible scene's page clock after its preparation and run it again
     before its first input (app/services/scene_clock.py). Off by default.
+    pause_for_decisions: stop an adaptive scene's page clock while its actor decides what to press
+    next, so decision latency is host time rather than game time. Off by default.
     """
+    # Cases the plan never bound. Collected rather than refused: they are published as named
+    # gaps so the atom still comes back with a reason instead of vanishing.
+    unbound_atomic_cases = []
     validate_plan_image_budget(plan, harness_id=judge_harness)
+    try:
+        frozen_request = json.loads((work / "request.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        frozen_request = {}
+    # A plan that binds NOTHING would spend 10-20 minutes producing no judgment at all, so it is
+    # refused before any capture. A plan that binds SOME cases is a different matter: refusing it
+    # whole would throw away the judgments it could have produced, which is the failure mode this
+    # project exists to remove -- "every scoring point must come back with a result". The unbound
+    # remainder is carried into the run and published per atom as a named gap.
+    request_cases = frozen_request.get("atomic_cases")
+    if isinstance(request_cases, list) and request_cases:
+        from app.services.atomic_scene import unbound_case_rows
+        missing = unbound_case_rows(plan, request_cases)
+        if missing:
+            bound_any = len(missing) < len({(row.get("atom_id"), row.get("case_id"))
+                                           for row in request_cases if isinstance(row, dict)})
+            if not bound_any:
+                raise InvalidAttempt(
+                    f"plan binds no atomic case ({len(missing)} declared): {missing[:3]}")
+            unbound_atomic_cases.extend(missing)
+    if isinstance(frozen_request.get("rubric_specification"), dict):
+        from app.services.atomic_scene import require_atomic_cases, unbound_cases
+        try:
+            require_atomic_cases(frozen_request["rubric_specification"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise InvalidAttempt(f"specification cannot be judged: {error}") from error
+        unbound = unbound_cases(plan, frozen_request["rubric_specification"])
+        if unbound:
+            expected = {(row["atom_id"], row["case_id"])
+                        for row in require_atomic_cases(frozen_request["rubric_specification"])}
+            if len(unbound) >= len(expected):
+                raise InvalidAttempt(
+                    f"plan binds no atomic case ({len(unbound)} declared): {unbound[:3]}")
+            unbound_atomic_cases.extend(unbound)
     source_rows = {}
     if any(s.acquisition_mode == "source" for s in plan.scenarios):
         if atomic_plugin_context is not None or plugin_epoch_ledger is not None:
@@ -2099,10 +2350,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                     video = page.video
                     pump = None
                     try:
-                        if freeze_clock and freezes_preparation(scenario):
+                        if ((freeze_clock and freezes_preparation(scenario))
+                                or (pause_for_decisions and pauses_for_decisions(scenario))):
                             # The clock must be installed before the page navigates.
                             await timing.run("page clock install", lambda: page.clock.install())
-                            row["clock_control"] = {"source": CLOCK_SOURCE, "mode": "preparation", "status": "installed"}
+                            row["clock_control"] = {
+                                "source": CLOCK_SOURCE,
+                                "mode": "preparation" if freeze_clock and freezes_preparation(scenario) else "decisions",
+                                "status": "installed"}
                         scenario_url = url
                         if scenario.transport == 'file':
                             entry_path = (root / entry).resolve()
@@ -2169,7 +2424,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             return await page.evaluate(scenario.prepare_js)
                         preparation_result, preparation_interval = await timing.run("preparation", prepare)
                         control = row.get("clock_control")
-                        if control is not None:
+                        if control is not None and control["mode"] == "preparation":
                             # From here until the first input, the prepared state cannot drift.
                             stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
                             control.update(status="stopped", stop={**stopped, **stop_interval}, publication_steps=0)
@@ -2179,7 +2434,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                             "initial_result": json.loads(json.dumps(ready), parse_constant=str),
                             "checks": 1, "timeout_ms": 1000,
                             "host_start": readiness_interval["host_start"]}
-                        if control is not None:
+                        if control is not None and control.get("status") == "stopped":
                             # A stopped game publishes nothing. Step page time one frame at a time
                             # until the prepared state is published, within the same one-second bound.
                             while ready is not True and control["publication_steps"] < PUBLICATION_STEPS:
@@ -2244,9 +2499,24 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                     if scenario.acquisition_mode == "adaptive" else None)
                         while pending or adaptive:
                             if not pending:
+                                held = row.get("clock_control")
+                                if held is not None and held.get("mode") == "decisions" and held.get("status") != "stopped":
+                                    # Page time stops before the actor is asked what to press next:
+                                    # its decision is host time, and a timed game must not spend its
+                                    # own clock on it. Nothing new is published while stopped, so the
+                                    # actor still decides on the state its previous fragment produced.
+                                    stopped, stop_interval = await timing.run(
+                                        "page clock stop for decision", lambda: pause_page_clock(page))
+                                    held.update(status="stopped", decisions_stopped=held.get("decisions_stopped", 0) + 1,
+                                                stop={**stopped, **stop_interval})
                                 pending = await adaptive.next_batch()
                                 if not pending:
                                     break
+                                if held is not None and held.get("mode") == "decisions" and held.get("status") == "stopped":
+                                    # The fragment arrived: page time runs again for its inputs.
+                                    resumed, resume_interval = await timing.run(
+                                        "page clock resume after decision", lambda: resume_page_clock(page))
+                                    held.update(status="running", resumed={**resumed, **resume_interval})
                             action, action_index = pending.pop(0), len(row["actions"])
                             if row.get("clock_control", {}).get("status") == "stopped":
                                 # The first input finds exactly the state that was prepared and captured.
@@ -2406,14 +2676,16 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                                timeout, model_call, number, emit, max_judgment_attempts=None,
                                frozen_evaluator_code=None, independent_repeats=2,
                                raise_transient_partial=False, evaluation_policy=None,
-                               strict_validation=None):
+                               strict_validation=None, entry=None, task_prompt=""):
     """Shared judgment/publication artifacts for new captures and verified recovery.
 
     raise_transient_partial (targeted advisory loop only): when one independent judgment is lost
     only to a transient or crashed call, raise that error so the caller can wait and run the
     accepted plan again, instead of publishing the fused, incomplete result (the default).
     """
-    from app.services.atomic_scene import SHARED_TRIGGER_SCOPE_RULES, aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT
+    from app.services.atomic_scene import (PARENT_ANCHORED_JUDGING_RULES, SHARED_TRIGGER_SCOPE_RULES,
+                                           aggregate_atomic, JUDGE_PROMPT as ATOMIC_JUDGE_PROMPT)
+    from app.services.evaluation_policy import policy_settings
     from app.services.rubric_specification import specification_hash
 
     # strict_validation=None follows the host setting. The repeatability pilot sets True to
@@ -2437,6 +2709,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # The builder and the audit already read the same rule; the judge must share their reading.
         if evaluation_policy["settings"]["shared_trigger_scope"]:
             judge_prompt += SHARED_TRIGGER_SCOPE_RULES
+        if atomic_mode and policy_settings(evaluation_policy)["judging_clauses"] == "parent_anchored":
+            judge_prompt += PARENT_ANCHORED_JUDGING_RULES
     blocked_cases = []
     if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
         if (work / "blocked-adapter.json").is_file():
@@ -2468,13 +2742,19 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     controlled = [row["clock_control"] for row in runtime if isinstance(row, dict) and row.get("clock_control")]
     if controlled:
         judge_prompt += (
-            "\nPAGE CLOCK CONTROL: in each scenario listed below the host stopped page time after "
-            "preparation and ran it again immediately before the first input. In that window "
-            "requestAnimationFrame, timers, Date and performance.now did not advance, so the prepared "
-            "observation and screenshot are exactly the state the first input acted on. Page clocks "
-            "inside that window are not evidence of game speed or elapsed game time; host timestamps "
-            "still measure real time. Page time ran normally before preparation and after the first "
-            "input. A stopped clock is a host action, not a game defect and not a verdict.\n"
+            "\nPAGE CLOCK CONTROL: in each scenario listed below the host stopped page time and ran it "
+            "again later. A row with mode=preparation was stopped after preparation and resumed "
+            "immediately before the first input, so the prepared observation and screenshot are exactly "
+            "the state the first input acted on. A row with mode=decisions was stopped before each "
+            "adaptive decision and resumed as soon as that fragment arrived, so the acquisition actor's "
+            "thinking is host time, not game time. In every stopped window requestAnimationFrame, "
+            "timers, Date and performance.now did not advance. Page clocks inside such a window are not "
+            "evidence of game speed or elapsed game time, and a game clock read across one did not "
+            "consume its own budget there; host timestamps still measure real time. Page time ran "
+            "normally before preparation, between a decision's fragment and the next decision, and "
+            "after the first input of a preparation scene. A stopped clock is a host action, not a game "
+            "defect and not a verdict; judge the game clock from the state readings, not from the host's "
+            "wall time.\n"
             + json.dumps({"page_clock_control": controlled}, ensure_ascii=False))
     protected = [work / name for name in ("request.json", "plan.json", "runtime.json", "review.json", "interventions.json")]
     adaptive_hashes = None
@@ -2530,6 +2810,14 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
 
     from app.services.evidence_contract import judge_identity
     from app.services.scene_repeat import fusion_repeat_judgments
+    judge_request = None
+    if evaluation_policy is not None:
+        if policy_settings(evaluation_policy)["reacquisition"] != "never":
+            # A second evidence collection carries the first one's findings in request.json. A
+            # judge that can open files gets the request its prompt has, and not the auditor's
+            # request, so that nothing it can read says what earlier judges wrote.
+            judge_request = {key: value for key, value in json.loads((work / "request.json").read_text(
+                encoding="utf-8")).items() if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
     accepted, slots, slot_failures = [], [], []
     judgment_number, last_error = 0, None
     # Each slot starts from the same prompt, with no earlier verdict or repair
@@ -2542,6 +2830,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
         judgment_waits, slot_retries, slot_transient_only = [], {}, True
+        compact_retry = False
         for repair_attempt in range(1, max_judgment_attempts + 1):
             check_integrity()
             judgment_number += 1
@@ -2560,8 +2849,12 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                     if (work / directory).is_dir():
                         shutil.copytree(work / directory, inputs / directory)
                 for path in protected + [work / "schema.json", work / "discovery.json"]:
-                    if path.is_file() and path.parent == work:
+                    if not path.is_file() or path.parent != work:
+                        continue
+                    if judge_request is None or path.name not in ("request.json", "review-request.json"):
                         shutil.copy2(path, inputs / path.name)
+                    elif path.name == "request.json":
+                        write_json(inputs / path.name, judge_request)
                 input_hashes = {p.relative_to(inputs).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                 for p in inputs.rglob("*") if p.is_file()}
                 write_json(archive / "input-bindings.json", input_hashes)
@@ -2601,6 +2894,14 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 if isinstance(call_error, JudgeUnmeasurable):
                     if call_error.kind in {"model_mismatch", "process_cleanup", "quota", "usage_limit"}:
                         raise call_error
+                    # Repeating the identical prompt through a provider that already cut the
+                    # answer off reproduces the truncation. Spend the next attempt on a compact
+                    # reply instead; only then give up.
+                    if call_error.kind == "truncated" and not compact_retry:
+                        compact_retry = True
+                        write_json(archive / "compact-retry.json", {"reason": str(call_error)})
+                        invocation_prompt = judge_prompt + COMPACT_REPLY_RULES
+                        continue
                 if isinstance(call_error, JudgeUnmeasurable) and not call_error.retryable:
                     break
                 continue
@@ -2712,14 +3013,134 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     metadata["judgment_archive_sha256"] = {
         p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted((work / "judgment-attempts").rglob("*")) if p.is_file()}
+    if atomic_mode and entry is not None and lean_recovery_enabled():
+        # Cases the general flow withheld, whose reason names a lean channel this package already
+        # implements. Only a channel that actually reaches PASS/FAIL replaces a case; everything
+        # else keeps the pipeline's diagnostic, and the attempt's summary is published either way.
+        #
+        # Two channels run in sequence, cheapest first: a scripted state assertion, then a
+        # state-feedback controller for the atoms a script cannot reach. The second exists because
+        # precondition_unreachable is 59% of every infeasible reason measured, and in the 8-atom
+        # T026 real run EVERY infeasible atom was that class.
+        from app.services.lean_assertion import recovery as lean_recovery
+
+        async def lean_model_call(messages, lean_harness, lean_timeout, images=None):
+            """Adapt the production worker to the shape the lean channels use.
+
+            The channels call ``model_call(messages, harness_id, timeout)`` because their own tests
+            and tools pass a three-argument closure. The production default is
+            ``invoke_json(work, prompt, name, harness_id, timeout, ...)``, so calling it with the
+            channel's shape raised "missing 2 required positional arguments" and every lean call
+            silently became a no-op (state channel) or a PLAN_ERROR (arrival channel). Measured by
+            calling invoke_json with the old shape.
+
+            ``images`` carries screenshot paths for the visual channel. The production worker
+            accepts images only on a data-only authoring call, and only PNG files inside the
+            attempt directory, so this path checks those rules here rather than discovering them
+            as an exception after the model call has already been composed.
+            """
+            prompt = ("\n\n".join(m.get("content") or "" for m in messages)
+                      if isinstance(messages, list) else str(messages))
+            if not images:
+                return await model_call(work, prompt, "lean", lean_harness, lean_timeout)
+            root = Path(work).resolve()
+            resolved = []
+            for raw in images:
+                path = Path(raw).resolve()
+                if not path.is_file():
+                    raise InvalidAttempt(f"lean visual evidence is missing: {path.name}")
+                if not path.is_relative_to(root):
+                    raise InvalidAttempt("lean visual evidence must live inside the attempt directory")
+                if path.suffix.lower() != ".png":
+                    raise InvalidAttempt("lean visual evidence must be PNG")
+                resolved.append(str(path))
+            if len(resolved) > 20:
+                raise InvalidAttempt("lean visual evidence supports at most 20 images per call")
+            return await model_call(work, prompt, "lean", lean_harness, lean_timeout,
+                                    data_only=True, data_images=resolved)
+
+        # Kept so a lean row that the evidence contract cannot describe is dropped instead of
+        # discarding a judgment the judge already produced.
+        judged_results = copy.deepcopy(results)
+        # The agent route runs FIRST for state atoms, ahead of the scripted plan: measured, the
+        # scripted plan produced 0 decisive verdicts on 12 atoms across four providers while
+        # returning a valid 2-3 KB plan every time, so it is the architecture and not the model.
+        # It stays after this for the bindings a fixed plan expresses better.
+        recovery_summary = {}
+        if lean_recovery.state_agent_candidates(rubric_specification, results):
+            results, state_agent_summary = await lean_recovery.recover_state_agent(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-state-agent")
+            recovery_summary["state_agent"] = state_agent_summary
+        results, scripted_summary = await lean_recovery.recover(
+            results=results, specification=rubric_specification, criteria=criteria,
+            source=source, entry=entry, task_prompt=task_prompt,
+            model_call=lean_model_call, harness_id=harness_id, timeout=timeout)
+        recovery_summary["state"] = scripted_summary
+        if lean_recovery.arrival_candidates(results):
+            results, arrival_summary = await lean_recovery.recover_arrival(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-arrival")
+            recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+        # Last, because it is the most expensive (one drive + one VLM call per atom) and because
+        # the two cheaper channels may already have decided some of its candidates.
+        if lean_recovery.f3_candidates(rubric_specification, results):
+            # Pure-visual atoms: no state half exists, so the only failure mode is "the screenshot
+            # was not taken at the moment that mattered". The agent looks and keeps going.
+            results, f3_summary = await lean_recovery.recover_f3(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-f3")
+            recovery_summary = {**recovery_summary, "f3": f3_summary}
+        if lean_recovery.visual_candidates(results):
+            # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
+            # or an agent that looks and decides what to do next. Measured: 0/10 vs 4/10 decisive
+            # on the same five atoms, so the agent is preferred when the switch enables it -- but
+            # it costs a model call per turn, hence the separate flag.
+            visual = (lean_recovery.recover_visual_agent
+                      if bool(getattr(settings, "lean_visual_agent", False))
+                      else lean_recovery.recover_visual)
+            results, visual_summary = await visual(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-visual")
+            recovery_summary = {**recovery_summary, "visual": visual_summary}
+        metadata["lean_route_recovery"] = recovery_summary
+        write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
             raise InvalidAttempt("evaluator code changed during scene evaluation; no result published")
-        metadata.update(attach_evidence_contracts(
-            results, work=work, harness_id=harness_id,
-            spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
-            plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+        try:
+            metadata.update(attach_evidence_contracts(
+                results, work=work, harness_id=harness_id,
+                spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+                plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+        except Exception as error:
+            # A lean row whose evidence-reference shape the contract does not accept must not
+            # destroy a judgment the judge already produced: measured, an arrival verdict raised
+            # "invalid host evidence record" here and the whole attempt was discarded. Drop back
+            # to the pre-lean results, say so, and publish the validated verdict.
+            if "judged_results" not in locals():
+                raise
+            write_json(work / "lean-contract-rejected.json",
+                       {"error": f"{type(error).__name__}: {error}"[:2000],
+                        "note": "the lean rows were discarded; the pre-lean judgment is published"})
+            metadata["lean_route_recovery"] = {
+                **(metadata.get("lean_route_recovery") or {}),
+                "contract_rejected": f"{type(error).__name__}: {error}"[:500],
+                "discarded": True}
+            results = judged_results
+            metadata.update(attach_evidence_contracts(
+                results, work=work, harness_id=harness_id,
+                spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+                plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
     await emit("scene_valid", "Independent judgments recorded; disagreements remain UNKNOWN and scores remain diagnostic")
@@ -2763,8 +3184,14 @@ def _isolate_check_failures() -> bool:
     return bool(getattr(settings, "isolate_check_failures", True))
 
 
+def lean_recovery_enabled() -> bool:
+    """Route withheld cases through the lean channels after the general flow has judged."""
+    return bool(getattr(settings, "lean_route_recovery", False))
+
+
 ADVISORY_MODEL_ROUNDS = 2  # one complete build plus one targeted repair: the budget of a run without an evaluation policy
 ADVISORY_HOST_ROUNDS = 5   # re-executions of an accepted plan that need no new build (not waits)
+BRIDGE_REPLAN_ROUNDS = 1   # one rebuild after a refused shared bridge, spent or not by the model rounds
 ADVISORY_REVIEW_ATTEMPTS = 3  # audits asked for again when their shape or scenario ids are invalid
 
 POLICY_REPAIR_RULES = """
@@ -2787,6 +3214,20 @@ host steps page time one frame at a time, for at most one second, before stoppin
 waits, repeated preparation or input tricks merely to keep the prepared state stable across that
 boundary. Only the host stops time; a plan or insertion that freezes or restores game time itself
 remains an unsafe adapter defect.
+"""
+
+POLICY_DECISION_CLOCK_RULES = """
+EVALUATION POLICY (request.evaluation_policy.settings.clock_during_decisions = stopped). This host
+fact supersedes any earlier statement that the game keeps running while the acquisition actor
+decides. For an adaptive scene the host stops page time before each decision and runs it again as
+soon as that fragment arrives, so the actor's thinking is host time and not game time. Every game
+clock that counts down, every timer and every age or cooldown is therefore still where the previous
+fragment left it when the new fragment runs. Do not design around a paused clock and do not treat
+the host's wall time as elapsed game time: the game's own readings remain the only evidence of
+elapsed game time. Page time runs normally during each fragment's own inputs, between a fragment's
+last input and the next decision, and throughout a fixed scene. A timed game must still be observed
+long enough to actually reach the state a contract names; a paused decision clock does not excuse
+inventing, predicting or extrapolating that state.
 """
 
 
@@ -2852,8 +3293,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
     from app.services.atomic_scene import EVIDENCE_CAPABILITIES, NATIVE_ROUTE_RULES, SHARED_TRIGGER_SCOPE_RULES
     from app.services.evidence_contract import evaluator_fingerprint
     from app.services.model_call_retry import call_with_retry
-    from app.services.scene_advisory import (ATOM_WITHHOLD_RULES, AUDIT_PROMPT, audit_model, safe_subplan,
-                                             validate_scene_audit)
+    from app.services.scene_advisory import (ATOM_WITHHOLD_RULES, AUDIT_PROMPT, audit_model,
+                                             degrade_unsafe_bridge, safe_subplan, validate_scene_audit)
     from app.services import scene_targeted_repair as targeted
 
     settings = policy_module.policy_settings(evaluation_policy)
@@ -2871,19 +3312,25 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
         if settings["freeze_clock"] == "preparation":
             audit_prompt += POLICY_CLOCK_RULES
             build_prompt += POLICY_CLOCK_RULES
+        if settings["clock_during_decisions"] == "stopped":
+            audit_prompt += POLICY_DECISION_CLOCK_RULES
+            build_prompt += POLICY_DECISION_CLOCK_RULES
         if settings["shared_trigger_scope"]:
             audit_prompt += SHARED_TRIGGER_SCOPE_RULES
             build_prompt += SHARED_TRIGGER_SCOPE_RULES
+        if settings["source_review_view"] == "unset_omitted":
+            audit_prompt += SOURCE_REVIEW_VIEW_RULES
     model_rounds = max(1, min(max_attempts, settings["advisory_model_rounds"]))
     state = None         # targeted repair state once a plan with scene-scoped findings was audited
     complete = None      # (plan, audit) of the last complete plan carrying a global adapter defect
     final = None         # {"plan", "audit", "reason", "source_attempt"}: run without a new build
     model_round = host_round = number = judgment_failures = 0
     capture_failures, transient_waits = {}, {}
+    bridge_replan_done = False  # at most one rebuild after a refused shared bridge
     last_request = None
     # Every iteration below counts a model round, a host round or a bounded transient wait; this
     # cap only guards against a defect in that accounting.
-    max_iterations = (model_rounds + ADVISORY_HOST_ROUNDS
+    max_iterations = (model_rounds + ADVISORY_HOST_ROUNDS + BRIDGE_REPLAN_ROUNDS
                       + len(model_call_retry.TRANSIENT_KINDS) * len(model_call_retry.BACKOFF_SECONDS)
                       + model_call_retry.USAGE_LIMIT_MAX_WAITS + model_call_retry.TIMEOUT_RETRIES
                       + model_call_retry.PROCESS_EXIT_RETRIES + 1)
@@ -2913,6 +3360,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             host_round += 1
         try:
             await asyncio.to_thread(snapshot, source, web_files(source), work / "source")
+            await asyncio.to_thread(_copy_readonly_baselines, source, work / "source")
             if final is None:
                 await emit("scene_build", f"Attempt {number}: " + (
                     f"targeted repair of {len(state['flagged'])} scenario(s)" if patch
@@ -2950,30 +3398,46 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             async def audit_call(prompt_text, audited_plan, out_of_scope_ids=None):
                 """Ask for an audit; a malformed one is asked for again instead of costing a rebuild."""
                 failures = []
-                for review_attempt in range(1, ADVISORY_REVIEW_ATTEMPTS + 1):
-                    text = prompt_text if not failures else prompt_text + (
-                        "\nThe previous audit failed host validation of its shape or scenario ids (not of "
-                        "its findings). Return a complete new audit matching schema.json. Validation "
-                        "error: " + failures[-1][:2000] + "\n")
-                    raw_audit = None
-                    try:
-                        raw_audit = await call_with_retry(model_call, work, text, "review", progress_harness,
-                                                          timeout, on_wait=on_wait, ledger=waits)
-                        dropped = []
-                        if out_of_scope_ids is not None:
-                            raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
-                        return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan, scope=withhold)
-                    except InvalidAttempt as review_error:
-                        # Only an unparseable or error-field answer is malformed; a crashed or
-                        # rate-limited call that outlived its waits is not, and propagates.
-                        if not str(review_error.detail).startswith("review:"):
-                            raise
-                        failures.append(str(review_error))
-                    except ValueError as review_error:
-                        failures.append(str(review_error))
-                    write_json(work / f"review-retry-{review_attempt}.json",
-                               {"error": failures[-1], "response": raw_audit})
-                raise InvalidAttempt(f"audit failed host validation {ADVISORY_REVIEW_ATTEMPTS} times: {failures[-1]}")
+                # The audit reads plan.json. Under the unset_omitted view it reads source scenes
+                # without the fields the host verified unset; the file is put back afterwards, so
+                # the executed and judged plan is the complete one.
+                shown, omitted = (work / "plan.json").read_bytes(), []
+                if settings["source_review_view"] == "unset_omitted":
+                    view, omitted = source_review_view(json.loads(shown))
+                if omitted:
+                    write_json(work / "plan.json", view)
+                    write_json(work / "review-plan-view.json", {
+                        "note": "Source scenes were shown to the audit without these host-verified "
+                                "unset fields; the plan itself is unchanged.",
+                        "omitted": omitted})
+                try:
+                    for review_attempt in range(1, ADVISORY_REVIEW_ATTEMPTS + 1):
+                        text = prompt_text if not failures else prompt_text + (
+                            "\nThe previous audit failed host validation of its shape or scenario ids (not of "
+                            "its findings). Return a complete new audit matching schema.json. Validation "
+                            "error: " + failures[-1][:2000] + "\n")
+                        raw_audit = None
+                        try:
+                            raw_audit = await call_with_retry(model_call, work, text, "review", progress_harness,
+                                                              timeout, on_wait=on_wait, ledger=waits)
+                            dropped = []
+                            if out_of_scope_ids is not None:
+                                raw_audit, dropped = targeted.scope_audit(raw_audit, out_of_scope_ids)
+                            return raw_audit, dropped, validate_scene_audit(raw_audit, audited_plan, scope=withhold)
+                        except InvalidAttempt as review_error:
+                            # Only an unparseable or error-field answer is malformed; a crashed or
+                            # rate-limited call that outlived its waits is not, and propagates.
+                            if not str(review_error.detail).startswith("review:"):
+                                raise
+                            failures.append(str(review_error))
+                        except ValueError as review_error:
+                            failures.append(str(review_error))
+                        write_json(work / f"review-retry-{review_attempt}.json",
+                                   {"error": failures[-1], "response": raw_audit})
+                    raise InvalidAttempt(f"audit failed host validation {ADVISORY_REVIEW_ATTEMPTS} times: {failures[-1]}")
+                finally:
+                    if omitted:
+                        (work / "plan.json").write_bytes(shown)
 
             if final is not None:
                 plan_dump, audit_dump = final["plan"], final["audit"]
@@ -3077,20 +3541,53 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         plan_dump, audit_dump, plan = state["plan"], state["audit"], state_plan
                     else:
                         audit_dump = combined
-            if audit is None:
-                if audit_dump is None:
-                    raise InvalidAttempt(
-                        f"{plan and len(plan.scenarios)} scenario(s) reached execution with neither an "
-                        "audit nor a prior accepted audit; refusing to run an unaudited plan")
-                audit = validate_scene_audit(audit_dump, plan, scope=withhold)
+            if audit_dump is None:
+                raise InvalidAttempt(
+                    f"{plan and len(plan.scenarios)} scenario(s) reached execution with neither an "
+                    "audit nor a prior accepted audit; refusing to run an unaudited plan")
+            # Always validate the final audit_dump. After a targeted repair `audit` holds only the
+            # scoped re-audit of the patch, while audit_dump is the combined audit (or, on fallback,
+            # the accepted plan's own audit); every build branch sets audit_dump whenever it sets audit.
+            audit = validate_scene_audit(audit_dump, plan, scope=withhold)
             from app.config import settings as _settings
             allow_uncertain = bool(getattr(_settings, "downgrade_uncertain_bridge", True))
+            candidate_plan_dump = plan.model_dump()
+            plan, audit, degradation = degrade_unsafe_bridge(
+                plan, audit, scope=withhold, allow_uncertain_bridge=allow_uncertain)
+            if degradation is not None:
+                # The refusal is final, but the plan need not be: one host-granted rebuild asks for
+                # the same cases observed through the original game alone. It runs even after the
+                # model rounds are spent, because a plan that leaned on the bridge never had a
+                # round without it. Only the attempt that really runs degraded records it.
+                if degradation["bridge_dependent_scenarios"] and not bridge_replan_done:
+                    bridge_replan_done = True
+                    previous_candidate, state = plan.model_dump(), None
+                    feedback.append({
+                        "attempt": number,
+                        "error": ("The independent review refused the shared bridge (" +
+                                  str(degradation["cause"]) + ": " +
+                                  str(degradation["bridge_reason"])[:600] + "). Every insertion was "
+                                  "removed and another one will be refused the same way. Re-plan the "
+                                  "withheld scenarios so they observe only state the original game "
+                                  "already exposes and need no insertion: " +
+                                  ", ".join(degradation["bridge_dependent_scenarios"]))})
+                    write_json(work / "invalid.json", {"error": "bridge_refused_replan",
+                                                       "bridge_degradation": degradation})
+                    await emit("scene_build", "The shared bridge was refused; rebuilding the withheld "
+                                              "scenarios for the original game without insertions")
+                    continue
+                write_json(work / "bridge-degradation.json", degradation)
+                await emit("scene_degrade", (
+                    f"The shared bridge was refused; every insertion is removed and "
+                    f"{len(plan.scenarios) - len(degradation['bridge_dependent_scenarios'])} "
+                    f"scene(s) run on the original game, "
+                    f"{len(degradation['bridge_dependent_scenarios'])} withheld as bridge-dependent"))
             safe_plan, blocked = safe_subplan(plan, audit, scope=withhold,
                                               allow_uncertain_bridge=allow_uncertain)
             downgrade = bridge_downgrade(audit, allow_uncertain_bridge=allow_uncertain)
             if downgrade is not None:
                 write_json(work / "bridge-safety.json", downgrade)
-            write_json(work / "candidate-plan.json", plan.model_dump())
+            write_json(work / "candidate-plan.json", candidate_plan_dump)
             write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
                 "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
             safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)
@@ -3112,10 +3609,12 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             frozen = digest_files(work / "game")
             await emit("scene_execute", f"Executing {len(safe_plan.scenarios)} frozen scenarios with evidence")
             try:
-                # Only a freezing policy changes the executor's call; every other run calls it as before.
+                # Only a clock policy changes the executor's call; every other run calls it as before.
                 runtime = (await execute_plan(
                     work / "game", entry, safe_plan, work, record_video, judge_harness=harness_id,
-                    **({"freeze_clock": True} if settings["freeze_clock"] == "preparation" else {}))
+                    **({"freeze_clock": True} if settings["freeze_clock"] == "preparation" else {}),
+                    **({"pause_for_decisions": True}
+                       if settings["clock_during_decisions"] == "stopped" else {}))
                            if safe_plan.scenarios else [])
             except Exception as error:
                 # An acquisition failure (any host/browser error). Model-call failures inside
@@ -3133,7 +3632,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
                 timeout=timeout, model_call=model_call, number=number, emit=emit,
                 frozen_evaluator_code=frozen_evaluator_code, raise_transient_partial=True,
-                evaluation_policy=evaluation_policy)
+                evaluation_policy=evaluation_policy, entry=entry, task_prompt=prompt)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -3185,7 +3684,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 record["capture_failure"] = feedback_entry["capture_failure"] = {
                     "scenario_id": failed, "occurrence": count, "host_interruption": interruption is not None,
                     "detail": reason}
-                if deterministic_capture_failure(error):
+                # A deterministic failure with no attributed scene has nothing to withhold; it takes
+                # the bounded re-run below, never an unbounded re-execution of the same plan.
+                if deterministic_capture_failure(error) and failed is not None:
                     # Same plan, same frozen clock, same entry: a second run reproduces this exactly.
                     # Spend the remaining budget on a repair that can change the plan instead.
                     record["deterministic_capture_failure"] = True
@@ -3382,7 +3883,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 source_hashes=original_hashes, game_hashes=digest_files(work / "game"),
                 harness_id=harness_id, progress_harness=progress_harness, timeout=timeout,
                 model_call=model_call, number=1, emit=emit_recovery,
-                frozen_evaluator_code=frozen_evaluator_code, evaluation_policy=evaluation_policy)
+                frozen_evaluator_code=frozen_evaluator_code, evaluation_policy=evaluation_policy,
+                entry=entry, task_prompt=prompt)
         except Exception as error:
             write_json(work / "invalid.json", {"error": str(error), "result_updated": False})
             raise
@@ -3426,6 +3928,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         try:
             await emit("scene_build", f"Attempt {number}: building rubric-driven adapter")
             await asyncio.to_thread(snapshot, source, web_files(source), work / "source")
+            await asyncio.to_thread(_copy_readonly_baselines, source, work / "source")
             request = {"entry": entry, "criteria": criteria,
                        "progress_harness": progress_harness, "judge_harness": harness_id,
                        "task_prompt": prompt, "repair_feedback": feedback}
@@ -3486,7 +3989,15 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 if adapter_findings(audit) and number < attempt_budget:
                     raise AdvisoryRepairRequired(review)
                 safe_plan, blocked = safe_subplan(plan, audit)
-                write_json(work / "candidate-plan.json", plan.model_dump())
+                from app.services.scene_advisory import degrade_unsafe_bridge
+                candidate_dump = plan.model_dump()
+                plan, audit, degradation = degrade_unsafe_bridge(plan, audit)
+                if degradation is not None:
+                    write_json(work / "bridge-degradation.json", degradation)
+                    safe_plan, blocked = safe_subplan(plan, audit)
+                else:
+                    plan = Plan.model_validate(candidate_dump)
+                write_json(work / "candidate-plan.json", candidate_dump)
                 write_json(work / "blocked-adapter.json", {"cause": "evaluator_error", "cases": blocked,
                     "note": "Withheld by host before execution; not valid-test UNKNOWN, not a game failure"})
                 safe_plan.check_coverage(criteria, rubric_specification, blocked_cases=blocked)
@@ -3532,7 +4043,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 work=work, source=source, plan=plan, criteria=criteria, rubric_specification=rubric_specification,
                 source_hashes=original_hashes, game_hashes=frozen, harness_id=harness_id,
                 progress_harness=progress_harness, timeout=timeout, model_call=model_call,
-                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code)
+                number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code,
+                evaluation_policy=evaluation_policy, entry=entry, task_prompt=prompt)
         except asyncio.CancelledError:
             raise
         except Exception as error:
