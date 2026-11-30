@@ -25,7 +25,7 @@ import json
 from pathlib import Path
 
 from app.services.lean_assertion import STEPPED_CLOCK_JS
-from app.services.lean_assertion.state_pass import SNAPSHOT_JS, _press, _hold, _eval, _serve
+from app.services.lean_assertion.state_pass import settle, SNAPSHOT_JS, _press, _hold, _eval, _serve
 
 # A run = open the page, step the clock, optionally drive input, and sample at the end (or per
 # frame when the atom needs a series).
@@ -125,7 +125,7 @@ async def _run_session(context, url, steps, trace_frames=0, trace_every=1):
     page = await context.new_page()
     try:
         await page.goto(url, wait_until="load", timeout=30000)
-        await page.wait_for_timeout(700)
+        await settle(page)
         await page.evaluate("window.__step(20)")
         for step in steps or []:
             if "wait" in step:

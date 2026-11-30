@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import math
@@ -2601,7 +2602,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                                timeout, model_call, number, emit, max_judgment_attempts=None,
                                frozen_evaluator_code=None, independent_repeats=2,
                                raise_transient_partial=False, evaluation_policy=None,
-                               strict_validation=None):
+                               strict_validation=None, entry=None, task_prompt=""):
     """Shared judgment/publication artifacts for new captures and verified recovery.
 
     raise_transient_partial (targeted advisory loop only): when one independent judgment is lost
@@ -2929,14 +2930,134 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     metadata["judgment_archive_sha256"] = {
         p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted((work / "judgment-attempts").rglob("*")) if p.is_file()}
+    if atomic_mode and entry is not None and lean_recovery_enabled():
+        # Cases the general flow withheld, whose reason names a lean channel this package already
+        # implements. Only a channel that actually reaches PASS/FAIL replaces a case; everything
+        # else keeps the pipeline's diagnostic, and the attempt's summary is published either way.
+        #
+        # Two channels run in sequence, cheapest first: a scripted state assertion, then a
+        # state-feedback controller for the atoms a script cannot reach. The second exists because
+        # precondition_unreachable is 59% of every infeasible reason measured, and in the 8-atom
+        # T026 real run EVERY infeasible atom was that class.
+        from app.services.lean_assertion import recovery as lean_recovery
+
+        async def lean_model_call(messages, lean_harness, lean_timeout, images=None):
+            """Adapt the production worker to the shape the lean channels use.
+
+            The channels call ``model_call(messages, harness_id, timeout)`` because their own tests
+            and tools pass a three-argument closure. The production default is
+            ``invoke_json(work, prompt, name, harness_id, timeout, ...)``, so calling it with the
+            channel's shape raised "missing 2 required positional arguments" and every lean call
+            silently became a no-op (state channel) or a PLAN_ERROR (arrival channel). Measured by
+            calling invoke_json with the old shape.
+
+            ``images`` carries screenshot paths for the visual channel. The production worker
+            accepts images only on a data-only authoring call, and only PNG files inside the
+            attempt directory, so this path checks those rules here rather than discovering them
+            as an exception after the model call has already been composed.
+            """
+            prompt = ("\n\n".join(m.get("content") or "" for m in messages)
+                      if isinstance(messages, list) else str(messages))
+            if not images:
+                return await model_call(work, prompt, "lean", lean_harness, lean_timeout)
+            root = Path(work).resolve()
+            resolved = []
+            for raw in images:
+                path = Path(raw).resolve()
+                if not path.is_file():
+                    raise InvalidAttempt(f"lean visual evidence is missing: {path.name}")
+                if not path.is_relative_to(root):
+                    raise InvalidAttempt("lean visual evidence must live inside the attempt directory")
+                if path.suffix.lower() != ".png":
+                    raise InvalidAttempt("lean visual evidence must be PNG")
+                resolved.append(str(path))
+            if len(resolved) > 20:
+                raise InvalidAttempt("lean visual evidence supports at most 20 images per call")
+            return await model_call(work, prompt, "lean", lean_harness, lean_timeout,
+                                    data_only=True, data_images=resolved)
+
+        # Kept so a lean row that the evidence contract cannot describe is dropped instead of
+        # discarding a judgment the judge already produced.
+        judged_results = copy.deepcopy(results)
+        # The agent route runs FIRST for state atoms, ahead of the scripted plan: measured, the
+        # scripted plan produced 0 decisive verdicts on 12 atoms across four providers while
+        # returning a valid 2-3 KB plan every time, so it is the architecture and not the model.
+        # It stays after this for the bindings a fixed plan expresses better.
+        recovery_summary = {}
+        if lean_recovery.state_agent_candidates(rubric_specification, results):
+            results, state_agent_summary = await lean_recovery.recover_state_agent(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-state-agent")
+            recovery_summary["state_agent"] = state_agent_summary
+        results, scripted_summary = await lean_recovery.recover(
+            results=results, specification=rubric_specification, criteria=criteria,
+            source=source, entry=entry, task_prompt=task_prompt,
+            model_call=lean_model_call, harness_id=harness_id, timeout=timeout)
+        recovery_summary["state"] = scripted_summary
+        if lean_recovery.arrival_candidates(results):
+            results, arrival_summary = await lean_recovery.recover_arrival(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-arrival")
+            recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+        # Last, because it is the most expensive (one drive + one VLM call per atom) and because
+        # the two cheaper channels may already have decided some of its candidates.
+        if lean_recovery.f3_candidates(rubric_specification, results):
+            # Pure-visual atoms: no state half exists, so the only failure mode is "the screenshot
+            # was not taken at the moment that mattered". The agent looks and keeps going.
+            results, f3_summary = await lean_recovery.recover_f3(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-f3")
+            recovery_summary = {**recovery_summary, "f3": f3_summary}
+        if lean_recovery.visual_candidates(results):
+            # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
+            # or an agent that looks and decides what to do next. Measured: 0/10 vs 4/10 decisive
+            # on the same five atoms, so the agent is preferred when the switch enables it -- but
+            # it costs a model call per turn, hence the separate flag.
+            visual = (lean_recovery.recover_visual_agent
+                      if bool(getattr(settings, "lean_visual_agent", False))
+                      else lean_recovery.recover_visual)
+            results, visual_summary = await visual(
+                results=results, specification=rubric_specification, criteria=criteria,
+                source=source, entry=entry, task_prompt=task_prompt,
+                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
+                shot_root=work / "lean-visual")
+            recovery_summary = {**recovery_summary, "visual": visual_summary}
+        metadata["lean_route_recovery"] = recovery_summary
+        write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
             raise InvalidAttempt("evaluator code changed during scene evaluation; no result published")
-        metadata.update(attach_evidence_contracts(
-            results, work=work, harness_id=harness_id,
-            spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
-            plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+        try:
+            metadata.update(attach_evidence_contracts(
+                results, work=work, harness_id=harness_id,
+                spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+                plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
+        except Exception as error:
+            # A lean row whose evidence-reference shape the contract does not accept must not
+            # destroy a judgment the judge already produced: measured, an arrival verdict raised
+            # "invalid host evidence record" here and the whole attempt was discarded. Drop back
+            # to the pre-lean results, say so, and publish the validated verdict.
+            if "judged_results" not in locals():
+                raise
+            write_json(work / "lean-contract-rejected.json",
+                       {"error": f"{type(error).__name__}: {error}"[:2000],
+                        "note": "the lean rows were discarded; the pre-lean judgment is published"})
+            metadata["lean_route_recovery"] = {
+                **(metadata.get("lean_route_recovery") or {}),
+                "contract_rejected": f"{type(error).__name__}: {error}"[:500],
+                "discarded": True}
+            results = judged_results
+            metadata.update(attach_evidence_contracts(
+                results, work=work, harness_id=harness_id,
+                spec_sha256=metadata["rubric_specification_sha256"], source_hashes=source_hashes,
+                plan_path=work / "plan.json", runtime_path=work / "runtime.json"))
     write_json(work / "result.json", {"results": results, "attempt": number,
                                        "source_sha256": source_hashes, "game_sha256": game_hashes, **metadata})
     await emit("scene_valid", "Independent judgments recorded; disagreements remain UNKNOWN and scores remain diagnostic")
@@ -2978,6 +3099,11 @@ def _drop_judgment_history() -> bool:
 def _isolate_check_failures() -> bool:
     """A host-rejected check turns itself UNKNOWN instead of voiding every sibling check."""
     return bool(getattr(settings, "isolate_check_failures", True))
+
+
+def lean_recovery_enabled() -> bool:
+    """Route withheld cases through the lean channels after the general flow has judged."""
+    return bool(getattr(settings, "lean_route_recovery", False))
 
 
 ADVISORY_MODEL_ROUNDS = 2  # one complete build plus one targeted repair: the budget of a run without an evaluation policy
@@ -3421,7 +3547,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 game_hashes=frozen, harness_id=harness_id, progress_harness=progress_harness,
                 timeout=timeout, model_call=model_call, number=number, emit=emit,
                 frozen_evaluator_code=frozen_evaluator_code, raise_transient_partial=True,
-                evaluation_policy=evaluation_policy)
+                evaluation_policy=evaluation_policy, entry=entry, task_prompt=prompt)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -3670,7 +3796,8 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 source_hashes=original_hashes, game_hashes=digest_files(work / "game"),
                 harness_id=harness_id, progress_harness=progress_harness, timeout=timeout,
                 model_call=model_call, number=1, emit=emit_recovery,
-                frozen_evaluator_code=frozen_evaluator_code, evaluation_policy=evaluation_policy)
+                frozen_evaluator_code=frozen_evaluator_code, evaluation_policy=evaluation_policy,
+                entry=entry, task_prompt=prompt)
         except Exception as error:
             write_json(work / "invalid.json", {"error": str(error), "result_updated": False})
             raise
@@ -3830,7 +3957,7 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 source_hashes=original_hashes, game_hashes=frozen, harness_id=harness_id,
                 progress_harness=progress_harness, timeout=timeout, model_call=model_call,
                 number=number, emit=emit, frozen_evaluator_code=frozen_evaluator_code,
-                evaluation_policy=evaluation_policy)
+                evaluation_policy=evaluation_policy, entry=entry, task_prompt=prompt)
         except asyncio.CancelledError:
             raise
         except Exception as error:

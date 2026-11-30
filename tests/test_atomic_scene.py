@@ -128,6 +128,31 @@ def test_shared_scene_has_independent_atom_results_and_preserves_metadata(status
         {"scenario_id": "shot", "kind": "image", "event_index": 1}]
 
 
+@pytest.mark.parametrize("statuses,strict,judged_only,judged_count", [
+    (["PASS", "PASS"], "PASS", "PASS", 2),
+    (["PASS", "UNKNOWN"], "UNKNOWN", "PASS", 1),
+    (["FAIL", "UNKNOWN"], "FAIL", "FAIL", 1),
+    (["FAIL", "PASS"], "FAIL", "FAIL", 2),
+    (["UNKNOWN", "UNKNOWN"], "UNKNOWN", None, 0),
+])
+def test_judged_only_reads_judged_cases_beside_the_strict_status(statuses, strict, judged_only, judged_count):
+    """The parallel reading exists so a 166-atom regression parent is not silently "no result".
+
+    It must never manufacture a PASS: no judged case yields None, not PASS, and every row keeps
+    the strict status it would have had.
+    """
+    spec = specification(visual=True)
+    raw = verdict(spec)
+    for check, status in zip(raw['scenarios'][0]['checks'], statuses, strict=True):
+        check.update(status=status, reasoning=f'Observed child result: {status}',
+                     unknown_reason='Insufficient observation coverage' if status == 'UNKNOWN' else None)
+        if status == "FAIL":
+            check["failure_evidence"] = failure_evidence(spec, statuses.index(status))
+    result = aggregate_atomic(Plan.model_validate(candidate(spec)), raw, criteria(spec), spec, records())[0]
+    assert result["scene_status"] == strict
+    assert result["judged_only_status"] == judged_only
+    assert result["judged_atom_cases"] == judged_count
+    assert result["undecided_atom_cases"] == 2 - judged_count
 @pytest.mark.parametrize("causes", [("capacity",), ("infeasible",), ("capacity", "infeasible")])
 def test_unplannable_causes_preserve_the_gap_beside_a_required_failure(causes):
     spec = specification(cases=["standing", "moving", "airborne"][:1 + len(causes)])
@@ -1267,3 +1292,31 @@ def test_host_flags_mutating_reads_and_writes_in_evidence_expressions():
     assert any(f["kind"] == "write" and f["field"].startswith("actions[0]") for f in findings)
     clean = readonly_violations(Plan.model_validate(candidate(spec)))
     assert clean == []
+
+
+def test_isolation_never_swallows_a_protocol_violation():
+    """Per-check isolation exists to save sibling verdicts from a formatting defect.
+
+    It must not rescue a PASS whose support comes from a prepared page: that is the fake-PASS
+    shape the guard exists to stop. Measured: with isolation swallowing every validation error,
+    test_atomic_plugin_runtime::test_prepared_state_cannot_supply_atomic_PASS_evidence went from
+    raising to returning a result.
+    """
+    from app.services.atomic_scene import isolatable_validation_error
+    from app.services.scene_harness import InvalidAttempt
+
+    def reject(detail):
+        return InvalidAttempt(detail)
+
+    # A per-check formatting defect is isolatable.
+    assert isolatable_validation_error(reject("atomic evidence reference is out of range"))
+    assert isolatable_validation_error(
+        reject("evidence reference needs exactly one event_index or sample_index"))
+    # A protocol violation is not, however it is phrased.
+    for detail in ("No evidence from the original game after an actual input/time action.",
+                   "Image/video obligations require rendered evidence after input/time; state alone is insufficient.",
+                   "Runtime obligations require genuine observations or contract-required rendered measurements.",
+                   "prepared state failed validation"):
+        assert not isolatable_validation_error(reject(detail)), detail
+    # An unrecognized error is not isolatable either: silence is not a default.
+    assert not isolatable_validation_error(reject("something nobody has seen before"))
