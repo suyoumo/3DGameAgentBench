@@ -130,14 +130,17 @@ def main() -> None:
             status_by_shard[key] = "done"
         elif state == "unmeasurable" and status_by_shard.get(key) != "done":
             status_by_shard[key] = "fail"
+    unit_atoms = Counter()
     for spec in args.spec_root.glob("*/*/parent_shards/*/prepared/trajectory.json"):
         task = spec.parents[4].name
+        model = spec.parents[3].name
         try:
             candidate = next(spec.parent.glob("cp*.candidate.json"))
             atoms = [a["id"] for row in json.loads(candidate.read_text())["detailed_rubrics"]["rubrics"]
                      for a in row.get("atoms") or []]
         except (StopIteration, OSError, ValueError, KeyError):
             continue
+        unit_atoms[f"{task}/{model}"] += len(atoms)
         kinds_here = {index.get((task, a), {}).get("kind", "unknown") for a in atoms}
         state = status_by_shard.get(str(spec.parent.parent))
         for kind in kinds_here:
@@ -286,10 +289,18 @@ def main() -> None:
         judged_all += n
         lines.append(f"| {unit} | {total or '-'} | {n} | {p} | {f} | {u} | {max(total - n, 0)} | {coverage} |")
     overall = f"{judged_all / total_all:.1%}" if total_all else "-"
-    lines += ["", f"合计：有判词原子 **{judged_all}** / 末轮原子 **{total_all}**，整体原子覆盖率 **{overall}**。",
+    capped = [(unit, task_atoms.get(unit.split("/", 1)[0], 0), unit_atoms.get(unit, 0))
+              for unit in sorted(set(units) | set(judged_atoms))
+              if unit_atoms.get(unit, 0) < task_atoms.get(unit.split("/", 1)[0], 0)]
+    lines += ["", f"合计：有判词原子 **{judged_all}** / unit 原子 **{total_all}**（按 unit×题累加；"
+              f"单题覆盖率看 2.1 表），整体覆盖率 **{overall}**。",
               "（`unavail` = 该 unit 尚未产出判词的原子数，包含父项/子集未跑完、计划未到达、评估中断三类；"
               "按原因拆分见 1 节“主要失败原因”与 2 节“不可测”计数。"
               "分母只统计出现在上表、且能在归档索引里找到末轮原子的 unit，未匹配的题按 0 计。）"]
+    if capped:
+        shown = "、".join(f"{unit} {have}/{want}" for unit, want, have in capped[:10])
+        lines.append(f"注：以下 unit 的 shard 原子少于归档原子，覆盖率上限 <100%：{shown}"
+                     + (f" 等 {len(capped)} 个" if len(capped) > 10 else ""))
     # One shard can carry reports from several providers: count the shard once, completed first.
     totals = Counter()
     shard_status = defaultdict(Counter)
