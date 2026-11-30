@@ -249,7 +249,8 @@ def project_native_evidence_material(material):
             break
     if not contracts_ok or not atom_ids:
         return material
-    removed = [key for key in ('source_files', 'source_line_references', 'source_projections') if key in material]
+    removed = [key for key in ('source_files', 'source_line_references', 'source_projections',
+                               'readonly_baseline_sources', 'readonly_baseline_notice') if key in material]
     if not removed:
         return material
     result = deepcopy({key: value for key, value in material.items() if key not in removed})

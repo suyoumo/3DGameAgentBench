@@ -5,12 +5,17 @@ import pytest
 
 from scripts.prepare_owner_check_inputs import prepare
 from scripts.run_folder_trajectory import prepare as preflight
+from app.services.scene_harness import HARDBENCH_V5_XHIGH_JUDGE_HARNESS
 from test_rubric_specification import specification, parent_criteria
 
 
 def package(tmp_path):
     root = tmp_path / "package"
     spec = specification()
+    # The preflight requires the frozen specification's harness to equal the manifest's
+    # decomposition_harness, which defaults to the released HardBench v5 judge. The shared
+    # fixture predates that default, so it names the historical one explicitly here.
+    spec["harness"] = HARDBENCH_V5_XHIGH_JUDGE_HARNESS
     spec["input"]["checkpoint"] = spec["detailed_rubrics"]["checkpoint"] = 1
     for atom in spec["detailed_rubrics"]["rubrics"][0]["atoms"]:
         for ref in atom["source_refs"]:

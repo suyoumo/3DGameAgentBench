@@ -299,3 +299,41 @@ def test_dataset_event_is_decidable_by_native_log_or_timed_state_route(tmp_path,
                            {**runtime, "preparation": {"validated": True, "expression": "game.respawn()"}}):
         assert _evidence_gap(converted, [before, after], "PASS", evidence_route=1, runtime=unsafe_runtime)
         assert _evidence_gap(converted, [prepared, after], "PASS", evidence_route=1, runtime=unsafe_runtime)
+
+
+def test_equivalent_runtime_channels_expand_to_any_of_without_making_source_or_hud_optional(tmp_path, package):
+    source, _, bindings = package
+    original = json.loads(source.read_text(encoding="utf-8"))
+    base_atom = deepcopy(original["rounds"][0]["parents"][0]["atoms"][0])
+    specs = [
+        ("a_geo_state", ["state", "geometry"], {}, [], [["state"], ["geometry"]]),
+        ("a_code_geo_state", ["code", "state", "geometry"], {}, ["source"], [["state"], ["geometry"]]),
+        ("a_img_state", ["state", "image"], {}, [], [["state"], ["image"]]),
+        ("a_hud_state", ["state", "hud", "image"], {}, ["state", "image"], []),
+        ("a_consistency_and", ["state", "image"],
+         {"check": "核对结算界面与内部状态", "expect": "胜者行和名次与双方真实 Total 一致"},
+         ["state", "image"], []),
+        ("a_appearance_and", ["state", "image"],
+         {"check": "检查结算面板视觉呈现", "expect": "画面可见高亮颜色与结算文本"},
+         ["state", "image"], []),
+    ]
+    original["rounds"][0]["parents"][0]["atoms"] = [
+        {**deepcopy(base_atom), "atom_id": aid, "evidence": declared, **overrides}
+        for aid, declared, overrides, _, _ in specs
+    ]
+    write_json(source, original)
+    output = tmp_path / "inputs"
+    manifest = json.loads(prepare_trajectory(source, write_json(tmp_path / "bindings.json", bindings),
+                                             output).read_text(encoding="utf-8"))
+    candidate = json.loads((output / manifest["rounds"][0]["rubric_candidate_file"]).read_text(encoding="utf-8"))
+    atoms = {a["id"]: a for a in candidate["detailed_rubrics"]["rubrics"][0]["atoms"]}
+    for aid, _, _, exp_common, exp_routes in specs:
+        contract = atoms[aid]["contract"]
+        assert [e["kind"] for e in contract["evidence"]] == exp_common
+        assert [[e["kind"] for e in r] for r in contract.get("evidence_any_of", [])] == exp_routes
+    audit = json.loads((output / "import-audit.json").read_text(encoding="utf-8"))
+    by_id = {row["atom_id"]: row for row in audit["rounds"][0]["atoms"]}
+    assert by_id["a_geo_state"]["channel_alternatives"] == {"declared": ["state", "geometry"], "routes": ["state", "geometry"]}
+    assert "channel_alternatives" not in by_id["a_hud_state"]
+    assert "channel_alternatives" not in by_id["a_consistency_and"]
+    assert "channel_alternatives" not in by_id["a_appearance_and"]
