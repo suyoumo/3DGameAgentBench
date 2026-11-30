@@ -95,8 +95,12 @@ def load_projections(path, source_ref):
 # alternative routes. Matching it as a marker hit 104 atoms in T122/T145 alone, none of which was
 # an author writing a sentence -- 45 final-round atoms then expanded into PASS bundles that
 # contradicted the contract embedded in the very note that triggered them.
+# IGNORECASE because an author writing a sentence capitalises its first letter: measured, the
+# pattern matched "either channel is enough" and silently missed "Either channel is enough",
+# which is how a human would actually write it at the start of a note.
 ALTERNATIVE_EVIDENCE_MARKER = re.compile(r"either\s+(?:one|channel|source)\s+is\s+enough|"
-                                         r"任一(?:通道|证据)即可")
+                                         r"任一(?:通道|证据)即可",
+                                         re.IGNORECASE)
 
 
 def _declared_alternative_routes(source):
