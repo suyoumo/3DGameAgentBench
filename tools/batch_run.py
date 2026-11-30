@@ -439,8 +439,12 @@ def make_model_call(*, task: str, provider: str, call_timeout: int):
     return model_call
 
 
-# channel -> (runner attribute on recovery, subdirectory under shot-root)
+# channel -> (label, runner attribute on recovery, subdirectory under shot-root)
 CHANNEL_ORDER = (
+    # The agent+predicate route runs BEFORE the scripted one. Measured: the scripted route produced
+    # 0 decisive verdicts on 12 atoms across four providers, each costing a full plan call. Running
+    # the mechanical route first means the scripted one only sees what is genuinely left.
+    ("state_agent", "agent: host-evaluated predicate", "recover_state_agent", "state-agent"),
     ("state", "scripted state assertion", "recover", None),
     ("visual_agent", "agent: state + screenshot", "recover_visual_agent", "visual"),
     ("f3", "agent: pure visual", "recover_f3", "f3"),

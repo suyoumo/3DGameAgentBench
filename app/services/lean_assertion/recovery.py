@@ -676,6 +676,140 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
 __all__ = [name for name in __all__ if name != "__all__"] + ["recover_visual_agent"]
 
 # --------------------------------------------------------------------------------------------
+# The state-agent channel: state atoms decided by a HOST-EVALUATED predicate.
+#
+# Why this exists next to `recover` (the scripted state route): measured on T021 and T026 across
+# four providers, the fixed plan produced 0 decisive verdicts on 6 atoms per task -- the planner
+# returned valid 2-3 KB plans, so this was the architecture, not the model. And the agent route it
+# fed had a hole of its own: `run_agent` accepted `{"status":"PASS"}` citing a state reading
+# without ever checking the VALUES in that reading, so every state verdict was the model's opinion
+# with a hash attached. `assert` closes that: the model writes a predicate, the host evaluates it
+# and derives the status. This channel therefore refuses a decisive answer that is not mechanized.
+# --------------------------------------------------------------------------------------------
+STATE_AGENT_REASONS = frozenset({
+    "unplannable_adapter_route", "unplannable_capacity", "insufficient_evidence",
+    "state_field_missing", "unclear", "precondition_unreachable",
+    "target_state_not_reached", "unmet_completion_precondition", "unclassified",
+})
+
+
+def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASONS):
+    """UNKNOWN atom cases whose contract asks for exported state and nothing a read cannot give."""
+    wanted = {}
+    for parent in specification["detailed_rubrics"]["rubrics"]:
+        for atom in parent.get("atoms") or []:
+            contract = atom.get("contract") or {}
+            kinds = {e.get("kind") for e in (contract.get("evidence") or [])
+                     if isinstance(e, dict) and e.get("kind")}
+            routes = contract.get("evidence_any_of") or []
+            per_route = [{e.get("kind") for e in (r or []) if isinstance(e, dict) and e.get("kind")}
+                         for r in routes]
+            # A route the agent can actually assemble: a read covers state/geometry/event, a
+            # screenshot covers image/video/hud. Audio is excluded -- a still frame at a recorded
+            # moment cannot prove a sound, and pretending otherwise is the false-PASS shape this
+            # whole file is a record of.
+            usable = {"read", "screenshot"}
+            from app.services.lean_assertion.agent_loop import LEDGER_KIND
+            if not (kinds & {"state", "event", "geometry"}):
+                continue
+            if "audio" in kinds or any("audio" in r for r in per_route):
+                continue
+            if kinds and not {LEDGER_KIND.get(k, k) for k in kinds} <= usable:
+                continue
+            if per_route and all(not ({LEDGER_KIND.get(k, k) for k in r} <= usable) for r in per_route):
+                continue
+            from app.services.lean_assertion import atom_text
+            wanted[atom["id"]] = {"atom_id": atom["id"],
+                                  "parent_id": parent["criterion_id"],
+                                  "check": atom_text(atom),
+                                  "expect": contract.get("expected") or "",
+                                  "input_or_trigger": contract.get("input_or_trigger") or "",
+                                  "contract": contract,
+                                  "parent_text": (parent.get("original_text") or "")[:600]}
+    out, seen = [], set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id, case_id = part.get("atom_id"), part.get("case_id")
+            if atom_id is None or part.get("status") != "UNKNOWN" or atom_id not in wanted:
+                continue
+            if (atom_id, case_id) in seen:
+                continue
+            reason = part.get("unknown_reason") or ""
+            if reason and reason not in reasons:
+                continue
+            seen.add((atom_id, case_id))
+            out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
+    return out
+
+
+async def recover_state_agent(*, results, specification, criteria, source, entry, task_prompt,
+                              model_call, harness_id, timeout=600, shot_root=None,
+                              max_atoms=None, turns=14, reasons=STATE_AGENT_REASONS):
+    """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.services.lean_assertion.agent_loop import run_agent
+
+    todo = state_agent_candidates(specification, results, reasons=reasons)
+    if max_atoms is not None:
+        todo = todo[:max_atoms]
+    if not todo:
+        return results, {**recovery_summary(results, results, {}), "state_agent_attempted": 0}
+    shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-state-agent-"))
+    decided, reports = {}, []
+    for criterion_id, atom_id, case_id, part, atom in todo:
+        contract = atom.get("contract") or {}
+        try:
+            outcome = await run_agent(
+                entry=_Path(source) / entry,
+                atom={"atom_id": atom_id, "check": atom.get("check") or "",
+                      "expect": atom.get("expect") or "",
+                      "input_or_trigger": atom.get("input_or_trigger") or "",
+                      "contract": contract},
+                target="", model_call=model_call, harness_id=harness_id, timeout=timeout,
+                shot_dir=shot_root / str(atom_id).replace("/", "_"),
+                budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 4})
+        except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
+            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
+                            "error": f"{type(error).__name__}: {error}"[:400]})
+            continue
+        mechanized = bool(outcome.get("mechanized"))
+        reports.append({"atom_id": atom_id, "status": outcome["status"],
+                        "substantiated": outcome["substantiated"], "mechanized": mechanized,
+                        "turns": outcome["turns"],
+                        "reason": outcome.get("unsubstantiated_because"),
+                        "predicate_status": (outcome.get("predicate") or {}).get("status"),
+                        "predicate_reason": (outcome.get("predicate") or {}).get("unknown_reason"),
+                        "claim": outcome["claim"][:200]})
+        # A decisive status the MODEL produced is exactly the opinion this channel exists to
+        # replace; only a host-evaluated predicate may publish PASS or FAIL here.
+        if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and mechanized:
+            predicate = outcome.get("predicate") or {}
+            decided[atom_id] = {
+                "id": f"{atom_id}/state-agent", "scenario_id": "lean_state_agent",
+                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "state-agent",
+                "case_text": atom.get("check"), "status": outcome["status"],
+                "reasoning": (str(predicate.get("predicate") or "")[:300] + " -> "
+                              + str((predicate.get("evaluated") or {}).get("raw"))[:200]),
+                "judgment_completed": True, "unknown_reason": None,
+                "evidence_refs": [],
+                "evaluator_route": "lean_state_assertion",
+                "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
+                          "ledger": len((outcome.get("ledger") or {}).get("entries") or []),
+                          "predicate": predicate},
+            }
+    merged, _ = merge(results, decided, criteria=criteria)
+    summary = {**recovery_summary(results, merged, decided),
+               "state_agent_attempted": len(todo), "state_agent_reports": reports}
+    return merged, summary
+
+
+__all__ = [name for name in __all__ if name != "__all__"] + ["recover_state_agent",
+                                                             "state_agent_candidates",
+                                                             "STATE_AGENT_REASONS"]
+
+# --------------------------------------------------------------------------------------------
 # F3: atoms whose evidence is ONLY a rendered frame.
 #
 # 401 atoms (8.6%) by static triage. These have no state half to assert, so the failure mode is

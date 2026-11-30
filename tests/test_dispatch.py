@@ -24,10 +24,20 @@ def test_a_gap_is_reported_with_its_reason_not_counted_as_evaluable():
     plan = classify({}, rows, task="T999")
     assert plan.atoms == 3
     assert plan.evaluable() == 1
-    assert plan.buckets == {"state": ["a1"]}
+    # `state` routes to the agent with a HOST-evaluated predicate: the scripted state route
+    # produced 0 decisive verdicts on 12 atoms across four providers, so it is no longer the
+    # default -- but it stays reachable for a binding a fixed plan expresses better.
+    assert plan.buckets == {"state_agent": ["a1"]}
     # Both gaps keep a reason, because the reason is what an author must act on.
     assert "does not export lives" in " ".join(plan.gaps)
     assert any("IS the transition" in reason for reason in plan.gaps)
+
+
+def test_the_scripted_state_route_stays_reachable_but_is_not_the_default():
+    assert ROUTING["state"][0] == "state_agent"
+    assert ROUTING["state_scripted"][0] == "state"
+    plan = classify({}, [{"atom_id": "a1", "channel": "state_scripted", "why": "binding"}])
+    assert plan.buckets == {"state": ["a1"]}
 
 
 def test_an_unknown_shape_falls_back_to_a_gap_not_a_guess():

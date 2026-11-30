@@ -48,7 +48,12 @@ from pathlib import Path
 #   unwired      video-only atoms have no channel that can prove motion from a still frame.
 ROUTING = {
     "F6_static": ("static", "1.4% decisive (3/215); all 3 accurate; false-PASS rule removed", True),
-    "state": ("state", "80% decisive within the feasible subset; accuracy not yet measured", True),
+    # `state` now routes to the AGENT with a host-evaluated predicate. The scripted route stays
+    # reachable as `state_scripted` for the atoms a fixed plan is right for (a temporal or
+    # geometric binding the agent cannot express), but it is no longer the default: measured 0
+    # decisive on 12 atoms across four providers, with valid 2-3 KB plans returned every time.
+    "state": ("state_agent", "host-evaluated predicate; the model's own status is ignored", True),
+    "state_scripted": ("state", "0 decisive on T021/T026 (12 atoms, 4 providers)", True),
     "state+visual": ("visual_agent", "40% decisive on 10 attempts; PASSes need an evidence audit",
                      True),
     "F3_visual": ("f3", "361 truly frames-only atoms; agent + host audit, unproven", True),
@@ -235,6 +240,14 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
     if plan.buckets.get("state") and not skipped("state"):
         results, rep = await run_repeated("state", "scripted state assertion", recovery.recover,
                                           **common)
+        report.append(rep)
+    if plan.buckets.get("state_agent") and not skipped("state_agent"):
+        # No browser-driving plan is written here: the agent decides each step, and the HOST
+        # derives the verdict by evaluating the agent's predicate. A verdict this channel cannot
+        # mechanize stays UNKNOWN by construction, so it never publishes an opinion.
+        results, rep = await run_repeated("state_agent", "agent: host-evaluated predicate",
+                                          recovery.recover_state_agent,
+                                          shot_root=_sub(shot_root, "state-agent"), **common)
         report.append(rep)
     if plan.buckets.get("visual_agent") and not skipped("visual_agent"):
         results, rep = await run_repeated("visual_agent", "agent: state + screenshot",

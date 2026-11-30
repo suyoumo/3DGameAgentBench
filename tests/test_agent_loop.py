@@ -244,3 +244,182 @@ def test_an_audit_that_agrees_accepts_the_claim(tmp_path):
         atom={"check": "the stone glows"}, ledger=ledger,
         answer={"status": "PASS", "claim": "it glows", "cites": [looked.id]}))
     assert verdict["ok"] is True
+
+
+# --------------------------------------------------------------------------------------------
+# The host-evaluated predicate: the state half of "the host decides what counts as evidence".
+#
+# Before this existed, every state verdict was the MODEL's own claim. check_citations() proved a
+# reading existed and was untampered, never that its values supported the claim -- so
+# {"status":"PASS","cites":["L9"]} was accepted over a reading that said the opposite. For the
+# ~1,058 state-only atoms in the corpus that made the whole channel a narrative.
+# --------------------------------------------------------------------------------------------
+from app.services.lean_assertion.agent_loop import (assert_status, predicate_fields,  # noqa: E402
+                                                    trigger_is_required)
+
+
+def _evaluation(*, truthy, type_="boolean", ok=True, err=None):
+    return {"ok": ok, "truthy": truthy, "type": type_, "raw": str(truthy),
+            **({"err": err} if err else {})}
+
+
+def test_a_host_evaluated_true_predicate_is_a_PASS():
+    status, reason = assert_status(evaluation=_evaluation(truthy=True), absent=[],
+                                   vacuity=None, trigger_required=False,
+                                   fields=["charge"], expr="S.charge > 0.9")
+    assert (status, reason) == ("PASS", None)
+
+
+def test_a_host_evaluated_false_predicate_is_a_FAIL():
+    status, reason = assert_status(evaluation=_evaluation(truthy=False), absent=[],
+                                   vacuity=None, trigger_required=False,
+                                   fields=["charge"], expr="S.charge > 0.9")
+    assert (status, reason) == ("FAIL", None)
+
+
+def test_a_predicate_already_true_before_any_action_cannot_evidence_a_trigger():
+    """The vacuity probe: this is the false-PASS shape the state channel was built to avoid.
+
+    An atom whose trigger is "jump, then press K" cannot be established by a predicate that was
+    already true on a fresh page -- the action did not cause it.
+    """
+    status, reason = assert_status(
+        evaluation=_evaluation(truthy=True), absent=[],
+        vacuity=_evaluation(truthy=True), trigger_required=True,
+        fields=["phase"], expr="S.phase === 'ready'")
+    assert status == "UNKNOWN" and reason.startswith("predicate_already_held")
+
+
+def test_a_predicate_that_held_only_after_the_trigger_is_a_PASS():
+    status, reason = assert_status(
+        evaluation=_evaluation(truthy=True), absent=[],
+        vacuity=_evaluation(truthy=False), trigger_required=True,
+        fields=["phase"], expr="S.phase === 'battle'")
+    assert (status, reason) == ("PASS", None)
+
+
+def test_an_atom_with_no_trigger_may_assert_an_initial_state():
+    """A load-time atom legitimately holds before anything is pressed -- do not throw it away."""
+    assert trigger_is_required({"contract": {"input_or_trigger": "无"}}) is False
+    assert trigger_is_required({"contract": {"input_or_trigger": "起跳后按 K"}}) is True
+    assert trigger_is_required({"contract": {}}) is False
+
+
+def test_a_field_the_artifact_does_not_export_is_UNKNOWN_not_FAIL():
+    """FAIL would punish the implementation for the artifact's export gap."""
+    status, reason = assert_status(evaluation=_evaluation(truthy=False), absent=["ammo"],
+                                  vacuity=None, trigger_required=False,
+                                  fields=["ammo"], expr="S.ammo > 0")
+    assert status == "UNKNOWN" and reason.startswith("state_field_missing")
+
+
+def test_an_unevaluable_predicate_decides_nothing():
+    for evaluation in (_evaluation(truthy=False, ok=False, err="syntax: unexpected token"),
+                       _evaluation(truthy=False, type_="undefined")):
+        status, reason = assert_status(evaluation=evaluation, absent=[], vacuity=None,
+                                       trigger_required=False, fields=["x"], expr="S.x")
+        assert status == "UNKNOWN" and reason
+
+
+def test_a_predicate_that_never_touches_the_state_is_refused():
+    """`true` and `S.phase !== '__never__'` are constants dressed as checks."""
+    status, reason = assert_status(evaluation=_evaluation(truthy=True), absent=[],
+                                   vacuity=None, trigger_required=False,
+                                   fields=None, expr="true")
+    assert status == "UNKNOWN" and reason == "predicate_does_not_read_the_exported_state"
+
+
+def test_a_failed_vacuity_probe_does_not_silently_pass():
+    status, reason = assert_status(evaluation=_evaluation(truthy=True), absent=[],
+                                   vacuity={"ok": False, "err": "page died"},
+                                   trigger_required=True, fields=["phase"],
+                                   expr="S.phase === 'battle'")
+    assert status == "UNKNOWN" and reason.startswith("vacuity_probe_failed")
+
+
+def test_the_predicate_field_set_is_read_from_the_expression():
+    assert predicate_fields("S.charge >= 0.9 && S.phase === 'battle'") == ["charge", "phase"]
+    # A predicate that reaches the state dynamically cannot be projected: refusing is the only
+    # safe answer, because a projected snapshot would make the predicate read undefined.
+    assert predicate_fields("Object.keys(S).length > 3") is None
+
+
+# --------------------------------------------------------------------------------------------
+# `source`: the evidence kind that had no representation at all.
+#
+# Measured over the corpus: {image, source, state} is 1,043 of 4,739 atoms (22%), the single
+# largest combination. LEDGER_KIND had no entry for `source`, so a citation could never satisfy
+# that route and no agent action could change the outcome -- a structural hole, not a miss.
+# --------------------------------------------------------------------------------------------
+from app.services.lean_assertion.agent_loop import read_source  # noqa: E402
+
+
+def test_an_atom_demanding_source_can_now_be_satisfied(tmp_path):
+    atom = {"contract": {"evidence": [{"kind": "image"}, {"kind": "source"},
+                                      {"kind": "state"}]}}
+    assert required_evidence_routes(atom) == [{"screenshot", "source", "read"}]
+    artifact = tmp_path / "index.html"
+    artifact.write_text("<script>\nconst serveCharge = 0;\n</script>\n", encoding="utf-8")
+    ledger = Ledger()
+    read = ledger.add("read", 20, {"serve_charge": 0})
+    shot = tmp_path / "s.png"
+    shot.write_bytes(b"png")
+    image = ledger.add("screenshot", 20, str(shot))
+    # Before `source` existed this could never pass: no ledger kind mapped to it.
+    assert check_citations(ledger, [read.id, image.id], atom=atom)["ok"] is False
+    src = ledger.add("source", 20, read_source(artifact, "serveCharge"))
+    assert check_citations(ledger, [read.id, image.id, src.id], atom=atom)["ok"] is True
+
+
+def test_the_source_read_returns_the_artifacts_own_numbered_lines(tmp_path):
+    artifact = tmp_path / "index.html"
+    artifact.write_text("one\ntwo\nconst KEY = 'k';\nfour\n", encoding="utf-8")
+    found = read_source(artifact, "KEY =", context=1)
+    assert found["file"] == "index.html" and found["matches"] == 1
+    assert found["hits"] == [["2: two", "3: const KEY = 'k';", "4: four"]]
+    assert found["total_lines"] == 4
+
+
+def test_a_source_pattern_that_matches_nothing_says_so(tmp_path):
+    artifact = tmp_path / "index.html"
+    artifact.write_text("<script>let x = 1;</script>", encoding="utf-8")
+    found = read_source(artifact, "nonexistent_symbol")
+    assert found["matches"] == 0 and found["note"] == "no line matched the pattern"
+
+
+def test_a_bad_regex_is_a_named_error_not_a_silent_empty_result(tmp_path):
+    """An empty result would read as "the source does not contain it" -- a false FAIL."""
+    artifact = tmp_path / "index.html"
+    artifact.write_text("<script>x</script>", encoding="utf-8")
+    found = read_source(artifact, "([unclosed")
+    assert found["searchable"] is False and "regex" in found["error"]
+
+
+def test_source_reads_survive_bytes_that_are_not_utf8(tmp_path):
+    artifact = tmp_path / "index.html"
+    artifact.write_bytes(b"<script>\xff\xfe let x = 1;</script>")
+    found = read_source(artifact, r"let x")
+    assert found["matches"] == 1
+
+
+def test_a_state_only_answer_that_skipped_the_predicate_cannot_publish_a_verdict():
+    """The predicate tool is not optional for a state-only atom.
+
+    Measured hole: `answer` with a state citation was accepted as PASS/FAIL on any value at all.
+    The gate is checked here on the exit rule itself, because the executor needs a browser to run.
+    """
+    from app.services.lean_assertion.agent_loop import _is_state_only
+
+    state_only = {"contract": {"evidence": [{"kind": "state"}]}}
+    state_and_frame = {"contract": {"evidence": [{"kind": "state"}, {"kind": "image"}]}}
+    alternatives = {"contract": {"evidence": [{"kind": "state"}],
+                                 "evidence_any_of": [[{"kind": "state"}],
+                                                     [{"kind": "image"}, {"kind": "state"}]]}}
+    assert _is_state_only(state_only, None) is True
+    # A frame-bearing atom is not downgraded: its claim is audited against the cited pixels.
+    assert _is_state_only(state_and_frame, None) is False
+    # One route is frames-free and another is not: the frame-bearing route keeps the visual audit,
+    # so a PASS from it is still checkable and must not be thrown away.
+    assert _is_state_only(alternatives, None) is False
+    assert _is_state_only(None, ["state"]) is True
+    assert _is_state_only(None, ["state", "image"]) is False

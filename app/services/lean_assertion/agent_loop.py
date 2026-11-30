@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from app.services.lean_assertion import parse_model_json
 import json
+import re
 import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -33,7 +34,13 @@ from pathlib import Path
 # What the host accepts as evidence, per kind. An atom declares one or more kinds; a citation is
 # only usable for a kind the ledger entry actually carries.
 LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
-               "geometry": "read", "video": "screenshot", "audio": "screenshot"}
+               "geometry": "read", "video": "screenshot", "audio": "screenshot",
+               # `source` and `code` had NO ledger representation, so an atom demanding
+               # {image, source, state} -- 1,043 of the corpus's 4,739 atoms, 22% -- could never
+               # satisfy its route in this channel no matter what the agent did. A source
+               # observation is host-read from the artifact's own bytes, so it is as
+               # unfabricatable as a screenshot.
+               "source": "source", "code": "source"}
 
 
 @dataclass
@@ -177,7 +184,7 @@ def check_citations(ledger: Ledger, cites, atom: dict | None = None,
 AGENT_SYSTEM_PROMPT = """You drive a browser game to reach a target state, then answer whether a
 specific condition holds there. You act in small steps and SEE the result of every step.
 
-You have exactly four tools. Each returns a ledger id and what the host observed:
+Every tool returns a ledger id and what the host observed:
 
   step(n)               advance n frames (the host owns the clock; the game only moves when you do)
   keys([...], frames)   hold these keys for that many frames, then release
@@ -196,11 +203,35 @@ Reply with ONE JSON action per turn:
   {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
   {"tool": "hints"}                                    the key prompts the game displays on screen
   {"tool": "listeners"}                                which key names the game's code listens for
+  {"tool": "source", "pattern": "serve_charge", "context": 4}
+                                                       HOST-read lines from the artifact's own
+                                                       bytes (regex; numbered, unedited)
   {"tool": "answer", "status": "PASS" | "FAIL" | "UNKNOWN",
    "claim": "one sentence", "cites": ["L3", "L7"]}
   {"tool": "verdict", "status": "PASS" | "FAIL" | "UNKNOWN",
    "claim": "what the cited frame shows, in one sentence",
    "cites": ["L3"]}                                   answer a purely visual requirement
+  {"tool": "assert", "expr": "S.charge >= 0.9", "claim": "one sentence", "cites": ["L9"]}
+
+WHEN THE REQUIREMENT IS A STATE CONDITION, USE `assert`, NOT `answer`. `assert` is the only way
+to get a decisive state verdict: YOU write the predicate, the HOST evaluates it in the live page
+and derives PASS/FAIL from the value, ignoring any status you write yourself. An `answer` that
+only cites a state reading is treated as an unproven narrative.
+
+`expr` is a JavaScript expression over `S`, the artifact's exported state -- exactly the field
+names your `read` calls return. Examples:
+  "S.phase === 'battle' && S.enemies.length === 0"
+  "S.score >= 3 && S.lives === 1"
+  "S.ball.y < 0.5 && Math.abs(S.ball.vx) < 0.01"
+
+The host refuses a predicate in these cases, and the refusal arrives as a note you should act on:
+  - it already holds on a fresh page before any action, while the atom names a trigger: then it
+    cannot show what the trigger did. Perform the trigger first, then assert.
+  - it names a field the artifact does not export (you get `fields_absent` back: read the real
+    field names and try again).
+  - it errors, or returns undefined.
+Do not write a predicate that is true no matter what (`true`, `S.phase !== '__never__'`): the host
+checks and refuses it, and it is not evidence of anything.
 
 The atom below declares which kinds of evidence it needs. Your citations must cover ALL of them
 in one route: an atom that needs a state reading AND a visible confirmation cannot be answered
@@ -374,6 +405,97 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
 __all__ = ["Entry", "Ledger", "check_citations", "render_observation", "AGENT_SYSTEM_PROMPT",
            "LEDGER_KIND"]
 
+# --------------------------------------------------------------------------------------------
+# The host-evaluated predicate: the missing half of "the host decides what counts as evidence".
+#
+# Measured hole: every state verdict this channel produced was the MODEL's own claim. Citations
+# proved that a state reading existed and was untampered, never that its values supported the
+# claim -- so `{"status":"PASS","cites":["L9"]}` passed on a reading that said the opposite. For
+# ~1,058 state-only atoms that made the whole channel a narrative.
+#
+# `assert` closes it: the model writes a predicate over the exported state, the HOST evaluates it
+# in the live page, and the verdict is the host's return value rather than the model's opinion.
+# --------------------------------------------------------------------------------------------
+PREDICATE_JS = r"""
+((expr) => {
+  const S = window.__arena_state;
+  if (!S || typeof S !== 'object') return {ok: false, err: 'the artifact exports no state'};
+  let f;
+  try { f = new Function('S', 'return (' + expr + '\n);'); }
+  catch (e) { return {ok: false, err: 'syntax: ' + String(e).slice(0, 200)}; }
+  let v;
+  try { v = f(S); } catch (e) { return {ok: false, err: 'runtime: ' + String(e).slice(0, 200)}; }
+  // Boolean-ness is decided by JS, not by a `=== true` test: `S.phase = 'battle'` is a legitimate
+  // predicate, and the shared eval_expr.js shape reports it as false.
+  const type = v === null ? 'null' : typeof v;
+  let raw;
+  try { raw = (type === 'object') ? JSON.stringify(v).slice(0, 300) : String(v); }
+  catch (e) { raw = 'unserialisable'; }
+  return {ok: true, truthy: !!v, type, raw};
+})
+"""
+
+
+async def _evaluate_predicate(page, expr: str) -> dict:
+    """Evaluate one predicate in the page; never raises."""
+    try:
+        outcome = await page.evaluate(PREDICATE_JS, expr)
+    except Exception as error:  # noqa: BLE001 - an unevaluable predicate decides nothing
+        return {"ok": False, "err": f"{type(error).__name__}: {error}"[:200]}
+    return outcome if isinstance(outcome, dict) else {"ok": False, "err": "no result"}
+
+
+def predicate_fields(expr: str) -> list[str] | None:
+    """Top-level state fields the predicate names, or None when they cannot be established."""
+    from app.services.lean_assertion.state_pass import projected_fields
+    return projected_fields({"assert_js": expr})
+
+
+def trigger_is_required(atom: dict | None) -> bool:
+    """Does this atom name an input/trigger that a PASS must be attributed to?
+
+    An atom about the state at load time legitimately holds before anything is pressed; one that
+    says "after jumping, press K" does not. Without this distinction the vacuity probe would throw
+    away every initial-state atom.
+    """
+    contract = (atom or {}).get("contract") or {}
+    text = str(contract.get("input_or_trigger") or (atom or {}).get("input_or_trigger") or "").strip()
+    if not text:
+        return False
+    return text.lower() not in {"无", "none", "n/a", "na", "-", "无需输入", "无输入"}
+
+
+def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr):
+    """Turn a host evaluation into a verdict, refusing every way it can be vacuous.
+
+    Returns ``(status, unknown_reason)``. The refusals are the point:
+
+      * a predicate that errored, or that read a field the artifact does not export, decides
+        nothing -- a missing field must never be reported as FAIL, which would punish the
+        implementation for the artifact's export gap;
+      * a predicate that names no state field is a constant dressed as a check;
+      * a predicate already true on a fresh page BEFORE any action cannot evidence what the
+        atom's trigger did, so a PASS from one is exactly the false PASS this probe exists for.
+    """
+    if not evaluation.get("ok"):
+        return "UNKNOWN", f"predicate_error: {str(evaluation.get('err'))[:160]}"
+    if evaluation.get("type") == "undefined":
+        return "UNKNOWN", "predicate_returned_undefined"
+    if absent:
+        return "UNKNOWN", "state_field_missing: " + ", ".join(absent)
+    if not fields and not re.search(r"\bS\b", expr):
+        return "UNKNOWN", "predicate_does_not_read_the_exported_state"
+    if evaluation.get("truthy"):
+        if trigger_required:
+            if not isinstance(vacuity, dict) or not vacuity.get("ok"):
+                return "UNKNOWN", ("vacuity_probe_failed: "
+                                   + str((vacuity or {}).get("err"))[:120])
+            if vacuity.get("truthy"):
+                return "UNKNOWN", ("predicate_already_held: true on a fresh page before any "
+                                   "action, so it cannot evidence this atom's trigger")
+        return "PASS", None
+    return "FAIL", None
+
 
 # --------------------------------------------------------------------------------------------
 # The executor. One page, hard budgets, every action through the ledger.
@@ -529,6 +651,25 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 entry = ledger.add("read", frame, values or {})
                 return entry
 
+            async def vacuity_probe(expr):
+                """Evaluate the predicate on a FRESH page that has performed no action at all.
+
+                A predicate already true here cannot be evidence of what the atom's trigger did.
+                One extra page in the same context -- no second browser, no second server, and the
+                page is closed immediately.
+                """
+                probe = await context.new_page()
+                try:
+                    await probe.goto(url, wait_until="load", timeout=30000)
+                    await settle(probe)
+                    await probe.evaluate("window.__step(20)")
+                    return await _evaluate_predicate(probe, expr)
+                finally:
+                    try:
+                        await probe.close()
+                    except Exception:  # noqa: BLE001 - a probe page that is already gone is fine
+                        pass
+
             while used["turns"] < budget["max_turns"]:
                 used["turns"] += 1
                 left = {"turns": budget["max_turns"] - used["turns"],
@@ -613,6 +754,56 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         fields = [str(f) for f in (action.get("fields") or [])][:20]
                         entry = await do_read(fields)
                         last_results.append(entry.public())
+                    elif tool == "assert":
+                        # The host evaluates the predicate itself; the model's `status` is ignored.
+                        # This is the only way to a decisive state verdict, so a channel that
+                        # self-reports is structurally unable to publish one.
+                        expr = str(action.get("expr") or "").strip()
+                        cites = action.get("cites") or []
+                        if not expr:
+                            last_results.append({"rejected": "assert needs an `expr`, a JS "
+                                                            "predicate over the exported state"})
+                        else:
+                            wanted = predicate_fields(expr)
+                            try:
+                                live_keys = set(await page.evaluate(
+                                    "() => Object.keys(window.__arena_state || {})"))
+                            except Exception:  # noqa: BLE001
+                                live_keys = set()
+                            absent = sorted(f for f in (wanted or []) if f not in live_keys)
+                            now = await _evaluate_predicate(page, expr)
+                            needs_trigger = trigger_is_required(atom)
+                            vacuity = await vacuity_probe(expr) if needs_trigger else None
+                            status, unknown_reason = assert_status(
+                                evaluation=now, absent=absent, vacuity=vacuity,
+                                trigger_required=needs_trigger, fields=wanted, expr=expr)
+                            citation_check = check_citations(ledger, cites, atom=atom,
+                                                             required_kinds=required_kinds)
+                            record = {"predicate": expr[:400], "referenced_fields": wanted,
+                                      "fields_absent": absent, "evaluated": now,
+                                      "vacuity_probe": vacuity, "status": status,
+                                      "unknown_reason": unknown_reason,
+                                      "citations_ok": citation_check["ok"],
+                                      "citations_why": citation_check["why"]}
+                            last_results.append(record)
+                            if status in {"PASS", "FAIL"} and citation_check["ok"]:
+                                answer = {"status": status,
+                                          "claim": str(action.get("claim") or "")[:1000],
+                                          "cites": cites,
+                                          "verdict_basis": "host_evaluated_predicate",
+                                          "predicate": record}
+                                break
+                            if status == "UNKNOWN":
+                                last_results.append({
+                                    "note": "the host did not accept a verdict from this "
+                                            "predicate: " + str(unknown_reason)[:200]
+                                            + ". Change the predicate, or take the action the "
+                                              "atom's trigger names and assert again."})
+                            elif not citation_check["ok"]:
+                                last_results.append({
+                                    "note": "the predicate decided, but your citations do not "
+                                            "cover the evidence this atom requires: "
+                                            + citation_check["why"][:200]})
                     elif tool == "step":
                         frames = min(int(action.get("frames") or 1), max(0, left["frames"]))
                         await page.evaluate(f"window.__step({frames})")
@@ -659,6 +850,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         names = await _game_listeners(page)
                         entry = ledger.add("read", frame, {"source_key_names": names})
                         last_results.append(entry.public())
+                    elif tool == "source":
+                        # Host reads the artifact's own bytes. `pattern` is a regex; the host
+                        # returns the real numbered lines, so a citation points at text the
+                        # artifact ships rather than at what the model believes it ships.
+                        found = read_source(entry_path, str(action.get("pattern") or ""),
+                                            context=int(action.get("context") or 3))
+                        entry = ledger.add("source", frame, found)
+                        last_results.append(entry.public())
                     elif tool == "look":
                         if used["screenshots"] >= budget["max_screenshots"]:
                             last_results.append({"rejected": "screenshot budget exhausted"})
@@ -699,10 +898,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool != "answer":
+                if tool not in {"answer", "source"}:
                     # Every action's result includes what the state looks like now. An agent that
                     # must remember to ask will not ask: measured, it pressed Enter twenty times
-                    # with no visible feedback between presses.
+                    # with no visible feedback between presses. `source` is excluded because a
+                    # source reading cannot change the game's state, and the extra read would
+                    # crowd the source excerpt out of the next turn's context.
                     try:
                         probe_fields = _watch_fields(target, action)
                         observed = await do_read(probe_fields)
@@ -730,16 +931,106 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         if fallback is not None:
             answer = fallback
     check = check_citations(ledger, answer["cites"], atom=atom, required_kinds=required_kinds)
-    return {"status": answer["status"] if check["ok"] else "UNKNOWN",
+    mechanized = answer.get("verdict_basis") == "host_evaluated_predicate"
+    # One exit gate, so no caller has to remember it: when an atom's evidence is exported state and
+    # the answer did not come from a predicate the HOST evaluated, a decisive status is the model's
+    # opinion and is downgraded here. This is the whole reason the channel exists -- before it,
+    # `{"status":"PASS","cites":["L9"]}` was accepted over a reading saying the opposite, for every
+    # one of the ~1,058 state-only atoms in the corpus.
+    state_only = _is_state_only(atom, required_kinds)
+    unmechanized = state_only and answer["status"] in {"PASS", "FAIL"} and not mechanized
+    status = answer["status"] if check["ok"] else "UNKNOWN"
+    if unmechanized:
+        status = "UNKNOWN"
+    why = None if check["ok"] else check["why"]
+    if unmechanized:
+        # Kept separate from `unsubstantiated_because`: the citations WERE valid, so this is not
+        # an evidence problem. It is the shape of the claim that is unusable.
+        why = ("state-only atom answered without a host-evaluated predicate: the status was the "
+               "model's own reading of the values, which is not checkable after the fact")
+    return {"status": status,
             "claim": answer["claim"], "cites": answer["cites"],
-            "substantiated": check["ok"], "unsubstantiated_because": None if check["ok"] else check["why"],
+            "substantiated": check["ok"], "unsubstantiated_because": why,
+            # "mechanized" is the difference between a verdict and an opinion: it is True only
+            # when the HOST evaluated a predicate and derived the status from its return value.
+            "mechanized": mechanized,
+            "verdict_basis": answer.get("verdict_basis"),
+            "predicate": answer.get("predicate"),
             "ledger": ledger.to_json(), "budget_used": used, "budget": budget,
             "turns": used["turns"], "error": error, "transcript": transcript,
             "screenshots": [e.payload for e in ledger.entries if e.kind == "screenshot"]}
 
 
+def _is_state_only(atom, required_kinds) -> bool:
+    """Is exported state the only thing this atom's evidence route can carry?
+
+    An atom that also demands a frame keeps the visual audit path: its PASS is checked against
+    pixels, so it is not a bare narrative. Only the state-and-nothing-else case needs a
+    host-evaluated predicate to mean anything.
+    """
+    routes = required_evidence_routes(atom) if atom is not None else (
+        [{LEDGER_KIND.get(k, k) for k in (required_kinds or [])}] if required_kinds else [])
+    if not routes:
+        return False
+    visual = {"screenshot"}
+    return all("read" in route and not (route & visual) for route in routes)
+
+
 def _safe(label: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in label)[:40]
+
+
+SOURCE_WINDOW = 400          # lines returned per source observation
+_TAG_OR_SCRIPT = re.compile(r"<script\b", re.IGNORECASE)
+
+
+def read_source(entry_path, pattern: str, *, context: int = 3, max_matches: int = 8) -> dict:
+    """Host read of the artifact's OWN bytes, optionally filtered by a regex.
+
+    Returns ``{file, lines, matches, total_lines, searchable}``. This is deliberately not a page
+    read: the agent must cite the artifact as shipped, and a value the page computed at runtime
+    is not the source. Encoding is replaced rather than raised on -- a single-file game can carry
+    arbitrary bytes, and a decode error must not be reported as "the source says nothing".
+    """
+    from pathlib import Path as _Path
+
+    path = _Path(entry_path)
+    try:
+        raw = path.read_bytes()
+    except Exception as error:  # noqa: BLE001 - an unreadable artifact is a named gap
+        return {"error": f"{type(error).__name__}: {error}"[:200], "searchable": False}
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    compiled = None
+    if pattern:
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE)
+        except re.error as error:
+            return {"error": f"pattern is not a valid regex: {error}", "searchable": False,
+                    "total_lines": len(lines)}
+    if compiled is None:
+        window = lines[:SOURCE_WINDOW]
+        return {"file": path.name, "lines": _numbered(window, 1), "matches": 0,
+                "total_lines": len(lines), "searchable": bool(_TAG_OR_SCRIPT.search(text)),
+                "note": "no pattern given: the first " + str(len(window)) + " lines"}
+    hits, seen = [], set()
+    for index, line in enumerate(lines, 1):
+        if not compiled.search(line):
+            continue
+        low, high = max(1, index - context), min(len(lines), index + context)
+        if any(number in seen for number in range(low, high + 1)):
+            continue
+        seen.update(range(low, high + 1))
+        hits.append(_numbered(lines[low - 1:high], low))
+        if len(hits) >= max_matches:
+            break
+    return {"file": path.name, "matches": len(hits), "hits": hits, "total_lines": len(lines),
+            "searchable": bool(_TAG_OR_SCRIPT.search(text)),
+            **({"note": "no line matched the pattern"} if not hits else {})}
+
+
+def _numbered(window, first: int) -> list[str]:
+    return [f"{first + offset}: {line[:300]}" for offset, line in enumerate(window)]
 
 
 def _loads(text):

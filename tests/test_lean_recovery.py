@@ -595,3 +595,104 @@ def test_a_lean_visual_verdict_publishes_no_fabricated_evidence_refs():
 
     # Nothing in the visual path may invent one of these names as its evidence.
     assert "lean-visual-trace" not in LEAN_TRACE_RECORDS
+
+
+# --------------------------------------------------------------------------------------------
+# The state-agent channel: state atoms decided by a HOST-EVALUATED predicate.
+#
+# Measured before this existed: the scripted state route produced 0 decisive verdicts on 12 atoms
+# across four providers (valid 2-3 KB plans every time), and the agent route it fed accepted the
+# MODEL's status after checking only that a state reading had been cited. The combination meant
+# ~1,058 state atoms could only ever be answered with an opinion.
+# --------------------------------------------------------------------------------------------
+def _state_atom_spec(*, kinds, routes=None, trigger="起跳后按 K 吊球"):
+    spec = specification(cases=["only"], visual=False)
+    parent = spec["detailed_rubrics"]["rubrics"][0]
+    atom = parent["atoms"][0]
+    contract = atom["contract"]
+    contract["evidence"] = [{"kind": kind} for kind in kinds]
+    if routes:
+        contract["evidence_any_of"] = [[{"kind": kind} for kind in route] for route in routes]
+    contract["input_or_trigger"] = trigger
+    return spec
+
+
+def test_the_state_agent_owns_atoms_a_state_read_can_settle():
+    spec = _state_atom_spec(kinds=["state"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    found = recovery.state_agent_candidates(spec, rows)
+    assert [row[1] for row in found] == ["C1.a1"]
+    assert found[0][4]["check"] and found[0][4]["contract"]["input_or_trigger"]
+
+
+def test_the_state_agent_refuses_an_atom_that_demands_audio():
+    """A still frame at a recorded moment cannot prove a sound; a text read cannot either."""
+    spec = _state_atom_spec(kinds=["state", "audio"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    assert recovery.state_agent_candidates(spec, rows) == []
+
+
+def test_the_state_agent_refuses_pure_source_and_pure_visual_atoms():
+    for kinds in (["source"], ["image"], ["code"]):
+        spec = _state_atom_spec(kinds=kinds)
+        rows = judged_rows(spec, ["UNKNOWN"])
+        assert recovery.state_agent_candidates(spec, rows) == [], kinds
+
+
+def test_the_state_agent_accepts_a_state_plus_image_route():
+    spec = _state_atom_spec(kinds=["state", "image"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    assert [row[1] for row in recovery.state_agent_candidates(spec, rows)] == ["C1.a1"]
+
+
+def test_a_decisive_case_is_never_offered_to_the_state_agent():
+    spec = _state_atom_spec(kinds=["state"])
+    rows = judged_rows(spec, ["PASS"])
+    assert recovery.state_agent_candidates(spec, rows) == []
+
+
+def test_an_unmechanized_state_verdict_is_not_published(monkeypatch):
+    """The hole this channel exists to close: a model-declared PASS must not leave the channel.
+
+    Before this, run_agent accepted {"status":"PASS"} citing any state reading: the citation proved
+    the reading existed and was untampered, never that its values supported the claim.
+    """
+    spec = _state_atom_spec(kinds=["state"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+
+    async def fake_run_agent(**kwargs):
+        return {"status": "PASS", "claim": "the model says so", "cites": ["L1"],
+                "substantiated": True, "unsubstantiated_because": None,
+                "mechanized": False, "verdict_basis": None, "predicate": None,
+                "turns": 3, "ledger": {"entries": []}, "transcript": []}
+
+    monkeypatch.setattr("app.services.lean_assertion.agent_loop.run_agent", fake_run_agent)
+    merged, summary = asyncio.run(recovery.recover_state_agent(
+        results=rows, specification=spec, criteria=criteria(spec), source=Path("."),
+        entry="index.html", task_prompt="T", model_call=None, harness_id="h"))
+    assert merged[0]["scene_status"] == "UNKNOWN"   # unchanged
+    assert summary["state_agent_attempted"] == 1
+    report = summary["state_agent_reports"][0]
+    assert report["status"] == "PASS" and report["mechanized"] is False
+
+
+def test_a_mechanized_state_verdict_is_published(monkeypatch):
+    spec = _state_atom_spec(kinds=["state"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+
+    async def fake_run_agent(**kwargs):
+        return {"status": "FAIL", "claim": "charge never reaches 0.9", "cites": ["L4"],
+                "substantiated": True, "unsubstantiated_because": None,
+                "mechanized": True, "verdict_basis": "host_evaluated_predicate",
+                "predicate": {"predicate": "S.charge >= 0.9", "status": "FAIL",
+                              "unknown_reason": None, "evaluated": {"raw": "false"}},
+                "turns": 5, "ledger": {"entries": []}, "transcript": []}
+
+    monkeypatch.setattr("app.services.lean_assertion.agent_loop.run_agent", fake_run_agent)
+    merged, summary = asyncio.run(recovery.recover_state_agent(
+        results=rows, specification=spec, criteria=criteria(spec), source=Path("."),
+        entry="index.html", task_prompt="T", model_call=None, harness_id="h"))
+    part = merged[0]["diagnostics"][0]
+    assert part["status"] == "FAIL"
+    assert part["agent"]["predicate"]["predicate"] == "S.charge >= 0.9"
+    assert merged[0]["scene_status"] == "FAIL"
