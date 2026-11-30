@@ -18,8 +18,14 @@ def test_the_atoms_own_contract_decides_what_evidence_is_required():
                                       "evidence_any_of": [[{"kind": "image"}], [{"kind": "geometry"}]]}}
     assert required_evidence_routes(state_only) == [{"read"}]
     assert required_evidence_routes(both) == [{"read", "screenshot"}]
-    # Common evidence is mandatory in every route; the alternatives choose the rest.
-    assert required_evidence_routes(with_alternatives) == [{"read", "screenshot"}, {"read"}]
+    # `geometry` is NOT a read: mapping it there let a plain field read satisfy an atom that asks
+    # for the scene graph, and this codebase has no geometry probe to produce one.
+    geometry = {"contract": {"evidence": [{"kind": "geometry"}]}}
+    assert required_evidence_routes(geometry) == [{"geometry_probe"}]
+    # Common evidence is mandatory in every route; the alternatives choose the rest. A geometry
+    # alternative adds `geometry_probe`, not another read.
+    assert required_evidence_routes(with_alternatives) == [{"read", "screenshot"},
+                                                           {"geometry_probe", "read"}]
 
 
 def test_a_state_read_cannot_answer_an_atom_that_also_demands_a_screenshot(tmp_path):

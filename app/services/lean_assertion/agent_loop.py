@@ -34,7 +34,14 @@ from pathlib import Path
 # What the host accepts as evidence, per kind. An atom declares one or more kinds; a citation is
 # only usable for a kind the ledger entry actually carries.
 LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
-               "geometry": "read", "video": "screenshot", "audio": "screenshot",
+               # `geometry` used to map onto `read`, which made a state reading satisfy an atom
+               # that asks for the SCENE GRAPH: measured, `{geometry}` and `{state, geometry}`
+               # routes both collapsed to `{"read"}`, so a plain field read passed the citation
+               # gate for 678 of 1,174 geometry atoms (57.8%) that this channel then claimed and
+               # could not actually evidence. There is no geometry probe in this codebase, so the
+               # honest mapping is "no channel" -- those atoms report a gap instead of being
+               # satisfied by something that is not the evidence they ask for.
+               "geometry": "geometry_probe", "video": "screenshot", "audio": "screenshot",
                # `source` and `code` had NO ledger representation, so an atom demanding
                # {image, source, state} -- 1,043 of the corpus's 4,739 atoms, 22% -- could never
                # satisfy its route in this channel no matter what the agent did. A source
@@ -1256,8 +1263,11 @@ def _is_state_only(atom, required_kinds) -> bool:
         [{LEDGER_KIND.get(k, k) for k in (required_kinds or [])}] if required_kinds else [])
     if not routes:
         return False
-    visual = {"screenshot"}
-    return all("read" in route and not (route & visual) for route in routes)
+    # "Only state can carry this" means EVERY route is exactly a read. Excluding screenshots was
+    # not enough: `{geometry, state}` collapsed to `{read, geometry_probe}`, and the old test
+    # (`"read" in route and no screenshot`) called that state-only, so the channel claimed an atom
+    # whose contract also demands the scene graph and could never evidence it.
+    return all(route == {"read"} for route in routes)
 
 
 def _safe(label: str) -> str:

@@ -652,11 +652,22 @@ def test_the_state_agent_refuses_an_atom_that_also_needs_a_frame():
     assert recovery.state_agent_candidates(spec, rows) == []
 
 
-def test_a_state_only_atom_whose_only_route_is_state_is_still_accepted():
-    spec = _state_atom_spec(kinds=["state", "geometry"])
-    rows = judged_rows(spec, ["UNKNOWN"])
-    # geometry maps onto a plain state read, so this route is still state-only.
-    assert [row[1] for row in recovery.state_agent_candidates(spec, rows)] == ["C1.a1"]
+def test_a_geometry_atom_is_not_state_only():
+    """`geometry` used to map onto `read`, so `{state, geometry}` looked like a state-only atom.
+
+    It is not: the contract demands the scene graph, a plain field read cannot supply it, and
+    there is no geometry probe in this codebase. Measured over the corpus, that mapping let a
+    state reading satisfy 678 of 1,174 geometry atoms (57.8%) -- atoms this channel then claimed
+    and could never actually evidence.
+    """
+    from app.services.lean_assertion.agent_loop import _is_state_only
+
+    for kinds in (["geometry"], ["state", "geometry"], ["geometry", "image"]):
+        spec = _state_atom_spec(kinds=kinds)
+        rows = judged_rows(spec, ["UNKNOWN"])
+        atom = {"contract": {"evidence": [{"kind": kind} for kind in kinds]}}
+        assert _is_state_only(atom, None) is False, kinds
+        assert recovery.state_agent_candidates(spec, rows) == [], kinds
 
 
 def test_a_decisive_case_is_never_offered_to_the_state_agent():
