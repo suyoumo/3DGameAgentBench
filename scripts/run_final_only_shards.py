@@ -24,8 +24,23 @@ QUOTA_MARKERS = ("usage limit", "quota", "insufficient", "余额")
 # The provider rejecting the harness model name is a configuration fault, not a game verdict:
 # stop the driver instead of writing one bogus "unmeasurable" report per shard.
 MODEL_REJECTION = ("supported api model names are",)
+# A fingerprint the Arena cannot attest is a broken deployment, not a game verdict: the whole
+# queue would otherwise burn through every shard in minutes with four-second failures.
+EVALUATOR_MISMATCH = ("does not attest to a valid evaluator fingerprint",
+                      "evaluator code mismatch",
+                      "evaluator files changed since startup")
 STOP = threading.Event()
 REPO = Path(__file__).resolve().parents[1]
+
+
+def stop_reason(text: str) -> str | None:
+    """Why a shard log means the batch must stop instead of continuing to the next shard."""
+    lowered = text.lower()
+    if any(marker in lowered for marker in MODEL_REJECTION):
+        return "provider_model_error"
+    if any(marker in lowered for marker in EVALUATOR_MISMATCH):
+        return "evaluator_mismatch"
+    return None
 
 
 def heal(spec_root: Path) -> dict:
@@ -104,18 +119,19 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
     started = time.time()
     with log.open("w") as stream:
         code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT).returncode
-    text = log.read_text(errors="replace")[-4000:].lower()
-    if any(marker in text for marker in MODEL_REJECTION):
+    text = log.read_text(errors="replace")[-4000:]
+    reason = stop_reason(text)
+    if reason is not None:
         # Keep the shard retryable: the work never started, so the report must not become final.
         rejected = report_path(shard, provider)
         if rejected.is_file() and status_of(shard, provider) not in {"completed", "failed"}:
             rejected.unlink()
         STOP.set()
-        print(json.dumps({"stopped": "provider rejects the harness model name", "shard": shard.name},
-                         ensure_ascii=False), flush=True)
+        print(json.dumps({"stopped": reason, "shard": shard.name}, ensure_ascii=False), flush=True)
         return {"task": task, "model": model, "provider": provider or "default",
-                "parent": shard.name, "exit": code, "status": "provider_model_error",
+                "parent": shard.name, "exit": code, "status": reason,
                 "seconds": round(time.time() - started)}
+    text = text.lower()
     if any(marker in text for marker in QUOTA_MARKERS):
         # Stop spending a provider whose credit is gone; a human swaps the key and relaunches.
         STOP.set()

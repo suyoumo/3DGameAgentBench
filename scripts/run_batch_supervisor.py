@@ -89,17 +89,22 @@ def reap_orphans() -> int:
     return killed
 
 
-def sweep(spec_root: Path, provider: str) -> int:
+def sweep(spec_root: Path, provider: str, *, live_minutes: int = 30) -> int:
     """Drop this provider's stale reports so an interrupted run is retried next cycle.
 
     Scoped to `report_<provider>` so a concurrent session's in-flight reports are never touched.
+    A report rewritten within `live_minutes` belongs to a run that is still going: it is skipped
+    even when its status looks unfinished, because deleting it would strand a healthy shard.
     """
     from scripts.heal_shard_reports import is_stale
     removed = 0
+    cutoff = time.time() - live_minutes * 60
     for pattern in (f"*/*/parent_shards/*/report_{provider}/*.json",
                     f"*/*/parent_shards/*/atom_splits/*/*/report_{provider}/*.json"):
         for path in spec_root.glob(pattern):
             if ".specifications" in path.as_posix():
+                continue
+            if path.stat().st_mtime > cutoff:
                 continue
             try:
                 document = json.loads(path.read_text())
