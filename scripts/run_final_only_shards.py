@@ -16,7 +16,7 @@ import sys
 import threading
 import zlib
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 FINAL_STATUSES = {"completed", "unmeasurable", "failed", "cancelled"}
@@ -217,7 +217,11 @@ def main() -> None:
 
     results = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for outcome in pool.map(guarded, pending):
+        # Report each shard as it finishes. A strict in-order map hid finished work behind one
+        # slow head shard for hours, which made a healthy lane look dead.
+        futures = [pool.submit(guarded, shard) for shard in pending]
+        for future in as_completed(futures):
+            outcome = future.result()
             results.append(outcome)
             print(json.dumps(outcome, ensure_ascii=False), flush=True)
     label = args.provider or "default"
