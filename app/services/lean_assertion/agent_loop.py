@@ -932,7 +932,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                "including any key prompts or instructions printed "
                                                "on screen. One short paragraph, no guesses.",
                                      "messages": [{"role": "user", "content": "What is on screen?"}]},
-                                    harness_id, timeout, images=[str(path)])
+                                    # A CAPTION is best-effort, so it gets its own short budget.
+                                    # Measured: a vision request against glmflash hung for 3+
+                                    # minutes mid-run while the screenshot itself had already been
+                                    # recorded. The frame is the evidence; the caption only helps
+                                    # the agent read a key legend, and a missing one is recorded
+                                    # as caption_error rather than costing the atom its turns.
+                                    harness_id, min(float(timeout or 60), 60.0),
+                                    images=[str(path)])
                                 captioned["caption"] = str(described)[:800]
                             except Exception as exc:  # noqa: BLE001
                                 captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]

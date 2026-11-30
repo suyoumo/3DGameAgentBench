@@ -97,8 +97,11 @@ async def main():
                 {"role": "user", "content": user}]
             json_mode = True
         started = time.time()
+        # retries=1 on purpose: a hanging provider multiplied by the client's default 6 retries
+        # turns one slow call into a half-hour stall. Measured: a caption request sat on an
+        # established connection for 3+ minutes while nothing else advanced.
         reply = await asyncio.to_thread(chat, args.provider, payload, max_tokens=24000,
-                                        json_mode=json_mode, timeout=args.timeout)
+                                        json_mode=json_mode, timeout=args.timeout, retries=1)
         calls["s"] += time.time() - started
         return reply.get("text") or ""
 
