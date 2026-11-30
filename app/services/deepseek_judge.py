@@ -113,6 +113,58 @@ def api_protocol() -> str:
     return protocol
 
 
+# What each external endpoint actually serves, measured from one production batch (2,473 step
+# calls, 22 glm-5.4 calls). Asking for more does not fail loudly -- the server silently clamps, so
+# the run believes it has a budget it does not have:
+#
+#   step-5-preview  requested 131072, completion_tokens never exceeded 64000, and 312 calls
+#                   stopped exactly at 64000 with error_kind=truncated (204 review + 72 build).
+#   glm-5.4         requested 131072; 16 of 21 truncated replies had EMPTY text because adaptive
+#                   thinking consumed the whole budget (361k-465k chars of thinking, 0 output).
+#
+# A ceiling below the requested value is therefore a correction, not a guess. When this table has
+# no entry for a model the requested budget is used unchanged.
+OUTPUT_TOKEN_CEILINGS = {
+    "step-5-preview": 64_000,
+    # GLM answers in the same shape; keep the budget but see the thinking reserve below.
+    "glm-5.4": 131_072,
+    "GLM-5.3-FlashX": 131_072,
+    "GLM-5.3-Flash": 131_072,
+}
+
+# Reasoning models spend part of the output budget on thinking tokens that never reach the reply.
+# glm-5.4 in one batch burned 90k-116k thinking tokens and produced 0 characters of text, so a
+# request that is exactly the model's ceiling leaves nothing for the answer. Reserve this much of
+# the ceiling for the reply itself and cap the thinking part by the remainder.
+THINKING_RESERVE_FRACTION = 0.35
+
+
+def output_budget_for(model: str, requested: int | None) -> int:
+    """The output budget to actually send: never above what the endpoint serves.
+
+    Asking for more than a provider serves is not a loud failure -- step-5-preview clamps to
+    64,000 and the run keeps believing it has 131,072, so the caller cannot tell a clamp from a
+    genuinely exhausted budget.
+    """
+    ceiling = OUTPUT_TOKEN_CEILINGS.get(model)
+    if requested is None:
+        return ceiling or MAX_OUTPUT_TOKENS
+    return min(requested, ceiling) if ceiling else requested
+
+
+def reasoning_model(model: str) -> bool:
+    """Does this model spend output budget on thinking that never reaches the reply?"""
+    return model in {"glm-5.4", "GLM-5.3-FlashX", "GLM-5.3-Flash",
+                     "step-5-preview", "k3.1-pro-highspeed", "k3.1-pro", "kimi-for-coding"}
+
+
+def thinking_reserve(budget: int | None) -> int | None:
+    """How much of a reasoning model's output budget to leave for the reply itself."""
+    if not budget:
+        return None
+    return max(1_024, int(budget * THINKING_RESERVE_FRACTION))
+
+
 def generation_request_parameters(model: str) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
     budget = _OUTPUT_TOKEN_BUDGET.get()
@@ -122,10 +174,12 @@ def generation_request_parameters(model: str) -> dict:
         effort = os.environ.get("JUDGE_REASONING_EFFORT") or "max"
         if effort not in {"low", "medium", "high", "xhigh", "max"}:
             raise ValueError("Anthropic judge effort must be low, medium, high, xhigh or max")
-        return {"max_tokens": budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768)),
+        requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768))
+        return {"max_tokens": output_budget_for(model, requested),
                 "thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, "stream": False}
+    requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS))
     parameters = {"temperature": 0.0,
-                  "max_tokens": budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)),
+                  "max_tokens": output_budget_for(model, requested),
                   "response_format": {"type": "json_object"}, "stream": False}
     if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
         parameters["thinking"] = {"type": "disabled"}

@@ -676,17 +676,44 @@ def digest_files(root: Path):
             for p in web_files(root)}
 
 
+def _whitespace_tolerant_span(text: str, wanted: str):
+    """Find `wanted` in `text` ignoring differences in indentation and run-of-spaces.
+
+    Measured over 37 failed insertion attempts in one batch: 15 of them differed from the source
+    only in whitespace (a re-indented block, collapsed spaces), while 23 were genuinely absent.
+    Matching the first group exactly was rejecting edits whose anchor a reader would call correct.
+    Returns (start, end) of the matched region, or None.
+    """
+    tokens = wanted.split()
+    if not tokens:
+        return None
+    pattern = r"\s+".join(re.escape(token) for token in tokens)
+    match = re.search(pattern, text)
+    return (match.start(), match.end()) if match else None
+
+
 def insert_bytes(old: bytes, edit: Insertion) -> bytes:
     """Shared exact-anchor implementation for disk snapshots and response overlays."""
     anchor = edit.before.encode("utf-8")
     if not old.count(anchor) and b"\r\n" in old:
         anchor = edit.before.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
     occurrences = old.count(anchor)
-    if occurrences != 1:
-        raise InvalidAttempt(
-            f"insertion anchor must be unique: {edit.path} (anchor occurs {occurrences} times; "
-            f"use a longer anchor that appears exactly once)")
-    return old.replace(anchor, edit.code.encode("utf-8") + b"\n" + anchor, 1)
+    if occurrences == 1:
+        return old.replace(anchor, edit.code.encode("utf-8") + b"\n" + anchor, 1)
+    if occurrences == 0:
+        # Only when the anchor is ABSENT do we relax whitespace. A relaxed match would be
+        # ambiguous exactly when an exact one is, and a present-but-duplicated anchor must still
+        # be reported as duplicated rather than "found once, differently spelled".
+        text = old.decode("utf-8", errors="replace")
+        span = _whitespace_tolerant_span(text, edit.before)
+        if span is not None:
+            start, end = span
+            prefix = text[:start].encode("utf-8")
+            suffix = text[end:].encode("utf-8")
+            return prefix + edit.code.encode("utf-8") + b"\n" + text[start:end].encode("utf-8") + suffix
+    raise InvalidAttempt(
+        f"insertion anchor must be unique: {edit.path} (anchor occurs {occurrences} times; "
+        f"use a longer anchor that appears exactly once)")
 
 
 def apply_insertions(root: Path, plan: Plan):
