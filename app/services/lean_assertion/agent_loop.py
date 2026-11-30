@@ -193,6 +193,7 @@ Every tool returns a ledger id and what the host observed:
 
 Reply with ONE JSON action per turn:
 
+  {"tool": "fields"}                                   every exported field name + a sample
   {"tool": "read", "fields": ["phase"]}
   {"tool": "keys", "keys": ["k"], "frames": 60}       hold k for 60 frames, then release
   {"tool": "hold", "keys": ["k"]}                      press and KEEP holding (until unhold)
@@ -264,6 +265,10 @@ Rules that decide whether your answer is accepted:
 - If you cannot reach the target state, answer UNKNOWN and cite what you DID observe. Do not
   invent a verdict, and do not claim to have seen something you did not.
 - Look before you conclude: one read or one look early saves ten wasted frames.
+- DO NOT GUESS FIELD NAMES. Call `fields` once and read the real vocabulary: measured, an agent
+  asked for player/self/me/pos/px/endline/serveZone and every one of them was absent, while the
+  artifact exports `players`. A read of a name that does not exist now returns
+  `__absent_fields__` naming exactly what was missing.
 - `hints` first if you do not know the controls. Games usually print their own key legend on
   screen ("K", "SHIFT K", "SPACE"). Guessing keys costs turns; the legend costs one.
 - `listeners` reads the key names out of the game's own source, so you can see the alphabet it
@@ -679,7 +684,15 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 nonlocal frame
                 values = await page.evaluate(PROJECTED_SNAPSHOT_JS.strip() + "([%s])" %
                                              ",".join(json.dumps(f) for f in fields))
-                entry = ledger.add("read", frame, values or {})
+                values = values or {}
+                # A guessed field name that does not exist used to come back as an empty object
+                # with no explanation. Measured on T021: the agent asked for player/self/me/pos/
+                # px/endline/serveZone/... and spent four turns guessing, because silence was the
+                # only feedback. Naming the absent fields costs nothing and ends the guessing.
+                absent = [f for f in fields if f not in values]
+                if absent:
+                    values = {**values, "__absent_fields__": absent}
+                entry = ledger.add("read", frame, values)
                 return entry
 
             async def vacuity_probe(expr):
@@ -954,6 +967,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                                "reached": reached})
                             last_results.append({**entry.public(),
                                                  "target_reached": reached})
+                    elif tool == "fields":
+                        # The artifact already exports its state; enumerating the top-level keys
+                        # costs one call and ends name-guessing entirely. Measured on T021: four
+                        # turns were spent asking for player/self/me/pos/px/endline/serveZone,
+                        # every one of which does not exist, while the real field is `players`.
+                        shape = await page.evaluate(FIELD_SHAPE_JS)
+                        entry = ledger.add("read", frame, shape or {})
+                        last_results.append(entry.public())
                     elif tool == "source":
                         # Host reads the artifact's own bytes. `pattern` is a regex; the host
                         # returns the real numbered lines, so a citation points at text the
@@ -1009,7 +1030,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool not in {"answer", "source", "goal"}:
+                if tool not in {"answer", "source", "goal", "fields"}:
                     # Every action's result includes what the state looks like now. An agent that
                     # must remember to ask will not ask: measured, it pressed Enter twenty times
                     # with no visible feedback between presses. `source` is excluded because a
@@ -1157,6 +1178,31 @@ def _safe(label: str) -> str:
 
 SOURCE_WINDOW = 400          # lines returned per source observation
 _TAG_OR_SCRIPT = re.compile(r"<script\b", re.IGNORECASE)
+
+FIELD_SHAPE_JS = r"""
+(() => {
+  // The exported state's own vocabulary, so the agent can stop guessing names. Two levels deep:
+  // enough to see `players[0].y`, not so much that one call eats the turn's context.
+  const clip = (v, d) => {
+    if (v === null) return 'null';
+    const t = typeof v;
+    if (t === 'number') return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : String(v);
+    if (t === 'string') return v.slice(0, 60);
+    if (t === 'boolean') return v;
+    if (t !== 'object') return t;
+    if (Array.isArray(v)) return {type: 'array', length: v.length, sample: d < 1 && v.length ? clip(v[0], d + 1) : undefined};
+    if (d >= 2) return 'object(' + Object.keys(v).length + ')';
+    const o = {};
+    for (const k of Object.keys(v).slice(0, 40)) { try { o[k] = clip(v[k], d + 1); } catch (e) { o[k] = 'getter-threw'; } }
+    return o;
+  };
+  let s; try { s = window.__arena_state; } catch (e) { return {__error: String(e)}; }
+  if (!s || typeof s !== 'object') return {__error: '__arena_state is not exported'};
+  const out = {};
+  for (const k of Object.keys(s).slice(0, 80)) { try { out[k] = clip(s[k], 0); } catch (e) { out[k] = 'getter-threw'; } }
+  return {fields: Object.keys(s), shape: out};
+})()
+"""
 
 
 def read_source(entry_path, pattern: str, *, context: int = 3, max_matches: int = 8) -> dict:

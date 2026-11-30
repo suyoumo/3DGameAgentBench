@@ -704,19 +704,14 @@ def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASON
             routes = contract.get("evidence_any_of") or []
             per_route = [{e.get("kind") for e in (r or []) if isinstance(e, dict) and e.get("kind")}
                          for r in routes]
-            # A route the agent can actually assemble: a read covers state/geometry/event, a
-            # screenshot covers image/video/hud. Audio is excluded -- a still frame at a recorded
-            # moment cannot prove a sound, and pretending otherwise is the false-PASS shape this
-            # whole file is a record of.
-            usable = {"read", "screenshot"}
-            from app.services.lean_assertion.agent_loop import LEDGER_KIND
-            if not (kinds & {"state", "event", "geometry"}):
-                continue
-            if "audio" in kinds or any("audio" in r for r in per_route):
-                continue
-            if kinds and not {LEDGER_KIND.get(k, k) for k in kinds} <= usable:
-                continue
-            if per_route and all(not ({LEDGER_KIND.get(k, k) for k in r} <= usable) for r in per_route):
+            # The SAME rule the channel's own exit gate uses, checked here instead of after a
+            # model run. Measured mismatch: this candidate filter accepted every atom whose
+            # evidence merely INCLUDED state -- 11,715 atoms, of which 6,563 also demand geometry,
+            # a frame or a video -- while run_agent refuses to publish a decisive verdict for any
+            # atom whose route carries a screenshot. The atoms were driven through a full agent
+            # run and then discarded. 5,139 atoms (44%) are genuinely state-only.
+            from app.services.lean_assertion.agent_loop import _is_state_only
+            if not _is_state_only({"contract": contract}, None):
                 continue
             from app.services.lean_assertion import atom_text
             wanted[atom["id"]] = {"atom_id": atom["id"],

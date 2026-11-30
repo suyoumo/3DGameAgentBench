@@ -639,9 +639,23 @@ def test_the_state_agent_refuses_pure_source_and_pure_visual_atoms():
         assert recovery.state_agent_candidates(spec, rows) == [], kinds
 
 
-def test_the_state_agent_accepts_a_state_plus_image_route():
+def test_the_state_agent_refuses_an_atom_that_also_needs_a_frame():
+    """The candidate filter and the channel's exit gate must be the SAME rule.
+
+    Measured mismatch: the filter accepted every atom whose evidence merely INCLUDED state --
+    11,715 of them, 6,563 also demanding geometry, a frame or a video -- while run_agent will not
+    publish a decisive verdict for any route carrying a screenshot. Those atoms were driven
+    through a full agent run and then discarded. Only 5,139 (44%) are genuinely state-only.
+    """
     spec = _state_atom_spec(kinds=["state", "image"])
     rows = judged_rows(spec, ["UNKNOWN"])
+    assert recovery.state_agent_candidates(spec, rows) == []
+
+
+def test_a_state_only_atom_whose_only_route_is_state_is_still_accepted():
+    spec = _state_atom_spec(kinds=["state", "geometry"])
+    rows = judged_rows(spec, ["UNKNOWN"])
+    # geometry maps onto a plain state read, so this route is still state-only.
     assert [row[1] for row in recovery.state_agent_candidates(spec, rows)] == ["C1.a1"]
 
 
