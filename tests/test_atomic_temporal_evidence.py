@@ -108,6 +108,32 @@ def test_sampled_state_route_cannot_pass_without_distinct_actual_state_observati
         evaluate(spec, raw, runtime)
 
 
+@pytest.mark.parametrize('missing_history', [None, [], [{'not_a_log': 0}, None], [0, 1]])
+def test_throughout_native_log_cannot_use_a_snapshot_as_history(missing_history):
+    spec, raw, runtime = temporal_case('native_log')
+    spec['detailed_rubrics']['rubrics'][0]['atoms'][0]['template']['throughout'] = True
+    state = runtime[0]['events'][1]['state']
+    state['native_history'] = missing_history
+    with pytest.raises(InvalidAttempt, match='native_log needs a cited original'):
+        evaluate(spec, raw, runtime)
+    state['native_history'] = [{'t_ms': t, 'count': 1} for t in (0, 50, 100)]
+    assert evaluate(spec, raw, runtime)[0]['scene_status'] == 'PASS'
+
+
+def test_host_error_log_cannot_substitute_for_an_interval_of_native_state():
+    spec, raw, runtime = temporal_case('native_log')
+    runtime[0]['error_collection'] = {
+        'completed': True, 'source': 'playwright.pageerror',
+        'start': {'monotonic_ms': 0, 'wall_time_ms': 10000},
+        'end': {'monotonic_ms': 200, 'wall_time_ms': 10200},
+    }
+    runtime[0]['error_events'] = []
+    raw['scenarios'][0]['checks'][0]['evidence_refs'].append(
+        {'kind': 'event', 'record': 'pageerror_collection'})
+    with pytest.raises(InvalidAttempt, match='native_log needs a cited original'):
+        evaluate(spec, raw, runtime)
+
+
 @pytest.mark.parametrize('basis', ['rendered_sequence', 'sampled_state'])
 def test_valid_temporal_modalities_keep_their_distinct_timed_evidence(basis):
     spec, raw, runtime = temporal_case(basis)

@@ -97,13 +97,16 @@ def test_release_rejects_sparse_repeat_for_frozen_timing_contract(tmp_path, repe
         result_path = work / "result.json"
         result = json.loads(result_path.read_bytes())
         result["spec_sha256"] = canonical_hash(spec)
-        for diagnostic in result["results"][0]["diagnostics"]:
-            diagnostic["evidence_contract"]["spec_sha256"] = result["spec_sha256"]
-        result_path.write_text(json.dumps(result))
         batches = _fixture_batches(tmp_path, run)
         for raw in batches:
             for check in raw["scenarios"][0]["checks"]:
-                check["temporal_evidence"] = {"basis": "native_log", "reasoning": "Timed native state observations."}
+                check["temporal_evidence"] = {"basis": "sampled_state", "reasoning": "Timed native state observations."}
+                check["evidence_refs"].append({"kind": "state", "sample_index": 0})
+        for diagnostic, check in zip(result["results"][0]["diagnostics"],
+                                     batches[0]["scenarios"][0]["checks"], strict=True):
+            diagnostic["evidence_contract"]["spec_sha256"] = result["spec_sha256"]
+            diagnostic["evidence_refs"] = diagnostic["evidence_contract"]["evidence_refs"] = check["evidence_refs"]
+        result_path.write_text(json.dumps(result))
         _replace_fixture_batches(tmp_path, run, batches)
     assert _verify_fixture_run(tmp_path, document)["repeats"] == 2
     # The prompt still describes a point check. Only the frozen spec/plan reveals the timing obligation.

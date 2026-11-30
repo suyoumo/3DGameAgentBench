@@ -542,8 +542,10 @@ game console error does not automatically fail unrelated checks; assess each con
 For a temporal/throughout PASS, each check must include temporal_evidence:
 {"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
-contain a complete native timestamped event/trajectory log; this is valid native_log
-evidence, not a requirement to repeat snapshots. Image/video temporal proof obligations require
+contain a complete native timestamped event/trajectory log under events or native_history;
+cite that observation for native_log. For authorized host error scopes cite the completed
+collector instead. A state snapshot without history does not count as native_log.
+Image/video temporal proof obligations require
 rendered_sequence. A frozen image temporal_role=context retains the mandatory image but allows
 other actual evidence to prove the temporal relation, as described below; the judge cannot set this role.
 Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
@@ -969,6 +971,12 @@ def _error_collectors(entry):
     return set()
 
 
+def _has_native_history(state):
+    return isinstance(state, dict) and any(
+        isinstance(history, list) and history and all(isinstance(row, dict) and row for row in history)
+        for history in (state.get("events"), state.get("native_history")))
+
+
 def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=None, navigation=None,
                   evidence_route=None, failure_evidence=None, runtime=None):
     phase_gap = _required_phase_gap(resolved, binding, runtime)
@@ -1160,8 +1168,17 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                               and not template["throughout"])
         if basis == "sampled_state" and not action_upper_bound and _timed_observation_count(states) < 2:
             return "sampled_state needs at least two distinct timed actual state/geometry observations on one clock."
-        if basis == "native_log" and not logical:
-            return "native_log needs a genuine runtime state/event/geometry reference containing the log."
+        if basis == "native_log":
+            allowed_collectors = set().union(*(
+                _error_collectors(entry) for entry in requirements if entry["kind"] == "event"))
+            has_collector = any(event["stage"] == "host_record" and event["state"]["record"] in allowed_collectors
+                                for ref, event in logical if ref["kind"] == "event")
+            has_history = any(event["stage"] in {"action", "sample"} and _has_native_history(event["state"])
+                              for ref, event in logical if ref["kind"] in {"state", "geometry", "event"})
+            if not (has_history or has_collector):
+                return ("native_log needs a cited original structured game history under events or native_history, "
+                        "or a completed host collector declared by the contract. "
+                        "Use sampled_state for timed snapshots; otherwise UNKNOWN.")
         if basis == "source_runtime":
             if 'source' not in required or not source_refs or not logical:
                 return "source_runtime needs verified original source and actual runtime observations."
