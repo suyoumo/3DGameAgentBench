@@ -196,7 +196,7 @@ Reply with ONE JSON action per turn:
   {"tool": "fields"}                                   every exported field name + a sample
   {"tool": "read", "fields": ["phase"]}
   {"tool": "keys", "keys": ["k"], "frames": 60}       hold k for 60 frames, then release
-  {"tool": "hold", "keys": ["k"]}                      press and KEEP holding (until unhold)
+  {"tool": "hold", "keys": ["k"], "frames": 60}        press and KEEP holding, advancing frames
   {"tool": "unhold", "keys": ["k"]}                    release held keys
   {"tool": "unhold"}                                   release everything held
   {"tool": "step", "frames": 30}
@@ -947,7 +947,18 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             if key not in held:
                                 await page.keyboard.down(key)
                                 held.add(key)
-                        entry = ledger.add("action", frame, {"holding": sorted(held)})
+                        # Holding must ALSO advance the clock, or the key is down while the game
+                        # is frozen. Measured on T124: the agent held W, then called hints (which
+                        # does not step), then looked -- both frames were the same instant, so the
+                        # "slow vs fast" comparison it had been asked for could not exist and it
+                        # answered UNKNOWN. Under the stepped clock nothing moves unless asked.
+                        frames = min(int(action.get("frames") or 30), max(0, left["frames"]))
+                        if frames:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                            used["frames"] += frames
+                        entry = ledger.add("action", frame,
+                                           {"holding": sorted(held), "stepped": frames})
                         last_results.append(entry.public())
                     elif tool == "unhold":
                         keys = ([normalise_key(k) for k in action.get("keys")] if action.get("keys")
@@ -1308,7 +1319,8 @@ def freeze(transcript: list[dict], *, meta: dict | None = None) -> dict:
             steps.append({"tool": "keys", "keys": list(action.get("keys") or []),
                           "frames": int(action.get("frames") or 2)})
         elif tool == "hold":
-            steps.append({"tool": "hold", "keys": list(action.get("keys") or [])})
+            steps.append({"tool": "hold", "keys": list(action.get("keys") or []),
+                          "frames": action.get("frames") or 30})
         elif tool == "unhold":
             steps.append({"tool": "unhold", "keys": list(action.get("keys") or [])})
         # screenshot / look / hints / read / answer contribute nothing to a replayable plan:
@@ -1382,6 +1394,11 @@ async def replay(*, entry, plan: dict, check, repeats: int = 3, shot_dir=None,
                                 if key not in held:
                                     await page.keyboard.down(key)
                                     held.add(key)
+                            # Same clock advance as the exploration: a replay that holds without
+                            # stepping watches a frozen game and diverges from the run it replays.
+                            stepped = int(step.get("frames") or 30)
+                            if stepped:
+                                await page.evaluate(f"window.__step({stepped})")
                         elif tool == "unhold":
                             targets = ([normalise_key(k) for k in step["keys"]]
                                        if step.get("keys") else list(held))
