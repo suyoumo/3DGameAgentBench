@@ -301,6 +301,33 @@ def test_dataset_event_is_decidable_by_native_log_or_timed_state_route(tmp_path,
         assert _evidence_gap(converted, [prepared, after], "PASS", evidence_route=1, runtime=unsafe_runtime)
 
 
+def test_equivalent_channels_need_an_explicit_author_opt_in(tmp_path, package):
+    """Default is BOTH channels; only an explicit author marker makes them alternatives.
+
+    Measured: 1,994 final-round atoms declare state+(image|hud) and 775 of them must keep both,
+    with no mechanical rule separating the two groups (text regex 58% recall / 19% false
+    positives; instrument list 42% / 44%). So the import must not infer it.
+    """
+    source, _, bindings = package
+    original = json.loads(source.read_text(encoding="utf-8"))
+    base_atom = deepcopy(original["rounds"][0]["parents"][0]["atoms"][0])
+    original["rounds"][0]["parents"][0]["atoms"] = [
+        {**deepcopy(base_atom), "atom_id": "a_default", "evidence": ["state", "image"]},
+        {**deepcopy(base_atom), "atom_id": "a_opted_in", "evidence": ["state", "image"],
+         "notes": "either channel is enough for this atom"},
+    ]
+    write_json(source, original)
+    output = tmp_path / "inputs"
+    manifest = json.loads(prepare_trajectory(source, write_json(tmp_path / "bindings.json", bindings),
+                                             output).read_text(encoding="utf-8"))
+    candidate = json.loads((output / manifest["rounds"][0]["rubric_candidate_file"]).read_text(encoding="utf-8"))
+    atoms = {a["id"]: a for a in candidate["detailed_rubrics"]["rubrics"][0]["atoms"]}
+    # No marker: both channels stay required, and there are no alternatives.
+    assert not atoms["a_default"]["contract"].get("evidence_any_of")
+    # Marker present: the channels become alternative routes.
+    assert atoms["a_opted_in"]["contract"].get("evidence_any_of")
+
+
 def test_equivalent_runtime_channels_expand_to_any_of_without_making_source_or_hud_optional(tmp_path, package):
     source, _, bindings = package
     original = json.loads(source.read_text(encoding="utf-8"))
@@ -318,8 +345,9 @@ def test_equivalent_runtime_channels_expand_to_any_of_without_making_source_or_h
          ["state", "image"], []),
     ]
     original["rounds"][0]["parents"][0]["atoms"] = [
-        {**deepcopy(base_atom), "atom_id": aid, "evidence": declared, **overrides}
-        for aid, declared, overrides, _, _ in specs
+        {**deepcopy(base_atom), "atom_id": aid, "evidence": declared, **overrides,
+         **({"notes": "either channel is enough for this atom"} if exp_routes else {})}
+        for aid, declared, overrides, _, exp_routes in specs
     ]
     write_json(source, original)
     output = tmp_path / "inputs"
@@ -333,7 +361,63 @@ def test_equivalent_runtime_channels_expand_to_any_of_without_making_source_or_h
         assert [[e["kind"] for e in r] for r in contract.get("evidence_any_of", [])] == exp_routes
     audit = json.loads((output / "import-audit.json").read_text(encoding="utf-8"))
     by_id = {row["atom_id"]: row for row in audit["rounds"][0]["atoms"]}
-    assert by_id["a_geo_state"]["channel_alternatives"] == {"declared": ["state", "geometry"], "routes": ["state", "geometry"]}
+    assert by_id["a_geo_state"]["channel_alternatives"] == {
+        "declared": ["state", "geometry"], "routes": ["state", "geometry"],
+        "source": "prose_marker"}
     assert "channel_alternatives" not in by_id["a_hud_state"]
     assert "channel_alternatives" not in by_id["a_consistency_and"]
     assert "channel_alternatives" not in by_id["a_appearance_and"]
+
+
+def _atom_with(tmp_path, package, **extra):
+    source, _, bindings = package
+    original = json.loads(source.read_text(encoding="utf-8"))
+    base = deepcopy(original["rounds"][0]["parents"][0]["atoms"][0])
+    original["rounds"][0]["parents"][0]["atoms"] = [{**deepcopy(base), **extra}]
+    write_json(source, original)
+    output = tmp_path / "inputs"
+    manifest = json.loads(prepare_trajectory(source, write_json(tmp_path / "b.json", bindings),
+                                             output).read_text(encoding="utf-8"))
+    candidate = json.loads((output / manifest["rounds"][0]["rubric_candidate_file"])
+                           .read_text(encoding="utf-8"))
+    return candidate["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]
+
+
+def test_an_authors_structured_routes_are_emitted_verbatim(tmp_path, package):
+    """A declaration is data, not a flag.
+
+    Reading `evidence_any_of` only for truthiness and then synthesising one route per channel
+    would split an authored AND-branch into independent OR branches and invent routes the author
+    never wrote -- verified: declared [[state,image],[video]] imported as [[state],[image],[video]].
+    """
+    contract = _atom_with(tmp_path, package, evidence=["state", "image", "video"],
+                          evidence_any_of=[["state", "image"], ["video"]])
+    assert [[e["kind"] for e in r] for r in contract["evidence_any_of"]] == \
+        [["state", "image"], ["video"]]
+
+
+def test_a_serialised_contract_in_notes_is_not_read_as_an_authorial_sentence(tmp_path, package):
+    """~10% of corpus notes are machine JSON carrying the native contract.
+
+    The key name "evidence_any_of" appears in them whenever the native contract had alternative
+    routes, so matching it as a marker expanded 104 atoms in T122/T145 alone -- 45 final-round
+    atoms into PASS bundles that contradicted the contract in the very note that triggered them.
+    """
+    note = json.dumps({"native_atom_id": "a1",
+                       "complete_contract": {"evidence_any_of": [["image"], ["video"]],
+                                             "evidence": [{"kind": "state"}]}},
+                      ensure_ascii=False)
+    contract = _atom_with(tmp_path, package, evidence=["state", "image"], notes=note)
+    assert not contract.get("evidence_any_of"), "a serialised contract must not opt the atom in"
+    assert [e["kind"] for e in contract["evidence"]] == ["state", "image"]
+
+
+def test_a_malformed_declaration_is_refused_rather_than_coerced(tmp_path, package):
+    source, _, bindings = package
+    original = json.loads(source.read_text(encoding="utf-8"))
+    base = deepcopy(original["rounds"][0]["parents"][0]["atoms"][0])
+    original["rounds"][0]["parents"][0]["atoms"] = [
+        {**deepcopy(base), "evidence": ["state", "image"], "evidence_any_of": "no"}]
+    write_json(source, original)
+    with pytest.raises(ValueError, match="evidence_any_of must be a non-empty list"):
+        prepare_trajectory(source, write_json(tmp_path / "b.json", bindings), tmp_path / "inputs")
