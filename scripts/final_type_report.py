@@ -54,6 +54,8 @@ def main() -> None:
     failures = Counter()
     units = defaultdict(Counter)
     judged_atoms = defaultdict(dict)
+    disagree_total = 0
+    subset_stability = defaultdict(list)
     reports = list(args.spec_root.glob("*/*/parent_shards/*/report*/*.json"))
     reports += list(args.spec_root.glob("*/*/parent_shards/*/atom_splits/*/*/report*/*.json"))
     for path in reports:
@@ -84,7 +86,9 @@ def main() -> None:
                 (subset_out if subset else atom_out)[(kind, verdict)] += 1
                 judged_atoms[f"{task}/{model}"][atom] = verdict
                 if repeat.get("stability") is not None:
-                    stability[kind].append(float(repeat["stability"]))
+                    (subset_stability if subset else stability)[kind].append(float(repeat["stability"]))
+            disagree_total += max(0, int(repeat.get("fully_judged_atoms") or 0)
+                                  - int(repeat.get("stable_atom_count") or 0))
         else:
             failure = failure_class(report) or "unknown"
             shard = path.parents[1]
@@ -169,6 +173,7 @@ def main() -> None:
              f"（{batch['unmeasurable'] / total_shards:.0%}）、未跑 **{batch['pending']}**"
              f"（{batch['pending'] / total_shards:.0%}）。",
              f"- 有判词原子：**{atom_total}**；completed 父项内的原子判词里 UNKNOWN 不算失败。",
+             f"- 两判分歧原子：**{disagree_total}**（记为 UNKNOWN，不计入 FAIL；报告里单列）。",
              f"- 已写报告：**{sum(status.values())}**（" +
              "、".join(f"{k} {v}" for k, v in status.most_common()) + "）", "",
              "## 1. 类型 × 结果", "",
@@ -184,10 +189,12 @@ def main() -> None:
                      f"{'; '.join(top) or '-'} |")
     if subset_out:
         lines += ["", "### 1.1 原子子集样本（把大父项按类型拆开后的结果，不计入父项口径）", "",
-                  "| 证据类型 | PASS | FAIL | UNKNOWN |", "|---|---:|---:|---:|"]
+                  "| 证据类型 | PASS | FAIL | UNKNOWN | 双判稳定性 |", "|---|---:|---:|---:|---:|"]
         for kind in sorted({k for k, _ in subset_out}):
+            st = (f"{sum(subset_stability[kind]) / len(subset_stability[kind]):.2f}"
+                  if subset_stability[kind] else "-")
             lines.append(f"| {kind} | {subset_out[(kind, 'PASS')]} | {subset_out[(kind, 'FAIL')]} | "
-                         f"{subset_out[(kind, 'UNKNOWN')]} |")
+                         f"{subset_out[(kind, 'UNKNOWN')]} | {st} |")
     combined = Counter()
     for (kind, verdict), n in atom_out.items():
         combined[(kind, "parent")] += n
@@ -212,7 +219,8 @@ def main() -> None:
         rate = f"{row['done'] / total:.0%}" if total else "-"
         median = statistics.median(row["atoms"]) if row["atoms"] else 0
         lines.append(f"| {kind} | {row['parents']} | {median:g} | {row['done']} | {row['fail']} | {rate} |")
-    scores = defaultdict(lambda: {"done": 0, "passed": 0, "unknown_only": 0, "failed": 0, "atoms": 0})
+    scores = defaultdict(lambda: {"done": 0, "passed": 0, "unknown_only": 0, "failed": 0,
+                                  "atoms": 0, "disagree": 0})
     for path in reports:
         try:
             doc = json.loads(path.read_text())
@@ -229,6 +237,8 @@ def main() -> None:
         row_out = scores[unit]
         row_out["done"] += 1
         row_out["atoms"] += int(repeat.get("atom_count") or 0)
+        row_out["disagree"] += max(0, int(repeat.get("fully_judged_atoms") or 0)
+                                   - int(repeat.get("stable_atom_count") or 0))
         score = scoring.get("score")
         if score is None:
             row_out["unknown_only"] += 1
@@ -237,10 +247,11 @@ def main() -> None:
         else:
             row_out["failed"] += 1
     lines += ["", "## 2.0 每 unit 分数（父项口径：通过父项 / 已判父项）", "",
-              "| unit | 已判父项 | 通过 | 未通过 | 全 UNKNOWN | 原子数 |", "|---|---:|---:|---:|---:|---:|"]
+              "| unit | 已判父项 | 通过 | 未通过 | 全 UNKNOWN | 原子数 | 两判分歧原子 |",
+              "|---|---:|---:|---:|---:|---:|---:|"]
     for unit, row in sorted(scores.items()):
         lines.append(f"| {unit} | {row['done']} | {row['passed']} | {row['failed']} | "
-                     f"{row['unknown_only']} | {row['atoms']} |")
+                     f"{row['unknown_only']} | {row['atoms']} | {row['disagree']} |")
     task_atoms = Counter(task for task, _ in index)
     lines += ["", "## 2.1 每 unit 原子覆盖率（分母 = 该题末轮父项的全部原子）", "",
               "| unit | 末轮原子总数 | 有判词 | PASS | FAIL | UNKNOWN | unavail | 覆盖率 |",
