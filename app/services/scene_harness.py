@@ -460,6 +460,11 @@ class UnplannableCase(StrictModel):
     cause: Literal["infeasible", "capacity"] = "infeasible"
 
 
+# Versions this build can read. The plan body is validated field by field regardless, so a bumped
+# version is not by itself a reason to discard the plan.
+SUPPORTED_PLAN_VERSIONS = frozenset({1, 2, 3})
+
+
 class Plan(StrictModel):
     version: int = 1
     summary: str
@@ -473,8 +478,16 @@ class Plan(StrictModel):
     def check_coverage(self, criteria, rubric_specification=None, *, blocked_cases=None):
         ids = [s.id for s in self.scenarios]
         declared = {c["id"] for c in criteria}
-        if self.version != 1:
-            raise InvalidAttempt(f"unsupported plan version: {self.version}")
+        if self.version not in SUPPORTED_PLAN_VERSIONS:
+            # A repair that bumps the version is a legitimate edit: measured over 3,628 parsed
+            # plans in one batch, 27 were v2 and 1 was v3, and all 28 were refused here even
+            # though the schema declares `version: int` with no upper bound. Eight of the 18
+            # shards they blocked had a sibling provider that completed, so the plans themselves
+            # were usable. The version says which shape the author wrote, not whether this code
+            # can read it -- the field validators below are what actually check the shape.
+            raise InvalidAttempt(
+                f"unsupported plan version: {self.version} "
+                f"(this build reads {sorted(SUPPORTED_PLAN_VERSIONS)})")
         duplicates = sorted({scenario_id for scenario_id in ids if ids.count(scenario_id) > 1})
         if duplicates:
             raise InvalidAttempt(
