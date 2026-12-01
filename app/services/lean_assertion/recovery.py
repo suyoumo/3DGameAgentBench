@@ -841,7 +841,10 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                         "reason": final_reason,
                         "claim": final_reasoning[:200]})
         if final_status in {"PASS", "FAIL"}:
+            from app.services.lean_assertion.agent_loop import route_index_for
+            cited_kinds = {k for cid in cites if (k := _LedgerView(outcome.get("ledger") or {}).kind_of(cid))}
             decided[atom_id] = {
+                "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": f"{atom_id}/visual-agent", "scenario_id": "lean_visual_agent",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual-agent",
                 "case_text": atom.get("check"), "status": final_status,
@@ -1129,7 +1132,10 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                         "claim": final_reasoning[:200],
                         "reason": final_reason})
         if final_status in {"PASS", "FAIL"}:
+            from app.services.lean_assertion.agent_loop import route_index_for
+            cited_kinds = {k for cid in cites if (k := ledger.kind_of(cid))}
             decided[atom_id] = {
+                "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": f"{atom_id}/f3", "scenario_id": "lean_f3_visual",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "f3-visual",
                 "case_text": atom.get("check"), "status": final_status,
