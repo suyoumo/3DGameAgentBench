@@ -120,6 +120,67 @@ def pick_free_port(preferred: int, *, avoid: set[int] | None = None) -> int:
     raise RuntimeError(f"Could not find a free local port near {preferred}")
 
 
+def _user_codex_has_custom_provider(home: Path | None = None) -> bool:
+    """Detect whether ~/.codex/config.toml defines a custom model_provider (e.g. proxy/gateway)."""
+    cfg_path = (home or Path.home()) / ".codex" / "config.toml"
+    if not cfg_path.is_file():
+        return False
+    try:
+        import tomllib
+        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    provider = data.get("model_provider")
+    providers = data.get("model_providers") or {}
+    return bool(provider and isinstance(providers, dict) and provider in providers)
+
+
+def probe_codex_connectivity(harness: str, env: dict[str, str], *, timeout_s: int = 60) -> tuple[bool, str]:
+    """Run a minimal 1-turn codex exec check to verify model & auth reachability before launching."""
+    from app.services.scene_harness import scene_codex_reasoning_effort
+
+    model = scene_codex_model(harness, allow_xhigh=True)
+    if not model:
+        return True, "non-codex harness; probe skipped"
+    binary = shutil.which("codex", path=env.get("PATH"))
+    if not binary:
+        return False, "codex binary not found on PATH"
+    effort = scene_codex_reasoning_effort(harness)
+    codex_base_url = env.get("ARENA_CODEX_BASE_URL")
+    use_user_cfg = (
+        not codex_base_url
+        and str(env.get("ARENA_CODEX_USE_USER_CONFIG", "")).strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    cmd = [
+        binary, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+        "-m", model, "-c", f'model_reasoning_effort="{effort}"',
+    ]
+    if not use_user_cfg:
+        cmd.append("--ignore-user-config")
+    if codex_base_url:
+        cmd += [
+            "-c", 'model_provider="arena_env"',
+            "-c", 'model_providers.arena_env.name="arena_env"',
+            "-c", f'model_providers.arena_env.base_url="{codex_base_url}"',
+            "-c", 'model_providers.arena_env.wire_api="responses"',
+            "-c", 'model_providers.arena_env.requires_openai_auth=true',
+        ]
+    cmd.append("-")
+    try:
+        proc = subprocess.run(
+            cmd, input="Reply with OK only.\n", capture_output=True, text=True,
+            timeout=timeout_s, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"codex probe timed out after {timeout_s}s for {harness}"
+    if proc.returncode == 0:
+        return True, f"codex probe succeeded for {harness} (model={model}, effort={effort})"
+    detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+    tail = detail[-1] if detail else f"exit code {proc.returncode}"
+    return False, f"codex probe failed for {harness}: {tail[:300]}"
+
+
 def build_runtime_env(
     base_env: dict[str, str],
     *,
@@ -137,6 +198,18 @@ def build_runtime_env(
     env["ARENA_PREVIEW_PORT"] = str(preview_port)
     env["ARENA_DATA_DIR"] = str(runtime_dir / "server_data")
     env["ARENA_SANDBOX_DIR"] = str(runtime_dir / "sandbox")
+    # Enable validated accuracy & efficiency defaults unless the caller explicitly overrode them.
+    env.setdefault("ARENA_LEAN_ROUTE_RECOVERY", "true")
+    env.setdefault("ARENA_LEAN_VISUAL_AGENT", "true")
+    env.setdefault("ARENA_LEAN_RECOVER_BLOCKED_ADAPTER", "true")
+    env.setdefault("ARENA_LEAN_VISUAL_ARBITRATION_REPEATS", "1")
+    env.setdefault("ARENA_LEAN_PRESPLIT_DIRECT_VISUAL", "true")
+    env.setdefault("ARENA_PARALLEL_INDEPENDENT_JUDGMENTS", "true")
+    # Respect ~/.codex/config.toml when the teammate configured a custom provider and did not
+    # supply an explicit ARENA_CODEX_BASE_URL override.
+    if not env.get("ARENA_CODEX_BASE_URL") and "ARENA_CODEX_USE_USER_CONFIG" not in env:
+        if _user_codex_has_custom_provider():
+            env["ARENA_CODEX_USE_USER_CONFIG"] = "true"
     if allow_drift:
         env["ARENA_EVALUATOR_DRIFT"] = "warn"
     return env
@@ -277,6 +350,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-heal", action="store_true", help="Pass --no-heal to run_final_only_shards.py")
     parser.add_argument("--no-pack", action="store_true", help="Skip creating the handback .tar.gz at the end")
     parser.add_argument("--easy-first", action="store_true", help="Evaluate smaller parent shards first")
+    parser.add_argument("--probe-codex", action="store_true",
+                        help="Run a 1-turn codex exec connectivity check before starting Arena (exits non-zero on failure)")
+    parser.add_argument("--probe-only", action="store_true",
+                        help="Only run the codex/environment connectivity check and exit (implies --probe-codex)")
     args = parser.parse_args(argv)
 
     spec_root = args.spec_root.resolve()
@@ -290,6 +367,22 @@ def main(argv: list[str] | None = None) -> int:
     validate_harness_and_env(args.harness, base_env)
 
     runtime_dir = (args.runtime_dir or (spec_root / "_student_runtime")).resolve()
+    if args.probe_codex or args.probe_only:
+        probe_env = build_runtime_env(
+            base_env,
+            runtime_dir=runtime_dir,
+            server_port=args.port,
+            preview_port=args.preview_port,
+            allow_drift=args.allow_drift,
+        )
+        ok, msg = probe_codex_connectivity(args.harness, probe_env)
+        print(json.dumps({"codex_probe": {"ok": ok, "message": msg, "harness": args.harness,
+                                          "use_user_config": probe_env.get("ARENA_CODEX_USE_USER_CONFIG")}},
+                         ensure_ascii=False), flush=True)
+        if not ok:
+            return 2
+        if args.probe_only:
+            return 0
     (runtime_dir / "logs").mkdir(parents=True, exist_ok=True)
     (runtime_dir / "pids").mkdir(parents=True, exist_ok=True)
     (runtime_dir / "server_data").mkdir(parents=True, exist_ok=True)

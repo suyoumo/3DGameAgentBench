@@ -118,8 +118,48 @@ def presplit_summary(specification: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def is_all_pure_visual(specification: dict[str, Any]) -> bool:
+    """True when the specification has >=1 executable atom and EVERY atom is pure_visual."""
+    buckets = partition_specification_atoms(specification)
+    total = sum(len(rows) for rows in buckets.values())
+    return total > 0 and len(buckets["pure_visual"]) == total
+
+
+def presplit_direct_visual_plan(specification: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a zero-scenario plan declaring all pure_visual cases for direct native visual loop.
+
+    Returns None unless every executable atom in ``specification`` is ``pure_visual``. Each case
+    is declared in ``unplannable`` with ``cause="infeasible"`` so the host skips fixed-plan build,
+    review, and blind capture and immediately hands every case to ``recover_f3`` /
+    ``recover_visual_agent`` (observing agent + independent dual visual judgment).
+    """
+    if not is_all_pure_visual(specification):
+        return None
+    from app.services.atomic_scene import atomic_cases
+
+    cases = atomic_cases(specification)
+    if not cases:
+        return None
+    return {
+        "version": 1,
+        "summary": "Pre-split direct visual route: all atoms are pure_visual; routing straight to observing agent + independent dual visual judgment",
+        "scenarios": [],
+        "unplannable": [
+            {
+                "atom_id": row["atom_id"],
+                "case_id": row["case_id"],
+                "cause": "infeasible",
+                "reason": "presplit_pure_visual: routed directly to native visual agent + dual visual judgment",
+            }
+            for row in cases
+        ],
+    }
+
+
 __all__ = [
     "classify_atom_route",
     "partition_specification_atoms",
     "presplit_summary",
+    "is_all_pure_visual",
+    "presplit_direct_visual_plan",
 ]

@@ -259,6 +259,10 @@ class Settings(BaseSettings):
     # Third-slot tie-break arbitration for dual_judge_visual when 2 independent slots split
     # cleanly (1 PASS vs 1 FAIL). Mirrors main pipeline arbitration_repeats=1; 0 disables.
     lean_visual_arbitration_repeats: int = 1
+    # When enabled alongside lean_route_recovery, a parent whose atomic cases are ALL classified
+    # as pure_visual by presplit skips fixed-plan build/review gambling and routes straight to
+    # native observing agent + independent dual visual judgment.
+    lean_presplit_direct_visual: bool = False
 
     model_config = {"env_prefix": "ARENA_"}
 
