@@ -233,6 +233,11 @@ Reply with ONE JSON action per turn:
   {"tool": "step", "frames": 30}
   {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
   {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
+  {"tool": "burst", "frames": 48, "every": 12, "keys": ["Space"], "label": "flip"}
+                                                       step frames (optionally holding keys) and
+                                                       capture a chronological sequence of up to 6
+                                                       screenshots into the ledger (ideal for jumps,
+                                                       flips, animations, or transient VFX)
   {"tool": "hints"}                                    the key prompts the game displays on screen
   {"tool": "listeners"}                                which key names the game's code listens for
   {"tool": "source", "pattern": "serve_charge", "context": 4}
@@ -1159,6 +1164,52 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             used["screenshots"] += 1
                             entry = ledger.add("screenshot", frame, str(path))
                             last_results.append(entry.public())
+                    elif tool == "burst":
+                        # Chronological sequence capture (GameGen-Verifier style): step frames
+                        # while optionally pressing keys and capture screenshots every N frames
+                        # so motion/flip/VFX atoms have multi-frame visual proof.
+                        remaining_shots = max(0, budget["max_screenshots"] - used["screenshots"])
+                        if remaining_shots <= 0:
+                            last_results.append({"rejected": "screenshot budget exhausted"})
+                        else:
+                            total_frames = min(max(1, int(action.get("frames") or 40)), max(0, left["frames"]))
+                            every = max(1, int(action.get("every") or max(1, total_frames // min(4, remaining_shots))))
+                            max_count = min(int(action.get("count") or 4), remaining_shots, 6)
+                            keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                            label = str(action.get("label") or "burst")
+                            pressed = []
+                            captured = []
+                            try:
+                                for key in keys:
+                                    if key not in held:
+                                        await page.keyboard.down(key)
+                                        pressed.append(key)
+                                stepped_so_far = 0
+                                while len(captured) < max_count and stepped_so_far < total_frames:
+                                    chunk = min(every, total_frames - stepped_so_far)
+                                    await page.evaluate(f"window.__step({chunk})")
+                                    frame += chunk
+                                    used["frames"] += chunk
+                                    stepped_so_far += chunk
+                                    idx = len(captured) + 1
+                                    path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-{idx}.png"
+                                    await page.screenshot(path=str(path), type="png")
+                                    used["screenshots"] += 1
+                                    entry = ledger.add("screenshot", frame, str(path))
+                                    captured.append(entry.public())
+                            finally:
+                                for key in reversed(pressed):
+                                    try:
+                                        await page.keyboard.up(key)
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                            last_results.append({
+                                "burst": label,
+                                "keys": keys,
+                                "frames_stepped": stepped_so_far,
+                                "captured": captured,
+                                "cites": [c["id"] for c in captured],
+                            })
                     else:
                         last_results.append({"rejected": f"unknown tool {tool!r}; "
                                                         f"use read/step/keys/screenshot/answer"})

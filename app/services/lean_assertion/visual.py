@@ -33,9 +33,31 @@ Reply with JSON only:
  "missing": "what would be needed to decide (empty when answer is yes/no)",
  "confidence": "high" | "medium" | "low"}}"""
 
+VISUAL_SEQUENCE_PROMPT = """You judge ONE visual requirement of a browser game from a CHRONOLOGICAL SEQUENCE of {count} screenshots (ordered earliest to latest).
 
-def visual_prompt(*, check: str, parent_text: str = "", expect: str = "") -> str:
-    return VISUAL_PROMPT.format(check=check, parent_text=(parent_text or "")[:800], expect=(expect or "")[:400])
+Answer only what the requirement asks based on what actually happens across these frames. If the
+sequence does not cover the required moment, action, motion, or outcome, answer "unknown" with what
+is missing -- do not guess or invent events not visible in the sequence.
+
+Requirement (verbatim from the rubric): {check}
+Context (the parent rubric it belongs to): {parent_text}
+What the evidence must show: {expect}
+
+Reply with JSON only:
+{{"answer": "yes" | "no" | "unknown",
+ "what_is_visible": "one sentence describing what is visible across the chronological frames",
+ "missing": "what would be needed to decide (empty when answer is yes/no)",
+ "confidence": "high" | "medium" | "low"}}"""
+
+
+def visual_prompt(*, check: str, parent_text: str = "", expect: str = "", image_count: int = 1) -> str:
+    template = VISUAL_SEQUENCE_PROMPT if image_count > 1 else VISUAL_PROMPT
+    return template.format(
+        count=image_count,
+        check=check,
+        parent_text=(parent_text or "")[:800],
+        expect=(expect or "")[:400],
+    )
 
 
 def verdict_from_answer(answer: dict, *, atom_says_present: bool = True) -> dict:
@@ -88,8 +110,8 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
         return {"status": "UNKNOWN", "unknown_reason": "capture_failed",
                 "reasoning": "no frozen screenshot supplied for independent visual judgment",
                 "slots": [], "agreed": False}
-    prompt = visual_prompt(check=check, parent_text=parent_text, expect=expect)
-    frozen_images = list(images)[:4]
+    frozen_images = list(images)[:6]
+    prompt = visual_prompt(check=check, parent_text=parent_text, expect=expect, image_count=len(frozen_images))
 
     async def _run_slot(slot_index: int) -> dict:
         try:
