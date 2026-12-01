@@ -1976,7 +1976,10 @@ def parent_row(criterion, parts):
     incomplete = [p.get("id") or f"{p.get('atom_id')}/{p.get('case_id')}"
                   for p in required_cases if not p.get("judgment_completed")]
     return {"criterion_id": criterion["id"], "passed": status == "PASS",
-            "evidence_type": ("spec_unavailable" if adapter_blocked else
+            # A withheld adapter is not a missing specification. Collapsing the two made
+            # trajectory_eval's `withheld` branch dead and left eight consumers unable to tell
+            # "the plan was judged unsafe" from "the rubric has no frozen specification".
+            "evidence_type": ("adapter_withheld" if adapter_blocked else
                               "undiscover" if status == "UNKNOWN" else "scene_harness"),
             "failure_category": "evaluator_error" if adapter_blocked else "none" if status == "PASS" else "incomplete",
             "judge_reasoning": "\n".join(f"{p['id']} [{p['status']}]: {p['reasoning']}" for p in parts),
