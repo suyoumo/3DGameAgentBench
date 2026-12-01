@@ -197,3 +197,258 @@ def test_effective_decision_timeout_s_respects_floor(monkeypatch):
     longer_policy = AdaptivePolicy(harness_id="deepseek-api+MiniMax-M3.1-Flash", decision_timeout_s=120)
     assert effective_decision_timeout_s(longer_policy) == 120
 
+
+def test_truncation_stepdown_disabled_for_judgment_but_active_for_other_calls(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from app.services.scoring import JudgeUnmeasurable
+
+    class _FakeResp:
+        def __init__(self, body: dict):
+            self._raw = json.dumps(body).encode("utf-8")
+            self.status = 200
+            self.headers = {"content-type": "application/json"}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setenv("JUDGE_API_KEY", "test-secret-key")
+    monkeypatch.setenv("JUDGE_BASE_URL", "https://api.stepfun.com/step_plan/v1")
+    monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.setenv("JUDGE_REASONING_EFFORT", "high")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
+    monkeypatch.setenv("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
+
+    # (1) judgment and judgment-* must NOT step down reasoning_effort (preserves judge_identity across slots)
+    for call_name in ("judgment", "judgment-001"):
+        seen: list[dict] = []
+
+        def fake_urlopen_trunc(req, timeout=None):
+            seen.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp({
+                "model": "step-5-preview",
+                "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+            })
+
+        monkeypatch.setattr(deepseek_judge.urllib.request, "urlopen", fake_urlopen_trunc)
+        with pytest.raises(JudgeUnmeasurable) as exc:
+            deepseek_judge.invoke_deepseek_json(
+                tmp_path / call_name, "judge scene", call_name, "step-5-preview", 30, [],
+            )
+        assert exc.value.kind == "truncated"
+        assert len(seen) == 1
+        assert seen[0]["reasoning_effort"] == "high"
+
+    # (2) non-judgment calls (plan, review, lean-agent) still step down once on truncation
+    for call_name in ("plan", "review", "lean-agent"):
+        seen = []
+
+        def fake_urlopen_stepdown(req, timeout=None):
+            seen.append(json.loads(req.data.decode("utf-8")))
+            if len(seen) == 1:
+                return _FakeResp({
+                    "model": "step-5-preview",
+                    "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+                })
+            return _FakeResp({
+                "model": "step-5-preview",
+                "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+            })
+
+        monkeypatch.setattr(deepseek_judge.urllib.request, "urlopen", fake_urlopen_stepdown)
+        res = deepseek_judge.invoke_deepseek_json(
+            tmp_path / call_name, "do work", call_name, "step-5-preview", 30, [],
+        )
+        assert res == {"ok": True}
+        assert len(seen) == 2
+        assert seen[0]["reasoning_effort"] == "high"
+        assert seen[1]["reasoning_effort"] == "medium"
+
+
+def test_lean_browser_pool_new_context_respects_max_concurrent_browsers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.lean_assertion.agent_loop import LeanBrowserPool
+
+    monkeypatch.setenv("ARENA_MAX_CONCURRENT_BROWSERS", "1")
+    entry = tmp_path / "index.html"
+    entry.write_text("<html></html>")
+
+    class _FakeCtx:
+        async def close(self):
+            pass
+
+    class _FakeBrowser:
+        def is_connected(self) -> bool:
+            return True
+
+        async def new_context(self, viewport=None):
+            return _FakeCtx()
+
+        async def close(self):
+            pass
+
+    class _FakeChromium:
+        async def launch(self, headless=True, args=None):
+            return _FakeBrowser()
+
+    class _FakePW:
+        async def __aenter__(self):
+            return SimpleNamespace(chromium=_FakeChromium())
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _FakeServer:
+        def shutdown(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    active = 0
+    peak = 0
+
+    async def _run():
+        nonlocal active, peak
+        async with LeanBrowserPool(
+            entry,
+            playwright_factory=lambda: _FakePW(),
+            serve_fn=lambda _: (_FakeServer(), "http://127.0.0.1:45678/index.html"),
+        ) as pool:
+            async def _worker():
+                nonlocal active, peak
+                async with pool.new_context() as (_ctx, _url):
+                    active += 1
+                    peak = max(peak, active)
+                    await asyncio.sleep(0.02)
+                    active -= 1
+
+            await asyncio.gather(_worker(), _worker(), _worker())
+
+    asyncio.run(_run())
+    assert peak == 1
+
+
+def test_scene_repeat_two_host_rejected_slots_stay_incomplete(monkeypatch):
+    """PR #208 finding 3.7: two host_validation_rejected slots must NEVER be marked
+    judgment_completed=True or all_state_agreement=True."""
+    from types import SimpleNamespace
+    from app.services import atomic_scene
+
+    verdict1 = {"scenarios": [{"id": "s1", "checks": [
+        {"atom_id": "a1", "case_id": "c1", "status": "PASS", "reasoning": "bad1"},
+    ]}]}
+    verdict2 = {"scenarios": [{"id": "s1", "checks": [
+        {"atom_id": "a1", "case_id": "c1", "status": "PASS", "reasoning": "bad2"},
+    ]}]}
+
+    def fake_aggregate_atomic(plan, verdict, criteria, specification, runtime, work, **kwargs):
+        check = verdict["scenarios"][0]["checks"][0]
+        if check["reasoning"] in {"bad1", "bad2"}:
+            return [{
+                "criterion_id": "p1",
+                "scene_status": "UNKNOWN",
+                "diagnostics": [{
+                    "id": "a1/c1", "scenario_id": "s1", "atom_id": "a1", "case_id": "c1",
+                    "status": "UNKNOWN", "judgment_completed": False,
+                    "unknown_reason": "host_validation_rejected",
+                    "reasoning": "Host validation rejected this check.",
+                }],
+            }]
+        return [{
+            "criterion_id": "p1",
+            "scene_status": "UNKNOWN",
+            "diagnostics": [{
+                "id": "a1/c1", "scenario_id": "s1", "atom_id": "a1", "case_id": "c1",
+                "status": "UNKNOWN", "judgment_completed": False,
+                "unknown_reason": check.get("unknown_reason"),
+                "reasoning": check.get("reasoning", ""),
+            }],
+        }]
+
+    monkeypatch.setattr(atomic_scene, "aggregate_atomic", fake_aggregate_atomic)
+    plan = SimpleNamespace(scenarios=[SimpleNamespace(id="s1", atomic_checks=[])])
+    results, _merged, _meta = scene_repeat.fusion_repeat_judgments(
+        plan, [verdict1, verdict2],
+        criteria=[{"id": "p1"}],
+        specification={"detailed_rubrics": {"rubrics": []}},
+        runtime=[], work=None,
+    )
+    diag = results[0]["diagnostics"][0]
+    assert diag["status"] == "UNKNOWN"
+    assert diag["judgment_completed"] is False
+    assert diag["repeat_summary"]["judgments_completed"] is False
+    assert diag["repeat_summary"]["completed_repeats"] == 0
+    assert results[0]["judgments_completed"] is False
+
+
+def test_scene_repeat_one_host_rejected_plus_one_unknown_stays_incomplete(monkeypatch):
+    """PR #208 finding 3.7: one host_validation_rejected + one valid UNKNOWN must stay incomplete."""
+    from types import SimpleNamespace
+    from app.services import atomic_scene
+
+    verdict1 = {"scenarios": [{"id": "s1", "checks": [
+        {"atom_id": "a1", "case_id": "c1", "status": "PASS", "reasoning": "bad1"},
+    ]}]}
+    verdict2 = {"scenarios": [{"id": "s1", "checks": [
+        {"atom_id": "a1", "case_id": "c1", "status": "UNKNOWN", "unknown_reason": "insufficient_evidence",
+         "reasoning": "genuinely unclear"},
+    ]}]}
+
+    def fake_aggregate_atomic(plan, verdict, criteria, specification, runtime, work, **kwargs):
+        check = verdict["scenarios"][0]["checks"][0]
+        if check["reasoning"] == "bad1":
+            return [{
+                "criterion_id": "p1",
+                "scene_status": "UNKNOWN",
+                "diagnostics": [{
+                    "id": "a1/c1", "scenario_id": "s1", "atom_id": "a1", "case_id": "c1",
+                    "status": "UNKNOWN", "judgment_completed": False,
+                    "unknown_reason": "host_validation_rejected",
+                    "reasoning": "Host validation rejected this check.",
+                }],
+            }]
+        return [{
+            "criterion_id": "p1",
+            "scene_status": "UNKNOWN",
+            "diagnostics": [{
+                "id": "a1/c1", "scenario_id": "s1", "atom_id": "a1", "case_id": "c1",
+                "status": "UNKNOWN", "judgment_completed": True,
+                "unknown_reason": check.get("unknown_reason"),
+                "reasoning": check.get("reasoning", ""),
+            }],
+        }]
+
+    monkeypatch.setattr(atomic_scene, "aggregate_atomic", fake_aggregate_atomic)
+    plan = SimpleNamespace(scenarios=[SimpleNamespace(id="s1", atomic_checks=[])])
+    results, _merged, _meta = scene_repeat.fusion_repeat_judgments(
+        plan, [verdict1, verdict2],
+        criteria=[{"id": "p1"}],
+        specification={"detailed_rubrics": {"rubrics": []}},
+        runtime=[], work=None,
+    )
+    diag = results[0]["diagnostics"][0]
+    assert diag["status"] == "UNKNOWN"
+    assert diag["judgment_completed"] is False
+    assert diag["repeat_summary"]["judgments_completed"] is False
+    assert diag["repeat_summary"]["completed_repeats"] == 1
+
+
+def test_launch_eval_from_pack_defaults_to_strict_drift():
+    from scripts import launch_eval_from_pack as launcher
+
+    args = launcher.build_parser().parse_args([
+        "--runs-dir", "/tmp/runs",
+        "--pack-dir", "/tmp/pack",
+        "--output-dir", "/tmp/out",
+    ])
+    assert args.allow_drift is False
+
+
+

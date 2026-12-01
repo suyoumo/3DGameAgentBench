@@ -53,6 +53,7 @@ def test_openai_reasoning_model_truncation_steps_down_once_and_preserves_provena
     monkeypatch.setenv("JUDGE_BASE_URL", "https://api.stepfun.com/step_plan/v1")
     monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
     monkeypatch.setenv("JUDGE_REASONING_EFFORT", "high")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
     monkeypatch.setenv("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
 
     seen_payloads: list[dict] = []
@@ -95,6 +96,7 @@ def test_openai_reasoning_model_unset_effort_does_not_inject_reasoning_effort(tm
     monkeypatch.setenv("JUDGE_API_KEY", "test-secret-key")
     monkeypatch.setenv("JUDGE_BASE_URL", "https://api.stepfun.com/step_plan/v1")
     monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
     monkeypatch.delenv("JUDGE_REASONING_EFFORT", raising=False)
     monkeypatch.setenv("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
 
@@ -124,6 +126,7 @@ def test_anthropic_reasoning_model_truncation_steps_down_effort_once(tmp_path, m
     monkeypatch.setenv("JUDGE_BASE_URL", "https://api.minimaxi.com/anthropic")
     monkeypatch.setenv("JUDGE_API_PROTOCOL", "anthropic")
     monkeypatch.setenv("JUDGE_REASONING_EFFORT", "max")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
     monkeypatch.setenv("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
 
     seen_payloads: list[dict] = []
@@ -162,6 +165,7 @@ def test_truncation_stepdown_caps_at_one_retry_and_respects_disable_flag(tmp_pat
     monkeypatch.setenv("JUDGE_BASE_URL", "https://api.stepfun.com/step_plan/v1")
     monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
     monkeypatch.setenv("JUDGE_REASONING_EFFORT", "high")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
 
     calls = 0
 

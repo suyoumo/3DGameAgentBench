@@ -223,6 +223,7 @@ def test_truncation_stepdown_retry_failure_preserves_first_invocation_provenance
     monkeypatch.setenv("JUDGE_BASE_URL", "https://api.stepfun.com/step_plan/v1")
     monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
     monkeypatch.setenv("JUDGE_REASONING_EFFORT", "high")
+    monkeypatch.setenv("JUDGE_USE_CURL", "0")
     monkeypatch.setenv("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
 
     calls = 0
@@ -291,7 +292,8 @@ def test_run_final_only_shards_report_path_replaces_dots_and_narrow_quota(tmp_pa
 # ---------------------------------------------------------------------------
 
 def test_scene_harness_does_not_pass_int_retries_to_call_with_retry():
-    src = Path("/tmp/wt-p9-fix/app/services/scene_harness.py").read_text(encoding="utf-8")
+    repo_root = Path(__file__).resolve().parents[1]
+    src = (repo_root / "app" / "services" / "scene_harness.py").read_text(encoding="utf-8")
     assert "retries=2" not in src
 
 

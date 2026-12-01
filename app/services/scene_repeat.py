@@ -16,18 +16,29 @@ def _checks(verdict, atomic):
     } if atomic else {(scenario["id"], None, None): scenario for scenario in verdict["scenarios"]}
 
 
+def _is_completed_check(check) -> bool:
+    if check is None:
+        return False
+    if check.get("judgment_completed") is False:
+        return False
+    if check.get("unknown_reason") == "host_validation_rejected":
+        return False
+    return True
+
+
 def _repeat_rows(checks, attempts):
     rows = []
     for index, (check, attempt) in enumerate(zip(checks, attempts, strict=True), 1):
         status = check["status"] if check is not None else "UNKNOWN"
         status = "UNKNOWN" if status == "UNDISCOVER" else status
-        row = {"repeat_index": index, "verdict": status, "judgment_completed": check is not None,
+        completed = _is_completed_check(check)
+        row = {"repeat_index": index, "verdict": status, "judgment_completed": completed,
                "raw_judgment": deepcopy(check), "accepted_attempt": attempt.get("accepted_attempt")}
         if "first_valid" in attempt:
             valid = attempt["first_valid"]
             if type(valid) is not bool:
                 raise ValueError("first_valid must be a boolean")
-            if valid and (check is None or attempt.get("accepted_attempt") != 1):
+            if valid and (not completed or attempt.get("accepted_attempt") != 1):
                 raise ValueError("a valid first judgment must be the first accepted attempt")
             row["first_attempt"] = {"valid": valid, **({"verdict": status} if valid else {})}
         rows.append(row)
@@ -37,10 +48,11 @@ def _repeat_rows(checks, attempts):
 def _majority(rows):
     """Return the status that a strict majority of completed judgments agreed on, else None.
 
-    Only explicit statuses count; an incomplete slot contributes nothing. A tie (e.g.
-    PASS/FAIL with a lost third slot) deliberately returns None: no majority, keep UNKNOWN.
+    Only explicit statuses from completed judgments count; an incomplete or host-rejected slot
+    contributes nothing. A tie (e.g. PASS/FAIL with a lost third slot) deliberately returns None:
+    no majority, keep UNKNOWN.
     """
-    values = [row.get("status") for row in rows if row is not None]
+    values = [row.get("status") for row in rows if _is_completed_check(row)]
     for status in ("PASS", "FAIL", "UNKNOWN"):
         if values.count(status) * 2 > len(rows) and values.count(status) > len(values) - values.count(status):
             return status
@@ -113,6 +125,7 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
                         "atom_id": key[1],
                         "case_id": key[2],
                         "status": "UNKNOWN",
+                        "judgment_completed": False,
                         "unknown_reason": "host_validation_rejected",
                         "reasoning": diag.get("reasoning") or "Host validation rejected this judgment.",
                         "evidence_refs": [],
@@ -153,10 +166,10 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
             metrics[key], records[key] = summary, rows
             if majority is not None:
                 # A strict majority of independent judgments agrees: use its evidence.
-                winner = next(row for row in raw if row is not None and row.get("status") == majority)
+                winner = next(row for row in raw if _is_completed_check(row) and row.get("status") == majority)
                 if atomic:
                     targets[position] = deepcopy(winner)
-            elif not summary["all_state_agreement"]:
+            elif not summary["all_state_agreement"] or not summary["judgments_completed"]:
                 replacement = replacement_for(summary)
                 if atomic:
                     targets[position] = {"atom_id": key[1], "case_id": key[2], **replacement}

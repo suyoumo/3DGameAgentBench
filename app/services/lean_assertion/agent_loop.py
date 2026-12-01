@@ -809,20 +809,23 @@ class LeanBrowserPool:
 
         @asynccontextmanager
         async def _cm():
+            from app.services.scene_harness import _browser_concurrency_slot
+
             vp = viewport or {"width": 1280, "height": 720}
-            browser, url = await self._ensure_ready()
-            try:
-                context = await browser.new_context(viewport=vp)
-            except Exception:  # noqa: BLE001 - browser may have crashed right before new_context
-                browser, url = await self._reconnect_browser(browser)
-                context = await browser.new_context(viewport=vp)
-            try:
-                yield context, url
-            finally:
+            async with _browser_concurrency_slot():
+                browser, url = await self._ensure_ready()
                 try:
-                    await asyncio.wait_for(context.close(), timeout=10)
-                except Exception:  # noqa: BLE001
-                    pass
+                    context = await browser.new_context(viewport=vp)
+                except Exception:  # noqa: BLE001 - browser may have crashed right before new_context
+                    browser, url = await self._reconnect_browser(browser)
+                    context = await browser.new_context(viewport=vp)
+                try:
+                    yield context, url
+                finally:
+                    try:
+                        await asyncio.wait_for(context.close(), timeout=10)
+                    except Exception:  # noqa: BLE001
+                        pass
 
         return _cm()
 

@@ -92,6 +92,24 @@ jobs:
           python -m pytest tests/test_scene_acquisition.py
           -k 'plan_image_budget or oversized_later_scenario'
           -q
+      - name: Run PR #193-#207 solidity, accuracy, and launcher regression suites
+        run: >-
+          python -m pytest
+          tests/test_p10_solidity_and_accuracy.py
+          tests/test_p9_vetted_fixes.py
+          tests/test_p9_audit_fixes.py
+          tests/test_p8_truncation_and_browser_pool.py
+          tests/test_p6_burst_and_unified_policy.py
+          tests/test_launch_eval_from_pack.py
+          tests/test_audit2_accuracy_stability_cache.py
+          tests/test_audit_lean_efficiency_fixes.py
+          tests/test_visual_dual_judge_and_guardrails.py
+          tests/test_accuracy_blocked_adapter_and_arbitration.py
+          tests/test_student_eval_readiness.py
+          tests/test_presplit_direct_and_student_codex.py
+          tests/test_parallel_efficiency.py
+          tests/test_batch_driver_guards.py
+          -q
       # mining-gate 是纯标准库工具，不依赖项目依赖，但需要独立的工作目录：
       # 它的包名是 gate_tests（不是 tests），否则会和仓库根的 tests/ 撞名。
       - name: Run mining-gate acceptance verifier tests

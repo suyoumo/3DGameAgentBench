@@ -1,0 +1,11 @@
+# High-noise, non-evaluation, legacy, and generated directories hidden from default ripgrep search.
+benchmarks/
+results/
+tools/evaluation-optimization/
+games/
+annotator/
+probe_longhorizon/
+docs/evaluation-protocol-quality/
+data/arena.db.bak*
+output/
+app/services/deprecated/

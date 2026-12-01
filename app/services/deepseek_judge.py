@@ -875,8 +875,12 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             # Reasoning models (e.g. step-5-preview at 64k cap) can burn ~63k tokens on thinking
             # and leave 0 tokens for JSON. For non-direct external API judges, step down reasoning
             # effort by one tier once instead of immediately failing the whole attempt as truncated.
+            # Never implicitly step down judgment slots: scene_harness enforces identical
+            # judge_identity across independent consensus slots, so mixing efforts aborts the run.
+            is_judgment_call = name == "judgment" or name.startswith("judgment-")
             allow_stepdown = (
-                direct is None
+                not is_judgment_call
+                and direct is None
                 and effort_override is None
                 and _OUTPUT_TOKEN_BUDGET.get() is None
                 and reasoning_model(model)

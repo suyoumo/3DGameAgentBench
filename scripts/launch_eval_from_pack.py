@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -582,8 +583,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Discover runs, validate specs, and generate shards without starting Arena or calling judge.")
     p.add_argument("--probe-codex", action="store_true",
                    help="Run a 1-turn Codex connectivity probe before launching.")
-    p.add_argument("--allow-drift", action="store_true", default=True,
-                   help="Set ARENA_EVALUATOR_DRIFT=warn (default: True).")
+    p.add_argument("--allow-drift", action="store_true", default=False,
+                   help="Explicitly set ARENA_EVALUATOR_DRIFT=warn (default: strict / False).")
     return p
 
 
@@ -676,7 +677,25 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     arena_proc: subprocess.Popen | None = None
+    driver_proc: subprocess.Popen | None = None
     arena_log_fh = None
+    lock_fd = None
+    prev_sigterm = None
+    if os.name != "nt":
+        import fcntl
+        lock_path = runtime_dir / "runner.lock"
+        lock_fd = lock_path.open("w", encoding="utf-8")
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            lock_fd.close()
+            raise SystemExit(
+                f"ERROR: another launch_eval_from_pack.py instance is already running for {runtime_dir} ({lock_path})"
+            ) from exc
+        lock_fd.write(f"{os.getpid()}\n")
+        lock_fd.flush()
+        prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
     try:
         if args.api:
             api_url = args.api.rstrip("/")
@@ -722,11 +741,25 @@ def main(argv: list[str] | None = None) -> int:
             "--shard-list", str(shard_list_path),
             "--no-heal",
         ]
-        rc = subprocess.run(driver_cmd, cwd=str(REPO), env=runtime_env, check=False).returncode
+        driver_proc = subprocess.Popen(
+            driver_cmd,
+            cwd=str(REPO),
+            env=runtime_env,
+            start_new_session=(os.name != "nt"),
+        )
+        rc = driver_proc.wait()
     finally:
+        student_eval.stop_process_tree(driver_proc)
         student_eval.stop_process_tree(arena_proc)
         if arena_log_fh is not None:
             arena_log_fh.close()
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        if lock_fd is not None:
+            try:
+                lock_fd.close()
+            except Exception:
+                pass
 
     summary = summarize_results(specs_root, provider_tag)
     atomic_write_json(out_dir / "summary.json", summary)
