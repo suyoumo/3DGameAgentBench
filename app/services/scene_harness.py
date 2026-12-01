@@ -115,9 +115,7 @@ class TaskCaptureFailure(InvalidAttempt):
 DETERMINISTIC_CAPTURE_MARKERS = (
     "game entry is missing",
     "game entry did not load",
-    "game boot readiness timed out",
     "prepared state failed validation",
-    "blur timed out waiting for focus=False",
     "reload did not create a new document time origin",
     "Keyboard.down: Unknown key",
 )
@@ -2674,8 +2672,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     try:
         async with managed_playwright() as pw:
             from app.config import settings as _pw_settings
+            headed_blur_env = os.environ.get("ARENA_HEADED_BLUR", "auto").strip().lower()
+            has_gui_session = not (os.environ.get("SSH_CONNECTION") and not os.environ.get("DISPLAY"))
+            allow_headed_blur = (
+                headed_blur_env == "true"
+                or (headed_blur_env == "auto" and sys.platform == "darwin" and has_gui_session)
+            )
             needs_blur_headed = (
-                sys.platform == "darwin"
+                allow_headed_blur
                 and any(action.kind == "blur" for s in scenarios for action in s.actions)
             )
             headless_mode = False if needs_blur_headed else bool(getattr(_pw_settings, "playwright_headless", True))
@@ -3565,8 +3569,14 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 prompt = "\n\n".join(m.get("content") or "" for m in messages if isinstance(m, dict))
             else:
                 prompt = str(messages)
+            from app.services import model_call_retry
+
+            call_name = f"lean-{uuid.uuid4().hex[:12]}"
             if not images:
-                return await model_call(work, prompt, "lean", lean_harness, lean_timeout, data_only=True)
+                return await model_call_retry.call_with_retry(
+                    model_call, work, prompt, call_name, lean_harness, lean_timeout,
+                    data_only=True, retries=2, retry_timeouts=False,
+                )
             root = Path(work).resolve()
             resolved = []
             for raw in images:
@@ -3580,8 +3590,10 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 resolved.append(str(path))
             if len(resolved) > 20:
                 raise InvalidAttempt("lean visual evidence supports at most 20 images per call")
-            return await model_call(work, prompt, "lean", lean_harness, lean_timeout,
-                                    data_only=True, data_images=resolved)
+            return await model_call_retry.call_with_retry(
+                model_call, work, prompt, call_name, lean_harness, lean_timeout,
+                data_only=True, data_images=resolved, retries=2, retry_timeouts=False,
+            )
 
         # Kept so a lean row that the evidence contract cannot describe is dropped instead of
         # discarding a judgment the judge already produced.
@@ -3602,51 +3614,63 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         attempted_atoms: set[str] = set()
         if lean_recovery.state_agent_candidates(rubric_specification, results,
                                                 allow_blocked_adapter=lean_allow_blocked):
-            results, state_agent_summary = await lean_recovery.recover_state_agent(
-                results=results, specification=rubric_specification, criteria=criteria,
-                source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                shot_root=work / "lean-state-agent",
-                max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
-                concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked)
-            recovery_summary["state_agent"] = state_agent_summary
-            attempted_atoms |= {
-                r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
-                if isinstance(r, dict) and r.get("atom_id")
-            }
-        if lean_scripted:
-            results, scripted_summary = await lean_recovery.recover(
-                results=results, specification=rubric_specification, criteria=criteria,
-                source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                allow_blocked_adapter=lean_allow_blocked)
-            recovery_summary["state"] = scripted_summary
-            if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
-                results, arrival_summary = await lean_recovery.recover_arrival(
+            try:
+                results, state_agent_summary = await lean_recovery.recover_state_agent(
                     results=results, specification=rubric_specification, criteria=criteria,
                     source=source, entry=entry, task_prompt=task_prompt,
                     model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                    shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
+                    shot_root=work / "lean-state-agent",
+                    max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
+                    concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked)
+                recovery_summary["state_agent"] = state_agent_summary
+                attempted_atoms |= {
+                    r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
+                    if isinstance(r, dict) and r.get("atom_id")
+                }
+            except Exception as exc:  # noqa: BLE001 - never discard already-validated main judgment
+                recovery_summary["state_agent"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
+        if lean_scripted:
+            try:
+                results, scripted_summary = await lean_recovery.recover(
+                    results=results, specification=rubric_specification, criteria=criteria,
+                    source=source, entry=entry, task_prompt=task_prompt,
+                    model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                     allow_blocked_adapter=lean_allow_blocked)
-                recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+                recovery_summary["state"] = scripted_summary
+            except Exception as exc:  # noqa: BLE001
+                recovery_summary["state"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
+            if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
+                try:
+                    results, arrival_summary = await lean_recovery.recover_arrival(
+                        results=results, specification=rubric_specification, criteria=criteria,
+                        source=source, entry=entry, task_prompt=task_prompt,
+                        model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                        shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
+                        allow_blocked_adapter=lean_allow_blocked)
+                    recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+                except Exception as exc:  # noqa: BLE001
+                    recovery_summary = {**recovery_summary, "arrival": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
         # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
         # because the cheaper channels may already have decided some of its candidates.
         if lean_recovery.f3_candidates(rubric_specification, results,
                                        allow_blocked_adapter=lean_allow_blocked):
             # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
-            results, f3_summary = await lean_recovery.recover_f3(
-                results=results, specification=rubric_specification, criteria=criteria,
-                source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
-                max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
-                judge_harness_id=harness_id, independent_repeats=independent_repeats,
-                arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked)
-            recovery_summary = {**recovery_summary, "f3": f3_summary}
-            attempted_atoms |= {
-                r["atom_id"] for r in f3_summary.get("f3_reports") or []
-                if isinstance(r, dict) and r.get("atom_id")
-            }
+            try:
+                results, f3_summary = await lean_recovery.recover_f3(
+                    results=results, specification=rubric_specification, criteria=criteria,
+                    source=source, entry=entry, task_prompt=task_prompt,
+                    model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                    shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
+                    max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
+                    judge_harness_id=harness_id, independent_repeats=independent_repeats,
+                    arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked)
+                recovery_summary = {**recovery_summary, "f3": f3_summary}
+                attempted_atoms |= {
+                    r["atom_id"] for r in f3_summary.get("f3_reports") or []
+                    if isinstance(r, dict) and r.get("atom_id")
+                }
+            except Exception as exc:  # noqa: BLE001
+                recovery_summary = {**recovery_summary, "f3": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
         if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked,
                                            specification=rubric_specification,
                                            exclude_atoms=attempted_atoms):
@@ -3665,13 +3689,16 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 "allow_blocked_adapter": lean_allow_blocked,
                 "exclude_atoms": attempted_atoms,
             }
-            if use_visual_agent:
-                visual_kwargs["max_wall_seconds"] = lean_wall_seconds
-                visual_kwargs["concurrency"] = lean_concurrency
-                results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)
-            else:
-                results, visual_summary = await lean_recovery.recover_visual(**visual_kwargs)
-            recovery_summary = {**recovery_summary, "visual": visual_summary}
+            try:
+                if use_visual_agent:
+                    visual_kwargs["max_wall_seconds"] = lean_wall_seconds
+                    visual_kwargs["concurrency"] = lean_concurrency
+                    results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)
+                else:
+                    results, visual_summary = await lean_recovery.recover_visual(**visual_kwargs)
+                recovery_summary = {**recovery_summary, "visual": visual_summary}
+            except Exception as exc:  # noqa: BLE001
+                recovery_summary = {**recovery_summary, "visual": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
         metadata["lean_route_recovery"] = recovery_summary
         write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:
@@ -3772,15 +3799,35 @@ def _detect_non_configurable_arena_state(source_dir: Path) -> str | None:
     return None
 
 
+_SAFE_NATIVE_OBSERVE_RE = re.compile(
+    r"^(?:window\.__arena_state(?:\s*\??\.\s*[A-Za-z_$][A-Za-z0-9_$]*)*(?:\s*\|\|\s*\{\s*\})?|null|undefined|\{\s*\})$"
+)
+
+
 def _is_native_only_plan(plan: Plan, purity_findings: list) -> bool:
-    """True when the plan introduces zero insertions, zero prepare_js mutations, and zero
-    host-detected readonly violations. Such a plan cannot mutate game state or inject a bridge."""
-    if plan.insertions or purity_findings:
+    """True only when the plan is provably side-effect-free on an allowlist basis.
+
+    Requires zero insertions, zero purity findings, no unplannable declarations (which still
+    need advisory review), trivial boot_js/ready_js/prepare_js, no until_js expressions, and
+    strict read-only window.__arena_state property reads in observe_js/sample_observe_js.
+    """
+    if plan.insertions or purity_findings or getattr(plan, "unplannable", None):
         return False
-    return all(
-        (s.prepare_js or "").strip() in {"", "null", "undefined"}
-        for s in plan.scenarios
-    )
+    for s in plan.scenarios:
+        if (s.prepare_js or "").strip() not in {"", "null", "undefined"}:
+            return False
+        if (getattr(s, "boot_js", None) or "").strip() not in {"", "true", "null", "undefined"}:
+            return False
+        if (getattr(s, "ready_js", None) or "").strip() not in {"", "true", "null", "undefined"}:
+            return False
+        for expr in (getattr(s, "observe_js", None), getattr(s, "sample_observe_js", None)):
+            cleaned = (expr or "").strip()
+            if cleaned and not _SAFE_NATIVE_OBSERVE_RE.match(cleaned):
+                return False
+        for act in getattr(s, "actions", None) or []:
+            if (getattr(act, "until_js", None) or "").strip():
+                return False
+    return True
 
 
 def _plan_validation_repair_hint(error: Exception) -> str:

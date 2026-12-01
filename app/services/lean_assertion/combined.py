@@ -174,13 +174,26 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
     from app.config import browser_launch_args
     from app.services.lean_assertion.state_pass import settle, SNAPSHOT_JS, _press, _hold, _serve
 
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _managed_browser(pw_ctx):
+        _browser = await pw_ctx.chromium.launch(headless=True, args=browser_launch_args())
+        try:
+            yield _browser
+        finally:
+            try:
+                await asyncio.wait_for(_browser.close(), timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+
     entry = Path(entry).resolve()
     shot_dir.mkdir(parents=True, exist_ok=True)
     server, url = _serve(entry)
     record = {"shots": {}, "trace": [], "final": None, "capture_failed": []}
     try:
-        async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+        async with async_playwright() as pw, _managed_browser(pw) as browser:
             context = await browser.new_context(viewport={"width": 1280, "height": 720})
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
@@ -319,9 +332,11 @@ async def run_combined(*, entry: Path, plan: dict, shot_dir: Path, screenshot_fn
                          return out; }""" % body,
                     [int(trace_cfg["frames"]), every]))
             record["final"] = await page.evaluate(SNAPSHOT_JS)
-            await browser.close()
     finally:
-        server.shutdown()
+        try:
+            await asyncio.wait_for(asyncio.to_thread(server.shutdown), timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
         server.server_close()
     return record
 

@@ -254,15 +254,43 @@ def verify_invocation(path, *, require_completed=True):
              and isinstance(messages[user_index], dict)
              and messages[user_index].get("role") == "user", "unexpected request messages")
     if protocol == "anthropic":
-        _require(isinstance(payload.get("system"), str) and bool(payload["system"]),
-                 "Anthropic request has no system prompt")
+        sys_val = payload.get("system")
+        if isinstance(sys_val, str):
+            _require(bool(sys_val), "Anthropic request has no system prompt")
+        elif isinstance(sys_val, list) and sys_val:
+            _require(
+                all(
+                    isinstance(b, dict)
+                    and b.get("type") == "text"
+                    and isinstance(b.get("text"), str)
+                    and set(b.keys()) <= {"type", "text", "cache_control"}
+                    and (b.get("cache_control") is None or b.get("cache_control") == {"type": "ephemeral"})
+                    for b in sys_val
+                ) and bool("".join(b["text"] for b in sys_val)),
+                "Anthropic request has invalid system prompt blocks",
+            )
+        else:
+            _require(False, "Anthropic request has no system prompt")
     content = messages[user_index].get("content", [])
-    _require(isinstance(content, list) and content and content[0] == {"type": "text", "text": prompt.decode()}, "request prompt mismatch")
+    _require(isinstance(content, list) and bool(content), "request prompt mismatch")
+    text_blocks = []
+    idx = 0
+    while idx < len(content) and isinstance(content[idx], dict) and content[idx].get("type") == "text":
+        blk = content[idx]
+        _require(
+            isinstance(blk.get("text"), str)
+            and set(blk.keys()) <= {"type", "text", "cache_control"}
+            and (blk.get("cache_control") is None or blk.get("cache_control") == {"type": "ephemeral"}),
+            "request prompt mismatch",
+        )
+        text_blocks.append(blk["text"])
+        idx += 1
+    _require(bool(text_blocks) and "".join(text_blocks) == prompt.decode(), "request prompt mismatch")
     images = process.get("images", [])
-    _require(isinstance(images, list) and len(content) == 1 + len(images), "request image count mismatch")
+    _require(isinstance(images, list) and len(content) == idx + len(images), "request image count mismatch")
     import base64
     for index, image in enumerate(images):
-        part = content[index + 1]
+        part = content[index + idx]
         _require(isinstance(part, dict) and isinstance(image, dict), "invalid request image record")
         if protocol == "anthropic":
             source = part.get("source")
@@ -275,7 +303,8 @@ def verify_invocation(path, *, require_completed=True):
             uri = part.get("image_url", {}).get("url", "")
             _require(part.get("type") == "image_url" and uri.startswith(expected_prefix), "request image MIME mismatch")
             encoded = uri[len(expected_prefix):]
-        _require(sha256(base64.b64decode(encoded, validate=True)) == image.get("sha256"),
+        expected_hash = image.get("transport_sha256") if image.get("transport_resized") else image.get("sha256")
+        _require(sha256(base64.b64decode(encoded, validate=True)) == expected_hash,
                  "request image hash mismatch")
     if "capacity_check" in process or (path / "capacity-check.json").exists():
         _verify_capacity_check(path, process, payload, request)

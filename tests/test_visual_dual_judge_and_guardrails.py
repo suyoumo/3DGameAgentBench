@@ -169,7 +169,7 @@ def test_recover_visual_agent_requires_dual_judge_agreement(tmp_path, monkeypatc
     async def fake_run_agent(**kwargs):
         return {
             "status": "PASS", "claim": "visible and state ok", "cites": ["L1"],
-            "substantiated": True, "unsubstantiated_because": None,
+            "substantiated": True, "mechanized": True, "unsubstantiated_because": None,
             "turns": 4, "wall_budget_exceeded": False,
             "ledger": {"entries": [{"id": "L1", "kind": "screenshot",
                                     "payload": {"path": str(shot), "caption": "ok"}}]},

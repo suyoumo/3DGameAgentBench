@@ -19,9 +19,10 @@ from __future__ import annotations
 
 VISUAL_PROMPT = """You judge ONE visual requirement of a browser game from ONE screenshot.
 
-Answer only what the requirement asks. If the screenshot does not show the required region or the
-required moment, answer "unknown" with what is missing -- do not guess, and do not infer motion or
-behaviour that a single frame cannot show.
+Answer only what the requirement asks. Polarity rules:
+- Answer "yes" ONLY when the requirement AS WRITTEN is CLEARLY SATISFIED by the screenshot (for a negative requirement like "no overlapping HUD text", answer "yes" when there is NO overlap, and "no" when overlap IS visible).
+- Answer "no" ONLY when the screenshot clearly shows the required moment/region AND clearly VIOLATES the requirement as written.
+- Answer "unknown" if the screenshot does not show the required region or the required moment, OR if the requirement is conditional ("when X happens, Y appears") and the screenshot does not clearly show that condition X has occurred -- absence of Y before X happens is NOT a failure. Do not guess, and do not infer motion or behaviour that a single frame cannot show.
 
 Requirement (verbatim from the rubric): {check}
 Context (the parent rubric it belongs to): {parent_text}
@@ -35,9 +36,10 @@ Reply with JSON only:
 
 VISUAL_SEQUENCE_PROMPT = """You judge ONE visual requirement of a browser game from a CHRONOLOGICAL SEQUENCE of {count} screenshots (ordered earliest to latest).
 
-Answer only what the requirement asks based on what actually happens across these frames. If the
-sequence does not cover the required moment, action, motion, or outcome, answer "unknown" with what
-is missing -- do not guess or invent events not visible in the sequence.
+Answer only what the requirement asks based on what actually happens across these frames. Polarity rules:
+- Answer "yes" ONLY when the requirement AS WRITTEN is CLEARLY SATISFIED across these frames (for a negative requirement like "no clipping", answer "yes" when no clipping occurs and "no" when clipping IS visible).
+- Answer "no" ONLY when the sequence clearly covers the required trigger/moment AND clearly VIOLATES the requirement.
+- Answer "unknown" if the sequence does not cover the required moment, trigger, action, motion, or outcome -- absence of an effect when the trigger never clearly happened is NOT a failure. Do not guess or invent events not visible in the sequence.
 
 Requirement (verbatim from the rubric): {check}
 Context (the parent rubric it belongs to): {parent_text}
@@ -148,15 +150,19 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
         and (set(statuses) == {"PASS", "FAIL"} or (len(decisive_set) == 1 and "UNKNOWN" in statuses))
     )
     if can_arbitrate:
+        had_unknown_primary = "UNKNOWN" in statuses
         tie_slot = await _run_slot(3)
         slots.append(tie_slot)
         if tie_slot["status"] in {"PASS", "FAIL"}:
             winner = tie_slot["status"]
             winners = [s for s in slots if s["status"] == winner]
             confidences = [s.get("confidence") for s in winners]
-            if (len(winners) >= 2
-                    and all(c != "low" for c in confidences)
-                    and any(c == "high" for c in confidences)):
+            valid_confs = all(c in {"high", "medium"} for c in confidences)
+            # When one primary slot explicitly refused with UNKNOWN, overriding it requires
+            # BOTH winning slots to be "high" confidence (never 1 high + 1 medium/None).
+            conf_ok = (all(c == "high" for c in confidences) if had_unknown_primary
+                       else (valid_confs and any(c == "high" for c in confidences)))
+            if len(winners) >= 2 and conf_ok:
                 best = next((s for s in winners if s.get("confidence") == "high"), winners[0])
                 return {"status": winner, "unknown_reason": None,
                         "reasoning": best["reasoning"],

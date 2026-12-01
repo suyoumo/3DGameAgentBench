@@ -63,6 +63,12 @@ def _is_recoverable_blocked_adapter(part, *, allow_blocked_adapter: bool = False
         return False
     reason = part.get("unknown_reason")
     cause = part.get("cause")
+    reasoning = str(part.get("reasoning") or "")
+    # Never bypass prerequisite withholding: if a check was blocked because its
+    # prerequisite scenario/check was withheld, recovering it independently would
+    # bypass the prerequisite gate.
+    if reason == "blocked_prerequisite" or "Necessary adapter prerequisite was withheld" in reasoning:
+        return False
     # Only recover host-withheld evaluator adapter errors (not unrelated custom refusal codes).
     return cause in {None, "evaluator_error"} and reason in {None, ""}
 
@@ -560,22 +566,30 @@ async def probe_state(entry, *, steps: int = 20):
     from app.services.lean_assertion import STEPPED_CLOCK_JS
     from app.services.lean_assertion.state_pass import SNAPSHOT_JS, _serve, settle
 
+    import asyncio
+
     server, url = _serve(_Path(entry).resolve())
     try:
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
-            context = await browser.new_context(viewport={"width": 1280, "height": 720})
-            await context.add_init_script(STEPPED_CLOCK_JS)
-            page = await context.new_page()
             try:
+                context = await browser.new_context(viewport={"width": 1280, "height": 720})
+                await context.add_init_script(STEPPED_CLOCK_JS)
+                page = await context.new_page()
                 await page.goto(url, wait_until="load", timeout=30000)
                 await settle(page)
                 await page.evaluate(f"window.__step({int(steps)})")
                 return await page.evaluate(SNAPSHOT_JS)
             finally:
-                await browser.close()
+                try:
+                    await asyncio.wait_for(browser.close(), timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
     finally:
-        server.shutdown()
+        try:
+            await asyncio.wait_for(asyncio.to_thread(server.shutdown), timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
         server.server_close()
 
 
@@ -618,7 +632,8 @@ __all__ = ["STATE_ROUTE_REASONS", "ARRIVAL_REASONS", "candidates", "arrival_cand
 # --------------------------------------------------------------------------------------------
 VISUAL_REASONS = frozenset({"needs_visual", "insufficient_evidence", "unplannable_adapter_route",
                             "target_state_not_reached", "unmet_completion_precondition",
-                            "unreachable_target", "unreached_target", "unmet_native_precondition"})
+                            "unreachable_target", "unreached_target", "unmet_native_precondition",
+                            "host_validation_rejected"})
 
 
 def _visual_contract_atom_ids(specification) -> set[str]:
@@ -946,7 +961,9 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
             )
             if dual["agreed"] and dual["status"] in {"PASS", "FAIL"}:
                 if _contract_requires_state(contract):
-                    if outcome["status"] == dual["status"]:
+                    if not outcome.get("mechanized"):
+                        final_reason = "unmechanized_state_half"
+                    elif outcome["status"] == dual["status"]:
                         final_status = dual["status"]
                         final_reasoning = dual["reasoning"][:1000]
                         final_reason = None
@@ -1019,6 +1036,7 @@ STATE_AGENT_REASONS = frozenset({
     "unplannable_adapter_route", "unplannable_capacity", "insufficient_evidence",
     "state_field_missing", "unclear", "precondition_unreachable",
     "target_state_not_reached", "unmet_completion_precondition", "unclassified",
+    "host_validation_rejected",
 })
 
 
@@ -1158,7 +1176,7 @@ __all__ = [name for name in __all__ if name != "__all__"] + ["recover_state_agen
 # --------------------------------------------------------------------------------------------
 F3_REASONS = frozenset({"needs_visual", "insufficient_evidence", "capture_failed",
                         "screenshot_of_required_state_missing", "unclear",
-                        "unplannable_adapter_route"})
+                        "unplannable_adapter_route", "host_validation_rejected"})
 
 
 def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_adapter: bool = False):

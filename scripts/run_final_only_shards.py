@@ -20,7 +20,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 FINAL_STATUSES = {"completed", "unmeasurable", "failed", "cancelled"}
-QUOTA_MARKERS = ("usage limit", "quota", "insufficient", "余额")
+QUOTA_MARKERS = (
+    "usage limit",
+    "quota",
+    "insufficient_quota",
+    "insufficient balance",
+    "insufficient credits",
+    "insufficient funds",
+    "余额",
+)
 # The provider rejecting the harness model name is a configuration fault, not a game verdict:
 # stop the driver instead of writing one bogus "unmeasurable" report per shard.
 MODEL_REJECTION = ("supported api model names are",)

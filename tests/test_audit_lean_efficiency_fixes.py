@@ -208,7 +208,7 @@ def test_dual_judge_visual_arbitrates_decisive_vs_non_error_unknown(tmp_path):
     replies = iter([
         {"answer": "yes", "what_is_visible": "banner visible", "confidence": "high"},
         {"answer": "unknown", "missing": "unsure", "confidence": "low"},
-        {"answer": "yes", "what_is_visible": "banner clearly visible", "confidence": "medium"},
+        {"answer": "yes", "what_is_visible": "banner clearly visible", "confidence": "high"},
     ])
     calls = []
 
@@ -257,13 +257,17 @@ def test_audit_partition_respects_allow_uncertain_bridge():
     assert clean == ["s2"] and flagged == ["s1"]
 
 
-def test_deterministic_capture_markers_include_blur_reload_unknown_key():
+def test_deterministic_capture_markers_include_reload_unknown_key_and_allow_blur_boot_retry():
     for msg in (
-        "blur timed out waiting for focus=False",
         "reload did not create a new document time origin",
-        "Keyboard.down: Unknown key: \"KeySpace\"",
+        'Keyboard.down: Unknown key: "KeySpace"',
     ):
         assert scene_harness.deterministic_capture_failure(RuntimeError(msg)) is True
+    for transient in (
+        "blur timed out waiting for focus=False",
+        "game boot readiness timed out",
+    ):
+        assert scene_harness.deterministic_capture_failure(RuntimeError(transient)) is False
 
 
 def test_student_runner_enables_new_efficiency_defaults(tmp_path):

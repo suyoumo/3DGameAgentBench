@@ -41,7 +41,7 @@ LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
                # could not actually evidence. There is no geometry probe in this codebase, so the
                # honest mapping is "no channel" -- those atoms report a gap instead of being
                # satisfied by something that is not the evidence they ask for.
-               "geometry": "geometry_probe", "video": "screenshot", "audio": "screenshot",
+               "geometry": "geometry_probe", "video": "screenshot", "audio": "audio_probe",
                # `source` and `code` had NO ledger representation, so an atom demanding
                # {image, source, state} -- 1,043 of the corpus's 4,739 atoms, 22% -- could never
                # satisfy its route in this channel no matter what the agent did. A source
@@ -448,7 +448,7 @@ def _answer_from_ledger(ledger: Ledger, atom: dict | None, required_kinds) -> di
 
 def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dict,
                        last_results: list[dict]) -> str:
-    """The per-turn user message: the goal, the budget, and what the last actions produced."""
+    """The per-turn user message: immutable atom prefix first (prefix-cache friendly), volatile state last."""
     routes = required_evidence_routes(atom) if atom else []
     needed = " or ".join(" + ".join(sorted(r)) for r in routes) if routes else "(any observation)"
     parts = [f"=== EVIDENCE YOU MUST CITE: {needed} ===",
@@ -461,9 +461,9 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
              ""]
     turns_left = (budget_left or {}).get("turns")
     if isinstance(turns_left, int) and turns_left <= 3:
-        parts.insert(0, f"!! ONLY {turns_left} TURNS LEFT. Answer now with what you have, citing "
-                        f"the ledger. UNKNOWN with citations is a valid, useful answer; running "
-                        f"out of turns without answering is not.")
+        parts.append(f"!! ONLY {turns_left} TURNS LEFT. Answer now with what you have, citing "
+                     f"the ledger. UNKNOWN with citations is a valid, useful answer; running "
+                     f"out of turns without answering is not.")
     if last_results:
         parts.append("=== RESULTS OF YOUR LAST ACTIONS ===")
         for row in last_results:
@@ -547,7 +547,8 @@ def trigger_is_required(atom: dict | None) -> bool:
     return text.lower() not in {"无", "none", "n/a", "na", "-", "无需输入", "无输入"}
 
 
-def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr):
+def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr,
+                  input_performed: bool | None = None, goal_reached: bool | None = None):
     """Turn a host evaluation into a verdict, refusing every way it can be vacuous.
 
     Returns ``(status, unknown_reason)``. The refusals are the point:
@@ -557,7 +558,10 @@ def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr
         implementation for the artifact's export gap;
       * a predicate that names no state field is a constant dressed as a check;
       * a predicate already true on a fresh page BEFORE any action cannot evidence what the
-        atom's trigger did, so a PASS from one is exactly the false PASS this probe exists for.
+        atom's trigger did, so a PASS from one is exactly the false PASS this probe exists for;
+      * a predicate that evaluates false when the required trigger was never performed or the
+        declared goal precondition was never reached is UNKNOWN (``precondition_not_reached``),
+        never a false FAIL against a working game.
     """
     if not evaluation.get("ok"):
         return "UNKNOWN", f"predicate_error: {str(evaluation.get('err'))[:160]}"
@@ -576,6 +580,10 @@ def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr
                 return "UNKNOWN", ("predicate_already_held: true on a fresh page before any "
                                    "action, so it cannot evidence this atom's trigger")
         return "PASS", None
+    if trigger_required and input_performed is False:
+        return "UNKNOWN", "precondition_not_reached: no input trigger was performed before assert"
+    if goal_reached is False:
+        return "UNKNOWN", "precondition_not_reached: declared goal state was not reached before assert"
     return "FAIL", None
 
 
@@ -744,11 +752,23 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     goal_state = {"expr": target or ""}
     error = None
 
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _managed_browser(pw_ctx):
+        _browser = await pw_ctx.chromium.launch(headless=True, args=browser_launch_args())
+        try:
+            yield _browser
+        finally:
+            try:
+                await asyncio.wait_for(_browser.close(), timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+
     entry_path = Path(entry).resolve()
     server, url = _serve(entry_path)
     try:
-        async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+        async with async_playwright() as pw, _managed_browser(pw) as browser:
             context = await browser.new_context(viewport={"width": 1280, "height": 720})
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
@@ -934,8 +954,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "it, resubmit the same answer unchanged. You still have turns.")}]
                             continue
                     if not skip_submission_audit:
+                        audit_timeout = _remaining_call_timeout(timeout, deadline)
+                        if audit_timeout is None:
+                            wall_budget_exceeded = True
+                            break
                         audit = await _audit_submission(
-                            model_call=model_call, harness_id=harness_id, timeout=timeout,
+                            model_call=model_call, harness_id=harness_id, timeout=audit_timeout,
                             atom=atom, ledger=ledger, answer=submission)
                         if not audit["ok"]:
                             transcript.append({"turn": used["turns"], "action": submission,
@@ -977,9 +1001,21 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             now = await _evaluate_predicate(page, expr)
                             needs_trigger = trigger_is_required(atom)
                             vacuity = await vacuity_probe(expr) if needs_trigger else None
+                            input_performed = any(
+                                (t.get("action") or {}).get("tool") in {"keys", "hold", "burst"}
+                                for t in transcript
+                            )
+                            goal_ok = None
+                            if goal_state.get("expr"):
+                                try:
+                                    g_eval = await _evaluate_predicate(page, goal_state["expr"])
+                                    goal_ok = bool(g_eval.get("ok") and g_eval.get("truthy"))
+                                except Exception:  # noqa: BLE001
+                                    goal_ok = None
                             status, unknown_reason = assert_status(
                                 evaluation=now, absent=absent, vacuity=vacuity,
-                                trigger_required=needs_trigger, fields=wanted, expr=expr)
+                                trigger_required=needs_trigger, fields=wanted, expr=expr,
+                                input_performed=input_performed, goal_reached=goal_ok)
                             citation_check = check_citations(ledger, cites, atom=atom,
                                                              required_kinds=required_kinds)
                             record = {"predicate": expr[:400], "referenced_fields": wanted,
@@ -996,8 +1032,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 # cannot see that the predicate is a tautology or is about a
                                 # different quantity, so the semantic half runs before the value
                                 # is allowed to mean anything.
+                                audit_timeout = _remaining_call_timeout(timeout, deadline)
+                                if audit_timeout is None:
+                                    wall_budget_exceeded = True
+                                    break
                                 audit = await _audit_predicate(
-                                    model_call=model_call, harness_id=harness_id, timeout=timeout,
+                                    model_call=model_call, harness_id=harness_id, timeout=audit_timeout,
                                     atom=atom, expr=expr, observed=now)
                                 record["predicate_audit"] = audit
                                 transcript.append({"turn": used["turns"], "action": action,
@@ -1215,12 +1255,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool not in {"answer", "source", "goal", "fields"}:
-                    # Every action's result includes what the state looks like now. An agent that
-                    # must remember to ask will not ask: measured, it pressed Enter twenty times
-                    # with no visible feedback between presses. `source` is excluded because a
-                    # source reading cannot change the game's state, and the extra read would
-                    # crowd the source excerpt out of the next turn's context.
+                if tool in {"step", "keys", "hold", "unhold", "burst"}:
+                    # Every state-mutating action's result includes what the state looks like now.
+                    # Read-only tools (read/look/screenshot/hints/listeners/source/goal/fields)
+                    # cannot mutate game state, so skipping the extra read saves DOM/context bloat.
                     try:
                         probe_fields = _watch_fields(target, action)
                         observed = await do_read(probe_fields)
@@ -1232,9 +1270,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     await page.keyboard.up(key)
                 except Exception:  # noqa: BLE001 - a page that is already gone is fine
                     pass
-            await browser.close()
     finally:
-        server.shutdown()
+        try:
+            await asyncio.wait_for(asyncio.to_thread(server.shutdown), timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
         server.server_close()
 
     # The atom's frozen contract decides what evidence is required; `required_kinds` remains for

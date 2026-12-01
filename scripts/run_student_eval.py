@@ -121,7 +121,7 @@ def pick_free_port(preferred: int, *, avoid: set[int] | None = None) -> int:
 
 
 def _user_codex_has_custom_provider(home: Path | None = None) -> bool:
-    """Detect whether ~/.codex/config.toml defines a custom model_provider (e.g. proxy/gateway)."""
+    """Detect whether ~/.codex/config.toml defines a custom model_provider, proxy base_url, or profile."""
     cfg_path = (home or Path.home()) / ".codex" / "config.toml"
     if not cfg_path.is_file():
         return False
@@ -132,7 +132,12 @@ def _user_codex_has_custom_provider(home: Path | None = None) -> bool:
         return False
     provider = data.get("model_provider")
     providers = data.get("model_providers") or {}
-    return bool(provider and isinstance(providers, dict) and provider in providers)
+    if provider and isinstance(providers, dict) and provider in providers:
+        return True
+    if data.get("openai_base_url") or data.get("http_headers"):
+        return True
+    profiles = data.get("profiles") or {}
+    return bool(isinstance(profiles, dict) and profiles)
 
 
 def probe_codex_connectivity(harness: str, env: dict[str, str], *, timeout_s: int = 60) -> tuple[bool, str]:
@@ -206,6 +211,7 @@ def build_runtime_env(
     env.setdefault("ARENA_LEAN_PRESPLIT_DIRECT_VISUAL", "true")
     env.setdefault("ARENA_PARALLEL_INDEPENDENT_JUDGMENTS", "true")
     env.setdefault("ARENA_JUDGE_IMAGE_MAX_WIDTH", "640")
+    env.setdefault("ARENA_JUDGE_PROMPT_CACHE", "true")
     env.setdefault("ARENA_LEAN_ATOM_CONCURRENCY", "2")
     env.setdefault("ARENA_SKIP_REVIEW_FOR_NATIVE_ONLY_PLAN", "true")
     # Respect ~/.codex/config.toml when the teammate configured a custom provider and did not
@@ -218,11 +224,25 @@ def build_runtime_env(
     return env
 
 
-def wait_for_arena(api: str, timeout_s: int = 90) -> dict:
+def wait_for_arena(
+    api: str,
+    timeout_s: int = 90,
+    *,
+    arena_proc: subprocess.Popen | None = None,
+    arena_log_path: Path | None = None,
+) -> dict:
     url = f"{api.rstrip('/')}/api/folder-eval/evaluator"
     deadline = time.monotonic() + timeout_s
     last_error = "no response"
     while time.monotonic() < deadline:
+        if arena_proc is not None and arena_proc.poll() is not None:
+            tail = ""
+            if arena_log_path is not None and arena_log_path.is_file():
+                lines = arena_log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                tail = "\n" + "\n".join(lines[-20:])
+            raise RuntimeError(
+                f"Arena server exited prematurely with code {arena_proc.returncode} before ready at {url}{tail}"
+            )
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:
                 if resp.status == 200:
@@ -393,46 +413,66 @@ def main(argv: list[str] | None = None) -> int:
     (runtime_dir / "outputs").mkdir(parents=True, exist_ok=True)
 
     arena_proc: subprocess.Popen | None = None
-    if args.api:
-        api_url = args.api.rstrip("/")
-        run_env = build_runtime_env(
-            base_env,
-            runtime_dir=runtime_dir,
-            server_port=args.port,
-            preview_port=args.preview_port,
-            allow_drift=args.allow_drift,
-        )
-    else:
-        server_port = pick_free_port(args.port)
-        preview_port = pick_free_port(args.preview_port, avoid={server_port})
-        api_url = f"http://127.0.0.1:{server_port}"
-        run_env = build_runtime_env(
-            base_env,
-            runtime_dir=runtime_dir,
-            server_port=server_port,
-            preview_port=preview_port,
-            allow_drift=args.allow_drift,
-        )
-        arena_log_path = runtime_dir / "logs" / "arena.log"
-        arena_log = arena_log_path.open("a", encoding="utf-8")
-        popen_kwargs: dict = {
-            "cwd": str(REPO),
-            "env": run_env,
-            "stdout": arena_log,
-            "stderr": subprocess.STDOUT,
-        }
-        if os.name != "nt":
-            popen_kwargs["start_new_session"] = True
-        arena_proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app",
-             "--host", "127.0.0.1", "--port", str(server_port)],
-            **popen_kwargs,
-        )
-        (runtime_dir / "pids" / "arena.pid").write_text(f"{arena_proc.pid}\n", encoding="utf-8")
-        print(json.dumps({"arena_started": api_url, "pid": arena_proc.pid, "log": str(arena_log_path)}), flush=True)
+    driver_proc: subprocess.Popen | None = None
+    arena_log = None
+    arena_log_path: Path | None = None
+    lock_fd = None
+    prev_sigterm = None
+    if os.name != "nt":
+        import fcntl
+        lock_path = runtime_dir / "runner.lock"
+        lock_fd = lock_path.open("w", encoding="utf-8")
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            lock_fd.close()
+            raise SystemExit(
+                f"ERROR: another run_student_eval.py instance is already running for {runtime_dir} ({lock_path})"
+            ) from exc
+        lock_fd.write(f"{os.getpid()}\n")
+        lock_fd.flush()
+        prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     try:
-        identity = wait_for_arena(api_url)
+        if args.api:
+            api_url = args.api.rstrip("/")
+            run_env = build_runtime_env(
+                base_env,
+                runtime_dir=runtime_dir,
+                server_port=args.port,
+                preview_port=args.preview_port,
+                allow_drift=args.allow_drift,
+            )
+        else:
+            server_port = pick_free_port(args.port)
+            preview_port = pick_free_port(args.preview_port, avoid={server_port})
+            api_url = f"http://127.0.0.1:{server_port}"
+            run_env = build_runtime_env(
+                base_env,
+                runtime_dir=runtime_dir,
+                server_port=server_port,
+                preview_port=preview_port,
+                allow_drift=args.allow_drift,
+            )
+            arena_log_path = runtime_dir / "logs" / "arena.log"
+            arena_log = arena_log_path.open("a", encoding="utf-8")
+            popen_kwargs: dict = {
+                "cwd": str(REPO),
+                "env": run_env,
+                "stdout": arena_log,
+                "stderr": subprocess.STDOUT,
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+            arena_proc = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "app.main:app",
+                 "--host", "127.0.0.1", "--port", str(server_port)],
+                **popen_kwargs,
+            )
+            (runtime_dir / "pids" / "arena.pid").write_text(f"{arena_proc.pid}\n", encoding="utf-8")
+            print(json.dumps({"arena_started": api_url, "pid": arena_proc.pid, "log": str(arena_log_path)}), flush=True)
+
+        identity = wait_for_arena(api_url, arena_proc=arena_proc, arena_log_path=arena_log_path)
         if args.api:
             reused_identity = note_reused_arena_identity(api_url, identity, runtime_dir)
             identity = {**identity, "reused_arena": reused_identity}
@@ -461,23 +501,25 @@ def main(argv: list[str] | None = None) -> int:
             driver_cmd += ["--only", *tasks]
 
         driver_log = runtime_dir / "logs" / f"driver_{args.provider}.log"
+        driver_kwargs: dict = {
+            "cwd": str(REPO),
+            "env": run_env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+        }
+        if os.name != "nt":
+            driver_kwargs["start_new_session"] = True
         with driver_log.open("a", encoding="utf-8") as stream:
-            proc = subprocess.Popen(
-                driver_cmd,
-                cwd=str(REPO),
-                env=run_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            (runtime_dir / "pids" / "driver.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
-            assert proc.stdout is not None
-            for line in proc.stdout:
+            driver_proc = subprocess.Popen(driver_cmd, **driver_kwargs)
+            (runtime_dir / "pids" / "driver.pid").write_text(f"{driver_proc.pid}\n", encoding="utf-8")
+            assert driver_proc.stdout is not None
+            for line in driver_proc.stdout:
                 sys.stdout.write(line)
                 sys.stdout.flush()
                 stream.write(line)
                 stream.flush()
-            exit_code = proc.wait()
+            exit_code = driver_proc.wait()
 
         snap_out = runtime_dir / "outputs"
         subprocess.run(
@@ -500,10 +542,23 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"handback": packed}, ensure_ascii=False), flush=True)
         return exit_code
     finally:
+        stop_process_tree(driver_proc)
         stop_process_tree(arena_proc)
+        if arena_log is not None:
+            try:
+                arena_log.close()
+            except Exception:
+                pass
         pid_file = runtime_dir / "pids" / "arena.pid"
         if arena_proc is not None and pid_file.is_file():
             pid_file.unlink(missing_ok=True)
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        if lock_fd is not None:
+            try:
+                lock_fd.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

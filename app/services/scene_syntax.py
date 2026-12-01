@@ -143,7 +143,7 @@ WRITE_MARKERS = (
     'document.body.appendChild', 'document.head.appendChild', '.removeChild(',
 )
 
-_EVIDENCE_READ_FIELDS = ('observe_js', 'sample_observe_js')
+_EVIDENCE_READ_FIELDS = ('boot_js', 'ready_js', 'observe_js', 'sample_observe_js')
 
 
 def readonly_violations(plan) -> list[dict]:
