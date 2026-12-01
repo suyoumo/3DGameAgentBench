@@ -35,7 +35,6 @@ STATE_ROUTE_REASONS = frozenset({"unplannable_adapter_route", "unplannable_capac
 # 267 parents (59%) were blocked this way, against 88 undiscover and 22 actually judged. The status
 # stays BLOCKED_ADAPTER in the published row (the host did withhold it); what changes is that a
 # channel now gets the chance to execute that case before the parent is written off.
-CHANNEL_STATUSES = frozenset({"UNKNOWN", "BLOCKED_ADAPTER"})
 
 
 def _is_unplanned_by_builder(part) -> bool:
