@@ -33,11 +33,20 @@ STOP = threading.Event()
 REPO = Path(__file__).resolve().parents[1]
 
 
+DRIFT_WARNING = "evaluator drift ("
+
+
 def stop_reason(text: str) -> str | None:
     """Why a shard log means the batch must stop instead of continuing to the next shard."""
     lowered = text.lower()
     if any(marker in lowered for marker in MODEL_REJECTION):
         return "provider_model_error"
+    if DRIFT_WARNING in lowered:
+        # ARENA_EVALUATOR_DRIFT=warn turns a fingerprint mismatch into a warning that says
+        # "continuing" -- but its text is "Evaluator code mismatch: expected ...", which the
+        # fatal markers below also match. Drop those lines before the fatal check, so the
+        # setting does what it promises instead of stopping every lane that uses it.
+        lowered = "\n".join(line for line in lowered.splitlines() if DRIFT_WARNING not in line)
     if any(marker in lowered for marker in EVALUATOR_MISMATCH):
         return "evaluator_mismatch"
     return None
