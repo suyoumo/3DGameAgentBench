@@ -778,6 +778,13 @@ async def execute(args, data, path):
                         # Keep the status: a definite HTTP answer is what a later reconciliation
                         # needs, and a transport error without one stays genuinely uncertain.
                         item["submit_error"] = f"HTTP {response.status_code}"
+                        if 400 <= response.status_code < 500 and response.status_code != 409:
+                            # The service parsed and refused this payload, so it created no task.
+                            # Holding submitting=True here would demand a manual reconciliation for
+                            # a POST that provably never landed, and would poison every later retry
+                            # with "Uncertain prior POST" instead of showing the rejection again.
+                            item["submitting"] = False
+                            item["rejected_submit"] = item.pop("submit_error")
                         save(path, data)
                     response.raise_for_status()
                     task = response.json()
