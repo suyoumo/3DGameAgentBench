@@ -252,6 +252,13 @@ class Settings(BaseSettings):
     # Optional max image width (px) for VLM judge transport downscaling (0=original bytes untouched).
     # A2Z-GameSpec-Bench measured 640px saves ~89% visual tokens at r=0.967 correlation.
     judge_image_max_width: int = 0
+    # Allow native-only lean channels (which run on the unmodified original game copy with no
+    # builder insertions or prepare_js) to recover BLOCKED_ADAPTER:evaluator_error cases withheld
+    # by advisory audit. Still requires full dual-judge / host-predicate thresholds.
+    lean_recover_blocked_adapter: bool = True
+    # Third-slot tie-break arbitration for dual_judge_visual when 2 independent slots split
+    # cleanly (1 PASS vs 1 FAIL). Mirrors main pipeline arbitration_repeats=1; 0 disables.
+    lean_visual_arbitration_repeats: int = 1
 
     model_config = {"env_prefix": "ARENA_"}
 

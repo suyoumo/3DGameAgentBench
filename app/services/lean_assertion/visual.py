@@ -63,18 +63,27 @@ def verdict_from_answer(answer: dict, *, atom_says_present: bool = True) -> dict
 
 async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images: list[str],
                             check: str, parent_text: str = "", expect: str = "",
-                            atom_says_present: bool = True, repeats: int = 2) -> dict:
+                            atom_says_present: bool = True, repeats: int = 2,
+                            arbitration_repeats: int = 0) -> dict:
     """Run ``repeats`` independent VLM judgments concurrently over the same frozen screenshot(s).
 
     Every call sees the exact same prompt and frozen PNGs with no prior verdict or agent opinion.
     A decisive PASS/FAIL is published only when ALL independent slots agree on that exact status;
     any disagreement, error, or UNKNOWN downgrades to UNKNOWN (``repeat_disagreement`` on split).
+
+    When ``repeats == 2`` and ``arbitration_repeats >= 1`` and the first two slots produce a clean
+    decisive split (one PASS vs one FAIL, with no UNKNOWN or VLM error), a single independent
+    tie-break slot runs over the same frozen screenshot(s). A 2/3 majority is accepted only when
+    neither winning slot has ``low`` confidence and at least one winning slot has ``high``
+    confidence; otherwise the verdict remains UNKNOWN (``repeat_disagreement``).
     """
     import asyncio
     from app.services.lean_assertion import parse_model_json
 
     if repeats < 1:
         raise ValueError("repeats must be >= 1")
+    if arbitration_repeats < 0:
+        raise ValueError("arbitration_repeats must be >= 0")
     if not images:
         return {"status": "UNKNOWN", "unknown_reason": "capture_failed",
                 "reasoning": "no frozen screenshot supplied for independent visual judgment",
@@ -104,16 +113,35 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
     if len(slots) == repeats and len(set(statuses)) == 1 and statuses[0] in {"PASS", "FAIL"}:
         return {"status": statuses[0], "unknown_reason": None,
                 "reasoning": slots[0]["reasoning"],
-                "slots": slots, "agreed": True}
+                "slots": slots, "agreed": True, "arbitrated": False}
+    # Optional 3rd-slot majority arbitration on a clean 1 PASS vs 1 FAIL split only.
+    # Never arbitrate when either primary slot errored or returned UNKNOWN.
+    if repeats == 2 and arbitration_repeats >= 1 and set(statuses) == {"PASS", "FAIL"}:
+        tie_slot = await _run_slot(3)
+        slots.append(tie_slot)
+        if tie_slot["status"] in {"PASS", "FAIL"}:
+            winner = tie_slot["status"]
+            winners = [s for s in slots if s["status"] == winner]
+            confidences = [s.get("confidence") for s in winners]
+            if (len(winners) >= 2
+                    and all(c != "low" for c in confidences)
+                    and any(c == "high" for c in confidences)):
+                best = next((s for s in winners if s.get("confidence") == "high"), winners[0])
+                return {"status": winner, "unknown_reason": None,
+                        "reasoning": best["reasoning"],
+                        "slots": slots, "agreed": True, "arbitrated": True}
+        return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
+                "reasoning": f"independent visual judgments disagreed after arbitration: {[s['status'] for s in slots]}",
+                "slots": slots, "agreed": False, "arbitrated": True}
     decisive = {s for s in statuses if s in {"PASS", "FAIL"}}
     if len(decisive) > 1 or (decisive and "UNKNOWN" in statuses):
         return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
                 "reasoning": f"independent visual judgments disagreed: {statuses}",
-                "slots": slots, "agreed": False}
+                "slots": slots, "agreed": False, "arbitrated": False}
     first_reason = next((s.get("unknown_reason") for s in slots if s.get("unknown_reason")), None)
     return {"status": "UNKNOWN", "unknown_reason": first_reason or "insufficient_visual_evidence",
             "reasoning": slots[0]["reasoning"] if slots else "no visual judgment produced",
-            "slots": slots, "agreed": False}
+            "slots": slots, "agreed": False, "arbitrated": False}
 
 
 __all__ = ["VISUAL_PROMPT", "visual_prompt", "verdict_from_answer", "dual_judge_visual"]

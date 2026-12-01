@@ -847,6 +847,11 @@ Every atomic case declared by the frozen specification must be bound by exactly 
 atomic_checks (atom_id + case_id); a plan that covers the parent rubric but binds no atoms is
 rejected before capture. For atomic_checks, use trigger_phase=navigation only when the frozen
 contract is triggered by opening the page; navigation_deadline_ms must come from that original contract.
+Schema invariants (strictly enforced before browser startup): required_phase, observe_before_action,
+and action_response REQUIRE an unprepared original page (prepare_js="null"); observe_before_action=k
+also requires actions 0..k-1 to be wait only and action k to be a native input (if k=0, prepend a
+native wait or bind required_phase). Never mix these checks into a scenario with non-"null" prepare_js—
+place them in a separate unprepared scenario instead.
 No state mutations after preparation. A fresh page is used for EVERY scenario.
 
 Do NOT use preparation to bypass a necessary missing feature. Past progression CAN be
@@ -3529,31 +3534,37 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         lean_wall_seconds = getattr(arena_settings, "lean_atom_wall_seconds", 300) or 300
         lean_concurrency = max(1, int(getattr(arena_settings, "lean_atom_concurrency", 1) or 1))
         lean_explorer_harness = (getattr(arena_settings, "lean_explorer_harness", "") or "").strip() or harness_id
+        lean_allow_blocked = bool(getattr(arena_settings, "lean_recover_blocked_adapter", True))
+        lean_visual_arb = max(0, int(getattr(arena_settings, "lean_visual_arbitration_repeats", 1) or 0))
         recovery_summary = {}
-        if lean_recovery.state_agent_candidates(rubric_specification, results):
+        if lean_recovery.state_agent_candidates(rubric_specification, results,
+                                                allow_blocked_adapter=lean_allow_blocked):
             results, state_agent_summary = await lean_recovery.recover_state_agent(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
                 model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                 shot_root=work / "lean-state-agent",
                 max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
-                concurrency=lean_concurrency)
+                concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked)
             recovery_summary["state_agent"] = state_agent_summary
         results, scripted_summary = await lean_recovery.recover(
             results=results, specification=rubric_specification, criteria=criteria,
             source=source, entry=entry, task_prompt=task_prompt,
-            model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout)
+            model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+            allow_blocked_adapter=lean_allow_blocked)
         recovery_summary["state"] = scripted_summary
-        if lean_recovery.arrival_candidates(results):
+        if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
             results, arrival_summary = await lean_recovery.recover_arrival(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
                 model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                shot_root=work / "lean-arrival", max_atoms=lean_max_atoms)
+                shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
+                allow_blocked_adapter=lean_allow_blocked)
             recovery_summary = {**recovery_summary, "arrival": arrival_summary}
         # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
         # because the two cheaper channels may already have decided some of its candidates.
-        if lean_recovery.f3_candidates(rubric_specification, results):
+        if lean_recovery.f3_candidates(rubric_specification, results,
+                                       allow_blocked_adapter=lean_allow_blocked):
             # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
             results, f3_summary = await lean_recovery.recover_f3(
                 results=results, specification=rubric_specification, criteria=criteria,
@@ -3561,9 +3572,10 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                 shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
                 max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
-                judge_harness_id=harness_id, independent_repeats=independent_repeats)
+                judge_harness_id=harness_id, independent_repeats=independent_repeats,
+                arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked)
             recovery_summary = {**recovery_summary, "f3": f3_summary}
-        if lean_recovery.visual_candidates(results):
+        if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked):
             # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
             # or an agent that looks and decides what to do next. Both require independent dual
             # visual judgment on the formal judge harness.
@@ -3575,6 +3587,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 "timeout": timeout, "shot_root": work / "lean-visual",
                 "max_atoms": lean_max_atoms,
                 "judge_harness_id": harness_id, "independent_repeats": independent_repeats,
+                "arbitration_repeats": lean_visual_arb,
+                "allow_blocked_adapter": lean_allow_blocked,
             }
             if use_visual_agent:
                 visual_kwargs["max_wall_seconds"] = lean_wall_seconds
@@ -3658,6 +3672,25 @@ def _drop_judgment_history() -> bool:
 def _isolate_check_failures() -> bool:
     """A host-rejected check turns itself UNKNOWN instead of voiding every sibling check."""
     return bool(getattr(settings, "isolate_check_failures", True))
+
+
+def _plan_validation_repair_hint(error: Exception) -> str:
+    """Actionable minimal-fix hint for the top recurring Pydantic Plan validation failures."""
+    text = str(error)
+    hints = []
+    if "required_phase requires an unprepared original page" in text:
+        hints.append("Split any atomic_check with required_phase into its own scenario with prepare_js='null' "
+                     "(never combine required_phase with a non-null prepare_js).")
+    if "observe_before_action requires a fresh unprepared page" in text:
+        hints.append("Split any atomic_check with observe_before_action into its own scenario with "
+                     "prepare_js='null', only wait actions before index k, and a native input at index k.")
+    if "action_response requires an unprepared original page" in text:
+        hints.append("Split any atomic_check with action_response into its own scenario with "
+                     "prepare_js='null', native input at action_index, followed by wait actions only.")
+    if "at most 60 items" in text or ("max_length" in text and "actions" in text):
+        hints.append("Keep each scenario at <= 60 actions; split long sequences into separate scenarios "
+                     "or use longer hold/wait durations.")
+    return (" Repair hint: " + " ".join(hints)) if hints else ""
 
 
 def lean_recovery_enabled() -> bool:
@@ -4327,8 +4360,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            record = {"error": str(error), "result_updated": False}
-            feedback_entry = {"attempt": number, "error": str(error)[:4000]}
+            hint = _plan_validation_repair_hint(error)
+            error_text = f"{error}{hint}"
+            record = {"error": error_text, "result_updated": False}
+            feedback_entry = {"attempt": number, "error": error_text[:4000]}
             if isinstance(error, AdvisoryRepairRequired):
                 record["review"] = feedback_entry["review"] = error.review
             if waits:
@@ -4765,8 +4800,10 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            record = {"error": str(error), "result_updated": False}
-            feedback_entry = {"attempt": number, "error": str(error)[:4000]}
+            hint = _plan_validation_repair_hint(error)
+            error_text = f"{error}{hint}"
+            record = {"error": error_text, "result_updated": False}
+            feedback_entry = {"attempt": number, "error": error_text[:4000]}
             if isinstance(error, AdvisoryRepairRequired):
                 record["review"] = feedback_entry["review"] = error.review
             write_json(work / "invalid.json", record)
