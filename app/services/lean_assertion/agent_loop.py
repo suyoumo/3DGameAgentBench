@@ -25,6 +25,7 @@ the atom's required evidence kinds, is refused -- see `check_citations`.
 from __future__ import annotations
 
 from app.services.lean_assertion import parse_model_json
+import asyncio
 import json
 import re
 import time
@@ -711,9 +712,123 @@ def _remaining_call_timeout(timeout: float, deadline: float | None) -> float | N
     return min(timeout, remaining)
 
 
+class LeanBrowserPool:
+    """Shared single Chromium + HTTPServer pool for a lean recovery pass.
+
+    Lazily starts one local HTTP server and one headless Chromium process on the first
+    ``new_context()`` call so unit tests that mock ``run_agent`` never spawn browsers.
+    Each atom gets its own isolated ``BrowserContext`` (clean cookies, storage, and JS
+    state), and if Chromium disconnects or crashes mid-pass, the pool automatically
+    relaunches it under an async lock.
+    """
+
+    def __init__(self, entry_path: Path | str, *, playwright_factory=None, serve_fn=None):
+        self.entry_path = Path(entry_path).resolve()
+        self._playwright_factory = playwright_factory
+        self._serve_fn = serve_fn
+        self._lock = asyncio.Lock()
+        self._pw_cm = None
+        self._pw = None
+        self._browser = None
+        self._server = None
+        self._url: str | None = None
+        self.launch_count = 0
+
+    async def __aenter__(self) -> "LeanBrowserPool":
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.aclose()
+
+    async def _launch_browser_locked(self):
+        from app.config import browser_launch_args
+        if self._browser is not None:
+            try:
+                await asyncio.wait_for(self._browser.close(), timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            self._browser = None
+        if self._pw is None:
+            if self._playwright_factory is None:
+                from playwright.async_api import async_playwright
+                self._playwright_factory = async_playwright
+            self._pw_cm = self._playwright_factory()
+            self._pw = await self._pw_cm.__aenter__()
+        self._browser = await self._pw.chromium.launch(headless=True, args=browser_launch_args())
+        self.launch_count += 1
+        return self._browser
+
+    async def _ensure_ready(self) -> tuple[object, str]:
+        async with self._lock:
+            if self._server is None:
+                serve_fn = self._serve_fn
+                if serve_fn is None:
+                    from app.services.lean_assertion.state_pass import _serve as serve_fn
+                self._server, self._url = serve_fn(self.entry_path)
+            if self._browser is None or not self._browser.is_connected():
+                await self._launch_browser_locked()
+            return self._browser, str(self._url)
+
+    async def _reconnect_browser(self, failed_browser) -> tuple[object, str]:
+        async with self._lock:
+            if self._browser is failed_browser or self._browser is None or not self._browser.is_connected():
+                await self._launch_browser_locked()
+            return self._browser, str(self._url)
+
+    def new_context(self, *, viewport: dict | None = None):
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _cm():
+            vp = viewport or {"width": 1280, "height": 720}
+            browser, url = await self._ensure_ready()
+            try:
+                context = await browser.new_context(viewport=vp)
+            except Exception:  # noqa: BLE001 - browser may have crashed right before new_context
+                browser, url = await self._reconnect_browser(browser)
+                context = await browser.new_context(viewport=vp)
+            try:
+                yield context, url
+            finally:
+                try:
+                    await asyncio.wait_for(context.close(), timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        return _cm()
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            browser, self._browser = self._browser, None
+            pw_cm, self._pw_cm = self._pw_cm, None
+            self._pw = None
+            server, self._server = self._server, None
+            self._url = None
+        if browser is not None:
+            try:
+                await asyncio.wait_for(browser.close(), timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+        if pw_cm is not None:
+            try:
+                await asyncio.wait_for(pw_cm.__aexit__(None, None, None), timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+        if server is not None:
+            try:
+                await asyncio.wait_for(asyncio.to_thread(server.shutdown), timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                server.server_close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     shot_dir=None, budget=None, required_kinds=None, log=None,
-                    skip_submission_audit: bool = False):
+                    skip_submission_audit: bool = False,
+                    browser_pool: LeanBrowserPool | None = None):
     """Let the agent act, then validate its answer against the host's own record.
 
     Returns ``{"status", "claim", "cites", "ledger", "budget_used", "turns", "error",
@@ -722,11 +837,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     """
     import tempfile
 
-    from playwright.async_api import async_playwright
-
-    from app.config import browser_launch_args
     from app.services.lean_assertion import STEPPED_CLOCK_JS
-    from app.services.lean_assertion.state_pass import PROJECTED_SNAPSHOT_JS, _serve, settle
+    from app.services.lean_assertion.state_pass import PROJECTED_SNAPSHOT_JS, settle
 
     budget = {**DEFAULT_BUDGET, **(budget or {})}
     max_wall_seconds = budget.get("max_wall_seconds")
@@ -752,24 +864,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     goal_state = {"expr": target or ""}
     error = None
 
-    from contextlib import asynccontextmanager
-
-    @asynccontextmanager
-    async def _managed_browser(pw_ctx):
-        _browser = await pw_ctx.chromium.launch(headless=True, args=browser_launch_args())
-        try:
-            yield _browser
-        finally:
-            try:
-                await asyncio.wait_for(_browser.close(), timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
-
     entry_path = Path(entry).resolve()
-    server, url = _serve(entry_path)
+    owns_pool = browser_pool is None
+    active_pool = LeanBrowserPool(entry_path) if owns_pool else browser_pool
     try:
-        async with async_playwright() as pw, _managed_browser(pw) as browser:
-            context = await browser.new_context(viewport={"width": 1280, "height": 720})
+        async with active_pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
             await page.goto(url, wait_until="load", timeout=30000)
@@ -1271,11 +1370,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 except Exception:  # noqa: BLE001 - a page that is already gone is fine
                     pass
     finally:
-        try:
-            await asyncio.wait_for(asyncio.to_thread(server.shutdown), timeout=5)
-        except Exception:  # noqa: BLE001
-            pass
-        server.server_close()
+        if owns_pool:
+            await active_pool.aclose()
 
     # The atom's frozen contract decides what evidence is required; `required_kinds` remains for
     # callers that have an atom-free budget probe.

@@ -907,10 +907,11 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     cited frozen screenshots to agree; any disagreement stays UNKNOWN (unless optional 3rd-slot
     arbitration reaches a high-confidence 2/3 majority).
     """
+    import os as _os
     import tempfile
     from pathlib import Path as _Path
 
-    from app.services.lean_assertion.agent_loop import run_agent
+    from app.services.lean_assertion.agent_loop import LeanBrowserPool, run_agent
     from app.services.lean_assertion.visual import dual_judge_visual
 
     todo = visual_candidates(results, reasons=reasons, allow_blocked_adapter=allow_blocked_adapter,
@@ -922,6 +923,10 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
     by_id = {atom["atom_id"]: atom for atom in atoms}
     shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-visual-agent-"))
+    use_pool = _os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+    shared_pool = LeanBrowserPool(_Path(source) / entry) if use_pool else None
 
     async def _one(item):
         criterion_id, atom_id, case_id, part = item
@@ -937,7 +942,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 shot_dir=shot_root / atom_id.replace("/", "_"),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6,
                         "max_wall_seconds": max_wall_seconds},
-                skip_submission_audit=True)
+                skip_submission_audit=True,
+                browser_pool=shared_pool)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
@@ -1009,7 +1015,11 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
             })
         return decided_row, report
 
-    pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    try:
+        pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    finally:
+        if shared_pool is not None:
+            await shared_pool.aclose()
     decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
     reports = [rep for _, rep in pairs]
     merged, _ = merge(results, decided, criteria=criteria, specification=specification,
@@ -1093,10 +1103,11 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                               reasons=STATE_AGENT_REASONS, concurrency=1,
                               allow_blocked_adapter: bool = False):
     """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
+    import os as _os
     import tempfile
     from pathlib import Path as _Path
 
-    from app.services.lean_assertion.agent_loop import run_agent
+    from app.services.lean_assertion.agent_loop import LeanBrowserPool, run_agent
 
     todo = state_agent_candidates(specification, results, reasons=reasons,
                                   allow_blocked_adapter=allow_blocked_adapter)
@@ -1105,6 +1116,10 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
     if not todo:
         return results, {**recovery_summary(results, results, {}), "state_agent_attempted": 0}
     shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-state-agent-"))
+    use_pool = _os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+    shared_pool = LeanBrowserPool(_Path(source) / entry) if use_pool else None
 
     async def _one(item):
         criterion_id, atom_id, case_id, part, atom = item
@@ -1119,7 +1134,8 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                 target="", model_call=model_call, harness_id=harness_id, timeout=timeout,
                 shot_dir=shot_root / str(atom_id).replace("/", "_"),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 4,
-                        "max_wall_seconds": max_wall_seconds})
+                        "max_wall_seconds": max_wall_seconds},
+                browser_pool=shared_pool)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
@@ -1152,7 +1168,11 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
             })
         return decided_row, report
 
-    pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    try:
+        pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    finally:
+        if shared_pool is not None:
+            await shared_pool.aclose()
     decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
     reports = [rep for _, rep in pairs]
     merged, _ = merge(results, decided, criteria=criteria, specification=specification,
@@ -1235,10 +1255,11 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
     screenshot(s) must agree to publish PASS or FAIL; any split stays UNKNOWN (unless optional
     3rd-slot arbitration reaches a high-confidence 2/3 majority).
     """
+    import os as _os
     import tempfile
     from pathlib import Path as _Path
 
-    from app.services.lean_assertion.agent_loop import run_agent
+    from app.services.lean_assertion.agent_loop import LeanBrowserPool, run_agent
     from app.services.lean_assertion.visual import dual_judge_visual
 
     todo = f3_candidates(specification, results, reasons=reasons,
@@ -1248,6 +1269,10 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
     if not todo:
         return results, {**recovery_summary(results, results, {}), "f3_attempted": 0}
     shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-f3-"))
+    use_pool = _os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+    shared_pool = LeanBrowserPool(_Path(source) / entry) if use_pool else None
 
     async def _one(item):
         criterion_id, atom_id, case_id, part, atom = item
@@ -1261,7 +1286,8 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                         "max_wall_seconds": max_wall_seconds},
                 required_kinds=[e.get("kind") for e in
                                 (atom["contract"].get("evidence") or []) if isinstance(e, dict)],
-                skip_submission_audit=True)
+                skip_submission_audit=True,
+                browser_pool=shared_pool)
         except Exception as error:  # noqa: BLE001
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
@@ -1323,7 +1349,11 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
             })
         return decided_row, report
 
-    pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    try:
+        pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    finally:
+        if shared_pool is not None:
+            await shared_pool.aclose()
     decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
     reports = [rep for _, rep in pairs]
     merged, _ = merge(results, decided, criteria=criteria, specification=specification,

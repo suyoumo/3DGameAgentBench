@@ -154,7 +154,7 @@ def output_budget_for(model: str, requested: int | None) -> int:
 
 def reasoning_model(model: str) -> bool:
     """Does this model spend output budget on thinking that never reaches the reply?"""
-    return model in {"glm-5.4", "GLM-5.3-FlashX", "GLM-5.3-Flash",
+    return model in {"MiniMax-M3.1-Flash", "glm-5.4", "GLM-5.3-FlashX", "GLM-5.3-Flash",
                      "step-5-preview", "k3.1-pro-highspeed", "k3.1-pro", "kimi-for-coding"}
 
 
@@ -187,13 +187,28 @@ def judge_temperature(model: str) -> float:
         raise ValueError(f"JUDGE_TEMPERATURE must be a number, got {configured!r}") from error
 
 
-def generation_request_parameters(model: str) -> dict:
+_EFFORT_STEPDOWN = {
+    "max": "xhigh",
+    "xhigh": "high",
+    "high": "medium",
+    "medium": "low",
+}
+
+
+def stepdown_reasoning_effort(effort: str | None, *, default_when_unset: str | None = None) -> str | None:
+    """Return one lower reasoning effort tier for truncation recovery, or None."""
+    if not effort or str(effort).strip().lower() == "not_applicable":
+        return default_when_unset
+    return _EFFORT_STEPDOWN.get(str(effort).strip().lower())
+
+
+def generation_request_parameters(model: str, *, effort_override: str | None = None) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
     budget = _OUTPUT_TOKEN_BUDGET.get()
     if api_protocol() == "anthropic":
         if os.environ.get("JUDGE_DISABLE_THINKING") == "1":
             raise ValueError("Anthropic judge requires adaptive thinking; unset JUDGE_DISABLE_THINKING")
-        effort = os.environ.get("JUDGE_REASONING_EFFORT") or "max"
+        effort = effort_override or os.environ.get("JUDGE_REASONING_EFFORT") or "max"
         if effort not in {"low", "medium", "high", "xhigh", "max"}:
             raise ValueError("Anthropic judge effort must be low, medium, high, xhigh or max")
         requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768))
@@ -205,8 +220,10 @@ def generation_request_parameters(model: str) -> dict:
                   "response_format": {"type": "json_object"}, "stream": False}
     if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
         parameters["thinking"] = {"type": "disabled"}
-    elif os.environ.get("JUDGE_REASONING_EFFORT"):
-        parameters["reasoning_effort"] = os.environ["JUDGE_REASONING_EFFORT"]
+    else:
+        effort = effort_override or os.environ.get("JUDGE_REASONING_EFFORT")
+        if effort:
+            parameters["reasoning_effort"] = effort
     return parameters
 
 
@@ -642,7 +659,8 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
 
 
 def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout: int,
-                         image_paths: list[Path], *, direct: terra_judge.DirectJudge | None = None) -> dict:
+                         image_paths: list[Path], *, direct: terra_judge.DirectJudge | None = None,
+                         effort_override: str | None = None) -> dict:
     work = Path(work)
     if Path(name).name != name:
         raise ValueError("judge invocation name must be a filename")
@@ -682,7 +700,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
                        if protocol == "anthropic" else
                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})
-    parameters = direct.identity["request_parameters"] if direct else generation_request_parameters(model)
+    parameters = (direct.identity["request_parameters"] if direct
+                  else generation_request_parameters(model, effort_override=effort_override))
     streaming = direct is not None and parameters["stream"]
     prompt_cache_enabled = (
         protocol == "anthropic"
@@ -833,6 +852,30 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             save_raw("raw-response.txt", answer.encode())
             process["answer_sha256"] = hashlib.sha256(answer.encode()).hexdigest()
         if finish_reason == ("max_tokens" if protocol == "anthropic" else "length"):
+            # Reasoning models (e.g. step-5-preview at 64k cap) can burn ~63k tokens on thinking
+            # and leave 0 tokens for JSON. For non-direct external API judges, step down reasoning
+            # effort by one tier once instead of immediately failing the whole attempt as truncated.
+            allow_stepdown = (
+                direct is None
+                and effort_override is None
+                and reasoning_model(model)
+                and os.environ.get("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true").strip().lower()
+                not in {"0", "false", "no", "off"}
+            )
+            next_effort = (
+                stepdown_reasoning_effort(process.get("reasoning_effort"))
+                if allow_stepdown else None
+            )
+            if next_effort is not None:
+                trunc_err = JudgeUnmeasurable(
+                    "truncated",
+                    f"Judge output reached its token limit; retrying with reasoning_effort={next_effort}",
+                )
+                failed(trunc_err)
+                return invoke_deepseek_json(
+                    work, prompt, name, model, timeout, image_paths,
+                    direct=direct, effort_override=next_effort,
+                )
             raise JudgeUnmeasurable("truncated", "Judge output reached its token limit")
         if not isinstance(answer, str):
             raise ValueError("DeepSeek response content must be text")
