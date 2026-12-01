@@ -143,6 +143,8 @@ async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, o
     calls), so a rate limit does not use up the timeout retry. With retry_timeouts=False a timeout
     is raised at once, for callers that already count timeouts as attempts.
     """
+    if retries is not None and not isinstance(retries, dict):
+        raise TypeError(f"retries must be a dict or None, got {type(retries).__name__}")
     retries = {} if retries is None else retries
     while True:
         try:

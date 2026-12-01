@@ -1904,7 +1904,9 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "judgment_completed": False,
                             "unknown_reason": unknown_reason,
                             "reasoning": f"{description} (arbitration pending): {unplanned.reason}",
-                            "evidence_refs": []})
+                            "evidence_refs": [],
+                            **({"contract": deepcopy(ref["atom"]["contract"])}
+                               if isinstance(ref["atom"].get("contract"), dict) else {})})
     for blocked in blocked_cases or []:
         ref = manifest[blocked["atom_id"], blocked["case_id"]]
         # Two different facts wear BLOCKED_ADAPTER. A case the host deliberately withheld for an
@@ -1926,6 +1928,8 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                                           "Not executed: unsafe/invalid evaluator adapter was withheld. "
                                           + blocked["reason"]),
                             "evidence_refs": [],
+                            **({"contract": deepcopy(ref["atom"]["contract"])}
+                               if isinstance(ref["atom"].get("contract"), dict) else {}),
                             **({"segment_scenario_ids": list(blocked["segment_scenario_ids"])}
                                if "segment_scenario_ids" in blocked else {})})
     results = []

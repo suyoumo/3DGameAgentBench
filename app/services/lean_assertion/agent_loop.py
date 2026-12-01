@@ -34,7 +34,7 @@ from pathlib import Path
 
 # What the host accepts as evidence, per kind. An atom declares one or more kinds; a citation is
 # only usable for a kind the ledger entry actually carries.
-LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot",
+LEDGER_KIND = {"state": "read", "event": "read", "image": "screenshot", "hud": "screenshot",
                # `geometry` used to map onto `read`, which made a state reading satisfy an atom
                # that asks for the SCENE GRAPH: measured, `{geometry}` and `{state, geometry}`
                # routes both collapsed to `{"read"}`, so a plain field read passed the citation
@@ -748,13 +748,31 @@ class LeanBrowserPool:
             except Exception:  # noqa: BLE001
                 pass
             self._browser = None
-        if self._pw is None:
-            if self._playwright_factory is None:
-                from playwright.async_api import async_playwright
-                self._playwright_factory = async_playwright
-            self._pw_cm = self._playwright_factory()
-            self._pw = await self._pw_cm.__aenter__()
-        self._browser = await self._pw.chromium.launch(headless=True, args=browser_launch_args())
+
+        async def _reset_pw():
+            pw_cm, self._pw_cm = self._pw_cm, None
+            self._pw = None
+            if pw_cm is not None:
+                try:
+                    await asyncio.wait_for(pw_cm.__aexit__(None, None, None), timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        async def _ensure_pw():
+            if self._pw is None:
+                if self._playwright_factory is None:
+                    from playwright.async_api import async_playwright
+                    self._playwright_factory = async_playwright
+                self._pw_cm = self._playwright_factory()
+                self._pw = await self._pw_cm.__aenter__()
+
+        await _ensure_pw()
+        try:
+            self._browser = await self._pw.chromium.launch(headless=True, args=browser_launch_args())
+        except Exception:  # noqa: BLE001 - Playwright Node driver may have exited; recycle once
+            await _reset_pw()
+            await _ensure_pw()
+            self._browser = await self._pw.chromium.launch(headless=True, args=browser_launch_args())
         self.launch_count += 1
         return self._browser
 
@@ -771,8 +789,13 @@ class LeanBrowserPool:
 
     async def _reconnect_browser(self, failed_browser) -> tuple[object, str]:
         async with self._lock:
-            if self._browser is failed_browser or self._browser is None or not self._browser.is_connected():
+            # Never close a still-connected shared browser out from under concurrent workers.
+            if self._browser is None or not self._browser.is_connected():
                 await self._launch_browser_locked()
+            elif self._browser is failed_browser:
+                # Browser reports connected; return it so caller can retry new_context without
+                # tearing down sibling workers' active contexts.
+                pass
             return self._browser, str(self._url)
 
     def new_context(self, *, viewport: dict | None = None):
@@ -861,7 +884,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     state_half_advised = False
     # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
     # it every turn, which is the closed loop this channel was missing.
-    goal_state = {"expr": target or ""}
+    goal_state = {"expr": target or "", "ever_reached": None}
     error = None
 
     entry_path = Path(entry).resolve()
@@ -937,6 +960,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 # first guess.
                 arrived = await _goal_reached(page, goal_state["expr"])
                 if arrived is not None:
+                    if arrived:
+                        goal_state["ever_reached"] = True
+                    elif goal_state["ever_reached"] is None:
+                        goal_state["ever_reached"] = False
                     left["target_reached"] = arrived
                     left["goal"] = goal_state["expr"][:200]
                 prompt = render_observation(atom, goal_state["expr"], ledger, left, last_results)
@@ -1108,7 +1135,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             if goal_state.get("expr"):
                                 try:
                                     g_eval = await _evaluate_predicate(page, goal_state["expr"])
-                                    goal_ok = bool(g_eval.get("ok") and g_eval.get("truthy"))
+                                    if g_eval.get("ok"):
+                                        goal_ok = bool(g_eval.get("truthy") or goal_state.get("ever_reached") is True)
                                 except Exception:  # noqa: BLE001
                                     goal_ok = None
                             status, unknown_reason = assert_status(
@@ -1236,6 +1264,9 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         else:
                             goal_state["expr"] = declared
                             reached = await _goal_reached(page, declared)
+                            goal_state["ever_reached"] = (
+                                True if reached is True else (False if reached is False else None)
+                            )
                             entry = ledger.add("read", frame, {"goal_declared": declared[:300],
                                                                "reached": reached})
                             last_results.append({**entry.public(),

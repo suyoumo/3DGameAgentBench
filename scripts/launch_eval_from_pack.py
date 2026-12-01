@@ -1,0 +1,739 @@
+"""One-command launcher to evaluate any submission directory against HardBench-v5 rubric packs.
+
+Designed so both humans and other AI agents can start a full, isolated, resumable evaluation by
+supplying only:
+  1. `--runs-dir` : directory containing model game submissions (single run, multi-model, or multi-task)
+  2. `--pack-dir` : HardBench-v5 rubric pack root (e.g. `HardBench-v5-严格54题-六组评估包-20261121`
+                    or a single group dir containing `package.json` or standalone `Txxx/Txxx.json`)
+  3. `--tasks`    : which task IDs to evaluate (e.g. `T003,T009,T017` or `all`)
+
+What this script automates end-to-end:
+  - Discovers task specs (`Txxx.json` + `题目源文件/` + optional `blind-projections.json`) across
+    either a multi-group pack root (like `第1组_10题`..`第6组_4题`) or a single group directory.
+  - Discovers matching submission directories under `--runs-dir` (supporting formal authoring
+    packages, `run.json` + `checkpoints/cp1..cpN`, `build.json` + `task.json`, or raw
+    `checkpoints/` / `rounds/` / `每轮快照/` trees).
+  - Binds each matched `(task, submission)` into a strict `prepared/trajectory.json` + frozen
+    `cpNN.candidate.json` using `scripts/prepare_hardbench_v5.py`, then splits the final round
+    into per-parent shards via `scripts/prepare_final_only_shards.py` (preserving full round
+    prompt history while scoring every public + hidden parent criterion independently).
+  - Starts an isolated local Arena server (dedicated port, SQLite DB, sandbox) with all validated
+    accuracy & stability flags enabled, or attaches to an existing `--api` URL.
+  - Runs `scripts/run_final_only_shards.py` with automatic resume, safe quota detection, and
+    outputs a clean summary JSON + Markdown table (`summary.json` / `summary.md`).
+
+See `docs/EVAL_LAUNCHER_GUIDE.md` for full agent instructions and provider presets.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from app.services import evaluation_policy, terra_judge  # noqa: E402
+from app.services.deepseek_judge import external_api_harness  # noqa: E402
+from app.services.evaluation_copy import copy_evaluation_file  # noqa: E402
+from app.services.folder_eval import scan_folder, web_files  # noqa: E402
+from app.services.judge_provenance import atomic_write_json  # noqa: E402
+from app.services.scene_harness import HARDBENCH_V5_XHIGH_JUDGE_HARNESS  # noqa: E402
+from app.services.trajectory_eval import FINAL_CHECKPOINT_SCOPE  # noqa: E402
+from scripts import hardbench_results as hb  # noqa: E402
+from scripts import prepare_final_only_shards as shard_prep  # noqa: E402
+from scripts import prepare_hardbench_v5 as hb_prep  # noqa: E402
+from scripts import run_student_eval as student_eval  # noqa: E402
+
+TASK_ID_RE = re.compile(r"\b([TU]\d{3})\b", re.I)
+
+# Built-in provider presets (credentials are ALWAYS read from env or --env-file, never hardcoded).
+PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "codex": {
+        "harness": HARDBENCH_V5_XHIGH_JUDGE_HARNESS,
+    },
+    "minimax": {
+        "harness": "deepseek-api+MiniMax-M3.1-Flash",
+        "JUDGE_API_PROTOCOL": "anthropic",
+        "JUDGE_BASE_URL": "https://api.minimax.cn/anthropic",
+        "JUDGE_REASONING_EFFORT": "high",
+    },
+    "stepfun": {
+        "harness": "deepseek-api+step-5-preview",
+        "JUDGE_API_PROTOCOL": "openai",
+        "JUDGE_BASE_URL": "https://api.stepfun.com/step_plan/v1",
+        "JUDGE_REASONING_EFFORT": "high",
+    },
+    "kimi": {
+        "harness": "deepseek-api+k3.1-pro-highspeed",
+        "JUDGE_API_PROTOCOL": "openai",
+        "JUDGE_BASE_URL": "https://api.kimi.com/coding/v1",
+        "JUDGE_REASONING_EFFORT": "xhigh",
+    },
+    "kimi-fast": {
+        "harness": "deepseek-api+kimi-for-coding",
+        "JUDGE_API_PROTOCOL": "openai",
+        "JUDGE_BASE_URL": "https://api.kimi.com/coding/v1",
+        "JUDGE_REASONING_EFFORT": "high",
+    },
+    "glm": {
+        "harness": "deepseek-api+glm-5.4",
+        "JUDGE_API_PROTOCOL": "anthropic",
+        "JUDGE_BASE_URL": "https://open.bigmodel.cn/api/anthropic",
+        "JUDGE_REASONING_EFFORT": "high",
+    },
+    "glm-flash": {
+        "harness": "deepseek-api+GLM-5.3-Flash",
+        "JUDGE_API_PROTOCOL": "anthropic",
+        "JUDGE_BASE_URL": "https://open.bigmodel.cn/api/anthropic",
+        "JUDGE_REASONING_EFFORT": "high",
+    },
+}
+
+
+@dataclass(frozen=True)
+class TaskSpecEntry:
+    task_id: str
+    title: str
+    rounds: int
+    package_dir: Path
+    task_dir: Path
+    spec_json: Path
+    package_index: dict[str, Any] | None
+    projection_file: Path | None
+    aliases: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DiscoveredRun:
+    task_id: str
+    model_label: str
+    submission_dir: Path
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def discover_pack_tasks(pack_dir: Path) -> dict[str, TaskSpecEntry]:
+    """Index all tasks in a HardBench-v5 pack root (multi-group, single-group, or bare task dir)."""
+    pack_dir = pack_dir.resolve()
+    if not pack_dir.is_dir():
+        raise FileNotFoundError(f"Rubric pack directory does not exist: {pack_dir}")
+
+    entries: dict[str, TaskSpecEntry] = {}
+
+    # Case 1: One or more `package.json` manifests (e.g. 第1组_10题/package.json .. 第6组_4题/package.json)
+    pkg_files: list[Path] = []
+    if (pack_dir / "package.json").is_file():
+        pkg_files.append(pack_dir / "package.json")
+    else:
+        pkg_files.extend(sorted(pack_dir.glob("*/package.json")))
+
+    for pkg_file in pkg_files:
+        index = _read_json(pkg_file)
+        if index.get("format") != "hardbench-evaluator-pack/v1":
+            continue
+        pkg_root = pkg_file.parent
+        proj = pkg_root / "blind-projections.json"
+        projection_file = proj if proj.is_file() else None
+        for task_id, meta in (index.get("tasks") or {}).items():
+            task_dir = pkg_root / task_id
+            spec_json = task_dir / f"{task_id}.json"
+            if not spec_json.is_file():
+                continue
+            entries[task_id.upper()] = TaskSpecEntry(
+                task_id=task_id.upper(),
+                title=str(meta.get("title") or task_id),
+                rounds=int(meta.get("rounds") or 0),
+                package_dir=pkg_root,
+                task_dir=task_dir,
+                spec_json=spec_json,
+                package_index=index,
+                projection_file=projection_file,
+                aliases=tuple(str(a) for a in (meta.get("aliases") or [task_id])),
+            )
+
+    # Case 2: Fallback scan for standalone `Txxx/Txxx.json` or `Uxxx/Uxxx.json` directories
+    if not entries:
+        for spec_json in sorted(pack_dir.rglob("*.json")):
+            stem = spec_json.stem.upper()
+            if not re.fullmatch(r"[TU]\d{3}", stem):
+                continue
+            if spec_json.parent.name.upper() != stem:
+                continue
+            try:
+                doc = _read_json(spec_json)
+            except (OSError, ValueError):
+                continue
+            if doc.get("schema_version") != "rubric-decomposition/v1":
+                continue
+            rounds = len(doc.get("rounds") or [])
+            title = str(doc.get("title") or stem)
+            proj = spec_json.parent.parent / "blind-projections.json"
+            entries[stem] = TaskSpecEntry(
+                task_id=stem,
+                title=title,
+                rounds=rounds,
+                package_dir=spec_json.parent.parent,
+                task_dir=spec_json.parent,
+                spec_json=spec_json,
+                package_index=None,
+                projection_file=proj if proj.is_file() else None,
+                aliases=(stem, title),
+            )
+
+    if not entries:
+        raise ValueError(f"No HardBench-v5 task specs found under {pack_dir}")
+    return entries
+
+
+def parse_task_selection(tasks_arg: str | None, task_file: Path | None, available: dict[str, TaskSpecEntry]) -> list[str]:
+    selected: list[str] = []
+    if task_file is not None:
+        for raw in task_file.read_text(encoding="utf-8").splitlines():
+            token = raw.split("#", 1)[0].strip()
+            if token:
+                selected.extend(part.strip().upper() for part in re.split(r"[,\s]+", token) if part.strip())
+    if tasks_arg:
+        if tasks_arg.strip().lower() == "all":
+            return sorted(available.keys())
+        selected.extend(part.strip().upper() for part in re.split(r"[,\s]+", tasks_arg) if part.strip())
+    selected = list(dict.fromkeys(selected))
+    if not selected:
+        return sorted(available.keys())
+    missing = [tid for tid in selected if tid not in available]
+    if missing:
+        raise ValueError(
+            f"Requested task(s) not found in rubric pack: {missing}. "
+            f"Available ({len(available)}): {sorted(available.keys())[:15]}..."
+        )
+    return selected
+
+
+def _is_submission_dir(path: Path) -> bool:
+    if not path.is_dir() or path.is_symlink():
+        return False
+    if any((path / name).is_dir() for name in ("checkpoints", "rounds", "每轮快照")):
+        return True
+    if (path / "manifest.json").is_file() and (path / "builds").is_dir():
+        return True
+    return False
+
+
+def _infer_task_id_from_dir(sub_dir: Path, available: dict[str, TaskSpecEntry], forced_task: str | None = None) -> str | None:
+    if forced_task:
+        return forced_task.upper()
+    # 1. Structured metadata inside submission dir
+    try:
+        receipt = hb.model_binding(sub_dir)
+    except Exception:
+        receipt = {}
+    candidates: list[str] = []
+    if isinstance(receipt, dict) and receipt.get("game_name"):
+        candidates.append(str(receipt["game_name"]))
+    candidates.extend([p.name for p in (sub_dir, *list(sub_dir.parents)[:3])])
+
+    matched: set[str] = set()
+    for text in candidates:
+        for tid, entry in available.items():
+            if text in entry.aliases:
+                matched.add(tid)
+        for m in TASK_ID_RE.findall(text):
+            tok = m.upper()
+            if tok in available:
+                matched.add(tok)
+    if len(matched) == 1:
+        return next(iter(matched))
+    return None
+
+
+def _infer_model_label(sub_dir: Path, runs_dir: Path, task_id: str) -> str:
+    try:
+        receipt = hb.model_binding(sub_dir)
+        if isinstance(receipt, dict):
+            model = receipt.get("model") or receipt.get("adapter_id")
+            if model:
+                return re.sub(r"[^A-Za-z0-9._-]+", "_", str(model)).strip("_")
+    except Exception:
+        pass
+    try:
+        rel = sub_dir.relative_to(runs_dir)
+        parts = [p for p in rel.parts if p.upper() != task_id and not p.upper().startswith(task_id + "_")]
+        if parts:
+            return re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(parts[-2:])).strip("_") or "submission"
+    except ValueError:
+        pass
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", sub_dir.name).strip("_") or "submission"
+
+
+def discover_submissions(
+    runs_dir: Path,
+    available: dict[str, TaskSpecEntry],
+    selected_tasks: list[str],
+    *,
+    model_filter: list[str] | None = None,
+) -> list[DiscoveredRun]:
+    """Find all runnable game submission folders under `runs_dir` matching `selected_tasks`."""
+    runs_dir = runs_dir.resolve()
+    if not runs_dir.is_dir():
+        raise FileNotFoundError(f"Submissions directory does not exist: {runs_dir}")
+
+    wanted = set(selected_tasks)
+    single_forced = selected_tasks[0] if len(selected_tasks) == 1 else None
+    found_dirs: list[Path] = []
+
+    if _is_submission_dir(runs_dir):
+        if (runs_dir / "manifest.json").is_file() and (runs_dir / "builds").is_dir():
+            builds = sorted(p for p in (runs_dir / "builds").iterdir() if p.is_dir())
+            found_dirs.extend(builds or [runs_dir])
+        else:
+            found_dirs.append(runs_dir)
+    else:
+        skip_names = {".git", ".venv", "__pycache__", "node_modules", "game", "assets", "evidence", "tools", "code"}
+        stack = [runs_dir]
+        while stack:
+            cur = stack.pop()
+            if cur != runs_dir and _is_submission_dir(cur):
+                if (cur / "manifest.json").is_file() and (cur / "builds").is_dir():
+                    builds = sorted(p for p in (cur / "builds").iterdir() if p.is_dir())
+                    found_dirs.extend(builds or [cur])
+                else:
+                    found_dirs.append(cur)
+                continue
+            try:
+                children = sorted((p for p in cur.iterdir() if p.is_dir() and not p.is_symlink()), reverse=True)
+            except OSError:
+                continue
+            for child in children:
+                if child.name in skip_names or child.name.startswith("."):
+                    continue
+                if child.name in ("checkpoints", "rounds", "每轮快照"):
+                    continue
+                stack.append(child)
+
+    results: list[DiscoveredRun] = []
+    seen_labels: dict[tuple[str, str], int] = {}
+    model_filter_lower = {m.strip().lower() for m in (model_filter or []) if m.strip()}
+
+    for sub_dir in sorted(found_dirs):
+        tid = _infer_task_id_from_dir(sub_dir, available, forced_task=single_forced if len(found_dirs) == 1 else None)
+        if tid is None or tid not in wanted:
+            continue
+        label = _infer_model_label(sub_dir, runs_dir, tid)
+        if model_filter_lower and not any(f in label.lower() or f in str(sub_dir).lower() for f in model_filter_lower):
+            continue
+        key = (tid, label)
+        seen_labels[key] = seen_labels.get(key, 0) + 1
+        final_label = label if seen_labels[key] == 1 else f"{label}_{seen_labels[key]}"
+        results.append(DiscoveredRun(task_id=tid, model_label=final_label, submission_dir=sub_dir))
+    return results
+
+
+def prepare_submission_shards(
+    spec_entry: TaskSpecEntry,
+    run: DiscoveredRun,
+    workspace_specs_root: Path,
+    *,
+    harness: str,
+    policy_name: str | None = None,
+    evaluation_rounds: int | None = None,
+    only_parents: list[str] | None = None,
+    record_video: bool = True,
+) -> list[Path]:
+    """Bind one `(task, submission)` and split its final round into per-parent shards."""
+    target_base = workspace_specs_root / run.task_id / run.model_label
+    shards_dir = target_base / "parent_shards"
+    existing_shards = sorted(p.parent.parent for p in shards_dir.glob("parent_shard_*/prepared/trajectory.json"))
+    if existing_shards:
+        return existing_shards
+
+    doc = _read_json(spec_entry.spec_json)
+    rows = doc["rounds"]
+    n_rounds = len(rows)
+
+    authoring = hb._authoring_package_binding(run.submission_dir)
+    selected = authoring[1] if authoring else run.submission_dir
+    outputs = list(hb.game_files(selected, n_rounds, authoring=authoring))
+
+    bound_work = target_base / "_bound"
+    if bound_work.exists():
+        shutil.rmtree(bound_work)
+    bound_work.mkdir(parents=True, exist_ok=True)
+    game_root = bound_work / "game"
+
+    for _, _, mapping in outputs:
+        for dest, original in mapping.items():
+            path = game_root / dest
+            path.parent.mkdir(parents=True, exist_ok=True)
+            copy_evaluation_file(original, path)
+
+    origin = evaluation_policy.resolve(
+        spec_entry.task_id,
+        package=spec_entry.package_index or {},
+        requested=policy_name,
+        rounds=evaluation_rounds,
+    )
+    resolved_policy = evaluation_policy.bindable(origin)
+
+    bindings: dict[str, Any] = {
+        "judge_harness": harness,
+        "decomposition_harness": harness,
+        "progress_harness": harness,
+        "evaluation_scope": FINAL_CHECKPOINT_SCOPE,
+        "record_video": bool(record_video),
+        "root": str(game_root),
+        "isolated_checkpoints": True,
+        "evaluation_policy": resolved_policy,
+        "evaluation_policy_source": origin["source"],
+        "rounds": [
+            {
+                "checkpoint": cp,
+                "entry": entry,
+                "prompt_file": str(spec_entry.task_dir / row["prompt_path"]),
+                "rubric_file": str(spec_entry.task_dir / row["rubric_path"]),
+            }
+            for row, (cp, entry, _) in zip(rows, outputs, strict=True)
+        ],
+    }
+    if spec_entry.projection_file is not None:
+        bindings["projection_file"] = str(spec_entry.projection_file)
+    if harness in terra_judge.HARNESSES:
+        bindings["judge_api"] = terra_judge.DirectJudge.configured().identity
+
+    bindings_path = bound_work / "bindings.json"
+    atomic_write_json(bindings_path, bindings)
+    prepared_dir = bound_work / "inputs"
+    hb_prep.prepare_trajectory(spec_entry.spec_json, bindings_path, prepared_dir)
+
+    shards_dir.mkdir(parents=True, exist_ok=True)
+    shard_prep.prepare(prepared_dir, shards_dir, only=only_parents, round_index=-1, harness=harness)
+
+    # Restore record_video setting on generated shards (prepare_final_only_shards hardcodes False).
+    generated = sorted(p.parent.parent for p in shards_dir.glob("parent_shard_*/prepared/trajectory.json"))
+    if record_video:
+        for shard in generated:
+            tj = shard / "prepared" / "trajectory.json"
+            data = _read_json(tj)
+            data["record_video"] = True
+            atomic_write_json(tj, data)
+    return generated
+
+
+def summarize_results(specs_root: Path, provider_tag: str) -> dict[str, Any]:
+    """Aggregate per-task and per-parent verdicts from shard reports."""
+    by_task: dict[str, dict[str, Any]] = {}
+    totals = {
+        "shards_total": 0, "completed": 0, "unmeasurable": 0, "pending": 0,
+        "atoms_pass": 0, "atoms_fail": 0, "atoms_unknown": 0, "atoms_blocked": 0,
+    }
+    suffix = f"_{provider_tag}" if provider_tag else ""
+    for traj in sorted(specs_root.glob("*/*/parent_shards/parent_shard_*/prepared/trajectory.json")):
+        shard = traj.parent.parent
+        model_dir = shard.parent.parent
+        task_dir = model_dir.parent
+        task_key = f"{task_dir.name}/{model_dir.name}"
+        bucket = by_task.setdefault(task_key, {
+            "task": task_dir.name, "model": model_dir.name,
+            "shards_total": 0, "completed": 0, "unmeasurable": 0, "pending": 0,
+            "atoms_pass": 0, "atoms_fail": 0, "atoms_unknown": 0, "atoms_blocked": 0,
+            "parents": [],
+        })
+        totals["shards_total"] += 1
+        bucket["shards_total"] += 1
+        safe_name = shard.name.replace(".", "_")
+        rep_path = shard / f"report{suffix}" / f"{safe_name}{suffix}.json"
+        if not rep_path.is_file():
+            totals["pending"] += 1
+            bucket["pending"] += 1
+            bucket["parents"].append({"shard": shard.name, "task_status": "pending"})
+            continue
+        try:
+            rep = _read_json(rep_path)
+        except ValueError:
+            totals["pending"] += 1
+            bucket["pending"] += 1
+            bucket["parents"].append({"shard": shard.name, "task_status": "corrupt"})
+            continue
+        rnd = (rep.get("rounds") or [{}])[-1]
+        ts = rnd.get("task_status") or "pending"
+        if ts == "completed":
+            totals["completed"] += 1
+            bucket["completed"] += 1
+        elif ts in {"unmeasurable", "failed", "cancelled"}:
+            totals["unmeasurable"] += 1
+            bucket["unmeasurable"] += 1
+        else:
+            totals["pending"] += 1
+            bucket["pending"] += 1
+        run_obj = rnd.get("run") or {}
+        metrics = run_obj.get("metrics") or run_obj.get("metrics_json") or {}
+        se = metrics.get("scene_evidence") or {}
+        results = se.get("results") or run_obj.get("judge_results") or []
+        p_pass = p_fail = p_unk = p_blk = 0
+        for row in results:
+            diags = row.get("diagnostics") or (row.get("fusion") or {}).get("diagnostics") or []
+            for d in diags:
+                st = d.get("status")
+                if st == "PASS":
+                    p_pass += 1
+                elif st == "FAIL":
+                    p_fail += 1
+                elif st == "BLOCKED_ADAPTER":
+                    p_blk += 1
+                else:
+                    p_unk += 1
+        totals["atoms_pass"] += p_pass
+        totals["atoms_fail"] += p_fail
+        totals["atoms_unknown"] += p_unk
+        totals["atoms_blocked"] += p_blk
+        bucket["atoms_pass"] += p_pass
+        bucket["atoms_fail"] += p_fail
+        bucket["atoms_unknown"] += p_unk
+        bucket["atoms_blocked"] += p_blk
+        bucket["parents"].append({
+            "shard": shard.name, "task_status": ts,
+            "pass": p_pass, "fail": p_fail, "unknown": p_unk, "blocked": p_blk,
+            "error": run_obj.get("unmeasurable_reason") or run_obj.get("error"),
+        })
+    return {"totals": totals, "by_task": list(by_task.values())}
+
+
+def render_summary_markdown(summary: dict[str, Any]) -> str:
+    t = summary["totals"]
+    lines = [
+        "# Evaluation Run Summary",
+        "",
+        f"- **Shards**: {t['completed']} completed / {t['unmeasurable']} unmeasurable / {t['pending']} pending (total {t['shards_total']})",
+        f"- **Atoms**: {t['atoms_pass']} PASS / {t['atoms_fail']} FAIL / {t['atoms_unknown']} UNKNOWN / {t['atoms_blocked']} BLOCKED_ADAPTER",
+        "",
+        "| Task | Model | Completed | Unmeasurable | Pending | PASS | FAIL | UNKNOWN | BLOCKED |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in summary["by_task"]:
+        lines.append(
+            f"| {row['task']} | {row['model']} | {row['completed']}/{row['shards_total']} | "
+            f"{row['unmeasurable']} | {row['pending']} | {row['atoms_pass']} | "
+            f"{row['atoms_fail']} | {row['atoms_unknown']} | {row['atoms_blocked']} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="One-command launcher to evaluate game submissions against HardBench-v5 rubric packs.",
+    )
+    p.add_argument("--runs-dir", required=True, type=Path,
+                   help="Directory containing game submissions (single run, multi-model, or multi-task tree).")
+    p.add_argument("--pack-dir", required=True, type=Path,
+                   help="HardBench-v5 rubric pack root (e.g. HardBench-v5-严格54题-六组评估包-20261121) or group dir.")
+    p.add_argument("--tasks", default="all",
+                   help="Comma/space-separated task IDs to evaluate (e.g. 'T003,T009,T017') or 'all'.")
+    p.add_argument("--task-file", type=Path, default=None,
+                   help="Optional file with one task ID per line.")
+    p.add_argument("--models", default=None,
+                   help="Optional comma-separated model substring filter (e.g. 'opus5.5,gpt6astra').")
+    p.add_argument("--only-parents", default=None,
+                   help="Optional comma-separated parent criterion IDs to evaluate (e.g. 'C9#1,H01').")
+    p.add_argument("--output-dir", type=Path, required=True,
+                   help="Working & output directory (kept outside runs-dir and pack-dir). Reusable for --resume.")
+    p.add_argument("--preset", choices=sorted(PROVIDER_PRESETS.keys()), default="codex",
+                   help="Judge provider preset (default: codex -> codex+gpt-6.1-terra@xhigh).")
+    p.add_argument("--harness", default=None,
+                   help="Explicit judge harness override (overrides --preset harness).")
+    p.add_argument("--provider-tag", default=None,
+                   help="Report suffix tag (default: preset name).")
+    p.add_argument("--env-file", type=Path, default=None,
+                   help="Optional KEY=VALUE file providing JUDGE_API_KEY / JUDGE_BASE_URL / etc.")
+    p.add_argument("--workers", type=int, default=2,
+                   help="Parallel parent shard workers (default: 2).")
+    p.add_argument("--api", default=None,
+                   help="Attach to an already-running Arena API URL instead of starting an isolated server.")
+    p.add_argument("--port", type=int, default=8490,
+                   help="Preferred local port for the isolated Arena server (auto-increments if busy).")
+    p.add_argument("--policy", default=None, help="Optional evaluation policy name override.")
+    p.add_argument("--evaluation-rounds", type=int, choices=range(1, 6), default=None,
+                   help="Optional write-plan budget override (1..5).")
+    p.add_argument("--no-video", action="store_true",
+                   help="Disable Playwright video recording (video recording is ON by default).")
+    p.add_argument("--prepare-only", action="store_true",
+                   help="Discover runs, validate specs, and generate shards without starting Arena or calling judge.")
+    p.add_argument("--probe-codex", action="store_true",
+                   help="Run a 1-turn Codex connectivity probe before launching.")
+    p.add_argument("--allow-drift", action="store_true", default=True,
+                   help="Set ARENA_EVALUATOR_DRIFT=warn (default: True).")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    env = dict(os.environ)
+    preset = PROVIDER_PRESETS[args.preset]
+    for k, v in preset.items():
+        if k != "harness":
+            env.setdefault(k, v)
+    if args.env_file:
+        env.update(student_eval.load_env_file(args.env_file))
+
+    harness = args.harness or preset["harness"]
+    provider_tag = args.provider_tag or args.preset
+
+    available = discover_pack_tasks(args.pack_dir)
+    selected_tasks = parse_task_selection(args.tasks, args.task_file, available)
+    model_filter = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else None
+    only_parents = [p.strip() for p in args.only_parents.split(",") if p.strip()] if args.only_parents else None
+
+    discovered = discover_submissions(args.runs_dir, available, selected_tasks, model_filter=model_filter)
+    if not discovered:
+        print(json.dumps({
+            "error": "No matching submissions discovered",
+            "runs_dir": str(args.runs_dir),
+            "selected_tasks": selected_tasks,
+            "model_filter": model_filter,
+        }, ensure_ascii=False, indent=2), file=sys.stderr)
+        return 2
+
+    out_dir = args.output_dir.resolve()
+    if out_dir.is_relative_to(args.runs_dir.resolve()) or out_dir.is_relative_to(args.pack_dir.resolve()):
+        print("Error: --output-dir must be outside --runs-dir and --pack-dir", file=sys.stderr)
+        return 2
+    specs_root = out_dir / "specs"
+    runtime_dir = out_dir / "arena_runtime"
+    specs_root.mkdir(parents=True, exist_ok=True)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    all_shards: list[Path] = []
+    manifest_rows: list[dict[str, Any]] = []
+    for run in discovered:
+        spec_entry = available[run.task_id]
+        shards = prepare_submission_shards(
+            spec_entry, run, specs_root,
+            harness=harness,
+            policy_name=args.policy,
+            evaluation_rounds=args.evaluation_rounds,
+            only_parents=only_parents,
+            record_video=not args.no_video,
+        )
+        all_shards.extend(shards)
+        manifest_rows.append({
+            "task_id": run.task_id,
+            "title": spec_entry.title,
+            "model_label": run.model_label,
+            "submission_dir": str(run.submission_dir),
+            "shard_count": len(shards),
+        })
+
+    shard_list_path = out_dir / "shard_list.txt"
+    shard_list_path.write_text("\n".join(str(s) for s in all_shards) + "\n", encoding="utf-8")
+    plan_doc = {
+        "harness": harness,
+        "preset": args.preset,
+        "provider_tag": provider_tag,
+        "tasks_requested": selected_tasks,
+        "submissions_matched": manifest_rows,
+        "total_shards": len(all_shards),
+        "specs_root": str(specs_root),
+        "shard_list": str(shard_list_path),
+    }
+    atomic_write_json(out_dir / "launch_plan.json", plan_doc)
+    print(json.dumps(plan_doc, ensure_ascii=False, indent=2), flush=True)
+
+    if args.prepare_only:
+        return 0
+
+    student_eval.validate_harness_and_env(harness, env)
+    if args.probe_codex:
+        probe_fn = getattr(student_eval, "probe_codex_connectivity", None)
+        if probe_fn is None:
+            ok, msg = True, "probe helper unavailable"
+        else:
+            ok, msg = probe_fn(harness, env)
+        print(json.dumps({"codex_probe": {"ok": ok, "detail": msg}}, ensure_ascii=False), flush=True)
+        if not ok:
+            return 2
+
+    arena_proc: subprocess.Popen | None = None
+    arena_log_fh = None
+    try:
+        if args.api:
+            api_url = args.api.rstrip("/")
+            runtime_env = student_eval.build_runtime_env(
+                env, runtime_dir=runtime_dir, server_port=args.port,
+                preview_port=args.port + 100, allow_drift=args.allow_drift,
+            )
+            student_eval.wait_for_arena(api_url, timeout_s=30)
+        else:
+            server_port = student_eval.pick_free_port(args.port)
+            preview_port = student_eval.pick_free_port(server_port + 100, avoid={server_port})
+            runtime_env = student_eval.build_runtime_env(
+                env, runtime_dir=runtime_dir, server_port=server_port,
+                preview_port=preview_port, allow_drift=args.allow_drift,
+            )
+            runtime_env.setdefault("ARENA_LEAN_SHARED_BROWSER_POOL", "true")
+            runtime_env.setdefault("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
+            runtime_env.setdefault("ARENA_MAX_CONCURRENT_RUNS", str(max(2, args.workers + 1)))
+            api_url = f"http://127.0.0.1:{server_port}"
+            arena_log_path = runtime_dir / "arena.log"
+            arena_log_fh = arena_log_path.open("a", encoding="utf-8")
+            arena_proc = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(server_port)],
+                cwd=str(REPO),
+                env=runtime_env,
+                stdout=arena_log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=(os.name != "nt"),
+            )
+            identity = student_eval.wait_for_arena(
+                api_url, timeout_s=90, arena_proc=arena_proc, arena_log_path=arena_log_path,
+            )
+            print(json.dumps({"arena_started": api_url, "evaluator_sha256": identity.get("evaluator_sha256")},
+                             ensure_ascii=False), flush=True)
+
+        driver_cmd = [
+            sys.executable, str(REPO / "scripts/run_final_only_shards.py"),
+            str(specs_root),
+            "--api", api_url,
+            "--workers", str(max(1, args.workers)),
+            "--provider", provider_tag,
+            "--harness", harness,
+            "--shard-list", str(shard_list_path),
+            "--no-heal",
+        ]
+        rc = subprocess.run(driver_cmd, cwd=str(REPO), env=runtime_env, check=False).returncode
+    finally:
+        student_eval.stop_process_tree(arena_proc)
+        if arena_log_fh is not None:
+            arena_log_fh.close()
+
+    summary = summarize_results(specs_root, provider_tag)
+    atomic_write_json(out_dir / "summary.json", summary)
+    (out_dir / "summary.md").write_text(render_summary_markdown(summary), encoding="utf-8")
+    print(render_summary_markdown(summary), flush=True)
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

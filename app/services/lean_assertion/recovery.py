@@ -91,6 +91,23 @@ def channel_eligible(part, *, allow_blocked_adapter: bool = False) -> bool:
     return _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
 
 
+def _has_unmet_prerequisite(part: dict) -> bool:
+    """True only when a prerequisite actually failed/blocked (or lacks PASS proof), not merely because one exists."""
+    if not isinstance(part, dict):
+        return False
+    if part.get("score_exclusion_reason") == "unmet_prerequisite":
+        return True
+    for key in ("prerequisite_cases", "prerequisite_scenarios"):
+        for dep in part.get(key) or []:
+            if isinstance(dep, dict):
+                if dep.get("status") != "PASS":
+                    return True
+            else:
+                # Non-dict prerequisite reference has no PASS status proof -> fail closed.
+                return True
+    return False
+
+
 def _mergeable_atom_ids(results, *, allow_blocked_adapter: bool = False) -> set[str]:
     """Atoms that ``merge()`` would actually accept if a lean channel decides them.
 
@@ -110,8 +127,7 @@ def _mergeable_atom_ids(results, *, allow_blocked_adapter: bool = False) -> set[
                 continue
             if not all(channel_eligible(c, allow_blocked_adapter=allow_blocked_adapter) for c in cases):
                 continue
-            if any(c.get("score_status") or c.get("score_exclusion_reason")
-                   or c.get("prerequisite_cases") for c in cases):
+            if any(_has_unmet_prerequisite(c) for c in cases):
                 continue
             mergeable.add(atom_id)
     return mergeable
@@ -159,12 +175,17 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS, allow_blocked_adapter: b
 
 
 def atoms_for(specification, wanted):
-    """The frozen atom dicts (parent_id included) for the atom ids in ``wanted``."""
+    """The frozen atom dicts (parent_id, check, parent_text included) for the atom ids in ``wanted``."""
+    from app.services.lean_assertion import atom_text
+
     by_id = {}
     for parent in specification["detailed_rubrics"]["rubrics"]:
+        parent_text = (parent.get("original_text") or "")[:600]
         for atom in parent.get("atoms") or []:
             by_id[atom["id"]] = {**atom, "atom_id": atom["id"],
-                                 "parent_id": parent["criterion_id"]}
+                                 "parent_id": parent["criterion_id"],
+                                 "check": atom.get("check") or atom_text(atom),
+                                 "parent_text": atom.get("parent_text") or parent_text}
     unique = list(dict.fromkeys(wanted))
     missing = [atom_id for atom_id in unique if atom_id not in by_id]
     if missing:
@@ -253,8 +274,7 @@ def merge(results, decided, *, criteria, specification=None, allow_blocked_adapt
                 blocked_reason[atom_id] = "a case of this atom is already decided or withheld"
             elif len(cases) > 1:
                 blocked_reason[atom_id] = f"{len(cases)} frozen cases; the channel decides one"
-            elif any(part.get("score_status") or part.get("score_exclusion_reason")
-                     or part.get("prerequisite_cases") for part in cases):
+            elif any(_has_unmet_prerequisite(part) for part in cases):
                 blocked_reason[atom_id] = "the atom is UNKNOWN only because a prerequisite failed"
             elif (gap := contract_covered(frozen.get(atom_id) or cases[0], decided[atom_id])):
                 # Refused here, where only THIS atom keeps its original diagnostic. Letting the
@@ -284,8 +304,9 @@ def merge(results, decided, *, criteria, specification=None, allow_blocked_adapt
                     meta = {key: part.get(key) for key in ("dimension", "category", "role")}
                     if part.get("case_text"):
                         meta["case_text"] = part["case_text"]
-                    if part.get("contract"):
-                        meta["contract"] = part["contract"]
+                    contract_data = part.get("contract") or (frozen.get(atom_id) or {}).get("contract")
+                    if contract_data:
+                        meta["contract"] = deepcopy(contract_data)
                     replacement = {**decided[atom_id], **meta, "criterion_id": criterion_id}
                     # parent_row() reads these unconditionally; a channel that forgot one must not
                     # take the parent down with it.
@@ -483,14 +504,12 @@ async def recover_arrival(*, results, specification, criteria, source, entry, ta
                 reports.append({"atom_id": atom_id, "status": "FEASIBLE_FALSE",
                                 "reason": plan.get("infeasible_reason") or "no controller returned"})
                 continue
-            if not (plan.get("state_assert_js") or plan.get("shot_checks")):
-                # Arriving is only half the job. A controller with no assertion would drive the
-                # game into the target state and then have nothing to check, and the atom would
-                # come back as an unexplained UNKNOWN after paying for the whole run. Measured on
-                # the first real T026 arrival attempt: both atoms returned state_assert_js=None.
+            if not plan.get("state_assert_js"):
+                # Arriving is only half the job. recover_arrival passes {} as VLM answers to
+                # verdict_from_shots, so a plan without state_assert_js would always resolve to
+                # UNKNOWN after paying for the whole browser run.
                 reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
-                                "reason": "the plan arrived with neither state_assert_js nor "
-                                          "shot_checks, so arriving would decide nothing"})
+                                "reason": "the arrival plan lacks state_assert_js, so arriving would decide nothing"})
                 continue
             record = await run_combined(entry=Path(source) / entry, plan=plan,
                                         shot_dir=shot_root / atom_id.replace("/", "_"),
@@ -969,9 +988,19 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 if _contract_requires_state(contract):
                     if not outcome.get("mechanized"):
                         final_reason = "unmechanized_state_half"
-                    elif outcome["status"] == dual["status"]:
-                        final_status = dual["status"]
-                        final_reasoning = dual["reasoning"][:1000]
+                    elif outcome["status"] in {"PASS", "FAIL"}:
+                        # Conjunctive contract (state AND image): PASS only when both halves PASS;
+                        # if either mechanized state or dual visual judge decisively FAILs, the
+                        # conjunctive atom verdict is FAIL.
+                        if outcome["status"] == "PASS" and dual["status"] == "PASS":
+                            final_status = "PASS"
+                            final_reasoning = dual["reasoning"][:1000]
+                        else:
+                            final_status = "FAIL"
+                            final_reasoning = (
+                                f"[state={outcome['status']}, visual={dual['status']}] "
+                                f"state: {outcome.get('claim', '')[:400]} | visual: {dual['reasoning'][:500]}"
+                            )[:1000]
                         final_reason = None
                     else:
                         final_reason = "repeat_disagreement"
@@ -1214,7 +1243,7 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_a
             # they also demand geometry (10/10 on T011) -- and the ledger maps `geometry` onto a
             # plain state read, so those verdicts were substantiated by nothing. A channel may only
             # claim an atom whose ENTIRE contract it can produce evidence for.
-            beyond_frames = kinds - {"image", "video", "hud", "source", "code"}
+            beyond_frames = kinds - {"image", "video", "hud"}
             if (kinds & {"image", "video", "hud"} and not state_anywhere
                     and not beyond_frames):
                 # A frozen v5 atom has no `check`: the same information lives in the contract.

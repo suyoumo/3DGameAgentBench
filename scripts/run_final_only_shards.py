@@ -22,8 +22,10 @@ from pathlib import Path
 FINAL_STATUSES = {"completed", "unmeasurable", "failed", "cancelled"}
 QUOTA_MARKERS = (
     "usage limit",
-    "quota",
+    "quota:",
+    "quota exceeded",
     "insufficient_quota",
+    "insufficient_credit",
     "insufficient balance",
     "insufficient credits",
     "insufficient funds",
@@ -73,7 +75,8 @@ def heal(spec_root: Path) -> dict:
 
 def report_path(shard: Path, provider: str | None = None) -> Path:
     suffix = f"_{provider}" if provider else ""
-    return shard / f"report{suffix}" / f"{shard.name}{suffix}.json"
+    safe_name = shard.name.replace(".", "_")
+    return shard / f"report{suffix}" / f"{safe_name}{suffix}.json"
 
 
 def status_of(shard: Path, provider: str | None = None) -> str | None:

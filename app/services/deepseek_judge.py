@@ -783,6 +783,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     if streaming:
         headers["Accept"] = "text/event-stream"
     request = urllib.request.Request(_request_url(base_url, protocol), data=body, headers=headers, method="POST")
+    retry_effort: str | None = None
     try:
         document = None
         if token_capacity and len(prompt) > 950_000:
@@ -872,24 +873,23 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                     f"Judge output reached its token limit; retrying with reasoning_effort={next_effort}",
                 )
                 failed(trunc_err)
-                return invoke_deepseek_json(
-                    work, prompt, name, model, timeout, image_paths,
-                    direct=direct, effort_override=next_effort,
-                )
-            raise JudgeUnmeasurable("truncated", "Judge output reached its token limit")
-        if not isinstance(answer, str):
-            raise ValueError("DeepSeek response content must be text")
-        if not answer.strip():
-            raise ValueError(f"Judge returned empty JSON content; finish_reason={finish_reason!r}")
-        parsed, envelope = parse_model_object(answer)
-        if envelope is not None:
-            save_json("parse-envelope", envelope)
-        save_json("parsed", parsed)
-        process.update(status="completed", finished_at=datetime.now(timezone.utc).isoformat(),
-                       duration_seconds=time.monotonic() - started_monotonic,
-                       parsed_sha256=object_sha256(parsed))
-        save_json("process", process)
-        return InvocationResult(parsed, invocation.relative_to(work))
+                retry_effort = next_effort
+            else:
+                raise JudgeUnmeasurable("truncated", "Judge output reached its token limit")
+        if retry_effort is None:
+            if not isinstance(answer, str):
+                raise ValueError("DeepSeek response content must be text")
+            if not answer.strip():
+                raise ValueError(f"Judge returned empty JSON content; finish_reason={finish_reason!r}")
+            parsed, envelope = parse_model_object(answer)
+            if envelope is not None:
+                save_json("parse-envelope", envelope)
+            save_json("parsed", parsed)
+            process.update(status="completed", finished_at=datetime.now(timezone.utc).isoformat(),
+                           duration_seconds=time.monotonic() - started_monotonic,
+                           parsed_sha256=object_sha256(parsed))
+            save_json("process", process)
+            return InvocationResult(parsed, invocation.relative_to(work))
     except urllib.error.HTTPError as error:
         _retain_transport_diagnostics(process, error)
         if getattr(error, "stderr", b""):
@@ -940,3 +940,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                 raise unsafe from None
         failed(error, "cancelled" if not isinstance(error, Exception) else "failed")
         raise
+    if retry_effort is not None:
+        return invoke_deepseek_json(
+            work, prompt, name, model, timeout, image_paths,
+            direct=direct, effort_override=retry_effort,
+        )

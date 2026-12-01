@@ -10,7 +10,9 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.database import init_db
+from app.database import async_session, init_db
+from app.models import EvalTask, ModelRun
+from sqlalchemy import select
 from app.plugin_host import plugin_registry
 from app.routers import eval_router, model_router, leaderboard_router, plugin_router, suite_router, experiment_router
 from app.routers import folder_eval_router
@@ -45,11 +47,52 @@ def _safe_path(base: Path, *parts: str) -> Path | None:
     return target
 
 
+async def recover_orphaned_judging_tasks() -> int:
+    """Reconcile EvalTasks left in `judging` after a server crash or restart.
+
+    Active judging tasks live in-process in `scene_evaluation._active` and hold
+    an OS file lock that is released on exit. At server startup no task can
+    genuinely still be judging, so any `judging` row is an orphan that would
+    otherwise make `--resume` pollers hang until `task_timeout` (default 6h).
+    """
+    recovered = 0
+    async with async_session() as db:
+        tasks = (await db.execute(select(EvalTask).where(EvalTask.status == "judging"))).scalars().all()
+        for task in tasks:
+            runs = (await db.execute(select(ModelRun).where(ModelRun.task_id == task.id))).scalars().all()
+            all_have_evidence = bool(runs) and all(
+                bool((run.metrics_json or {}).get("scene_evidence")) for run in runs
+            )
+            for run in runs:
+                metrics = dict(run.metrics_json or {})
+                if not metrics.get("scene_evidence"):
+                    run.status = "unmeasurable"
+                    run.unmeasurable_reason = "interrupted"
+                    run.error = "server restarted during judging"
+                    attempt = metrics.get("evaluation_attempt")
+                    if isinstance(attempt, dict) and attempt.get("status") == "running":
+                        metrics["evaluation_attempt"] = {
+                            **attempt,
+                            "status": "interrupted",
+                            "error": "server restarted during judging",
+                        }
+                        run.metrics_json = metrics
+            task.status = "completed" if all_have_evidence else "unmeasurable"
+            recovered += 1
+        if recovered:
+            await db.commit()
+            logging.getLogger(__name__).warning(
+                "Recovered %d orphaned judging task(s) from previous server session", recovered
+            )
+    return recovered
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
+    await recover_orphaned_judging_tasks()
     await plugin_registry.start_all()
     preview_server = None
     preview_thread = None

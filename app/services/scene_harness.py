@@ -2541,11 +2541,18 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                 blocked_keys.add((row["atom_id"], row["case_id"]))
     except (OSError, ValueError):
         pass
+    def _unbound_key(item):
+        if isinstance(item, dict):
+            return (item.get("atom_id"), item.get("case_id"))
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            return (item[0], item[1])
+        return item
+
     request_cases = frozen_request.get("atomic_cases")
     if isinstance(request_cases, list) and request_cases:
         from app.services.atomic_scene import unbound_case_rows
         missing = [m for m in unbound_case_rows(plan, request_cases)
-                   if (m.get("atom_id"), m.get("case_id")) not in blocked_keys]
+                   if _unbound_key(m) not in blocked_keys]
         if missing:
             remaining_expected = {
                 (row.get("atom_id"), row.get("case_id"))
@@ -2564,7 +2571,7 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
         except (ValueError, KeyError, TypeError) as error:
             raise InvalidAttempt(f"specification cannot be judged: {error}") from error
         unbound = [u for u in unbound_cases(plan, frozen_request["rubric_specification"])
-                   if (u.get("atom_id"), u.get("case_id")) not in blocked_keys]
+                   if _unbound_key(u) not in blocked_keys]
         if unbound:
             expected = {(row["atom_id"], row["case_id"])
                         for row in require_atomic_cases(frozen_request["rubric_specification"])} - blocked_keys
@@ -3164,7 +3171,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
     judge_prompt = ATOMIC_JUDGE_PROMPT if atomic_mode else JUDGE_PROMPT
     if evaluation_policy is not None:
         # The builder and the audit already read the same rule; the judge must share their reading.
-        if evaluation_policy["settings"]["shared_trigger_scope"]:
+        if policy_settings(evaluation_policy)["shared_trigger_scope"]:
             judge_prompt += SHARED_TRIGGER_SCOPE_RULES
         if atomic_mode and policy_settings(evaluation_policy)["judging_clauses"] == "parent_anchored":
             judge_prompt += PARENT_ANCHORED_JUDGING_RULES
@@ -3234,7 +3241,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                               "statements, the first action means action n, the first action after preparation"
                               if controlled else "") + ".\n")
     if plan_segments(plan):
-        if evaluation_policy is None or evaluation_policy["settings"]["segmented_cases"] is not True:
+        if evaluation_policy is None or policy_settings(evaluation_policy)["segmented_cases"] is not True:
             raise InvalidAttempt("a plan with segmented cases is judged only under an evaluation policy "
                                  "that enables segmented_cases")
         judge_prompt += (
@@ -3575,7 +3582,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             if not images:
                 return await model_call_retry.call_with_retry(
                     model_call, work, prompt, call_name, lean_harness, lean_timeout,
-                    data_only=True, retries=2, retry_timeouts=False,
+                    data_only=True, retry_timeouts=False,
                 )
             root = Path(work).resolve()
             resolved = []
@@ -3592,7 +3599,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 raise InvalidAttempt("lean visual evidence supports at most 20 images per call")
             return await model_call_retry.call_with_retry(
                 model_call, work, prompt, call_name, lean_harness, lean_timeout,
-                data_only=True, data_images=resolved, retries=2, retry_timeouts=False,
+                data_only=True, data_images=resolved, retry_timeouts=False,
             )
 
         # Kept so a lean row that the evidence contract cannot describe is dropped instead of
@@ -4484,6 +4491,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 # round without it. Only the attempt that really runs degraded records it.
                 if degradation["bridge_dependent_scenarios"] and not bridge_replan_done:
                     bridge_replan_done = True
+                    # Preserve the audited degraded plan as fallback in case the host-granted
+                    # bridge-free rebuild fails validation/syntax/audit on the final round.
+                    complete = (plan.model_dump(), audit.model_dump(mode="json"))
                     previous_candidate, state = plan.model_dump(), None
                     feedback.append({
                         "attempt": number,
