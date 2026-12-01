@@ -1784,8 +1784,17 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     log_path = work / f"{name}.log"
     # Route codex through an explicit gateway when requested; --ignore-user-config
     # otherwise drops the user's model_provider and the gateway key hits api.openai.com.
+    # When ARENA_CODEX_USE_USER_CONFIG is truthy (and no explicit ARENA_CODEX_BASE_URL override
+    # is set), allow codex to read ~/.codex/config.toml so teammates using custom providers or
+    # http_headers auth work out of the box.
     provider_args = []
     codex_base_url = os.environ.get("ARENA_CODEX_BASE_URL")
+    use_user_config = (
+        not codex_base_url
+        and str(os.environ.get("ARENA_CODEX_USE_USER_CONFIG", "")).strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    ignore_cfg_args = [] if use_user_config else ["--ignore-user-config"]
     if codex_base_url:
         provider_args = ["-c", 'model_provider="arena_env"',
                          "-c", 'model_providers.arena_env.name="arena_env"',
@@ -1808,7 +1817,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         record.save()
         try:
             tree = await start_model_process(
-                binary, "exec", "--json", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+                binary, "exec", "--json", *ignore_cfg_args, "--ephemeral", "--skip-git-repo-check",
                 "--sandbox", "read-only", "-m", model, "-c", f'model_reasoning_effort="{reasoning_effort}"',
                 *provider_args,
                 "--output-last-message", str(output.resolve()), *image_args, "-",
@@ -4137,8 +4146,22 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 write_json(work / "host-reexecution.json", {key: final[key] for key in ("reason", "source_attempt")})
             else:
                 write_json(work / "schema.json", plan_schema_for_request(request))
+                from app.config import settings as _arena_cfg
+                from app.services.lean_assertion.presplit import presplit_direct_visual_plan
+                direct_visual_candidate = (
+                    presplit_direct_visual_plan(rubric_specification)
+                    if (manifest and not patch and lean_recovery_enabled()
+                        and bool(getattr(_arena_cfg, "lean_presplit_direct_visual", False)))
+                    else None
+                )
                 if not manifest:
                     candidate = {"summary": "Only unresolved requirements; no executable atoms", "scenarios": []}
+                elif direct_visual_candidate is not None:
+                    candidate = direct_visual_candidate
+                    write_json(work / "presplit-direct-visual.json", {
+                        "routed_cases": len(candidate["unplannable"]),
+                        "note": "Skipped fixed-plan build/review; routed pure_visual atoms straight to native visual agent + dual judge",
+                    })
                 else:
                     candidate = await call_with_retry(
                         model_call, work, build_prompt + (targeted.TARGETED_BUILD_RULES if patch else ""),
@@ -4184,12 +4207,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 await emit("scene_review", "Independent source/adapter intervention review"
                                            + (" of the repaired scenarios" if patch else ""))
                 write_json(work / "schema.json", audit_model(withhold).model_json_schema())
-                if not manifest or (unplanned and not plan.scenarios):
+                if not manifest or not plan.scenarios:
                     raw = {"checked_scenario_ids": [], "bridge_safety": "inert",
                            "bridge_reason": ("No executable atoms or insertions" if not manifest else
-                                             "No scenario to audit: the host withholds every undeclared case, and "
-                                             "the builder's unplannable declarations were not audited (they stay "
-                                             "UNKNOWN whatever an audit says)"),
+                                             "No scenario to audit: all executable cases are either host-withheld "
+                                             "or declared unplannable for native lean-channel recovery"),
                            "issues": []}
                     audit = validate_scene_audit(raw, plan, scope=withhold)
                 elif patch:
