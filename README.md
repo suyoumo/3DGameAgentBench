@@ -6,9 +6,73 @@
 
 **评测（rubric → 拆分 → 实机评分 → 挖掘加难）的完整流程、入口命令与文档导航见 [Rubric 评测管线总览](docs/rubric-pipeline-overview-zh.md)。**
 
+**Agent / 同学一键启动评估（HardBench-v5 末轮全评分点）见 [通用评估启动器说明](docs/EVAL_LAUNCHER_GUIDE.md) 及下文「Agent 如何启动评估」。**
+
 当前评估协议分支的评分步骤、父子项完成规则、证据路由与准出要求见 [交互式流程说明](docs/evaluation-protocol-quality/latest-method.html)，复现入口见 [评估协议使用指南](docs/evaluation-protocol-quality/README.md)。局部实验状态与整题准出分开报告。
 
 当前实测发现与逻辑联合取证见[评分点流程 v1.8](docs/rubric-workflow-v1.8-zh.md)，父子生成、反馈修订及 hidden 命令见 [v1.7](docs/rubric-workflow-v1.7-zh.md)，基础证据契约见 [v1.6](docs/rubric-workflow-v1.6-zh.md)；旧批准协议保留在 [v1.5](docs/rubric-workflow-v1.5-zh.md)。
+
+## Agent 如何启动评估（HardBench-v5 一键评估入口）
+
+如果你是接手评估任务的 **AI Agent** 或同学，用户只需要提供三个信息即可启动完整、隔离、可断点续跑的末轮全评分点评估（详细手册见 **[docs/EVAL_LAUNCHER_GUIDE.md](docs/EVAL_LAUNCHER_GUIDE.md)**）：
+
+1. **`--runs-dir`**：模型跑题产物目录（支持 `arena-authoring-task-package`、`run.json + checkpoints/cp1..cpN`、`build.json + task.json` 或纯 `checkpoints/` / `rounds/` / `每轮快照/` 目录，单题/多题/多模型混合均可自动发现）；
+2. **`--pack-dir`**：HardBench-v5 评分包目录（格式如 `HardBench-v5-严格54题-六组评估包-20261121`，自动兼容六组总包、单个 `第X组_XX题` 分组包或独立 `Txxx/Txxx.json` 目录）；
+3. **`--tasks`**：要评估的题号列表（例如 `T003,T009,T017` 或 `all`，也可通过 `--task-file` 传入）。
+
+### 标准两步执行流程
+
+```bash
+# 第 1 步（推荐）：离线发现、校验并生成末轮父评分点切片（不调用 LLM，10 秒确认输入无误）
+.venv/bin/python scripts/launch_eval_from_pack.py \
+  --runs-dir "/path/to/跑题产物目录" \
+  --pack-dir "/path/to/HardBench-v5-严格54题-六组评估包-20261121" \
+  --tasks "T003,T009,T017" \
+  --output-dir "/path/to/eval_output" \
+  --preset codex \
+  --prepare-only
+
+# 第 2 步：启动隔离 Arena 并完成评估（自动分配空闲端口、开启全套已验证准确度与效率开关、支持断点续跑）
+.venv/bin/python scripts/launch_eval_from_pack.py \
+  --runs-dir "/path/to/跑题产物目录" \
+  --pack-dir "/path/to/HardBench-v5-严格54题-六组评估包-20261121" \
+  --tasks "T003,T009,T017" \
+  --output-dir "/path/to/eval_output" \
+  --preset codex \
+  --workers 2 \
+  --probe-codex
+```
+
+### 切换 Judge 模型（内置 `--preset`）
+
+密钥一律通过环境变量 `JUDGE_API_KEY` 或 `--env-file` 传入，**严禁写入代码或提交仓库**：
+
+| `--preset` | Judge Harness | 协议 / 默认端点 |
+|---|---|---|
+| `codex`（正式默认） | `codex+gpt-6.1-terra@xhigh` | Codex CLI（自动兼容 `~/.codex/config.toml` 自定义 provider） |
+| `minimax` | `deepseek-api+MiniMax-M3.1-Flash` | Anthropic / `https://api.minimax.cn/anthropic` |
+| `stepfun` | `deepseek-api+step-5-preview` | OpenAI / `https://api.stepfun.com/step_plan/v1` |
+| `kimi` / `kimi-fast` | `deepseek-api+k3.1-pro-highspeed` / `kimi-for-coding` | OpenAI / `https://api.kimi.com/coding/v1` |
+| `glm` / `glm-flash` | `deepseek-api+glm-5.4` / `GLM-5.3-Flash` | Anthropic / `https://open.bigmodel.cn/api/anthropic` |
+
+外部 API 示例：
+```bash
+JUDGE_API_KEY="<your-api-key>" \
+.venv/bin/python scripts/launch_eval_from_pack.py \
+  --runs-dir "/path/to/跑题产物目录" \
+  --pack-dir "/path/to/HardBench-v5-严格54题-六组评估包-20261121" \
+  --tasks "T003,T009,T017" \
+  --output-dir "/path/to/eval_output_minimax" \
+  --preset minimax \
+  --workers 2
+```
+
+### Agent 评估验收要点
+
+- **输出物**：运行结束后在 `--output-dir` 下生成 `launch_plan.json`（匹配清单）、`specs/<TASK>/<MODEL>/parent_shards/...`（逐父评分点完整报告与证据）以及汇总表 **`summary.json` / `summary.md`**。
+- **断点续跑**：`--output-dir` 必须位于 `--runs-dir` 与 `--pack-dir` 之外；中断或遇额度上限后，用**完全相同的 `--output-dir` 与 `--preset`** 重跑即可跳过已完成分片、无缝续跑。
+- **严谨口径**：默认保留完整录屏（`record_video=True`）、视觉独立双判 + 第 3 判高置信多数仲裁（fail-closed）与宿主证据契约；`UNKNOWN` 和 `unmeasurable` 绝不可按 0 分计入，须检查对应父评分点报告中的 `unknown_reason` / `unmeasurable_reason`。
+- **已有预处理切片**：若用户直接提供已切好的 `_local_eval_specs` 目录，可直接用 `scripts/run_student_eval.py <specs目录> --only T001 ... --probe-codex`。
 
 ## 这个项目在评什么
 
@@ -190,6 +254,7 @@ attempt/timeout 的预算和恢复点是所有 Harness 共用的问题，但原�
 
 | 想知道 | 看哪份 |
 |---|---|
+| Agent / 同学一键启动 HardBench-v5 评估 | `docs/EVAL_LAUNCHER_GUIDE.md`（入口脚本 `scripts/launch_eval_from_pack.py`） |
 | 怎么造一道题（人话，含评分点设计偏好） | `probe_longhorizon/TASK_ONBOARDING.md` / `docs/task-authoring-guide.html` |
 | AI 准入改造 runbook（三级授权、golden 硬规则） | `probe_longhorizon/AUTO_ADMIT_PROMPT.md` |
 | 准入规则条文（R 规则） | `probe_longhorizon/TASK_STANDARD.md` |
