@@ -173,3 +173,34 @@ def test_judgment_history_is_dropped_only_in_the_transport_copy():
     clean = native()
     clean['request.json']['rubric_specification']['input']['history'] = []
     assert drop_judgment_history(clean) is clean
+
+
+def test_index_ranges_state_the_original_bounds_per_scenario():
+    original = {'runtime.json': [
+        {'id': 'ready', 'events': [{'state': {}}, {'state': {}}], 'samples': [{'t_ms': i} for i in range(36)]},
+        {'id': 'play', 'events': [{'state': {}}], 'samples': []},
+        {'id': 'silent', 'events': [{'state': {}}]},
+    ]}
+    before = deepcopy(original)
+    labeled = label_judgment_events(original)
+    ranges = labeled['runtime_event_indices']['scenario_index_ranges']
+    assert ranges == [{'scenario_id': 'ready', 'events': 2, 'samples': 36},
+                      {'scenario_id': 'play', 'events': 1, 'samples': 0},
+                      {'scenario_id': 'silent', 'events': 1, 'samples': None}]
+    assert original == before
+    assert labeled['runtime.json'][0]['samples'] == before['runtime.json'][0]['samples']
+    assert 'below that scenario' in labeled['runtime_event_indices']['notice']
+
+
+def test_index_ranges_read_table_encoded_sample_counts():
+    samples = [{'t_ms': i} for i in range(100)]
+    original = {'runtime.json': [{'id': 's', 'events': [{'state': {}}],
+                                  'samples': {'$arena_sample_table': 0}}],
+                'runtime_sample_tables': {'reference_key': '$arena_sample_table',
+                                          'tables': [{'schemas': [['t_ms']],
+                                                      'records': [[0, [0]] for _ in samples],
+                                                      'values': []}]}}
+    labeled = label_judgment_events(original)
+    assert labeled['runtime_event_indices']['scenario_index_ranges'] == [
+        {'scenario_id': 's', 'events': 1, 'samples': 100}]
+    assert labeled['runtime.json'][0]['samples'] == {'$arena_sample_table': 0}

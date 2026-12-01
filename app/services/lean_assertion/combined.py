@@ -146,8 +146,19 @@ def arrival_prompt(atom: dict, task_prompt: str = "", schema_snapshots: dict | N
     return "\n".join(parts)
 
 
-def combined_prompt(atom: dict, task_prompt: str = "") -> str:
+def combined_prompt(atom: dict, task_prompt: str = "", fields=None) -> str:
+    """The plan prompt, plus the artifact's real exported field names when a visit provided them.
+
+    Without the list the planner invents field names (``fell``, ``jar``, ``native_history``,
+    ``side_sweeping_butter_knife`` were all measured on real tasks), and every such plan is then
+    refused with "requires value(s) ... that never appear in any sampled state".
+    """
     return (COMBINED_PLAN_PROMPT + "\n\n=== ATOM ===\n" + json.dumps(atom, ensure_ascii=False) +
+            ("\n\n=== EXPORTED STATE FIELDS (real, from a live visit of this artifact) ===\n" +
+             ", ".join(sorted(fields)) +
+             "\nUse ONLY these names under S. A name that is not in this list does not exist in "
+             "this build's window.__arena_state, and a predicate that reads it decides nothing."
+             if fields else "") +
             ("\n\n=== TASK PROMPT (excerpt) ===\n" + task_prompt[:6000] if task_prompt else ""))
 
 
@@ -416,8 +427,11 @@ def verdict_from_shots(plan: dict, record: dict, answers: dict) -> dict:
 
 
 def diagnostic_for(atom: dict, outcome: dict, record: dict | None = None) -> dict:
+    from app.services.lean_assertion.agent_loop import route_index_for
     status = outcome["status"]
     return {
+        "evidence_route": (route_index_for(atom, {"read", "screenshot"})
+                           if status in ("PASS", "FAIL") else None),
         "id": f"{atom.get('atom_id')}/combined",
         "scenario_id": "combined_state_screenshot",
         "criterion_id": atom.get("parent_id"),

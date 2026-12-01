@@ -1152,3 +1152,31 @@ def test_scene_binding_requires_case_policies(tmp_path):
     path = scene_plugin_manifest(tmp_path, policies=False)
     with pytest.raises(ValueError, match="requires job_id, attempt_id and case_policies"):
         runner.prepare(path)
+
+
+def test_a_definite_4xx_rejection_is_retryable_instead_of_uncertain(tmp_path, monkeypatch):
+    """A parsed-and-refused POST created no task, so it must not poison the shard."""
+    data = runner.prepare(checkpoint_manifest(tmp_path))
+    data["rounds"] = data["rounds"][:1]
+    freeze_test_inputs(data)
+    posts = []
+    async def handle(request):
+        assert request.method == "POST"
+        posts.append(request.url.path)
+        return httpx.Response(400, json={"detail": "An evaluator fingerprint requires a "
+                                                   "frozen scene specification"}, request=request)
+    client = httpx.AsyncClient
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(supported_api(handle, data))))
+    path = tmp_path / "report.json"
+    args = SimpleNamespace(api="http://test", id="test")
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(runner.execute(args, data, path))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["rounds"][0]["submitting"] is False
+    assert saved["rounds"][0]["rejected_submit"] == "HTTP 400"
+    assert "submit_error" not in saved["rounds"][0]
+    assert "task_id" not in saved["rounds"][0]
+    # The retry sees the rejection again instead of a poisoned "Uncertain prior POST".
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(runner.execute(args, saved, path))
+    assert posts == ["/api/folder-eval/bound"] * 2

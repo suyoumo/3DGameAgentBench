@@ -112,7 +112,8 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
     suffix = f"_{provider}" if provider else ""
     log = log_root / f"{task}__{model}__{shard.name}{suffix}.log"
     argv = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
-            str(trajectory_for(shard, provider, harness)), "--id", f"{shard.name}{suffix}",
+            str(trajectory_for(shard, provider, harness)), "--id",
+            f"{shard.name.replace('.', '_')}{suffix}",
             "--api", api, "--report-dir", str(shard / f"report{suffix}")]
     if report_path(shard, provider).is_file():
         argv += ["--resume", "--accept-evaluation-code-change"]

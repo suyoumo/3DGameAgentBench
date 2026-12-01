@@ -151,6 +151,23 @@ def _judgment_material_digest(value):
         value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def _sample_index_bound(row, tables):
+    """Original sample count of one runtime row, including table-encoded samples."""
+    samples = row.get('samples')
+    if isinstance(samples, list):
+        return len(samples)
+    if not isinstance(samples, dict) or not isinstance(tables, dict):
+        return None
+    key = tables.get('reference_key')
+    if not key or set(samples) != {key}:
+        return None
+    index, encoded = samples[key], tables.get('tables')
+    if type(index) is not int or not isinstance(encoded, list) or not 0 <= index < len(encoded):
+        return None
+    records = encoded[index].get('records')
+    return len(records) if isinstance(records, list) else None
+
+
 def label_judgment_events(material):
     """Show exact original event indices without changing captured observations."""
     runtime = material.get('runtime.json') or []
@@ -162,17 +179,25 @@ def label_judgment_events(material):
     label = '$arena_event_index'
     while any(label in event for event in events):
         label += '_'
+    tables = material.get('runtime_sample_tables')
+    ranges = [{'scenario_id': row.get('id'), 'events': len(row.get('events') or []),
+               'samples': _sample_index_bound(row, tables)} for row in runtime]
     result = deepcopy(material)
     for row in result['runtime.json']:
         if 'events' in row:
             row['events'] = [{label: index, **event} for index, event in enumerate(row['events'])]
     result['runtime_event_indices'] = {
         'schema': 'original-event-index-labels/v1', 'label_key': label,
+        'scenario_index_ranges': ranges,
         'notice': 'Each event has an explicit transport-only label containing its ORIGINAL zero-based '
             'runtime.json events index within that scenario. Copy this label into evidence_refs.event_index. '
             'Do not count input actions or use action_index: original/preparation observations also occupy '
             'event indices. The label adds no observation, timing, state or proof. All original event fields '
-            'and their order are unchanged; the archived runtime.json has no added labels.'}
+            'and their order are unchanged; the archived runtime.json has no added labels. '
+            'scenario_index_ranges lists the exact original count of events and samples per scenario: '
+            'an event_index must be below that scenario\'s events count and a sample_index below its '
+            'samples count. Samples carry no label; their zero-based position in the scenario sample '
+            'sequence is the sample_index, so never cite an index at or above the stated count.'}
     return result
 
 

@@ -113,6 +113,30 @@ class Ledger:
         return {"entries": [asdict(e) for e in self.entries]}
 
 
+def route_index_for(atom: dict, provided: set[str]) -> int | None:
+    """Zero-based index of the first declared alternative route this channel can evidence.
+
+    A frozen contract that lists `evidence_any_of` demands an explicit route for PASS/FAIL; a lean
+    row without one is rejected wholesale ("evidence alternatives require an explicit valid
+    selected_evidence_route") and its verdict is discarded. The channel knows which ledger kinds it
+    actually produced, so it can name the route instead of leaving the field empty. Returns None
+    when no declared route is covered -- the contract then keeps the row at UNKNOWN rather than
+    inventing a route.
+    """
+    contract = (atom or {}).get("contract") or {}
+    alternatives = contract.get("evidence_any_of") or []
+    if not alternatives:
+        return None
+    common = {LEDGER_KIND.get(_kind(entry), _kind(entry))
+              for entry in (contract.get("evidence") or []) if _kind(entry)}
+    for index, route in enumerate(alternatives):
+        kinds = {LEDGER_KIND.get(_kind(entry), _kind(entry))
+                 for entry in (route or []) if _kind(entry)}
+        if (kinds | common) <= provided:
+            return index
+    return None
+
+
 def required_evidence_routes(atom: dict) -> list[set[str]]:
     """The evidence this atom demands, read from its FROZEN contract, as complete routes.
 
