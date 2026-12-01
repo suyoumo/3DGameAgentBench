@@ -1,4 +1,7 @@
+import pytest
+
 from app.services.lean_assertion.agent_loop import route_index_for
+from scripts.evidence_routing import selected_evidence_requirements
 
 
 def atom(*, common=(), alternatives=()):
@@ -29,6 +32,32 @@ def test_no_declared_route_returns_none():
 def test_an_uncovered_alternative_stays_none():
     assert route_index_for(atom(alternatives=[["source"]]), {"screenshot"}) is None
 
+
+@pytest.mark.parametrize("common,alternatives,provided,route", [
+    (["state"], [["state"], ["image"]], {"read"}, 0),
+    ([], [["image"], ["state"]], {"screenshot"}, 0),
+    ([], [["image"], ["state"]], {"read"}, 1),
+    (["state"], [["image"], ["event"]], {"read", "screenshot"}, 0),
+    (["state"], [["image"], ["event"]], {"read"}, 1),
+])
+def test_the_chosen_route_satisfies_the_production_contract(common, alternatives, provided, route):
+    """The production failure is selected_evidence_requirements(atom, None); the route must clear it."""
+    value = atom(common=common, alternatives=alternatives)
+    with pytest.raises(ValueError, match="explicit valid selected_evidence_route"):
+        selected_evidence_requirements(value)
+    selected = route_index_for(value, provided)
+    assert selected == route
+    assert selected_evidence_requirements(value, selected)
+
+
+@pytest.mark.parametrize("common,alternatives,provided", [
+    (["state"], [["state"], ["image"]], {"screenshot"}),
+    (["state"], [["image"], ["event"]], {"screenshot"}),
+])
+def test_a_route_stays_unselected_when_the_common_obligation_is_unmet(common, alternatives, provided):
+    """A screenshot cannot discharge a shared state read, so no route may be claimed."""
+    value = atom(common=common, alternatives=alternatives)
+    assert route_index_for(value, provided) is None
 
 # --- the corpus shape that actually lost a verdict (T003/C9#10) -----------------------------
 #
