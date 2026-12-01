@@ -201,7 +201,7 @@ def is_all_source_only(specification: dict[str, Any]) -> bool:
     if total <= 0 or len(buckets["source_only"]) != total:
         return False
     from app.services.rubric_semantics import evidence_semantics_gap
-    from scripts.evidence_routing import evidence_selection
+    from app.services.evidence_routing import evidence_selection
 
     for row in buckets["source_only"]:
         atom = row.get("atom") or {}

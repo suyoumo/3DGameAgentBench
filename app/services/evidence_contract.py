@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from scripts.evidence_routing import CODE_KINDS, selected_obligations
+from app.services.evidence_routing import CODE_KINDS, selected_obligations
 
 CONTRACT_VERSION = "evidence-contract/1"
 PROTOCOL_VERSION = "rubric_cp_v1"
@@ -103,6 +103,10 @@ EVALUATOR_FILES = (
     "app/services/scene_by_parent.py",
     "app/services/scene_parent_worker.py",
     "app/services/scene_parent_merge.py",
+    # Core evidence routing and evaluation planning libraries decoupled from scripts/.
+    "app/services/evidence_routing.py",
+    "app/services/plan_evaluation.py",
+    "app/services/plan_visual_actions.py",
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {

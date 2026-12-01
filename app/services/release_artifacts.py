@@ -23,8 +23,8 @@ from app.services.scene_harness import MODEL_DATA_NOTE, InvalidAttempt, Plan, va
 from app.services.scene_payload import accepts_sparse_samples
 from app.services.rubric_specification import effective_weight, validate_rubric_specification
 from app.services.score_statistics import criterion_tracks, score_tracks
-from scripts.evidence_routing import UNSUPPORTED_RUNTIME_KINDS
-from scripts.plan_evaluation import plan_specification, verified_plan_rows
+from app.services.evidence_routing import UNSUPPORTED_RUNTIME_KINDS
+from app.services.plan_evaluation import plan_specification, verified_plan_rows
 
 
 class ArtifactError(ValueError):
@@ -622,7 +622,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             "stable": None, "unknown_reason": "capability_unavailable",
             "disposition": {"kind": "capability_unavailable", **expected_identity,
                             "route": route["route"], "route_sha256": canonical_hash(route),
-                            "capability_sha256": code_hashes["scripts/evidence_routing.py"],
+                            "capability_sha256": code_hashes["app/services/evidence_routing.py"],
                             "selected_evidence_route": route["selected_evidence_route"],
                             "selected_evidence": route["selected_evidence"],
                             "unsupported_evidence": sorted(set(route["selected_evidence"]) & UNSUPPORTED_RUNTIME_KINDS)},

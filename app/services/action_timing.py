@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
-from scripts.evidence_routing import selected_evidence_requirements
+from app.services.evidence_routing import selected_evidence_requirements
 from app.services.input_timing import frozen_duration_matches
 from app.services.atomic_plugin_capture import plugin_may_have_prepared
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from app.services.rubric_semantics import evidence_semantics_gap
-from scripts.evidence_routing import evidence_selection
+from app.services.evidence_routing import evidence_selection
 
 
 SOURCE_ACQUISITION_RULES = """

@@ -7,7 +7,7 @@ from math import isfinite
 from os.path import commonprefix
 
 from app.services.frame_state_observer import SOURCE as FRAME_SAMPLE_SOURCE
-from scripts.evidence_routing import CODE_KINDS
+from app.services.evidence_routing import CODE_KINDS
 
 
 def _image_only_point(atom):

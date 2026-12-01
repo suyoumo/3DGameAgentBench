@@ -13,8 +13,8 @@ from app.services.atomic_plugin_capture import plugin_may_have_prepared
 from app.services.input_timing import input_duration_contract_gap, input_duration_gap
 from app.services.action_timing import action_response_contract_gap, action_response_gap
 from app.services.scene_harness import InvalidAttempt
-from scripts.evidence_routing import (CODE_KINDS, STATE_TRANSITION_EVENT_REQUIREMENT, evidence_selection,
-                                      selected_evidence_requirements)
+from app.services.evidence_routing import (CODE_KINDS, STATE_TRANSITION_EVENT_REQUIREMENT, evidence_selection,
+                                           selected_evidence_requirements)
 from app.services.rubric_semantics import CLASSIFICATION_GUIDANCE, evidence_semantics_gap
 from app.services.scene_source_acquisition import SOURCE_ACQUISITION_RULES, validate_source_scenario
 

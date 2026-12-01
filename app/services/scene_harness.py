@@ -3722,7 +3722,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         lean_visual_arb = max(0, int(getattr(arena_settings, "lean_visual_arbitration_repeats", 1) or 0))
         lean_scripted = bool(getattr(arena_settings, "lean_scripted_channels", False))
         recovery_summary = {}
-        attempted_atoms: set[str] = set()
+        attempted_atoms: set[str | tuple[str, str | None]] = set()
         use_shared_lean_pool = os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
             "0", "false", "no", "off",
         }
@@ -3730,7 +3730,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         shared_lean_pool = LeanBrowserPool(Path(source) / entry) if use_shared_lean_pool else None
         try:
             if lean_recovery.state_agent_candidates(rubric_specification, results,
-                                                    allow_blocked_adapter=lean_allow_blocked):
+                                                    allow_blocked_adapter=lean_allow_blocked,
+                                                    allow_multi_case=True):
                 try:
                     results, state_agent_summary = await lean_recovery.recover_state_agent(
                         results=results, specification=rubric_specification, criteria=criteria,
@@ -3742,7 +3743,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         browser_pool=shared_lean_pool, judge_harness_id=harness_id)
                     recovery_summary["state_agent"] = state_agent_summary
                     attempted_atoms |= {
-                        r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
+                        ((r["atom_id"], r["case_id"]) if r.get("case_id") is not None else r["atom_id"])
+                        for r in state_agent_summary.get("state_agent_reports") or []
                         if isinstance(r, dict) and r.get("atom_id")
                     }
                 except Exception as exc:  # noqa: BLE001 - never discard already-validated main judgment
@@ -3771,7 +3773,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
             # because the cheaper channels may already have decided some of its candidates.
             if lean_recovery.f3_candidates(rubric_specification, results,
-                                           allow_blocked_adapter=lean_allow_blocked):
+                                           allow_blocked_adapter=lean_allow_blocked,
+                                           allow_multi_case=True):
                 # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
                 try:
                     results, f3_summary = await lean_recovery.recover_f3(
@@ -3785,18 +3788,20 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         browser_pool=shared_lean_pool)
                     recovery_summary = {**recovery_summary, "f3": f3_summary}
                     attempted_atoms |= {
-                        r["atom_id"] for r in f3_summary.get("f3_reports") or []
+                        ((r["atom_id"], r["case_id"]) if r.get("case_id") is not None else r["atom_id"])
+                        for r in f3_summary.get("f3_reports") or []
                         if isinstance(r, dict) and r.get("atom_id")
                     }
                 except Exception as exc:  # noqa: BLE001
                     recovery_summary = {**recovery_summary, "f3": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
+            use_visual_agent = bool(getattr(arena_settings, "lean_visual_agent", False))
             if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked,
                                                specification=rubric_specification,
-                                               exclude_atoms=attempted_atoms):
+                                               exclude_atoms=attempted_atoms,
+                                               allow_multi_case=use_visual_agent):
                 # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
                 # or an agent that looks and decides what to do next. Both require independent dual
                 # visual judgment on the formal judge harness.
-                use_visual_agent = bool(getattr(arena_settings, "lean_visual_agent", False))
                 visual_kwargs = {
                     "results": results, "specification": rubric_specification, "criteria": criteria,
                     "source": source, "entry": entry, "task_prompt": task_prompt,

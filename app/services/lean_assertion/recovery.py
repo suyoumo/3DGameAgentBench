@@ -109,11 +109,11 @@ def _has_unmet_prerequisite(part: dict) -> bool:
 
 
 def _mergeable_atom_ids(results, *, allow_blocked_adapter: bool = False) -> set[str]:
-    """Atoms that ``merge()`` would actually accept if a lean channel decides them.
+    """Atoms that legacy single-key ``merge()`` would actually accept if a lean channel decides them.
 
     Checking this BEFORE running browser/LLM loops prevents wasting 12-14 turns on multi-case
     atoms (len(cases) > 1), partially decided atoms, or prerequisite-excluded atoms that
-    ``merge()`` unconditionally refuses.
+    legacy single-key ``merge()`` unconditionally refuses.
     """
     mergeable: set[str] = set()
     for row in results:
@@ -131,6 +131,63 @@ def _mergeable_atom_ids(results, *, allow_blocked_adapter: bool = False) -> set[
                 continue
             mergeable.add(atom_id)
     return mergeable
+
+
+def _mergeable_case_keys(results, *, allow_blocked_adapter: bool = False) -> set[tuple[str, str | None]]:
+    """Per-case ``(atom_id, case_id)`` keys that dual-key ``merge()`` will accept.
+
+    Unlike ``_mergeable_atom_ids``, this permits individual eligible cases of multi-case atoms
+    while still enforcing ``channel_eligible`` and ``not _has_unmet_prerequisite`` per case.
+    """
+    mergeable: set[tuple[str, str | None]] = set()
+    for row in results:
+        for part in row.get("diagnostics") or []:
+            atom_id = part.get("atom_id")
+            if atom_id is None:
+                continue
+            if not channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter):
+                continue
+            if _has_unmet_prerequisite(part):
+                continue
+            mergeable.add((atom_id, part.get("case_id")))
+    return mergeable
+
+
+def _is_case_key(key) -> bool:
+    return isinstance(key, tuple) and len(key) == 2
+
+
+def _format_case_key(key) -> str:
+    if _is_case_key(key):
+        atom_id, case_id = key
+        return f"{atom_id}/{case_id}"
+    return str(key)
+
+
+def _with_case_text(base_check: str, case_id, case_text) -> str:
+    """Append case-specific text to an atom's check when it isn't already present."""
+    base = (base_check or "").strip()
+    text = str(case_text or "").strip()
+    if not text or text in base:
+        return base
+    label = f"Case {case_id}: {text}" if case_id else f"Case: {text}"
+    return f"{base} [{label}]" if base else label
+
+
+def _case_shot_dir(shot_root, atom_id: str, case_id):
+    """Isolate screenshot directories by ``(atom_id, case_id)`` so sibling cases never collide."""
+    if case_id:
+        slug = f"{atom_id}__{case_id}".replace("/", "_")
+    else:
+        slug = str(atom_id).replace("/", "_")
+    return shot_root / slug
+
+
+def _is_excluded_case(excluded: set, atom_id: str, case_id) -> bool:
+    """Support ``exclude_atoms`` containing either ``atom_id`` strings or ``(atom_id, case_id)`` tuples."""
+    if not excluded:
+        return False
+    return atom_id in excluded or (atom_id, case_id) in excluded
 
 
 def candidates(results, *, reasons=STATE_ROUTE_REASONS, allow_blocked_adapter: bool = False):
@@ -220,98 +277,135 @@ def contract_covered(atom: dict, part: dict) -> str | None:
 
 
 def merge(results, decided, *, criteria, specification=None, allow_blocked_adapter: bool = False):
-    """Replace the diagnostics of atoms the lean pass decided, then re-aggregate their parents.
+    """Replace the diagnostics of atoms/cases the lean pass decided, then re-aggregate their parents.
 
-    ``decided`` maps ``atom_id`` to the lean diagnostic. Two rules keep this from masking a
-    result the pipeline already produced:
+    ``decided`` maps either:
+    * legacy ``str`` ``atom_id`` -> lean diagnostic (only replaces single-case atoms whose sole case
+      is eligible; multi-case atoms are refused so siblings are never collapsed), or
+    * tuple ``(atom_id, case_id)`` -> lean diagnostic (replaces ONLY that exact case while leaving
+      all sibling cases untouched and preserving ``required_case_count``).
+
+    Two rules keep this from masking a result the pipeline already produced:
 
     * only PASS/FAIL replace anything -- an UNKNOWN from a channel is a named gap, not progress
       over the gap the pipeline already named, so the original diagnostic stands;
-    * only an atom whose EVERY case was UNKNOWN is replaced. If one of an atom's cases was
-      already judged, a second channel must not overwrite that case set: a FAIL there would
-      disappear. Those atoms are reported as ``not_replaced`` instead.
+    * already-decided cases (PASS/FAIL) and prerequisite-blocked cases are never overwritten.
     """
     from app.services.atomic_scene import parent_row
 
     by_criterion = {row["id"]: row for row in criteria}
-    wanted = {atom_id for atom_id, part in decided.items()
-              if part.get("status") in {"PASS", "FAIL"}}
-    if not wanted:
+    wanted_atoms: dict[str, dict] = {}
+    wanted_cases: dict[tuple[str, str | None], dict] = {}
+    for key, part in (decided or {}).items():
+        if not isinstance(part, dict) or part.get("status") not in {"PASS", "FAIL"}:
+            continue
+        if _is_case_key(key):
+            wanted_cases[(key[0], key[1])] = part
+        else:
+            wanted_atoms[str(key)] = part
+    if not wanted_atoms and not wanted_cases:
         return results, {}
-    frozen = ({atom["atom_id"]: atom for atom in atoms_for(specification, sorted(wanted))}
+    all_wanted_atom_ids = sorted(set(wanted_atoms) | {aid for aid, _ in wanted_cases})
+    frozen = ({atom["atom_id"]: atom for atom in atoms_for(specification, all_wanted_atom_ids)}
               if specification else {})
     out, notes, refused, blocked_reason = [], {}, set(), {}
     for row in results:
         criterion_id = row["criterion_id"]
         parts = row.get("diagnostics") or []
-        if not any(part.get("atom_id") in wanted for part in parts):
+        if not any(
+            part.get("atom_id") in wanted_atoms
+            or (part.get("atom_id"), part.get("case_id")) in wanted_cases
+            for part in parts
+        ):
             out.append(row)
             continue
-        # An atom is replaceable only when EVERY case of it was UNKNOWN and nothing else stands
-        # in the way. Three separate refusals, each measured as a false-PASS route:
-        #
-        #  * more than one frozen case: the channel decides ONE case (its own id), so replacing a
-        #    two-case atom would drop the other case and shrink required_case_count from 2 to 1 --
-        #    measured turning an UNKNOWN/UNKNOWN atom into PASS with coverage 1.0. In the golden20
-        #    corpus 80% of atoms with cases have more than one.
-        #  * score_status present: aggregate_atomic sets score_status="UNKNOWN" +
-        #    score_exclusion_reason="unmet_prerequisite" when a prerequisite did not PASS. Such an
-        #    atom is UNKNOWN only because something it depends on failed, so a channel verdict on
-        #    it would report a PASS behind a failed prerequisite -- measured score 0.0 -> 0.25.
-        #  * a non-UNKNOWN status anywhere: an already-decided case must never be overwritten.
-        by_atom = {}
+        # Legacy str-key path: an atom is replaceable only when EVERY case of it was eligible and
+        # len(cases) == 1 (so multi-case atoms are never collapsed into one verdict).
+        by_atom: dict[str, list[dict]] = {}
+        by_case: dict[tuple[str, str | None], list[dict]] = {}
         for part in parts:
             atom_id = part.get("atom_id")
             if atom_id is None:
                 continue
             by_atom.setdefault(atom_id, []).append(part)
-        replaceable = set()
-        for atom_id in wanted:
+            by_case.setdefault((atom_id, part.get("case_id")), []).append(part)
+        replaceable_atoms: set[str] = set()
+        for atom_id, decided_part in wanted_atoms.items():
             cases = by_atom.get(atom_id)
             if not cases:
                 continue
             if not all(channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter) for part in cases):
-                # A decided case (PASS/FAIL), or a case the host withheld for an adapter DEFECT
-                # when native-only blocked-adapter recovery is not enabled.
                 blocked_reason[atom_id] = "a case of this atom is already decided or withheld"
             elif len(cases) > 1:
                 blocked_reason[atom_id] = f"{len(cases)} frozen cases; the channel decides one"
             elif any(_has_unmet_prerequisite(part) for part in cases):
                 blocked_reason[atom_id] = "the atom is UNKNOWN only because a prerequisite failed"
-            elif (gap := contract_covered(frozen.get(atom_id) or cases[0], decided[atom_id])):
-                # Refused here, where only THIS atom keeps its original diagnostic. Letting the
-                # row through instead fails contract attachment for the whole attempt, which
-                # discards every verdict the channel reached (see contract_covered).
+            elif (gap := contract_covered(frozen.get(atom_id) or cases[0], decided_part)):
                 blocked_reason[atom_id] = gap
             else:
-                replaceable.add(atom_id)
+                replaceable_atoms.add(atom_id)
+        # Dual-key (atom_id, case_id) path: per-case eligibility, prerequisite, and contract check.
+        replaceable_cases: set[tuple[str, str | None]] = set()
+        for case_key, decided_part in wanted_cases.items():
+            atom_id, case_id = case_key
+            matching = by_case.get(case_key)
+            if not matching:
+                continue
+            label = _format_case_key(case_key)
+            if not all(channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter) for part in matching):
+                blocked_reason[label] = "this case is already decided or withheld"
+            elif any(_has_unmet_prerequisite(part) for part in matching):
+                blocked_reason[label] = "the case is UNKNOWN only because a prerequisite failed"
+            elif (gap := contract_covered(frozen.get(atom_id) or matching[0], decided_part)):
+                blocked_reason[label] = gap
+            else:
+                replaceable_cases.add(case_key)
         refused |= set(blocked_reason)
-        if not replaceable:
+        if not replaceable_atoms and not replaceable_cases:
             out.append(row)
             continue
         merged = []
+        replaced_case_keys: set[tuple[str, str | None]] = set()
         for part in parts:
             atom_id = part.get("atom_id")
-            if atom_id in replaceable:
-                # Each replaced atom contributes exactly one lean case, once. The frozen
-                # dimension/category/role come from the specification's diagnostic, not from the
-                # channel: a channel that names its own metadata could relabel the atom.
-                if not any(m.get("atom_id") == atom_id for m in merged if isinstance(m, dict)):
-                    # `contract` decides required_evidence at publication; dropping it
-                    # published required_evidence=[] for atoms whose frozen contract demands
-                    # rendered evidence. `case_text` is the frozen text, not the channel's None.
-                    # parent_row() reads dimension/category/role unconditionally, so those keys
-                    # must be present even when their value is None. Only case_text and contract
-                    # are taken from the frozen diagnostic when it has something to add.
+            case_id = part.get("case_id")
+            case_key = (atom_id, case_id)
+            if case_key in replaceable_cases:
+                if case_key not in replaced_case_keys:
+                    replaced_case_keys.add(case_key)
                     meta = {key: part.get(key) for key in ("dimension", "category", "role")}
                     if part.get("case_text"):
                         meta["case_text"] = part["case_text"]
                     contract_data = part.get("contract") or (frozen.get(atom_id) or {}).get("contract")
                     if contract_data:
                         meta["contract"] = deepcopy(contract_data)
-                    replacement = {**decided[atom_id], **meta, "criterion_id": criterion_id}
-                    # parent_row() reads these unconditionally; a channel that forgot one must not
-                    # take the parent down with it.
+                    frozen_id = part.get("id") or f"{atom_id}/{case_id}"
+                    replacement = {
+                        **wanted_cases[case_key],
+                        **meta,
+                        "id": frozen_id,
+                        "atom_id": atom_id,
+                        "case_id": case_id,
+                        "criterion_id": criterion_id,
+                    }
+                    for key in ("id", "atom_id", "case_id", "status", "judgment_completed"):
+                        if key not in replacement:
+                            replacement[key] = (f"{atom_id}/{replacement.get('case_id') or 'unknown'}"
+                                                if key == "id" else None)
+                    merged.append(replacement)
+                    notes.setdefault(criterion_id, []).append(frozen_id)
+            elif atom_id in replaceable_atoms:
+                # Each replaced atom contributes exactly one lean case, once. The frozen
+                # dimension/category/role come from the specification's diagnostic, not from the
+                # channel: a channel that names its own metadata could relabel the atom.
+                if not any(m.get("atom_id") == atom_id for m in merged if isinstance(m, dict)):
+                    meta = {key: part.get(key) for key in ("dimension", "category", "role")}
+                    if part.get("case_text"):
+                        meta["case_text"] = part["case_text"]
+                    contract_data = part.get("contract") or (frozen.get(atom_id) or {}).get("contract")
+                    if contract_data:
+                        meta["contract"] = deepcopy(contract_data)
+                    replacement = {**wanted_atoms[atom_id], **meta, "criterion_id": criterion_id}
                     for key in ("id", "atom_id", "case_id", "status", "judgment_completed"):
                         if key not in replacement:
                             replacement[key] = (f"{atom_id}/{replacement.get('case_id') or 'unknown'}"
@@ -323,8 +417,6 @@ def merge(results, decided, *, criteria, specification=None, allow_blocked_adapt
         try:
             out.append(parent_row(by_criterion[criterion_id], merged))
         except Exception as error:  # noqa: BLE001 - one parent must not discard the others
-            # Keep the parent's pre-merge row and name the failure, rather than letting one bad
-            # diagnostic raise out of merge() and lose every verdict the channel reached.
             notes.setdefault("parent_merge_failed", {})[criterion_id] = (
                 f"{type(error).__name__}: {error}"[:300])
             out.append(row)
@@ -347,14 +439,14 @@ def recovery_summary(before, after, decided):
         return sum(1 for row in rows if row.get("scene_status") in {"PASS", "FAIL"})
 
     routed = {}
-    for atom_id, part in decided.items():
+    for key, part in decided.items():
         if part.get("status") in {"PASS", "FAIL"}:
             continue
         reason = (part.get("unknown_reason") or part.get("not_planned_reason") or "unclear")
         route = route_for({"feasible": False, "infeasible_reason": reason})
         if route["channel"] in {"F1_state_assertion", "unclassified"}:
             continue  # it already had its turn, or nothing owns it
-        routed.setdefault(route["channel"], []).append(atom_id)
+        routed.setdefault(route["channel"], []).append(_format_case_key(key))
     return {
         "attempted": len(decided),
         "decisive": sum(1 for part in decided.values() if part.get("status") in {"PASS", "FAIL"}),
@@ -686,9 +778,14 @@ def _visual_contract_atom_ids(specification) -> set[str]:
 
 
 def visual_candidates(results, *, reasons=VISUAL_REASONS, allow_blocked_adapter: bool = False,
-                      specification=None, exclude_atoms=None):
+                      specification=None, exclude_atoms=None, allow_multi_case: bool = False):
     """Atom cases whose evidence demand includes a rendered frame."""
-    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
+    mergeable_atoms = None if allow_multi_case else _mergeable_atom_ids(
+        results, allow_blocked_adapter=allow_blocked_adapter
+    )
+    mergeable_cases = _mergeable_case_keys(
+        results, allow_blocked_adapter=allow_blocked_adapter
+    ) if allow_multi_case else None
     # Check whether the contract actually asks for visual evidence (skip pure state/source/geometry).
     # If the atom explicitly carries ``unknown_reason == "needs_visual"``, keep it eligible even
     # when a minimal fixture omits an explicit visual evidence entry.
@@ -698,14 +795,18 @@ def visual_candidates(results, *, reasons=VISUAL_REASONS, allow_blocked_adapter:
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or atom_id not in mergeable or atom_id in excluded:
+            if atom_id is None or _is_excluded_case(excluded, atom_id, case_id):
+                continue
+            if allow_multi_case:
+                if (atom_id, case_id) not in mergeable_cases:
+                    continue
+            elif atom_id not in mergeable_atoms:
                 continue
             reason_head = _reason_head(part)
             if visual_ids is not None and atom_id not in visual_ids and reason_head != "needs_visual":
                 continue
             if (atom_id, case_id) in seen:
                 continue
-            reason_head = _reason_head(part)
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
             if reason_head and reason_head not in reasons and not blocked_ok:
                 continue
@@ -945,7 +1046,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                                reasons=VISUAL_REASONS, judge_harness_id=None,
                                independent_repeats=2, arbitration_repeats=0,
                                concurrency=1, allow_blocked_adapter: bool = False,
-                               exclude_atoms=None, browser_pool=None):
+                               exclude_atoms=None, browser_pool=None,
+                               allow_multi_case: bool = True):
     """Recover UNKNOWN visual atoms with an observing agent plus independent dual visual judgment.
 
     The observing agent only explores and captures frozen screenshots into the host ledger.
@@ -961,7 +1063,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     from app.services.lean_assertion.visual import dual_judge_visual
 
     todo = visual_candidates(results, reasons=reasons, allow_blocked_adapter=allow_blocked_adapter,
-                             specification=specification, exclude_atoms=exclude_atoms)
+                             specification=specification, exclude_atoms=exclude_atoms,
+                             allow_multi_case=allow_multi_case)
     if max_atoms is not None:
         todo = todo[:max_atoms]
     if not todo:
@@ -981,21 +1084,22 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
         criterion_id, atom_id, case_id, part = item
         atom = by_id[atom_id]
         contract = atom.get("contract") or {}
+        case_check = _with_case_text(atom.get("check") or "", case_id, part.get("case_text"))
         target = (contract.get("expected") or atom.get("expect") or "")[:400]
         try:
             outcome = await run_agent(
                 entry=_Path(source) / entry,
-                atom={"atom_id": atom_id, "check": atom.get("check") or "",
+                atom={"atom_id": atom_id, "check": case_check,
                       "expect": contract.get("expected") or "", "contract": contract},
                 target=target, model_call=model_call, harness_id=harness_id, timeout=timeout,
-                shot_dir=shot_root / atom_id.replace("/", "_"),
+                shot_dir=_case_shot_dir(shot_root, atom_id, case_id),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6,
                         "max_wall_seconds": max_wall_seconds},
                 skip_submission_audit=True,
                 browser_pool=shared_pool,
                 audit_harness_id=judge_harness_id or harness_id)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
-            return None, {"atom_id": atom_id, "status": "RUN_ERROR",
+            return None, {"atom_id": atom_id, "case_id": case_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
         cites = outcome.get("cites") or []
         cited_shots = _cited_screenshot_paths(outcome.get("ledger") or {}, cites)
@@ -1009,7 +1113,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 harness_id=judge_harness_id or harness_id,
                 timeout=timeout,
                 images=cited_shots,
-                check=atom.get("check") or "",
+                check=case_check,
                 parent_text=atom.get("parent_text") or "",
                 expect=contract.get("expected") or atom.get("expect") or "",
                 repeats=independent_repeats,
@@ -1061,7 +1165,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                         final_reason = None
             else:
                 final_reason = dual.get("unknown_reason") or "repeat_disagreement"
-        report = {"atom_id": atom_id, "status": final_status,
+        report = {"atom_id": atom_id, "case_id": case_id, "status": final_status,
                   "agent_status": outcome["status"],
                   "substantiated": outcome["substantiated"],
                   "turns": outcome["turns"],
@@ -1079,11 +1183,13 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
             refs = [{"scenario_id": "lean_visual_agent", "kind": "image", "record": "combined-log"}]
             if "read" in cited_kinds:
                 refs.append({"scenario_id": "lean_visual_agent", "kind": "state", "record": "combined-log"})
-            decided_row = (atom_id, {
+            decided_row = ((atom_id, case_id), {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
-                "id": f"{atom_id}/visual-agent", "scenario_id": "lean_visual_agent",
-                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual-agent",
-                "case_text": atom.get("check"), "status": final_status,
+                "id": part.get("id") or f"{atom_id}/{case_id or 'visual-agent'}",
+                "scenario_id": "lean_visual_agent",
+                "criterion_id": criterion_id, "atom_id": atom_id,
+                "case_id": case_id or "visual-agent",
+                "case_text": part.get("case_text") or atom.get("check"), "status": final_status,
                 "reasoning": final_reasoning,
                 "judgment_completed": True, "unknown_reason": None,
                 "evidence_refs": refs,
@@ -1134,7 +1240,8 @@ STATE_AGENT_REASONS = frozenset({
 
 
 def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASONS,
-                           allow_blocked_adapter: bool = False):
+                           allow_blocked_adapter: bool = False, exclude_atoms=None,
+                           allow_multi_case: bool = False):
     """UNKNOWN atom cases whose contract asks for exported state and nothing a read cannot give."""
     wanted = {}
     for parent in specification["detailed_rubrics"]["rubrics"]:
@@ -1162,12 +1269,23 @@ def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASON
                                   "input_or_trigger": contract.get("input_or_trigger") or "",
                                   "contract": contract,
                                   "parent_text": (parent.get("original_text") or "")[:600]}
-    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
+    mergeable_atoms = None if allow_multi_case else _mergeable_atom_ids(
+        results, allow_blocked_adapter=allow_blocked_adapter
+    )
+    mergeable_cases = _mergeable_case_keys(
+        results, allow_blocked_adapter=allow_blocked_adapter
+    ) if allow_multi_case else None
+    excluded = set(exclude_atoms or ())
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or atom_id not in mergeable or atom_id not in wanted:
+            if atom_id is None or atom_id not in wanted or _is_excluded_case(excluded, atom_id, case_id):
+                continue
+            if allow_multi_case:
+                if (atom_id, case_id) not in mergeable_cases:
+                    continue
+            elif atom_id not in mergeable_atoms:
                 continue
             if (atom_id, case_id) in seen:
                 continue
@@ -1185,7 +1303,8 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                               max_atoms=None, turns=14, max_wall_seconds=300,
                               reasons=STATE_AGENT_REASONS, concurrency=1,
                               allow_blocked_adapter: bool = False, browser_pool=None,
-                              judge_harness_id: str | None = None):
+                              judge_harness_id: str | None = None,
+                              exclude_atoms=None, allow_multi_case: bool = True):
     """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
     import os as _os
     import tempfile
@@ -1194,7 +1313,9 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
     from app.services.lean_assertion.agent_loop import LeanBrowserPool, run_agent
 
     todo = state_agent_candidates(specification, results, reasons=reasons,
-                                  allow_blocked_adapter=allow_blocked_adapter)
+                                  allow_blocked_adapter=allow_blocked_adapter,
+                                  exclude_atoms=exclude_atoms,
+                                  allow_multi_case=allow_multi_case)
     if max_atoms is not None:
         todo = todo[:max_atoms]
     if not todo:
@@ -1211,24 +1332,25 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
     async def _one(item):
         criterion_id, atom_id, case_id, part, atom = item
         contract = atom.get("contract") or {}
+        case_check = _with_case_text(atom.get("check") or "", case_id, part.get("case_text"))
         try:
             outcome = await run_agent(
                 entry=_Path(source) / entry,
-                atom={"atom_id": atom_id, "check": atom.get("check") or "",
+                atom={"atom_id": atom_id, "check": case_check,
                       "expect": atom.get("expect") or "",
                       "input_or_trigger": atom.get("input_or_trigger") or "",
                       "contract": contract},
                 target="", model_call=model_call, harness_id=harness_id, timeout=timeout,
-                shot_dir=shot_root / str(atom_id).replace("/", "_"),
+                shot_dir=_case_shot_dir(shot_root, atom_id, case_id),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 4,
                         "max_wall_seconds": max_wall_seconds},
                 browser_pool=shared_pool,
                 audit_harness_id=judge_harness_id or harness_id)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
-            return None, {"atom_id": atom_id, "status": "RUN_ERROR",
+            return None, {"atom_id": atom_id, "case_id": case_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
         mechanized = bool(outcome.get("mechanized"))
-        report = {"atom_id": atom_id, "status": outcome["status"],
+        report = {"atom_id": atom_id, "case_id": case_id, "status": outcome["status"],
                   "substantiated": outcome["substantiated"], "mechanized": mechanized,
                   "turns": outcome["turns"],
                   "reason": outcome.get("unsubstantiated_because"),
@@ -1239,11 +1361,13 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
         if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and mechanized:
             from app.services.lean_assertion.agent_loop import route_index_for
             predicate = outcome.get("predicate") or {}
-            decided_row = (atom_id, {
+            decided_row = ((atom_id, case_id), {
                 "evidence_route": route_index_for(atom, {"read"}),
-                "id": f"{atom_id}/state-agent", "scenario_id": "lean_state_agent",
-                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "state-agent",
-                "case_text": atom.get("check"), "status": outcome["status"],
+                "id": part.get("id") or f"{atom_id}/{case_id or 'state-agent'}",
+                "scenario_id": "lean_state_agent",
+                "criterion_id": criterion_id, "atom_id": atom_id,
+                "case_id": case_id or "state-agent",
+                "case_text": part.get("case_text") or atom.get("check"), "status": outcome["status"],
                 "reasoning": (str(predicate.get("predicate") or "")[:300] + " -> "
                               + str((predicate.get("evaluated") or {}).get("raw"))[:200]),
                 "judgment_completed": True, "unknown_reason": None,
@@ -1288,7 +1412,8 @@ F3_REASONS = frozenset({"needs_visual", "insufficient_evidence", "capture_failed
                         "missing_judgment", "host_validation_rejected"})
 
 
-def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_adapter: bool = False):
+def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_adapter: bool = False,
+                  exclude_atoms=None, allow_multi_case: bool = False):
     """UNKNOWN atom cases whose frozen contract can be fully satisfied by rendered frames alone."""
     pure_visual_kinds = {"image", "video", "hud"}
     wanted = {}
@@ -1319,12 +1444,23 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_a
                                       "expect": contract.get("expected") or "",
                                       "contract": contract,
                                       "parent_text": (parent.get("original_text") or "")[:600]}
-    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
+    mergeable_atoms = None if allow_multi_case else _mergeable_atom_ids(
+        results, allow_blocked_adapter=allow_blocked_adapter
+    )
+    mergeable_cases = _mergeable_case_keys(
+        results, allow_blocked_adapter=allow_blocked_adapter
+    ) if allow_multi_case else None
+    excluded = set(exclude_atoms or ())
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or atom_id not in mergeable or atom_id not in wanted:
+            if atom_id is None or atom_id not in wanted or _is_excluded_case(excluded, atom_id, case_id):
+                continue
+            if allow_multi_case:
+                if (atom_id, case_id) not in mergeable_cases:
+                    continue
+            elif atom_id not in mergeable_atoms:
                 continue
             if (atom_id, case_id) in seen:
                 continue
@@ -1341,7 +1477,8 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                      model_call, harness_id, timeout=600, shot_root=None, max_atoms=None,
                      turns=12, max_wall_seconds=300, reasons=F3_REASONS,
                      judge_harness_id=None, independent_repeats=2, arbitration_repeats=0,
-                     concurrency=1, allow_blocked_adapter: bool = False, browser_pool=None):
+                     concurrency=1, allow_blocked_adapter: bool = False, browser_pool=None,
+                     exclude_atoms=None, allow_multi_case: bool = True):
     """Capture a frame that answers a purely visual atom, then dual-judge it independently.
 
     The agent only drives the browser and captures frozen PNGs into the host ledger; its own
@@ -1357,7 +1494,9 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
     from app.services.lean_assertion.visual import dual_judge_visual
 
     todo = f3_candidates(specification, results, reasons=reasons,
-                         allow_blocked_adapter=allow_blocked_adapter)
+                         allow_blocked_adapter=allow_blocked_adapter,
+                         exclude_atoms=exclude_atoms,
+                         allow_multi_case=allow_multi_case)
     if max_atoms is not None:
         todo = todo[:max_atoms]
     if not todo:
@@ -1373,12 +1512,14 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
 
     async def _one(item):
         criterion_id, atom_id, case_id, part, atom = item
-        target = (atom["expect"] or atom["check"])[:400]
+        case_check = _with_case_text(atom.get("check") or "", case_id, part.get("case_text"))
+        atom_for_case = {**atom, "check": case_check}
+        target = (atom["expect"] or case_check)[:400]
         try:
             outcome = await run_agent(
-                entry=_Path(source) / entry, atom=atom, target=target,
+                entry=_Path(source) / entry, atom=atom_for_case, target=target,
                 model_call=model_call, harness_id=harness_id, timeout=timeout,
-                shot_dir=shot_root / atom_id.replace("/", "_"),
+                shot_dir=_case_shot_dir(shot_root, atom_id, case_id),
                 budget={"max_turns": turns, "max_frames": 2400, "max_screenshots": 6,
                         "max_wall_seconds": max_wall_seconds},
                 required_kinds=[e.get("kind") for e in
@@ -1387,7 +1528,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 browser_pool=shared_pool,
                 audit_harness_id=judge_harness_id or harness_id)
         except Exception as error:  # noqa: BLE001
-            return None, {"atom_id": atom_id, "status": "RUN_ERROR",
+            return None, {"atom_id": atom_id, "case_id": case_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
         cites = outcome.get("cites") or []
         ledger_dict = outcome.get("ledger") or {}
@@ -1404,7 +1545,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 harness_id=judge_harness_id or harness_id,
                 timeout=timeout,
                 images=cited_shots,
-                check=atom.get("check") or "",
+                check=case_check,
                 parent_text=atom.get("parent_text") or "",
                 expect=atom.get("expect") or "",
                 repeats=independent_repeats,
@@ -1416,7 +1557,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 final_reason = None
             else:
                 final_reason = dual.get("unknown_reason") or "repeat_disagreement"
-        report = {"atom_id": atom_id, "status": final_status,
+        report = {"atom_id": atom_id, "case_id": case_id, "status": final_status,
                   "agent_status": outcome["status"],
                   "substantiated": outcome["substantiated"], "turns": outcome["turns"],
                   "wall_budget_exceeded": bool(outcome.get("wall_budget_exceeded")),
@@ -1429,11 +1570,13 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
         if final_status in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
             cited_kinds = {k for cid in cites if (k := ledger.kind_of(cid))}
-            decided_row = (atom_id, {
+            decided_row = ((atom_id, case_id), {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
-                "id": f"{atom_id}/f3", "scenario_id": "lean_f3_visual",
-                "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "f3-visual",
-                "case_text": atom.get("check"), "status": final_status,
+                "id": part.get("id") or f"{atom_id}/{case_id or 'f3'}",
+                "scenario_id": "lean_f3_visual",
+                "criterion_id": criterion_id, "atom_id": atom_id,
+                "case_id": case_id or "f3-visual",
+                "case_text": part.get("case_text") or atom.get("check"), "status": final_status,
                 "reasoning": final_reasoning, "judgment_completed": True,
                 "unknown_reason": None,
                 "evidence_refs": [{"scenario_id": "lean_f3_visual", "kind": "image",
