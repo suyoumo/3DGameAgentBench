@@ -437,12 +437,15 @@ def _review_from_cache(key):
 
 
 def _store_review(key, artifact, harness):
+    import os
+    import uuid
+
     cache = _review_cache_dir()
     if cache is None:
         return
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / f"{key}.json"
-    staged = path.with_suffix(".tmp")
+    staged = cache / f"{key}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     staged.write_text(json.dumps({"cache_key": key, "harness": harness, "artifact": artifact},
                                  ensure_ascii=False), encoding="utf-8")
     staged.replace(path)
@@ -802,6 +805,7 @@ async def execute(args, data, path):
                     print(f"cp{item['round']} created {task['id']}", flush=True)
                 last = None
                 started = asyncio.get_running_loop().time()
+                poll_interval = 2.0
                 while True:
                     try:
                         response = await get_task_with_retry(client, f"/api/eval/{item['task_id']}")
@@ -819,6 +823,7 @@ async def execute(args, data, path):
                     if task["status"] != last:
                         last = task["status"]
                         print(f"cp{item['round']} {last}", flush=True)
+                        poll_interval = 2.0
                     if last in TERMINAL_STATUSES:
                         update = {"task_status": last, "run": task["runs"][0] if task["runs"] else None}
                         if portable:
@@ -833,7 +838,8 @@ async def execute(args, data, path):
                         item["polling_error"] = "Task polling timed out; resume reuses the saved task ID"
                         save(path, data)
                         raise TimeoutError(f"cp{item['round']}: {item['polling_error']}")
-                    await asyncio.sleep(15)
+                    await asyncio.sleep(poll_interval)
+                    poll_interval = min(15.0, poll_interval * 1.5)
         fingerprint = object_sha256(data["judge_api"]) if "judge_api" in data else None
         direct_harness = terra_judge.select(*(data.get(k) for k in MODEL_ROLES)) or terra_judge.HARNESS
         with terra_judge.pin_direct_judge(fingerprint, direct_harness):

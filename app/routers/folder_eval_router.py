@@ -269,16 +269,10 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     except (ValueError, OSError) as error:
         raise HTTPException(400, str(error)) from error
 
-    task = EvalTask(prompt=req.prompt, display_title=req.display_title or f"Folder Eval: {root.name}",
-                    judge_model=req.judge_model, judge_harness=req.judge_harness,
-                    progress_harness=req.progress_harness,
-                    judge_timeout=req.judge_timeout,
-                    record_video=req.record_video,
-                    rubric_specification_json=specification,
-                    criteria_json=[c.model_dump() for c in req.criteria])
-    db.add(task)
-    await db.flush()
-    task_dir = sandbox / task.id
+    import uuid as _uuid
+
+    task_id = str(_uuid.uuid4())
+    task_dir = sandbox / task_id
     baseline_meta = ({
         label: {
             "entry": b_entry,
@@ -289,24 +283,14 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         }
         for label, b_root, b_entry, b_files in baseline_snapshots
     } if baseline_snapshots else None)
+    # Perform all disk snapshotting BEFORE opening the SQLite write transaction so
+    # concurrent shard submissions never contend on the single SQLite writer lock during I/O.
+    staged_runs: list[tuple[str, str, Path]] = []
+    rel_files = [p.relative_to(root).as_posix() for p in files]
     try:
         for entry in entries:
-            binding = req.checkpoint_bindings.get(entry)
-            run = ModelRun(task_id=task.id, model=f"imported:{entry}", display_name=entry,
-                           status="completed", metrics_json={
-                               "imported": True, "source_root": str(root), "scene_harness": req.scene_harness,
-                               "scoring_mode": scoring_mode,
-                               **({"judge_api_sha256": req.judge_api_sha256} if direct else {}),
-                               **({"evaluator_sha256": req.evaluator_sha256} if bound else {}),
-                               **({"evaluation_policy": policy} if policy is not None else {}),
-                               **({"readonly_baselines": baseline_meta} if baseline_meta is not None else {}),
-                               "checkpoint_binding": (binding.model_dump(
-                                   exclude={"case_policies"} if binding.case_policies is None else set())
-                                   if binding else None),
-                           })
-            db.add(run)
-            await db.flush()
-            destination = task_dir / run.id
+            run_id = str(_uuid.uuid4())
+            destination = task_dir / run_id
             await asyncio.to_thread(snapshot, root, files, destination)
             if baseline_snapshots:
                 baseline_dir = destination / ".readonly_baseline"
@@ -317,8 +301,33 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                                           for label, _, b_entry, _ in baseline_snapshots}}
                 (baseline_dir / "manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-            run.generated_html_path = str(destination / entry)
-            run.files_created = [p.relative_to(root).as_posix() for p in files]
+            staged_runs.append((entry, run_id, destination))
+
+        task = EvalTask(id=task_id, prompt=req.prompt, display_title=req.display_title or f"Folder Eval: {root.name}",
+                        judge_model=req.judge_model, judge_harness=req.judge_harness,
+                        progress_harness=req.progress_harness,
+                        judge_timeout=req.judge_timeout,
+                        record_video=req.record_video,
+                        rubric_specification_json=specification,
+                        criteria_json=[c.model_dump() for c in req.criteria])
+        db.add(task)
+        for entry, run_id, destination in staged_runs:
+            binding = req.checkpoint_bindings.get(entry)
+            run = ModelRun(id=run_id, task_id=task.id, model=f"imported:{entry}", display_name=entry,
+                           status="completed", metrics_json={
+                               "imported": True, "source_root": str(root), "scene_harness": req.scene_harness,
+                               "scoring_mode": scoring_mode,
+                               **({"judge_api_sha256": req.judge_api_sha256} if direct else {}),
+                               **({"evaluator_sha256": req.evaluator_sha256} if bound else {}),
+                               **({"evaluation_policy": policy} if policy is not None else {}),
+                               **({"readonly_baselines": baseline_meta} if baseline_meta is not None else {}),
+                               "checkpoint_binding": (binding.model_dump(
+                                   exclude={"case_policies"} if binding.case_policies is None else set())
+                                   if binding else None),
+                           },
+                           generated_html_path=str(destination / entry),
+                           files_created=rel_files)
+            db.add(run)
         await db.commit()
     except Exception:
         await db.rollback()

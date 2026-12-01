@@ -658,23 +658,43 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     use_curl = not direct and os.environ.get("JUDGE_USE_CURL") == "1"
     content = [{"type": "text", "text": prompt}]
     images = []
-    max_width = int(os.environ.get("ARENA_JUDGE_IMAGE_MAX_WIDTH", "0") or "0")
+    from app.config import settings as _dj_settings
+
+    max_width = int(
+        os.environ.get("ARENA_JUDGE_IMAGE_MAX_WIDTH")
+        or getattr(_dj_settings, "judge_image_max_width", 0)
+        or 0
+    )
     for index, path in enumerate(image_paths):
         path = Path(path).resolve()
         raw = path.read_bytes()
         if token_capacity and len(raw) > MINIMAX_MAX_IMAGE_BYTES:
             raise _CapacityExceeded("An original image exceeds the 10MB provider transport limit")
         wire, mime, resize_meta = _encode_image_for_transport(raw, path, max_width)
-        images.append({"index": index, "path": str(path), "name": path.name,
-                       "mime": mime, "sha256": hashlib.sha256(raw).hexdigest(), **resize_meta})
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        wire_sha = hashlib.sha256(wire).hexdigest()
+        img_meta = {"index": index, "path": str(path), "name": path.name,
+                    "mime": mime, "sha256": raw_sha, **resize_meta}
+        if wire_sha != raw_sha:
+            img_meta["transport_sha256"] = wire_sha
+        images.append(img_meta)
         encoded = base64.b64encode(wire).decode("ascii")
         content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
                        if protocol == "anthropic" else
                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})
     parameters = direct.identity["request_parameters"] if direct else generation_request_parameters(model)
     streaming = direct is not None and parameters["stream"]
+    prompt_cache_enabled = (
+        protocol == "anthropic"
+        and os.environ.get("ARENA_JUDGE_PROMPT_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
     if protocol == "anthropic":
-        payload = {"model": model, "system": SYSTEM_PROMPT,
+        if prompt_cache_enabled and len(prompt) >= 4096:
+            system_payload: object = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+            content[0] = {"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}
+        else:
+            system_payload = SYSTEM_PROMPT
+        payload = {"model": model, "system": system_payload,
                    "messages": [{"role": "user", "content": content}], **parameters}
     else:
         payload = {"model": model,

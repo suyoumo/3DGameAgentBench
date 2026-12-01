@@ -119,10 +119,34 @@ def presplit_summary(specification: dict[str, Any]) -> dict[str, Any]:
 
 
 def is_all_pure_visual(specification: dict[str, Any]) -> bool:
-    """True when the specification has >=1 executable atom and EVERY atom is pure_visual."""
+    """True when the specification has >=1 executable atom and EVERY atom is single-case pure_visual.
+
+    Excludes multi-case atoms (len(cases) > 1) because lean recovery currently merges per atom_id,
+    and excludes video/throughout/temporal_mode atoms that require multi-frame temporal contracts.
+    """
     buckets = partition_specification_atoms(specification)
     total = sum(len(rows) for rows in buckets.values())
-    return total > 0 and len(buckets["pure_visual"]) == total
+    if total <= 0 or len(buckets["pure_visual"]) != total:
+        return False
+    for row in buckets["pure_visual"]:
+        atom = row.get("atom") or {}
+        template = atom.get("template") or {}
+        if template.get("throughout") or template.get("temporal_mode") is not None:
+            return False
+        contract = atom.get("contract") or {}
+        kinds = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
+        for route in contract.get("evidence_any_of") or []:
+            kinds |= {e.get("kind") for e in (route or []) if isinstance(e, dict)}
+        if "video" in kinds:
+            return False
+    from app.services.atomic_scene import atomic_cases
+    cases_by_atom: dict[str, int] = {}
+    for row in atomic_cases(specification):
+        aid = str(row.get("atom_id") or "")
+        cases_by_atom[aid] = cases_by_atom.get(aid, 0) + 1
+    if any(count != 1 for count in cases_by_atom.values()):
+        return False
+    return True
 
 
 def presplit_direct_visual_plan(specification: dict[str, Any]) -> dict[str, Any] | None:
