@@ -555,7 +555,8 @@ def trigger_is_required(atom: dict | None) -> bool:
 
 
 def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr,
-                  input_performed: bool | None = None, goal_reached: bool | None = None):
+                  input_performed: bool | None = None, goal_reached: bool | None = None,
+                  state_changed_since_boot: bool | None = None):
     """Turn a host evaluation into a verdict, refusing every way it can be vacuous.
 
     Returns ``(status, unknown_reason)``. The refusals are the point:
@@ -591,6 +592,8 @@ def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr
         return "UNKNOWN", "precondition_not_reached: no input trigger was performed before assert"
     if goal_reached is False:
         return "UNKNOWN", "precondition_not_reached: declared goal state was not reached before assert"
+    if trigger_required and goal_reached is None and state_changed_since_boot is False:
+        return "UNKNOWN", "precondition_not_reached: state unchanged since boot and no goal precondition reached"
     return "FAIL", None
 
 
@@ -718,6 +721,39 @@ def _remaining_call_timeout(timeout: float, deadline: float | None) -> float | N
     return min(timeout, remaining)
 
 
+_LEAN_CONTEXT_SEMAPHORES: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+def _lean_context_slot():
+    """Bound concurrent lean BrowserContexts without holding the global execute_plan browser lock
+    across remote LLM wait turns. Controlled by ARENA_MAX_CONCURRENT_LEAN_CONTEXTS (default 4)."""
+    from contextlib import asynccontextmanager
+    import os as _os
+
+    @asynccontextmanager
+    async def _cm():
+        raw = _os.environ.get("ARENA_MAX_CONCURRENT_LEAN_CONTEXTS", "4").strip()
+        try:
+            limit = int(raw)
+        except ValueError:
+            limit = 4
+        if limit <= 0:
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        key = (id(loop), limit)
+        sem = _LEAN_CONTEXT_SEMAPHORES.get(key)
+        if sem is None:
+            if len(_LEAN_CONTEXT_SEMAPHORES) > 16:
+                _LEAN_CONTEXT_SEMAPHORES.clear()
+            sem = asyncio.Semaphore(limit)
+            _LEAN_CONTEXT_SEMAPHORES[key] = sem
+        async with sem:
+            yield
+
+    return _cm()
+
+
 class LeanBrowserPool:
     """Shared single Chromium + HTTPServer pool for a lean recovery pass.
 
@@ -812,13 +848,16 @@ class LeanBrowserPool:
             from app.services.scene_harness import _browser_concurrency_slot
 
             vp = viewport or {"width": 1280, "height": 720}
-            async with _browser_concurrency_slot():
-                browser, url = await self._ensure_ready()
-                try:
-                    context = await browser.new_context(viewport=vp)
-                except Exception:  # noqa: BLE001 - browser may have crashed right before new_context
-                    browser, url = await self._reconnect_browser(browser)
-                    context = await browser.new_context(viewport=vp)
+            async with _lean_context_slot():
+                # Gate only browser startup/context creation with the global browser slot so
+                # lean atoms waiting on remote LLM calls never starve execute_plan() workers.
+                async with _browser_concurrency_slot():
+                    browser, url = await self._ensure_ready()
+                    try:
+                        context = await browser.new_context(viewport=vp)
+                    except Exception:  # noqa: BLE001 - browser may have crashed right before new_context
+                        browser, url = await self._reconnect_browser(browser)
+                        context = await browser.new_context(viewport=vp)
                 try:
                     yield context, url
                 finally:
@@ -1243,10 +1282,19 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                         goal_ok = bool(g_eval.get("truthy") or goal_state.get("ever_reached") is True)
                                 except Exception:  # noqa: BLE001
                                     goal_ok = None
+                            state_changed = None
+                            if needs_trigger and goal_ok is None and isinstance(boot_schema, dict) and boot_schema:
+                                try:
+                                    now_schema = await page.evaluate(FIELD_SHAPE_JS)
+                                    if isinstance(now_schema, dict):
+                                        state_changed = (now_schema != boot_schema)
+                                except Exception:  # noqa: BLE001
+                                    state_changed = None
                             status, unknown_reason = assert_status(
                                 evaluation=now, absent=absent, vacuity=vacuity,
                                 trigger_required=needs_trigger, fields=wanted, expr=expr,
-                                input_performed=input_performed, goal_reached=goal_ok)
+                                input_performed=input_performed, goal_reached=goal_ok,
+                                state_changed_since_boot=state_changed)
                             citation_check = check_citations(ledger, cites, atom=atom,
                                                              required_kinds=required_kinds)
                             record = {"predicate": expr[:400], "referenced_fields": wanted,

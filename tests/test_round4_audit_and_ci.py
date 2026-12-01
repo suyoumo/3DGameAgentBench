@@ -107,3 +107,37 @@ def test_scene_repeat_non_atomic_majority_updates_scenario_from_winner(monkeypat
     assert merged["scenarios"][0]["status"] == "PASS"
     assert merged["scenarios"][0]["reasoning"] == "majority pass 1"
     assert results[0]["scene_status"] == "PASS"
+
+
+def test_assert_status_refuses_false_fail_when_state_unchanged_and_no_goal():
+    from app.services.lean_assertion.agent_loop import assert_status
+
+    status, reason = assert_status(
+        evaluation={"ok": True, "truthy": False, "type": "boolean"},
+        absent=[],
+        vacuity={"ok": True, "truthy": False},
+        trigger_required=True,
+        fields=["score"],
+        expr="S.score > 0",
+        input_performed=True,
+        goal_reached=None,
+        state_changed_since_boot=False,
+    )
+    assert status == "UNKNOWN"
+    assert reason and "precondition_not_reached" in reason
+
+    # Once state has genuinely changed since boot, false evaluation is a real FAIL.
+    status2, reason2 = assert_status(
+        evaluation={"ok": True, "truthy": False, "type": "boolean"},
+        absent=[],
+        vacuity={"ok": True, "truthy": False},
+        trigger_required=True,
+        fields=["score"],
+        expr="S.score > 0",
+        input_performed=True,
+        goal_reached=None,
+        state_changed_since_boot=True,
+    )
+    assert status2 == "FAIL"
+    assert reason2 is None
+

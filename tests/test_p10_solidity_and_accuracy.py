@@ -275,6 +275,7 @@ def test_lean_browser_pool_new_context_respects_max_concurrent_browsers(tmp_path
     from types import SimpleNamespace
     from app.services.lean_assertion.agent_loop import LeanBrowserPool
 
+    monkeypatch.setenv("ARENA_MAX_CONCURRENT_LEAN_CONTEXTS", "1")
     monkeypatch.setenv("ARENA_MAX_CONCURRENT_BROWSERS", "1")
     entry = tmp_path / "index.html"
     entry.write_text("<html></html>")
@@ -313,19 +314,24 @@ def test_lean_browser_pool_new_context_respects_max_concurrent_browsers(tmp_path
 
     active = 0
     peak = 0
+    global_slot_acquired_while_context_open = False
 
     async def _run():
-        nonlocal active, peak
+        nonlocal active, peak, global_slot_acquired_while_context_open
         async with LeanBrowserPool(
             entry,
             playwright_factory=lambda: _FakePW(),
             serve_fn=lambda _: (_FakeServer(), "http://127.0.0.1:45678/index.html"),
         ) as pool:
             async def _worker():
-                nonlocal active, peak
+                nonlocal active, peak, global_slot_acquired_while_context_open
                 async with pool.new_context() as (_ctx, _url):
                     active += 1
                     peak = max(peak, active)
+                    # While a lean context is open (e.g. waiting on LLM turns), the global
+                    # execute_plan browser slot must NOT be starved.
+                    async with scene_harness._browser_concurrency_slot():
+                        global_slot_acquired_while_context_open = True
                     await asyncio.sleep(0.02)
                     active -= 1
 
@@ -333,6 +339,7 @@ def test_lean_browser_pool_new_context_respects_max_concurrent_browsers(tmp_path
 
     asyncio.run(_run())
     assert peak == 1
+    assert global_slot_acquired_while_context_open is True
 
 
 def test_scene_repeat_two_host_rejected_slots_stay_incomplete(monkeypatch):
