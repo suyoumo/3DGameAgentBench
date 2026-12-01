@@ -571,7 +571,10 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
         reports.append({"atom_id": atom_id, "status": verdict["status"],
                         "reasoning": str(verdict.get("reasoning"))[:300]})
         if verdict["status"] in {"PASS", "FAIL"}:
+            from app.services.lean_assertion.agent_loop import route_index_for
             decided[atom_id] = {
+                "evidence_route": route_index_for(
+                    atom, {"read", "screenshot"} if verdict.get("state_half") else {"screenshot"}),
                 "id": f"{atom_id}/visual", "scenario_id": "lean_visual",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual",
                 "case_text": atom.get("check"), "status": verdict["status"],
