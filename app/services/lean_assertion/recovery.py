@@ -582,11 +582,22 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
     atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
     by_id = {atom["atom_id"]: atom for atom in atoms}
     shot_root = Path(shot_root) if shot_root else Path(tempfile.mkdtemp(prefix="lean-visual-"))
-    decided, reports = {}, []
+    # One shallow visit buys the artifact's real field names. Measured on the batch: the planner
+    # invented fell / jar / native_history / side_sweeping_butter_knife, and every plan that used
+    # them was refused for reading a field the build never exports.
+    fields, probe_report = None, None
+    try:
+        snapshot = await probe_state(Path(source) / entry)
+        if isinstance(snapshot, dict) and snapshot:
+            fields = sorted(str(key) for key in snapshot)
+    except Exception as error:  # noqa: BLE001 - a failed probe only costs field names
+        probe_report = {"atom_id": None, "status": "PROBE_FAILED",
+                        "error": f"{type(error).__name__}: {error}"[:300]}
+    decided, reports = {}, ([probe_report] if probe_report else [])
     for criterion_id, atom_id, case_id, part in todo:
         atom = by_id[atom_id]
         try:
-            prompt = combined_prompt(atom, task_prompt)
+            prompt = combined_prompt(atom, task_prompt, fields=fields)
             reply = await model_call({"messages": [{"role": "user", "content": prompt}]},
                                      harness_id, timeout)
             plan = reply if isinstance(reply, dict) else _json_loads(reply, "visual plan")
