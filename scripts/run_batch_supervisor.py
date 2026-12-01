@@ -16,6 +16,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 MODELS = ("claude-opus-5-1m", "claude-opus-55-1m", "gpt6-astra")
@@ -158,6 +160,37 @@ def provider_env(path: str) -> dict:
     return values
 
 
+def provider_ready(provider: dict) -> bool:
+    """A provider whose quota window is exhausted burns one bogus report per shard.
+
+    Probe with a four-token request before spending a lane. Only an explicit 429/401/403 counts as
+    not ready; a network blip must not hold back a provider that would otherwise work.
+    """
+    env = provider_env(provider["env"])
+    base = (env.get("JUDGE_BASE_URL") or "").rstrip("/")
+    key = env.get("JUDGE_API_KEY") or env.get("DEEPSEEK_API_KEY") or ""
+    if not base or not key:
+        return True
+    model = provider["harness"].split("+", 1)[-1]
+    anthropic = "anthropic" in base or env.get("JUDGE_API_PROTOCOL") == "anthropic"
+    url = f"{base}/v1/messages" if anthropic else f"{base}/chat/completions"
+    body = json.dumps({"model": model, "max_tokens": 4,
+                       "messages": [{"role": "user", "content": "p"}]}).encode()
+    headers = {"content-type": "application/json"}
+    headers["x-api-key" if anthropic else "Authorization"] = (
+        key if anthropic else f"Bearer {key}")
+    if anthropic:
+        headers["anthropic-version"] = "2023-06-01"
+    request = urllib.request.Request(url, data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            return response.status == 200
+    except urllib.error.HTTPError as error:
+        return error.code not in (401, 403, 429)
+    except Exception:
+        return True
+
+
 def launch(spec_root: Path, provider: dict, shard_list: Path) -> subprocess.Popen:
     command = [sys.executable, str(REPO / "scripts/run_final_only_shards.py"), str(spec_root),
                "--api", f"http://127.0.0.1:{provider['port']}",
@@ -191,7 +224,7 @@ def main() -> None:
             if time.monotonic() - at > 5 * 3600:
                 disabled.pop(name)
         live = [p for p in load_providers()
-                if p["name"] not in disabled and listening(p["port"])]
+                if p["name"] not in disabled and listening(p["port"]) and provider_ready(p)]
         state = {"cycle": cycle, "at": time.strftime("%H:%M:%S"), "remaining": len(left),
                  "providers": [p["name"] for p in live],
                  "disabled": sorted(disabled), "done": not left}
