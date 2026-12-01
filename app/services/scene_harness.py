@@ -1393,14 +1393,14 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if deepseek_api:
         from app.services.deepseek_judge import supports_minimax_token_capacity
         direct = None
-        if harness_id == terra_judge.HARNESS:
+        if harness_id in terra_judge.HARNESSES:
             try:
-                direct = terra_judge.DirectJudge.configured()
+                direct = terra_judge.DirectJudge.configured(harness_id)
             except ValueError as error:
                 raise JudgeUnmeasurable("unsupported_judge_configuration", str(error)) from error
         elif reasoning_effort == "xhigh":
             raise JudgeUnmeasurable("unsupported_judge_configuration", "Unsupported @xhigh API selector")
-        model = terra_judge.MODEL if direct else harness_id.split("+", 1)[1]
+        model = direct.model if direct else harness_id.split("+", 1)[1]
         if not model:
             raise JudgeUnmeasurable("binary_missing", "deepseek-api requires an explicit model")
         binary = None

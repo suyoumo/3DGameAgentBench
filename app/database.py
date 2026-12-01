@@ -1,4 +1,4 @@
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 
@@ -6,8 +6,30 @@ from app.config import settings
 
 DATABASE_URL = f"sqlite+aiosqlite:///{settings.data_dir / 'arena.db'}"
 
-engine = create_async_engine(DATABASE_URL, echo=False)
+# Concurrent evaluation workers poll and update this SQLite database at once;
+# WAL mode, a 30 s busy timeout, and a larger pool avoid 500 "database is locked" errors.
+engine = create_async_engine(
+    DATABASE_URL,
+    echo=False,
+    connect_args={"timeout": 30},
+    pool_size=30,
+    max_overflow=30,
+    pool_timeout=120,
+)
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+def _configure_sqlite_connection(dbapi_connection, _connection_record):
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+    finally:
+        cursor.close()
+
+
+event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
 
 
 class Base(DeclarativeBase):

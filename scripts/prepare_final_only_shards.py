@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.rubric_decomposition.schema import DecompositionRequest  # noqa: E402
+from app.services.scene_harness import HARDBENCH_V5_XHIGH_JUDGE_HARNESS  # noqa: E402
 from app.services.trajectory_eval import compile_rounds  # noqa: E402
 from scripts.prepare_hardbench_v5 import candidate_input_hash  # noqa: E402
 
@@ -87,7 +88,7 @@ def narrow_candidate(candidate: dict, criterion_id: str, trajectory: dict) -> tu
 
 
 def prepare(prepared: Path, output: Path, only: list[str] | None = None, round_index: int = -1,
-            harness: str = "deepseek-api+MiniMax-M3.1-Flash") -> list[str]:
+            harness: str = HARDBENCH_V5_XHIGH_JUDGE_HARNESS) -> list[str]:
     trajectory = json.loads((prepared / "trajectory.json").read_text())
     if trajectory.get("evaluation_scope") not in (None, "final_checkpoint"):
         raise SystemExit("only final-checkpoint trajectories can be sharded")
@@ -133,8 +134,9 @@ def main() -> None:
     parser.add_argument("prepared", type=Path, help="prepared/ directory holding trajectory.json")
     parser.add_argument("--output", type=Path, required=True, help="shard root directory")
     parser.add_argument("--only", nargs="*", help="criterion ids to emit (default: every criterion)")
-    parser.add_argument("--harness", default="deepseek-api+MiniMax-M3.1-Flash",
-                        help="judge, progress and decomposition harness for every shard")
+    parser.add_argument("--harness", default=HARDBENCH_V5_XHIGH_JUDGE_HARNESS,
+                        help="judge, progress and decomposition harness for every shard "
+                             f"(default: {HARDBENCH_V5_XHIGH_JUDGE_HARNESS})")
     parser.add_argument("--round-index", type=int, default=-1,
                         help="position of the round to shard (default: the final round)")
     args = parser.parse_args()
