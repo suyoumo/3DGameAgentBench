@@ -586,7 +586,10 @@ def _diagnostic(atom: dict, outcome: dict, verdict_record: dict | None) -> dict:
                   "PLAN_DISAGREEMENT": "plan_disagreement",
                   "RUNTIME_ERROR": "runtime_error"}.get(outcome["verdict"],
                                                         outcome.get("not_planned_reason") or "state_route_not_plannable")
+    from app.services.lean_assertion.agent_loop import route_index_for
     return {
+        "evidence_route": (route_index_for(atom, {"read"})
+                           if status in ("PASS", "FAIL") else None),
         "id": f"{atom.get('atom_id')}/state-assertion",
         "scenario_id": "lean_state_assertion",
         "criterion_id": atom.get("parent_id"),

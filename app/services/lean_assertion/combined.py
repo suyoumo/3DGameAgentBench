@@ -416,8 +416,11 @@ def verdict_from_shots(plan: dict, record: dict, answers: dict) -> dict:
 
 
 def diagnostic_for(atom: dict, outcome: dict, record: dict | None = None) -> dict:
+    from app.services.lean_assertion.agent_loop import route_index_for
     status = outcome["status"]
     return {
+        "evidence_route": (route_index_for(atom, {"read", "screenshot"})
+                           if status in ("PASS", "FAIL") else None),
         "id": f"{atom.get('atom_id')}/combined",
         "scenario_id": "combined_state_screenshot",
         "criterion_id": atom.get("parent_id"),

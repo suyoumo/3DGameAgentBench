@@ -108,7 +108,31 @@ def atoms_for(specification, wanted):
     return [by_id[atom_id] for atom_id in unique]
 
 
-def merge(results, decided, *, criteria):
+def contract_covered(atom: dict, part: dict) -> str | None:
+    """Why this lean diagnostic cannot be described by its frozen contract, or None if it can.
+
+    A frozen contract that lists ``evidence_any_of`` demands an explicit route for PASS/FAIL. The
+    lean channels name one with ``route_index_for``, which returns None when the channel cannot
+    evidence every obligation the contract requires -- the common evidence plus the chosen branch.
+    Such a row is not a lesser verdict to publish: attaching it makes ``selected_obligations``
+    raise, and the caller then discards EVERY lean row of the attempt, not just this one (measured:
+    a lane decided PASS and the whole attempt published UNKNOWN).
+
+    So the coverage question is asked HERE, before merge, where one atom can be left at its
+    original diagnostic with a reason instead of taking the rest of the channel's work with it.
+    """
+    contract = (atom or {}).get("contract") or {}
+    alternatives = contract.get("evidence_any_of") or []
+    if not alternatives or part.get("evidence_route") is not None:
+        return None
+    from app.services.lean_assertion.agent_loop import LEDGER_KIND, _kind
+    required = {LEDGER_KIND.get(_kind(entry), _kind(entry))
+                for entry in (contract.get("evidence") or []) if _kind(entry)}
+    return ("the lean channel cannot evidence this contract's common evidence"
+            + (f" ({', '.join(sorted(required))})" if required else ""))
+
+
+def merge(results, decided, *, criteria, specification=None):
     """Replace the diagnostics of atoms the lean pass decided, then re-aggregate their parents.
 
     ``decided`` maps ``atom_id`` to the lean diagnostic. Two rules keep this from masking a
@@ -127,6 +151,8 @@ def merge(results, decided, *, criteria):
               if part.get("status") in {"PASS", "FAIL"}}
     if not wanted:
         return results, {}
+    frozen = ({atom["atom_id"]: atom for atom in atoms_for(specification, sorted(wanted))}
+              if specification else {})
     out, notes, refused, blocked_reason = [], {}, set(), {}
     for row in results:
         criterion_id = row["criterion_id"]
@@ -167,6 +193,11 @@ def merge(results, decided, *, criteria):
             elif any(part.get("score_status") or part.get("score_exclusion_reason")
                      or part.get("prerequisite_cases") for part in cases):
                 blocked_reason[atom_id] = "the atom is UNKNOWN only because a prerequisite failed"
+            elif (gap := contract_covered(frozen.get(atom_id) or cases[0], decided[atom_id])):
+                # Refused here, where only THIS atom keeps its original diagnostic. Letting the
+                # row through instead fails contract attachment for the whole attempt, which
+                # discards every verdict the channel reached (see contract_covered).
+                blocked_reason[atom_id] = gap
             else:
                 replaceable.add(atom_id)
         refused |= set(blocked_reason)
@@ -272,7 +303,7 @@ async def recover(*, results, specification, criteria, source, entry, task_promp
                          "error": f"{type(error).__name__}: {error}"[:2000]}
     decided = {row.get("atom_id"): row for row in outcome.get("diagnostics") or []
                if row.get("atom_id")}
-    merged, _ = merge(results, decided, criteria=criteria)
+    merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = recovery_summary(results, merged, decided)
     summary["channel_stats"] = outcome.get("stats") or {}
     return merged, summary
@@ -408,7 +439,7 @@ async def recover_arrival(*, results, specification, criteria, source, entry, ta
                 }
     finally:
         pass
-    merged, _ = merge(results, decided, criteria=criteria)
+    merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "arrival_attempted": len(todo),
                "arrival_reports": reports}
@@ -605,7 +636,10 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
         reports.append({"atom_id": atom_id, "status": verdict["status"],
                         "reasoning": str(verdict.get("reasoning"))[:300]})
         if verdict["status"] in {"PASS", "FAIL"}:
+            from app.services.lean_assertion.agent_loop import route_index_for
             decided[atom_id] = {
+                "evidence_route": route_index_for(
+                    atom, {"read", "screenshot"} if verdict.get("state_half") else {"screenshot"}),
                 "id": f"{atom_id}/visual", "scenario_id": "lean_visual",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual",
                 "case_text": atom.get("check"), "status": verdict["status"],
@@ -616,7 +650,7 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                 "visual": {"shots": sorted((record.get("shots") or {})),
                            "state_half": verdict.get("state_half")},
             }
-    merged, _ = merge(results, decided, criteria=criteria)
+    merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "visual_attempted": len(todo), "visual_reports": reports}
     return merged, summary
@@ -701,7 +735,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or [])},
             }
-    merged, _ = merge(results, decided, criteria=criteria)
+    merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "visual_agent_attempted": len(todo), "visual_agent_reports": reports}
     return merged, summary
@@ -828,7 +862,7 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or []),
                           "predicate": predicate},
             }
-    merged, _ = merge(results, decided, criteria=criteria)
+    merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "state_agent_attempted": len(todo), "state_agent_reports": reports}
     return merged, summary
@@ -947,7 +981,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 "evaluator_route": "lean_state_assertion",
                 "f3": {"turns": outcome["turns"], "cites": cites},
             }
-    merged, _ = merge(results, decided, criteria=criteria)
+    merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "f3_attempted": len(todo), "f3_reports": reports}
     return merged, summary
