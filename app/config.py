@@ -236,6 +236,13 @@ class Settings(BaseSettings):
     # a model call per turn and does not converge on atoms needing skilled play, so this is a
     # separate switch rather than part of lean_route_recovery.
     lean_visual_agent: bool = False
+    # Hard guardrails for per-atom lean recovery passes so large parents cannot run unbounded:
+    # cap the number of atoms per channel pass and the wall-clock seconds per atom agent loop.
+    lean_max_atoms_per_channel: int = 12
+    lean_atom_wall_seconds: int = 300
+    # Optional separate harness for lean agent exploration (falls back to progress_harness/harness_id),
+    # while independent visual dual-judgment always stays on the formal judge harness.
+    lean_explorer_harness: str = ""
 
     model_config = {"env_prefix": "ARENA_"}
 

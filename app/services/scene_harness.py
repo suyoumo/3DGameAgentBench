@@ -3495,57 +3495,72 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # scripted plan produced 0 decisive verdicts on 12 atoms across four providers while
         # returning a valid 2-3 KB plan every time, so it is the architecture and not the model.
         # It stays after this for the bindings a fixed plan expresses better.
+        from app.config import settings as arena_settings
+        lean_max_atoms = getattr(arena_settings, "lean_max_atoms_per_channel", 12) or None
+        lean_wall_seconds = getattr(arena_settings, "lean_atom_wall_seconds", 300) or 300
+        lean_explorer_harness = (getattr(arena_settings, "lean_explorer_harness", "") or "").strip() or harness_id
         recovery_summary = {}
         if lean_recovery.state_agent_candidates(rubric_specification, results):
             results, state_agent_summary = await lean_recovery.recover_state_agent(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
-                shot_root=work / "lean-state-agent")
+                model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                shot_root=work / "lean-state-agent",
+                max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds)
             recovery_summary["state_agent"] = state_agent_summary
         results, scripted_summary = await lean_recovery.recover(
             results=results, specification=rubric_specification, criteria=criteria,
             source=source, entry=entry, task_prompt=task_prompt,
-            model_call=lean_model_call, harness_id=harness_id, timeout=timeout)
+            model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout)
         recovery_summary["state"] = scripted_summary
         if lean_recovery.arrival_candidates(results):
             results, arrival_summary = await lean_recovery.recover_arrival(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
-                shot_root=work / "lean-arrival")
+                model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                shot_root=work / "lean-arrival", max_atoms=lean_max_atoms)
             recovery_summary = {**recovery_summary, "arrival": arrival_summary}
-        # Last, because it is the most expensive (one drive + one VLM call per atom) and because
-        # the two cheaper channels may already have decided some of its candidates.
+        # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
+        # because the two cheaper channels may already have decided some of its candidates.
         if lean_recovery.f3_candidates(rubric_specification, results):
-            # Pure-visual atoms: no state half exists, so the only failure mode is "the screenshot
-            # was not taken at the moment that mattered". The agent looks and keeps going.
+            # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
             results, f3_summary = await lean_recovery.recover_f3(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
-                shot_root=work / "lean-f3")
+                model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
+                max_wall_seconds=lean_wall_seconds,
+                judge_harness_id=harness_id, independent_repeats=independent_repeats)
             recovery_summary = {**recovery_summary, "f3": f3_summary}
         if lean_recovery.visual_candidates(results):
             # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
-            # or an agent that looks and decides what to do next. Measured: 0/10 vs 4/10 decisive
-            # on the same five atoms, so the agent is preferred when the switch enables it -- but
-            # it costs a model call per turn, hence the separate flag.
-            visual = (lean_recovery.recover_visual_agent
-                      if bool(getattr(settings, "lean_visual_agent", False))
-                      else lean_recovery.recover_visual)
-            results, visual_summary = await visual(
-                results=results, specification=rubric_specification, criteria=criteria,
-                source=source, entry=entry, task_prompt=task_prompt,
-                model_call=lean_model_call, harness_id=harness_id, timeout=timeout,
-                shot_root=work / "lean-visual")
+            # or an agent that looks and decides what to do next. Both require independent dual
+            # visual judgment on the formal judge harness.
+            use_visual_agent = bool(getattr(arena_settings, "lean_visual_agent", False))
+            visual_kwargs = {
+                "results": results, "specification": rubric_specification, "criteria": criteria,
+                "source": source, "entry": entry, "task_prompt": task_prompt,
+                "model_call": lean_model_call, "harness_id": lean_explorer_harness,
+                "timeout": timeout, "shot_root": work / "lean-visual",
+                "max_atoms": lean_max_atoms,
+                "judge_harness_id": harness_id, "independent_repeats": independent_repeats,
+            }
+            if use_visual_agent:
+                visual_kwargs["max_wall_seconds"] = lean_wall_seconds
+                results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)
+            else:
+                results, visual_summary = await lean_recovery.recover_visual(**visual_kwargs)
             recovery_summary = {**recovery_summary, "visual": visual_summary}
         metadata["lean_route_recovery"] = recovery_summary
         write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:
         from app.services.evidence_contract import attach_evidence_contracts, evaluator_fingerprint
+        from app.services.trajectory_evaluator import drift_warn_only
         if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
-            raise InvalidAttempt("evaluator code changed during scene evaluation; no result published")
+            if drift_warn_only():
+                metadata["evaluator_code_drift_during_eval"] = True
+            else:
+                raise InvalidAttempt("evaluator code changed during scene evaluation; no result published")
         try:
             metadata.update(attach_evidence_contracts(
                 results, work=work, harness_id=harness_id,

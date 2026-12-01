@@ -61,4 +61,55 @@ def verdict_from_answer(answer: dict, *, atom_says_present: bool = True) -> dict
             "visual_confidence": confidence}
 
 
-__all__ = ["VISUAL_PROMPT", "visual_prompt", "verdict_from_answer"]
+async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images: list[str],
+                            check: str, parent_text: str = "", expect: str = "",
+                            atom_says_present: bool = True, repeats: int = 2) -> dict:
+    """Run ``repeats`` independent VLM judgments over the same frozen screenshot(s).
+
+    Every call sees the exact same prompt and frozen PNGs with no prior verdict or agent opinion.
+    A decisive PASS/FAIL is published only when ALL independent slots agree on that exact status;
+    any disagreement, error, or UNKNOWN downgrades to UNKNOWN (``repeat_disagreement`` on split).
+    """
+    from app.services.lean_assertion import parse_model_json
+
+    if repeats < 1:
+        raise ValueError("repeats must be >= 1")
+    if not images:
+        return {"status": "UNKNOWN", "unknown_reason": "capture_failed",
+                "reasoning": "no frozen screenshot supplied for independent visual judgment",
+                "slots": [], "agreed": False}
+    prompt = visual_prompt(check=check, parent_text=parent_text, expect=expect)
+    slots = []
+    for slot_index in range(1, repeats + 1):
+        try:
+            reply = await model_call(
+                {"messages": [{"role": "user", "content": prompt}]},
+                harness_id, timeout, images=list(images)[:4])
+            parsed = reply if isinstance(reply, dict) else parse_model_json(reply, "visual dual judge")
+            verdict = verdict_from_answer(parsed, atom_says_present=atom_says_present)
+            slots.append({"slot": slot_index, "status": verdict["status"],
+                          "unknown_reason": verdict.get("unknown_reason"),
+                          "reasoning": verdict.get("reasoning", "")[:400],
+                          "answer": parsed.get("answer") if isinstance(parsed, dict) else None,
+                          "confidence": verdict.get("visual_confidence")})
+        except Exception as error:  # noqa: BLE001 - fail closed when any slot cannot run
+            slots.append({"slot": slot_index, "status": "UNKNOWN",
+                          "unknown_reason": "vlm_error",
+                          "reasoning": f"{type(error).__name__}: {error}"[:300]})
+    statuses = [slot["status"] for slot in slots]
+    if len(slots) == repeats and len(set(statuses)) == 1 and statuses[0] in {"PASS", "FAIL"}:
+        return {"status": statuses[0], "unknown_reason": None,
+                "reasoning": slots[0]["reasoning"],
+                "slots": slots, "agreed": True}
+    decisive = {s for s in statuses if s in {"PASS", "FAIL"}}
+    if len(decisive) > 1 or (decisive and "UNKNOWN" in statuses):
+        return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
+                "reasoning": f"independent visual judgments disagreed: {statuses}",
+                "slots": slots, "agreed": False}
+    first_reason = next((s.get("unknown_reason") for s in slots if s.get("unknown_reason")), None)
+    return {"status": "UNKNOWN", "unknown_reason": first_reason or "insufficient_visual_evidence",
+            "reasoning": slots[0]["reasoning"] if slots else "no visual judgment produced",
+            "slots": slots, "agreed": False}
+
+
+__all__ = ["VISUAL_PROMPT", "visual_prompt", "verdict_from_answer", "dual_judge_visual"]
