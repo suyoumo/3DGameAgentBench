@@ -1160,6 +1160,13 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "Capture a screenshot at the asserted state or re-run assert at the screenshot state."
                             )}]
                             continue
+                        else:
+                            shot_frames = [se.frame for se in cited_shot_entries]
+                            submission["status"] = "UNKNOWN"
+                            submission["claim"] = (
+                                f"[hybrid_frame_incoherent: assert_verified@{chosen.frame} vs shots@{shot_frames}] "
+                                + str(submission.get("claim") or "")
+                            )[:1000]
                     if (not mechanized_answer(submission)
                             and _needs_state_half(atom, required_kinds, ledger, submission)):
                         # Ask ONCE for a mechanized state half via `assert`.
@@ -1526,6 +1533,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                         await page.keyboard.up(key)
                                     except Exception:  # noqa: BLE001
                                         pass
+                            if keys and stepped_so_far > 0:
+                                ledger.add("action", frame, {"keys": keys, "frames": stepped_so_far, "burst": label})
                             last_results.append({
                                 "burst": label,
                                 "keys": keys,

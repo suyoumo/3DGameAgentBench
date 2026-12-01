@@ -169,6 +169,8 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
                 winner = next(row for row in raw if _is_completed_check(row) and row.get("status") == majority)
                 if atomic:
                     targets[position] = deepcopy(winner)
+                else:
+                    scenario.update(deepcopy(winner))
             elif not summary["all_state_agreement"] or not summary["judgments_completed"]:
                 replacement = replacement_for(summary)
                 if atomic:

@@ -130,7 +130,7 @@ class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
         log = build / conversation["history"]["log_path"]
         self.assertNotIn("events", conversation)
         self.assertTrue(conversation["history"]["complete"])
-        log_lines = log.read_text().splitlines()
+        log_lines = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(log_lines[0], ATTEMPT_LOG_HEADER)
         self.assertEqual(json.loads(log_lines[-1])["type"], "arena_tool_progress_delta")
         self.assertEqual(list(iter_log_lines(log_lines))[-2:], progress)

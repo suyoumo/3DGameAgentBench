@@ -499,12 +499,12 @@ async def get_diagnostics(harness_id: str | None = None, db: AsyncSession = Depe
     unmeasurable_runs: dict[str, int] = {}
     kept: list[tuple[JudgeResult, ModelRun]] = []
     for jr, run in pairs:
-        if run.status == STATUS_UNMEASURABLE:
+        if run.status == STATUS_UNMEASURABLE or run.unmeasurable_reason:
             skipped_unmeasurable += 1
             unmeasurable_runs.setdefault(run.id, 0)
             unmeasurable_runs[run.id] += 1
             continue
-        if jr.evidence_type == EVIDENCE_NOT_EVALUATED:
+        if jr.evidence_type in {EVIDENCE_NOT_EVALUATED, "undiscover", "spec_unavailable", "adapter_withheld"}:
             skipped_not_evaluated += 1
             continue
         kept.append((jr, run))

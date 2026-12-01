@@ -797,7 +797,7 @@ class AuthoringExecutionTracerTests(_AuthoringExecutionFixture):
         logs = list((observed[0]["state_directory"].parent / "logs").glob("attempt-*.jsonl"))
         self.assertEqual(len(logs), 2)
         for log in logs:
-            lines = log.read_text().splitlines()
+            lines = log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines[0], ATTEMPT_LOG_HEADER)
             delta = next(json.loads(line) for line in lines if line.startswith('{"type":"arena_tool_progress_delta",'))
             self.assertEqual(delta["update"]["status"], "in_progress")

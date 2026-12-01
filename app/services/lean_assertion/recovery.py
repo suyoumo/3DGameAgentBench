@@ -175,11 +175,12 @@ def _with_case_text(base_check: str, case_id, case_text) -> str:
 
 
 def _case_shot_dir(shot_root, atom_id: str, case_id):
-    """Isolate screenshot directories by ``(atom_id, case_id)`` so sibling cases never collide."""
-    if case_id:
-        slug = f"{atom_id}__{case_id}".replace("/", "_")
-    else:
-        slug = str(atom_id).replace("/", "_")
+    """Isolate screenshot directories by ``(atom_id, case_id)`` with safe path sanitization."""
+    raw = f"{atom_id}__{case_id}" if case_id else str(atom_id)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", raw)
+    while ".." in slug:
+        slug = slug.replace("..", "_")
+    slug = slug.lstrip(".") or "atom"
     return shot_root / slug
 
 
@@ -379,7 +380,7 @@ def merge(results, decided, *, criteria, specification=None, allow_blocked_adapt
                     contract_data = part.get("contract") or (frozen.get(atom_id) or {}).get("contract")
                     if contract_data:
                         meta["contract"] = deepcopy(contract_data)
-                    frozen_id = part.get("id") or f"{atom_id}/{case_id}"
+                    frozen_id = part.get("id") or f"{atom_id}/{case_id or 'unknown'}"
                     replacement = {
                         **wanted_cases[case_key],
                         **meta,

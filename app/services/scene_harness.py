@@ -4672,8 +4672,22 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     bridge_replan_done = True
                     # Preserve the audited degraded plan as fallback in case the host-granted
                     # bridge-free rebuild fails validation/syntax/audit on the final round.
-                    complete = (plan.model_dump(), audit.model_dump(mode="json"))
-                    previous_candidate, state = plan.model_dump(), None
+                    degraded_plan_dump = plan.model_dump()
+                    degraded_audit_dump = audit.model_dump(mode="json")
+                    complete = (degraded_plan_dump, degraded_audit_dump)
+                    previous_candidate = degraded_plan_dump
+                    # When clean non-bridge-dependent scenarios exist, keep them frozen via
+                    # targeted repair instead of wiping state=None and forcing a full rewrite.
+                    if len(degradation["bridge_dependent_scenarios"]) < len(plan.scenarios):
+                        try:
+                            state = targeted.start_state(
+                                degraded_plan_dump, degraded_audit_dump,
+                                allow_uncertain_bridge=allow_uncertain,
+                            )
+                        except ValueError:
+                            state = None
+                    else:
+                        state = None
                     feedback.append({
                         "attempt": number,
                         "error": ("The independent review refused the shared bridge (" +

@@ -1539,16 +1539,29 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
               and event.get("stage") in {"action", "sample"}]
     if any(entry.get("requirement") == STATE_TRANSITION_EVENT_REQUIREMENT for entry in requirements):
         # A genuine pre-input read can bracket the first action. Never count two
-        # setup snapshots, or a change caused by adapter/plugin preparation.
+        # setup snapshots, or a change caused by adapter/plugin preparation:
+        # - When prepare_js == "null", either "original" or "prepared" precedes the first action.
+        # - When prepare_js != "null" and validated, ONLY "prepared" (captured AFTER prepare_js
+        #   finished and BEFORE the first post-prep native action) may bracket that action, so a
+        #   mutation caused by prepare_js itself (original -> prepared) is never counted.
         prep = (runtime or {}).get("preparation") or {}
-        if (_timed_observation_count(states) == 1 and prep.get("validated") is True and prep.get("expression") == "null"
+        if (_timed_observation_count(states) == 1 and prep.get("validated") is True
                 and not plugin_may_have_prepared(runtime)):
-            for ref, event in resolved:
-                if (ref["kind"] in {"state", "geometry"} and event.get("stage") in {"original", "prepared"}
-                        and event.get("state") not in (None, {}, [], "")
-                        and _timed_observation_count([*states, (ref, event)]) >= 2):
-                    states = [*states, (ref, event)]
-                    break
+            is_null_prep = prep.get("expression") == "null"
+            allowed_stages = {"original", "prepared"} if is_null_prep else {"prepared"}
+            prep_after = prep.get("after_action_index")
+            min_action_idx = prep_after if isinstance(prep_after, int) else 0
+            action_after_prep = is_null_prep or any(
+                ev.get("stage") == "action" and (ev.get("action_index") or 0) >= min_action_idx
+                for _, ev in states
+            )
+            if action_after_prep:
+                for ref, event in resolved:
+                    if (ref["kind"] in {"state", "geometry"} and event.get("stage") in allowed_stages
+                            and event.get("state") not in (None, {}, [], "")
+                            and _timed_observation_count([*states, (ref, event)]) >= 2):
+                        states = [*states, (ref, event)]
+                        break
         if _timed_observation_count(states) < 2:
             return ("The state-transition event route needs at least two distinct timed actual "
                     "state observations on one clock; otherwise UNKNOWN.")

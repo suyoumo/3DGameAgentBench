@@ -92,9 +92,10 @@ jobs:
           python -m pytest tests/test_scene_acquisition.py
           -k 'plan_image_budget or oversized_later_scenario'
           -q
-      - name: Run PR #193-#207 solidity, accuracy, and launcher regression suites
+      - name: Run PR #193-#213 solidity, accuracy, and launcher regression suites
         run: >-
           python -m pytest
+          tests/test_round4_audit_and_ci.py
           tests/test_round3_multicase_recovery.py
           tests/test_round3_app_architecture.py
           tests/test_round2_accuracy_and_health.py
@@ -112,6 +113,32 @@ jobs:
           tests/test_presplit_direct_and_student_codex.py
           tests/test_parallel_efficiency.py
           tests/test_batch_driver_guards.py
+          -q
+      - name: Run expanded offline core evaluation & lean suites
+        env:
+          JUDGE_USE_CURL: "0"
+        run: >-
+          python -m pytest
+          tests/test_scene_targeted_repair.py
+          tests/test_score_statistics.py
+          tests/test_deepseek_judge.py
+          tests/test_agent_loop.py
+          tests/test_lean_assertion.py
+          tests/test_dispatch.py
+          tests/test_preprocessing_identity.py
+          tests/test_evaluation_policy.py
+          tests/test_evaluation_identity.py
+          tests/test_evaluation_record.py
+          tests/test_evaluation_validation.py
+          tests/test_evaluator_drift_warn.py
+          tests/test_evidence_routing.py
+          tests/test_model_json_envelope.py
+          tests/test_scene_parent_merge.py
+          tests/test_scene_parent_worker.py
+          tests/test_lean_route_index.py
+          tests/test_atomic_scene.py
+          tests/test_scene_final_review_fixes.py
+          -k 'not test_browser_samples_real_state_during_hold_without_inventing_frames and not test_the_actor_learns_what_a_segment_is_and_uses_on_screen_bindings'
           -q
       # mining-gate 是纯标准库工具，不依赖项目依赖，但需要独立的工作目录：
       # 它的包名是 gate_tests（不是 tests），否则会和仓库根的 tests/ 撞名。
