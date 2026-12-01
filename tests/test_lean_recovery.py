@@ -721,3 +721,15 @@ def test_a_mechanized_state_verdict_is_published(monkeypatch):
     assert part["status"] == "FAIL"
     assert part["agent"]["predicate"]["predicate"] == "S.charge >= 0.9"
     assert merged[0]["scene_status"] == "FAIL"
+
+
+def test_an_exhausted_account_is_unavailable_not_a_channel_plan_error():
+    """A quota refusal never had a chance to plan; counting it as PLAN_ERROR corrupts the rate."""
+    from app.services.lean_assertion.recovery import _plan_failure
+    from app.services.scoring import JudgeUnmeasurable
+    status, detail = _plan_failure(JudgeUnmeasurable("quota", "Judge HTTP 429: usage limit"))
+    assert status == "UNAVAILABLE"
+    assert detail.startswith("quota:")
+    status, detail = _plan_failure(ValueError("planner returned no JSON"))
+    assert status == "PLAN_ERROR"
+    assert detail.startswith("ValueError:")
