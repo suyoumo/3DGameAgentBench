@@ -188,6 +188,7 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
             raw.append(None if any(part is None for part in parts) else {
                 "atom_id": atom_id, "case_id": case_id,
                 "status": fuse_segment_statuses(part["status"] for part in parts),
+                "judgment_completed": all(_is_completed_check(part) for part in parts),
                 "segments": [{"scenario_id": sid, **deepcopy(part)} for sid, part in zip(scenes, parts)]})
         rows = _repeat_rows(raw, attempts)
         summary = summarize_repeats(rows, expected_repeats=expected)
@@ -198,14 +199,14 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
             # Arbitration acts on the fused case verdict: the winning slot's segments replace
             # the retained ones together, so one case never mixes segments of different slots.
             winner = indexed[next(index for index, row in enumerate(raw)
-                                  if row is not None and row.get("status") == majority)]
+                                  if _is_completed_check(row) and row.get("status") == majority)]
             for scenario in merged["scenarios"]:
                 if scenario["id"] in scenes:
                     scenario["checks"] = [
                         deepcopy(winner[(scenario["id"], atom_id, case_id)])
                         if (check["atom_id"], check["case_id"]) == (atom_id, case_id) else check
                         for check in scenario["checks"]]
-        elif not summary["all_state_agreement"]:
+        elif not summary["all_state_agreement"] or not summary["judgments_completed"]:
             replacement = replacement_for(summary)
             for scenario in merged["scenarios"]:
                 if scenario["id"] in scenes:

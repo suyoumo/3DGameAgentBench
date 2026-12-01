@@ -1,4 +1,0 @@
-{
-  "error": "3 validation errors for Plan\nsummary\n  Field required [type=missing, input_value={'bad': 'schema'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nscenarios\n  Field required [type=missing, input_value={'bad': 'schema'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nbad\n  Extra inputs are not permitted [type=extra_forbidden, input_value='schema', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.13/v/extra_forbidden",
-  "result_updated": false
-}

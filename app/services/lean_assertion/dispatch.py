@@ -211,52 +211,74 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                 out_results, summary = seed, {"error": f"{type(error).__name__}: {error}"[:400]}
             outcomes.append((out_results, summary, _decided(out_results) - before))
             results_after = out_results
-        # Keep the last run's rows, then rewrite each atom's status to the fused one.
+        # Write the fused status back from a winning run's diagnostic (carrying valid
+        # evidence_refs, evaluator_route, and reasoning) instead of overwriting outcomes[-1].
         fused_report = {"channel": channel, "label": label,
                         "requested": len(plan.buckets.get(channel, [])),
                         "decided": 0, "repeats": repeats, "fused": {}}
-        verdicts_by_atom = {}
+        verdicts_by_key: dict[tuple[str, str | None], list[str]] = {}
+        parts_by_key: dict[tuple[str, str | None], list[dict]] = {}
         for out_results, _summary, _delta in outcomes:
             for row in out_results or []:
                 for part in row.get("diagnostics") or []:
-                    if part.get("atom_id") and part.get("status") in {"PASS", "FAIL", "UNKNOWN"}:
-                        verdicts_by_atom.setdefault(part["atom_id"], []).append(part["status"])
-        for atom_id, verdicts in verdicts_by_atom.items():
+                    aid = part.get("atom_id")
+                    if aid and part.get("status") in {"PASS", "FAIL", "UNKNOWN"}:
+                        key = (aid, part.get("case_id"))
+                        verdicts_by_key.setdefault(key, []).append(part["status"])
+                        parts_by_key.setdefault(key, []).append(part)
+        fused_by_key: dict[tuple[str, str | None], dict] = {}
+        for key, verdicts in verdicts_by_key.items():
             fused = fuse(verdicts)
-            fused_report["fused"][atom_id] = fused
+            fused_by_key[key] = fused
+            fused_report["fused"][key[0]] = fused
             if fused["status"] in {"PASS", "FAIL"}:
                 fused_report["decided"] += 1
-        # Write the fused status back: keeping the last run's rows while reporting a different
-        # fused count would publish a verdict the fusion did not choose.
         by_criterion = {c["id"]: c for c in (criteria or []) if isinstance(c, dict) and "id" in c}
         final = _deepcopy(outcomes[-1][0])
         rebuilt = []
         for row in final:
             row_changed = False
+            new_diags = []
             for part in row.get("diagnostics") or []:
                 atom_id = part.get("atom_id")
-                if atom_id is None or atom_id not in fused_report["fused"]:
+                key = (atom_id, part.get("case_id")) if atom_id is not None else None
+                if key is None or key not in fused_by_key:
+                    new_diags.append(part)
                     continue
-                fused = fused_report["fused"][atom_id]
+                fused = fused_by_key[key]
+                verdicts = verdicts_by_key[key]
                 if fused["status"] in {"PASS", "FAIL"}:
-                    part["status"] = fused["status"]
-                    part["judgment_completed"] = True
-                    part["unknown_reason"] = None
-                    part["reasoning"] = (str(part.get("reasoning") or "") +
-                                         f" [fused from {len(verdicts_by_atom[atom_id])} runs: "
-                                         f"{','.join(verdicts_by_atom[atom_id])}]")[:2000]
+                    candidates_parts = [p for p in parts_by_key[key] if p.get("status") == fused["status"]]
+                    winner = next(
+                        (p for p in candidates_parts if p.get("evidence_refs")),
+                        candidates_parts[0] if candidates_parts else part,
+                    )
+                    updated = _deepcopy(winner)
+                    updated["status"] = fused["status"]
+                    updated["judgment_completed"] = True
+                    updated["unknown_reason"] = None
+                    updated["reasoning"] = (str(updated.get("reasoning") or "") +
+                                            f" [fused from {len(verdicts)} runs: "
+                                            f"{','.join(verdicts)}]")[:2000]
+                    new_diags.append(updated)
                     row_changed = True
                 elif part.get("status") in {"PASS", "FAIL"}:
                     # A run decided it but the runs disagreed: withdraw the verdict rather than
                     # publishing one of them.
-                    part["status"] = "UNKNOWN"
-                    part["judgment_completed"] = False
-                    part["unknown_reason"] = fused.get("unknown_reason") or "repeat_disagreement"
+                    updated = _deepcopy(part)
+                    updated["status"] = "UNKNOWN"
+                    updated["judgment_completed"] = False
+                    updated["unknown_reason"] = fused.get("unknown_reason") or "repeat_disagreement"
+                    updated["evidence_refs"] = []
+                    new_diags.append(updated)
                     row_changed = True
+                else:
+                    new_diags.append(part)
+            row["diagnostics"] = new_diags
             criterion = by_criterion.get(row.get("criterion_id"))
             if row_changed and criterion is not None:
                 try:
-                    rebuilt.append(atomic_scene.parent_row(criterion, row.get("diagnostics") or []))
+                    rebuilt.append(atomic_scene.parent_row(criterion, row["diagnostics"]))
                 except Exception:  # noqa: BLE001 - fall back to updated row if minimal diagnostic lacks fields
                     rebuilt.append(row)
             else:

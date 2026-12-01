@@ -1,8 +1,0 @@
-{
-  "cleanup_errors": [
-    {
-      "operation": "playwright.stop",
-      "error": "TimeoutError: cleanup did not finish within 0.01 seconds"
-    }
-  ]
-}

@@ -992,7 +992,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6,
                         "max_wall_seconds": max_wall_seconds},
                 skip_submission_audit=True,
-                browser_pool=shared_pool)
+                browser_pool=shared_pool,
+                audit_harness_id=judge_harness_id or harness_id)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
@@ -1128,7 +1129,7 @@ STATE_AGENT_REASONS = frozenset({
     "state_field_missing", "unclear", "precondition_unreachable",
     "target_state_not_reached", "unmet_completion_precondition", "unclassified",
     "unreachable_target", "unreached_target", "unmet_native_precondition",
-    "host_validation_rejected",
+    "host_validation_rejected", "missing_judgment",
 })
 
 
@@ -1183,7 +1184,8 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                               model_call, harness_id, timeout=600, shot_root=None,
                               max_atoms=None, turns=14, max_wall_seconds=300,
                               reasons=STATE_AGENT_REASONS, concurrency=1,
-                              allow_blocked_adapter: bool = False, browser_pool=None):
+                              allow_blocked_adapter: bool = False, browser_pool=None,
+                              judge_harness_id: str | None = None):
     """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
     import os as _os
     import tempfile
@@ -1220,7 +1222,8 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                 shot_dir=shot_root / str(atom_id).replace("/", "_"),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 4,
                         "max_wall_seconds": max_wall_seconds},
-                browser_pool=shared_pool)
+                browser_pool=shared_pool,
+                audit_harness_id=judge_harness_id or harness_id)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
@@ -1381,7 +1384,8 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 required_kinds=[e.get("kind") for e in
                                 (atom["contract"].get("evidence") or []) if isinstance(e, dict)],
                 skip_submission_audit=True,
-                browser_pool=shared_pool)
+                browser_pool=shared_pool,
+                audit_harness_id=judge_harness_id or harness_id)
         except Exception as error:  # noqa: BLE001
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}

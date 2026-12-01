@@ -1,6 +1,0 @@
-{
-  "root": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/optimization-verify-dedup-v1/regression-certification-artifacts/test_cleanup_persists_evidence3/game",
-  "entry": "index.html",
-  "assets_fallback": "/Users/yuanhang.xiao/Downloads/评估协议优化/hardbench35-final-20261111/optimization-verify-dedup-v1/regression-certification-artifacts/test_cleanup_persists_evidence3/game/assets",
-  "rule": "Existing root routes take precedence; missing /assets/* resolve only inside the checkpoint's bundled assets. No source files changed."
-}

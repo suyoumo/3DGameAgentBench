@@ -1,1 +1,0 @@
-window.score = 999; // a filename does not make this an engine

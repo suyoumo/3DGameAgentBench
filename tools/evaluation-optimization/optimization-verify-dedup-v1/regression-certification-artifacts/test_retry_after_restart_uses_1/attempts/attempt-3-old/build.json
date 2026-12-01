@@ -1,1 +1,0 @@
-{"summary": "preserve this prior design", "scenarios": [{"id": "move", "criterion_id": "C1", "goal": "ready", "tests": "movement", "forbidden": ["set tested position"], "source_evidence": ["index.html:1"], "actions": [{"kind": "press", "key": "ArrowRight"}]}]}

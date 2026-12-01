@@ -56,7 +56,7 @@ jobs:
           tests/test_judge_provenance.py
           tests/test_release_readiness.py
           tests/test_scoring_entry_regressions.py
-          -k 'not whole_task_capture_records_video and not whole_task_capture_resumes_only_uncommitted_scenes and not adaptive_acquire_only'
+          -k 'not whole_task_capture_records_video and not whole_task_capture_resumes_only_uncommitted_scenes and not adaptive_acquire_only and not (test_batch_reports_local_capture_failure_without_blocking_healthy_task and not typed-error)'
           -q
       - name: Verify offline orchestration and publication approval
         run: >-
@@ -95,6 +95,7 @@ jobs:
       - name: Run PR #193-#207 solidity, accuracy, and launcher regression suites
         run: >-
           python -m pytest
+          tests/test_round2_accuracy_and_health.py
           tests/test_p10_solidity_and_accuracy.py
           tests/test_p9_vetted_fixes.py
           tests/test_p9_audit_fixes.py

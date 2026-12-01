@@ -442,11 +442,40 @@ def prepare_submission_shards(
     return generated
 
 
-def summarize_results(specs_root: Path, provider_tag: str) -> dict[str, Any]:
+def _git_sha() -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        sha = (proc.stdout or "").strip()
+        return sha if proc.returncode == 0 and sha else None
+    except Exception:
+        return None
+
+
+def _local_evaluator_sha256() -> str | None:
+    try:
+        from app.services.trajectory_evaluator import evaluator_sha256
+        return evaluator_sha256()
+    except Exception:
+        return None
+
+
+def summarize_results(
+    specs_root: Path,
+    provider_tag: str,
+    *,
+    git_sha: str | None = None,
+    evaluator_sha256: str | None = None,
+    attested_evaluator_sha256: str | None = None,
+    harness: str | None = None,
+) -> dict[str, Any]:
     """Aggregate per-task and per-parent verdicts from shard reports."""
     by_task: dict[str, dict[str, Any]] = {}
     totals = {
-        "shards_total": 0, "completed": 0, "unmeasurable": 0, "pending": 0,
+        "shards_total": 0, "completed": 0, "unmeasurable": 0,
+        "failed": 0, "cancelled": 0, "corrupt": 0, "pending": 0,
         "atoms_pass": 0, "atoms_fail": 0, "atoms_unknown": 0, "atoms_blocked": 0,
     }
     suffix = f"_{provider_tag}" if provider_tag else ""
@@ -457,7 +486,8 @@ def summarize_results(specs_root: Path, provider_tag: str) -> dict[str, Any]:
         task_key = f"{task_dir.name}/{model_dir.name}"
         bucket = by_task.setdefault(task_key, {
             "task": task_dir.name, "model": model_dir.name,
-            "shards_total": 0, "completed": 0, "unmeasurable": 0, "pending": 0,
+            "shards_total": 0, "completed": 0, "unmeasurable": 0,
+            "failed": 0, "cancelled": 0, "corrupt": 0, "pending": 0,
             "atoms_pass": 0, "atoms_fail": 0, "atoms_unknown": 0, "atoms_blocked": 0,
             "parents": [],
         })
@@ -473,8 +503,8 @@ def summarize_results(specs_root: Path, provider_tag: str) -> dict[str, Any]:
         try:
             rep = _read_json(rep_path)
         except ValueError:
-            totals["pending"] += 1
-            bucket["pending"] += 1
+            totals["corrupt"] += 1
+            bucket["corrupt"] += 1
             bucket["parents"].append({"shard": shard.name, "task_status": "corrupt"})
             continue
         rnd = (rep.get("rounds") or [{}])[-1]
@@ -482,9 +512,15 @@ def summarize_results(specs_root: Path, provider_tag: str) -> dict[str, Any]:
         if ts == "completed":
             totals["completed"] += 1
             bucket["completed"] += 1
-        elif ts in {"unmeasurable", "failed", "cancelled"}:
+        elif ts == "unmeasurable":
             totals["unmeasurable"] += 1
             bucket["unmeasurable"] += 1
+        elif ts == "failed":
+            totals["failed"] += 1
+            bucket["failed"] += 1
+        elif ts == "cancelled":
+            totals["cancelled"] += 1
+            bucket["cancelled"] += 1
         else:
             totals["pending"] += 1
             bucket["pending"] += 1
@@ -518,7 +554,15 @@ def summarize_results(specs_root: Path, provider_tag: str) -> dict[str, Any]:
             "pass": p_pass, "fail": p_fail, "unknown": p_unk, "blocked": p_blk,
             "error": run_obj.get("unmeasurable_reason") or run_obj.get("error"),
         })
-    return {"totals": totals, "by_task": list(by_task.values())}
+    provenance = {
+        "git_sha": git_sha if git_sha is not None else _git_sha(),
+        "evaluator_sha256": evaluator_sha256 if evaluator_sha256 is not None else _local_evaluator_sha256(),
+        "attested_evaluator_sha256": attested_evaluator_sha256,
+        "harness": harness,
+        "provider_tag": provider_tag,
+        "note": "Operational shard/atom execution summary (not weighted formal ranking score).",
+    }
+    return {"provenance": provenance, "totals": totals, "by_task": list(by_task.values())}
 
 
 def render_summary_markdown(summary: dict[str, Any]) -> str:
@@ -526,16 +570,19 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
     lines = [
         "# Evaluation Run Summary",
         "",
-        f"- **Shards**: {t['completed']} completed / {t['unmeasurable']} unmeasurable / {t['pending']} pending (total {t['shards_total']})",
+        f"- **Shards**: {t['completed']} completed / {t['unmeasurable']} unmeasurable / "
+        f"{t.get('failed', 0)} failed / {t.get('cancelled', 0)} cancelled / "
+        f"{t.get('corrupt', 0)} corrupt / {t['pending']} pending (total {t['shards_total']})",
         f"- **Atoms**: {t['atoms_pass']} PASS / {t['atoms_fail']} FAIL / {t['atoms_unknown']} UNKNOWN / {t['atoms_blocked']} BLOCKED_ADAPTER",
         "",
-        "| Task | Model | Completed | Unmeasurable | Pending | PASS | FAIL | UNKNOWN | BLOCKED |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Task | Model | Completed | Unmeasurable | Failed | Cancelled | Pending | PASS | FAIL | UNKNOWN | BLOCKED |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in summary["by_task"]:
         lines.append(
             f"| {row['task']} | {row['model']} | {row['completed']}/{row['shards_total']} | "
-            f"{row['unmeasurable']} | {row['pending']} | {row['atoms_pass']} | "
+            f"{row['unmeasurable']} | {row.get('failed', 0)} | {row.get('cancelled', 0)} | "
+            f"{row['pending']} | {row['atoms_pass']} | "
             f"{row['atoms_fail']} | {row['atoms_unknown']} | {row['atoms_blocked']} |"
         )
     lines.append("")
@@ -649,10 +696,15 @@ def main(argv: list[str] | None = None) -> int:
 
     shard_list_path = out_dir / "shard_list.txt"
     shard_list_path.write_text("\n".join(str(s) for s in all_shards) + "\n", encoding="utf-8")
+    git_sha = _git_sha()
+    local_eval_sha = _local_evaluator_sha256()
     plan_doc = {
+        "git_sha": git_sha,
+        "evaluator_sha256": local_eval_sha,
         "harness": harness,
         "preset": args.preset,
         "provider_tag": provider_tag,
+        "allow_drift": bool(args.allow_drift),
         "tasks_requested": selected_tasks,
         "submissions_matched": manifest_rows,
         "total_shards": len(all_shards),
@@ -696,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
         lock_fd.flush()
         prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
+    attested_eval_sha: str | None = None
     try:
         if args.api:
             api_url = args.api.rstrip("/")
@@ -703,7 +756,8 @@ def main(argv: list[str] | None = None) -> int:
                 env, runtime_dir=runtime_dir, server_port=args.port,
                 preview_port=args.port + 100, allow_drift=args.allow_drift,
             )
-            student_eval.wait_for_arena(api_url, timeout_s=30)
+            identity = student_eval.wait_for_arena(api_url, timeout_s=30)
+            attested_eval_sha = identity.get("evaluator_sha256")
         else:
             server_port = student_eval.pick_free_port(args.port)
             preview_port = student_eval.pick_free_port(server_port + 100, avoid={server_port})
@@ -728,7 +782,8 @@ def main(argv: list[str] | None = None) -> int:
             identity = student_eval.wait_for_arena(
                 api_url, timeout_s=90, arena_proc=arena_proc, arena_log_path=arena_log_path,
             )
-            print(json.dumps({"arena_started": api_url, "evaluator_sha256": identity.get("evaluator_sha256")},
+            attested_eval_sha = identity.get("evaluator_sha256")
+            print(json.dumps({"arena_started": api_url, "evaluator_sha256": attested_eval_sha},
                              ensure_ascii=False), flush=True)
 
         driver_cmd = [
@@ -761,7 +816,13 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
 
-    summary = summarize_results(specs_root, provider_tag)
+    summary = summarize_results(
+        specs_root, provider_tag,
+        git_sha=git_sha,
+        evaluator_sha256=local_eval_sha,
+        attested_evaluator_sha256=attested_eval_sha,
+        harness=harness,
+    )
     atomic_write_json(out_dir / "summary.json", summary)
     (out_dir / "summary.md").write_text(render_summary_markdown(summary), encoding="utf-8")
     print(render_summary_markdown(summary), flush=True)

@@ -860,7 +860,8 @@ class LeanBrowserPool:
 async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     shot_dir=None, budget=None, required_kinds=None, log=None,
                     skip_submission_audit: bool = False,
-                    browser_pool: LeanBrowserPool | None = None):
+                    browser_pool: LeanBrowserPool | None = None,
+                    audit_harness_id: str | None = None):
     """Let the agent act, then validate its answer against the host's own record.
 
     Returns ``{"status", "claim", "cites", "ledger", "budget_used", "turns", "error",
@@ -1111,23 +1112,54 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     # If the submission cites host-verified `assert_verified` ledger entries,
                     # bind mechanized provenance + host-derived state_status directly from the
                     # ledger (never trusting self-reported status; FAIL dominates if multiple).
+                    # For hybrid state+image atoms, also enforce frame coherence between the
+                    # asserted state and cited screenshot(s) so stale cross-state citations fail closed.
+                    MAX_HYBRID_FRAME_DRIFT = 60
                     verified_entries = []
+                    cited_shot_entries = []
                     for raw_cid in submission.get("cites") or []:
                         cid = raw_cid.get("id") if isinstance(raw_cid, dict) else raw_cid
                         v_entry = ledger.get(str(cid))
-                        if (v_entry is not None and v_entry.kind == "assert_verified"
+                        if v_entry is None:
+                            continue
+                        if (v_entry.kind == "assert_verified"
                                 and isinstance(v_entry.payload, dict)
                                 and v_entry.payload.get("audit_ok") is True
                                 and v_entry.payload.get("status") in {"PASS", "FAIL"}):
                             verified_entries.append(v_entry)
+                        elif v_entry.kind == "screenshot":
+                            cited_shot_entries.append(v_entry)
                     if verified_entries:
                         chosen = next(
                             (e for e in verified_entries if e.payload.get("status") == "FAIL"),
                             verified_entries[-1],
                         )
-                        submission["verdict_basis"] = "host_evaluated_predicate"
-                        submission["state_status"] = chosen.payload["status"]
-                        submission["predicate"] = chosen.payload
+                        coherent = True
+                        if cited_shot_entries:
+                            def _pair_coherent(a_frame: int, s_frame: int) -> bool:
+                                if abs(s_frame - a_frame) > MAX_HYBRID_FRAME_DRIFT:
+                                    return False
+                                lo, hi = (a_frame, s_frame) if a_frame <= s_frame else (s_frame, a_frame)
+                                for le in ledger.entries:
+                                    if le.kind == "action" and lo < le.frame < hi:
+                                        payload = le.payload if isinstance(le.payload, dict) else {}
+                                        if any(k in payload for k in ("keys", "holding", "click")):
+                                            return False
+                                return True
+                            coherent = any(_pair_coherent(chosen.frame, se.frame) for se in cited_shot_entries)
+                        if coherent:
+                            submission["verdict_basis"] = "host_evaluated_predicate"
+                            submission["state_status"] = chosen.payload["status"]
+                            submission["predicate"] = chosen.payload
+                        elif used["turns"] < budget["max_turns"]:
+                            shot_frames = [se.frame for se in cited_shot_entries]
+                            last_results = [{"rejected": (
+                                f"cited assert_verified (frame {chosen.frame}) and screenshot(s) "
+                                f"(frames {shot_frames}) are not frame-coherent (max drift "
+                                f"{MAX_HYBRID_FRAME_DRIFT} frames with no intervening mutating action). "
+                                "Capture a screenshot at the asserted state or re-run assert at the screenshot state."
+                            )}]
+                            continue
                     if (not mechanized_answer(submission)
                             and _needs_state_half(atom, required_kinds, ledger, submission)):
                         # Ask ONCE for a mechanized state half via `assert`.
@@ -1150,8 +1182,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             wall_budget_exceeded = True
                             break
                         audit = await _audit_submission(
-                            model_call=model_call, harness_id=harness_id, timeout=audit_timeout,
-                            atom=atom, ledger=ledger, answer=submission)
+                            model_call=model_call, harness_id=audit_harness_id or harness_id,
+                            timeout=audit_timeout, atom=atom, ledger=ledger, answer=submission)
                         if not audit["ok"]:
                             transcript.append({"turn": used["turns"], "action": submission,
                                                "refused": "evidence_audit",
@@ -1237,8 +1269,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     wall_budget_exceeded = True
                                     break
                                 audit = await _audit_predicate(
-                                    model_call=model_call, harness_id=harness_id, timeout=audit_timeout,
-                                    atom=atom, expr=expr, observed=now)
+                                    model_call=model_call, harness_id=audit_harness_id or harness_id,
+                                    timeout=audit_timeout, atom=atom, expr=expr, observed=now)
                                 record["predicate_audit"] = audit
                                 transcript.append({"turn": used["turns"], "action": action,
                                                    "predicate_audit": audit})

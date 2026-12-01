@@ -2686,7 +2686,10 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
         work = scene_checkpoints.new_run(scenarios)
         # Execution selection is internal; the archived plan and identity stay whole.
         capture_plan = plan.model_copy(update={"scenarios": scenarios})
-    if scenarios and all(s.acquisition_mode == "source" for s in scenarios):
+    if not scenarios:
+        write_json(work / "runtime.json", [])
+        return scene_checkpoints.assemble() if scene_checkpoints is not None else []
+    if all(s.acquisition_mode == "source" for s in scenarios):
         runtime = []
         for scenario in scenarios:
             row = source_rows[scenario.id]
@@ -3401,7 +3404,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             judge_request = {key: value for key, value in json.loads((work / "request.json").read_text(
                 encoding="utf-8")).items() if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
     from app.config import settings as arena_settings
-    accepted, slots, slot_failures = [], [], []
+    accepted, slots, slot_failures, checked_slots = [], [], [], []
     judgment_number, last_error = 0, None
     checked = None
 
@@ -3561,6 +3564,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 if path.is_file() and path.name != "judgment.json":
                     shutil.copy2(path, work / path.name)
         accepted.append(accepted_verdict)
+        checked_slots.append(slot_checked)
         if accepted_verdict is None and slot_last_error is not None:
             slot_failures.append((slot_last_error, slot_transient_only))
         slots.append(slot)
@@ -3578,8 +3582,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         else:
             primary_indices_done = 0
         for repeat_index in range(primary_indices_done + 1, independent_repeats + arbitration_repeats + 1):
-            if repeat_index > independent_repeats and not _slots_disagree(accepted):
-                # The first two judgments agree on every check: no arbitration needed.
+            if repeat_index > independent_repeats and not _slots_disagree(accepted, checked_slots=checked_slots):
+                # The first two judgments agree on every post-isolation check: no arbitration needed.
                 break
             outcome = await _run_judgment_slot(repeat_index)
             _record_slot_outcome(*outcome)
@@ -3735,7 +3739,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         shot_root=work / "lean-state-agent",
                         max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
                         concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked,
-                        browser_pool=shared_lean_pool)
+                        browser_pool=shared_lean_pool, judge_harness_id=harness_id)
                     recovery_summary["state_agent"] = state_agent_summary
                     attempted_atoms |= {
                         r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
@@ -3862,27 +3866,43 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                      **metadata}
 
 
-def _slots_disagree(accepted) -> bool:
-    """True when two completed judgments differ on at least one check.
+def _slots_disagree(accepted, *, checked_slots=None) -> bool:
+    """True when two completed judgments differ on at least one check (post host-isolation).
 
     A lost slot is NOT a disagreement: arbitration cannot recover a judgment that never
     completed, and buying a third call there only burns quota (the host already reports
-    missing_judgment). Arbitration is reserved for two valid judgments that conflict.
+    missing_judgment). Arbitration is reserved for two valid judgments that conflict —
+    including when one slot's check was isolated by host validation to host_validation_rejected
+    while the sibling slot produced a valid check.
     """
     if len(accepted) < 2 or any(verdict is None for verdict in accepted[:2]):
         return False
     first, second = accepted[0], accepted[1]
-    def flat(verdict):
+
+    def isolated_map(slot_results):
+        out = {}
+        for parent in slot_results or []:
+            for diag in (parent.get("diagnostics") or []) if isinstance(parent, dict) else []:
+                if (isinstance(diag, dict) and diag.get("atom_id") is not None
+                        and diag.get("unknown_reason") == "host_validation_rejected"):
+                    out[(diag.get("scenario_id"), diag.get("atom_id"), diag.get("case_id"))] = "HOST_REJECTED"
+        return out
+
+    iso0 = isolated_map(checked_slots[0]) if checked_slots and len(checked_slots) >= 2 else {}
+    iso1 = isolated_map(checked_slots[1]) if checked_slots and len(checked_slots) >= 2 else {}
+
+    def flat(verdict, iso):
         out = {}
         for scenario in verdict.get("scenarios") or []:
             checks = scenario.get("checks")
             if isinstance(checks, list):
                 for check in checks:
-                    out[(scenario.get("id"), check.get("atom_id"), check.get("case_id"))] = check.get("status")
+                    key = (scenario.get("id"), check.get("atom_id"), check.get("case_id"))
+                    out[key] = iso.get(key, check.get("status"))
             else:
                 out[(scenario.get("id"), None, None)] = scenario.get("status")
         return out
-    return flat(first) != flat(second)
+    return flat(first, iso0) != flat(second, iso1)
 
 
 def _drop_judgment_history() -> bool:
