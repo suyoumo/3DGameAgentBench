@@ -193,8 +193,25 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
         return {"task": task, "model": model, "provider": provider or "default",
                 "parent": shard.name, "exit": code, "status": reason,
                 "seconds": round(time.time() - started)}
-    text = text.lower()
-    if any(marker in text for marker in QUOTA_MARKERS):
+    report_error_text = ""
+    rep_file = report_path(shard, provider)
+    if rep_file.is_file():
+        try:
+            rep_doc = json.loads(rep_file.read_text(encoding="utf-8", errors="replace"))
+            rnd = (rep_doc.get("rounds") or [{}])[-1]
+            run_obj = rnd.get("run") or {}
+            report_error_text = " ".join(
+                str(x) for x in (
+                    run_obj.get("unmeasurable_reason"),
+                    run_obj.get("error"),
+                    rnd.get("specification_error"),
+                    rnd.get("polling_error"),
+                ) if x
+            )
+        except (OSError, ValueError):
+            report_error_text = ""
+    combined_lower = (text + "\n" + report_error_text).lower()
+    if any(marker in combined_lower for marker in QUOTA_MARKERS):
         # Stop spending a provider whose credit is gone; a human swaps the key and relaunches.
         STOP.set()
         print(json.dumps({"stopped": "provider quota exhausted", "shard": shard.name}), flush=True)

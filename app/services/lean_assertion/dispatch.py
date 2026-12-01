@@ -192,18 +192,23 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
         """Run a channel `repeats` times and fuse per atom, instead of trusting one run."""
         if repeats <= 1:
             return await attempt(channel, label, runner, **kwargs)
+        from copy import deepcopy as _deepcopy
+        from app.services import atomic_scene
+
         announce(f"{channel}: {label} over {len(plan.buckets.get(channel, []))} atom(s), "
                  f"{repeats} repeat(s)")
         outcomes = []
         for index in range(repeats):
             announce(f"{channel}: repeat {index + 1}/{repeats} starting")
             before = _decided(results)
-            # Each repeat starts from the same seed so one run's verdict cannot inform the next.
+            # Each repeat starts from an isolated copy of the same seed so one run's
+            # in-place mutations cannot leak into another repeat.
+            seed = _deepcopy(results)
             try:
-                out_results, summary = await runner(results=results, **kwargs)
+                out_results, summary = await runner(results=seed, **kwargs)
             except Exception as error:  # noqa: BLE001 - one repeat must not kill the channel
                 announce(f"{channel}: repeat {index + 1} failed: {type(error).__name__}")
-                out_results, summary = results, {"error": f"{type(error).__name__}: {error}"[:400]}
+                out_results, summary = seed, {"error": f"{type(error).__name__}: {error}"[:400]}
             outcomes.append((out_results, summary, _decided(out_results) - before))
             results_after = out_results
         # Keep the last run's rows, then rewrite each atom's status to the fused one.
@@ -223,8 +228,11 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                 fused_report["decided"] += 1
         # Write the fused status back: keeping the last run's rows while reporting a different
         # fused count would publish a verdict the fusion did not choose.
-        final = outcomes[-1][0]
+        by_criterion = {c["id"]: c for c in (criteria or []) if isinstance(c, dict) and "id" in c}
+        final = _deepcopy(outcomes[-1][0])
+        rebuilt = []
         for row in final:
+            row_changed = False
             for part in row.get("diagnostics") or []:
                 atom_id = part.get("atom_id")
                 if atom_id is None or atom_id not in fused_report["fused"]:
@@ -237,13 +245,23 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                     part["reasoning"] = (str(part.get("reasoning") or "") +
                                          f" [fused from {len(verdicts_by_atom[atom_id])} runs: "
                                          f"{','.join(verdicts_by_atom[atom_id])}]")[:2000]
+                    row_changed = True
                 elif part.get("status") in {"PASS", "FAIL"}:
                     # A run decided it but the runs disagreed: withdraw the verdict rather than
                     # publishing one of them.
                     part["status"] = "UNKNOWN"
                     part["judgment_completed"] = False
                     part["unknown_reason"] = fused.get("unknown_reason") or "repeat_disagreement"
-        return final, fused_report
+                    row_changed = True
+            criterion = by_criterion.get(row.get("criterion_id"))
+            if row_changed and criterion is not None:
+                try:
+                    rebuilt.append(atomic_scene.parent_row(criterion, row.get("diagnostics") or []))
+                except Exception:  # noqa: BLE001 - fall back to updated row if minimal diagnostic lacks fields
+                    rebuilt.append(row)
+            else:
+                rebuilt.append(row)
+        return rebuilt, fused_report
 
     if plan.buckets.get("state") and not skipped("state"):
         results, rep = await run_repeated("state", "scripted state assertion", recovery.recover,

@@ -85,9 +85,38 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
     valid = [verdict for verdict in accepted if verdict is not None]
     if not valid:
         raise InvalidAttempt("neither independent scene judgment completed")
-    for verdict in valid:
-        aggregate_verdict(verdict)
+    # Run host validation/isolation on each slot BEFORE majority voting so an invalid check
+    # (isolated to UNKNOWN/host_validation_rejected) can never be picked as the consensus winner
+    # over a valid sibling slot.
+    isolated_by_slot: list[dict[tuple, dict]] = []
+    for verdict in accepted:
+        if verdict is None:
+            isolated_by_slot.append({})
+            continue
+        slot_results = aggregate_verdict(verdict)
+        slot_map: dict[tuple, dict] = {}
+        for parent in slot_results or []:
+            for diag in parent.get("diagnostics") or []:
+                if atomic and diag.get("atom_id") is not None:
+                    dkey = (diag.get("scenario_id"), diag.get("atom_id"), diag.get("case_id"))
+                    slot_map[dkey] = diag
+        isolated_by_slot.append(slot_map)
     indexed = [_checks(verdict, atomic) for verdict in accepted]
+    if atomic:
+        for slot_idx, checks in enumerate(indexed):
+            slot_diags = isolated_by_slot[slot_idx]
+            for key, raw_check in list(checks.items()):
+                diag = slot_diags.get(key)
+                if (diag is not None and diag.get("status") == "UNKNOWN"
+                        and diag.get("unknown_reason") == "host_validation_rejected"):
+                    checks[key] = {
+                        "atom_id": key[1],
+                        "case_id": key[2],
+                        "status": "UNKNOWN",
+                        "unknown_reason": "host_validation_rejected",
+                        "reasoning": diag.get("reasoning") or "Host validation rejected this judgment.",
+                        "evidence_refs": [],
+                    }
     merged = deepcopy(valid[0])
     expected = len(accepted)
     merged["host_fusion"] = {"policy": "majority_of_independent_judgments" if expected > 2 else "two_independent_judgments",

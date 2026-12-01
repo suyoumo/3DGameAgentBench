@@ -547,18 +547,24 @@ class AdaptiveCapture:
 
     async def _send(self, directory, step, record, save, prompt=PROMPT):
         """One decision's request, resent only after a failed send; every send is retained."""
+        import os as _os
         name = f"acquire-{step:04d}"
+        try:
+            min_timeout_s = max(0, int(_os.environ.get("ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S", "0") or 0))
+        except ValueError:
+            min_timeout_s = 0
+        effective_timeout_s = max(self.policy.decision_timeout_s, min_timeout_s)
 
         def decide(check_dispatch=None):
             async def send():
                 if check_dispatch is not None:
                     check_dispatch()
                 return await self.model_call(directory, prompt, name, self.policy.harness_id,
-                                             self.policy.decision_timeout_s, data_only=True,
+                                             effective_timeout_s, data_only=True,
                                              data_images=[directory / "observation.png"])
             return self.timing.run(
                 "adaptive decision", send,
-                limit_ms=self.policy.decision_timeout_s * 1000)
+                limit_ms=effective_timeout_s * 1000)
 
         for attempt in range(1, DECISION_SEND_ATTEMPTS + 1):
             sent = set(directory.glob("invocations/*"))

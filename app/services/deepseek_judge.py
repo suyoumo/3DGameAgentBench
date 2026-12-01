@@ -623,6 +623,10 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
             time.sleep(record["retry_delay_seconds"])
 
 
+_TRANSPORT_IMAGE_CACHE: dict[tuple[str, int, str], tuple[bytes, str, dict]] = {}
+_TRANSPORT_IMAGE_CACHE_MAX = 128
+
+
 def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple[bytes, str, dict]:
     """Optionally downscale oversized screenshots for VLM transport (A2Z-GameSpec-Bench 640px).
 
@@ -632,6 +636,10 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
     mime = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
     if not max_width or max_width <= 0:
         return raw, mime, {}
+    cache_key = (hashlib.sha256(raw).hexdigest(), max_width, mime)
+    cached = _TRANSPORT_IMAGE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached[0], cached[1], dict(cached[2])
     try:
         from PIL import Image
     except ImportError:
@@ -640,20 +648,26 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
         with Image.open(io.BytesIO(raw)) as img:
             width, height = img.size
             if width <= max_width:
-                return raw, mime, {}
-            new_height = max(1, int(round(height * (max_width / width))))
-            resized = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            if mime == "image/jpeg":
-                resized.convert("RGB").save(buf, format="JPEG", quality=85)
+                result = (raw, mime, {})
             else:
-                resized.save(buf, format="PNG", optimize=True)
-            wire = buf.getvalue()
-            if len(wire) >= len(raw):
-                return raw, mime, {}
-            return wire, mime, {"transport_resized": True, "transport_width": max_width,
-                                "transport_height": new_height, "transport_bytes": len(wire),
-                                "original_bytes": len(raw)}
+                new_height = max(1, int(round(height * (max_width / width))))
+                resized = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                if mime == "image/jpeg":
+                    resized.convert("RGB").save(buf, format="JPEG", quality=85)
+                else:
+                    resized.save(buf, format="PNG", optimize=True)
+                wire = buf.getvalue()
+                if len(wire) >= len(raw):
+                    result = (raw, mime, {})
+                else:
+                    result = (wire, mime, {"transport_resized": True, "transport_width": max_width,
+                                           "transport_height": new_height, "transport_bytes": len(wire),
+                                           "original_bytes": len(raw)})
+            if len(_TRANSPORT_IMAGE_CACHE) >= _TRANSPORT_IMAGE_CACHE_MAX:
+                _TRANSPORT_IMAGE_CACHE.pop(next(iter(_TRANSPORT_IMAGE_CACHE)))
+            _TRANSPORT_IMAGE_CACHE[cache_key] = result
+            return result[0], result[1], dict(result[2])
     except Exception:  # noqa: BLE001 - never break a valid image over optional resize
         return raw, mime, {}
 

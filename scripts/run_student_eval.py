@@ -214,6 +214,8 @@ def build_runtime_env(
     env.setdefault("ARENA_JUDGE_PROMPT_CACHE", "true")
     env.setdefault("ARENA_LEAN_ATOM_CONCURRENCY", "2")
     env.setdefault("ARENA_SKIP_REVIEW_FOR_NATIVE_ONLY_PLAN", "true")
+    env.setdefault("ARENA_MAX_CONCURRENT_BROWSERS", "1")
+    env.setdefault("ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S", "90")
     # Respect ~/.codex/config.toml when the teammate configured a custom provider and did not
     # supply an explicit ARENA_CODEX_BASE_URL override.
     if not env.get("ARENA_CODEX_BASE_URL") and "ARENA_CODEX_USE_USER_CONFIG" not in env:

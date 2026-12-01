@@ -35,6 +35,9 @@ async def _sleep(seconds):  # Indirection so tests can patch time away.
     await asyncio.sleep(seconds)
 
 
+_DEFAULT_SLEEP = _sleep
+
+
 _MONTHS = {name: index for index, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 
@@ -165,4 +168,8 @@ async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, o
                 ledger.append(entry)
             if on_wait is not None:
                 await on_wait(entry)
-            await _sleep(delay)
+            actual_delay = delay
+            if _sleep is _DEFAULT_SLEEP and delay > 0:
+                import random as _random
+                actual_delay = round(delay * _random.uniform(0.85, 1.15), 2)
+            await _sleep(actual_delay)

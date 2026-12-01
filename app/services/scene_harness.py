@@ -120,11 +120,52 @@ DETERMINISTIC_CAPTURE_MARKERS = (
     "Keyboard.down: Unknown key",
 )
 
+_TERMINAL_TIMEOUT_RE = re.compile(
+    r'"(?:phase|state|status|mode)"\s*:\s*"(?:gameover|game_over|failed|ended|victory|win|lost|dead|defeat)"'
+    r'|"(?:gameOver|game_over|isGameOver)"\s*:\s*true',
+    re.IGNORECASE,
+)
+
 
 def deterministic_capture_failure(error) -> bool:
     """True when re-executing the accepted plan cannot plausibly change this outcome."""
     text = str(getattr(error, "detail", None) or error)
-    return any(marker in text for marker in DETERMINISTIC_CAPTURE_MARKERS)
+    if any(marker in text for marker in DETERMINISTIC_CAPTURE_MARKERS):
+        return True
+    if "acquisition timed out" in text and _TERMINAL_TIMEOUT_RE.search(text):
+        return True
+    return False
+
+
+_BROWSER_SEMAPHORES: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+@asynccontextmanager
+async def _browser_concurrency_slot():
+    """Serialize concurrent Playwright browser captures within the same Arena server process.
+
+    Controlled by ARENA_MAX_CONCURRENT_BROWSERS (default 1; <=0 disables gating). Keeps LLM
+    build/review/judgment calls fully concurrent while preventing multi-worker Chromium GPU/CPU
+    contention from causing 30s CDP driver_operation_timeout failures.
+    """
+    raw = os.environ.get("ARENA_MAX_CONCURRENT_BROWSERS", "1").strip()
+    try:
+        limit = int(raw)
+    except ValueError:
+        limit = 1
+    if limit <= 0:
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    key = (id(loop), limit)
+    sem = _BROWSER_SEMAPHORES.get(key)
+    if sem is None:
+        if len(_BROWSER_SEMAPHORES) > 16:
+            _BROWSER_SEMAPHORES.clear()
+        sem = asyncio.Semaphore(limit)
+        _BROWSER_SEMAPHORES[key] = sem
+    async with sem:
+        yield
 
 
 class DeterministicCaptureFailure(TaskCaptureFailure):
@@ -2709,13 +2750,14 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
 
     @asynccontextmanager
     async def managed_playwright():
-        pw = await async_playwright().start()
-        try:
-            yield pw
-        finally:
-            had_error, previous_count = sys.exc_info()[0] is not None, len(cleanup_errors)
-            await cleanup("playwright.stop", pw.stop)
-            require_clean_exit(previous_count, had_error)
+        async with _browser_concurrency_slot():
+            pw = await async_playwright().start()
+            try:
+                yield pw
+            finally:
+                had_error, previous_count = sys.exc_info()[0] is not None, len(cleanup_errors)
+                await cleanup("playwright.stop", pw.stop)
+                require_clean_exit(previous_count, had_error)
 
     try:
         async with managed_playwright() as pw:
