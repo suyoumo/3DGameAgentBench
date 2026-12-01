@@ -200,6 +200,57 @@ def test_agent_loop_remaining_timeout_respects_wall_clock_deadline():
     assert rem is not None and 0 < rem <= 25.0
 
 
+def test_lean_agent_verdicts_pass_attach_evidence_contracts_without_discarding(tmp_path, monkeypatch):
+    """End-to-end guard against the real production failure:
+    `ValueError: accepted PASS/FAIL requires evidence references`
+    when recover_state_agent / recover_f3 / recover_visual_agent published evidence_refs=[].
+    """
+    from app.services.evidence_contract import attach_evidence_contracts
+
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"png")
+    plan_path = tmp_path / "plan.json"
+    runtime_path = tmp_path / "runtime.json"
+    plan_path.write_text("{}", encoding="utf-8")
+    runtime_path.write_text("[]", encoding="utf-8")
+
+    spec = specification(cases=["only"], visual=True)
+    spec["detailed_rubrics"]["rubrics"][0]["atoms"][0]["contract"]["evidence"] = [{"kind": "image"}]
+    rows = judged_rows(spec, ["UNKNOWN", "PASS"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "needs_visual"
+
+    async def fake_run_agent(**kwargs):
+        return {
+            "status": "PASS", "claim": "ok", "cites": ["L1"],
+            "substantiated": True, "unsubstantiated_because": None,
+            "turns": 2, "wall_budget_exceeded": False,
+            "ledger": {"entries": [{"id": "L1", "kind": "screenshot",
+                                    "payload": {"path": str(shot), "caption": "ok"}}]},
+            "transcript": [],
+        }
+
+    async def agree_judge(messages, harness_id, timeout, images=None):
+        return {"answer": "yes", "what_is_visible": "visible", "confidence": "high"}
+
+    monkeypatch.setattr("app.services.lean_assertion.agent_loop.run_agent", fake_run_agent)
+    merged, _ = asyncio.run(recovery.recover_f3(
+        results=rows, specification=spec, criteria=criteria(spec),
+        source=tmp_path, entry="index.html", task_prompt="T",
+        model_call=agree_judge, harness_id="exp", judge_harness_id="codex+gpt-6.1-terra@xhigh"))
+
+    # Must attach and validate cleanly without raising ValueError!
+    meta = attach_evidence_contracts(
+        merged, work=tmp_path, harness_id="codex+gpt-6.1-terra@xhigh",
+        spec_sha256="a" * 64, source_hashes={"index.html": "b" * 64},
+        plan_path=plan_path, runtime_path=runtime_path)
+    assert meta["evidence_contract_version"]
+    diag0 = merged[0]["diagnostics"][0]
+    assert diag0["status"] == "PASS"
+    assert diag0["evidence_contract"]["evidence_method"] == "lean_channel"
+    assert diag0["evidence_contract"]["admission_status"] == "accepted"
+    assert diag0["evidence_contract"]["evidence_refs"]
+
+
 def test_student_slices_relocate_rewrites_machine_specific_roots(tmp_path):
     spec_root = tmp_path / "specs"
     runs_root = tmp_path / "local_runs"
