@@ -29,6 +29,32 @@ from copy import deepcopy
 STATE_ROUTE_REASONS = frozenset({"unplannable_adapter_route", "unplannable_capacity",
                                  "insufficient_evidence", "state_field_missing"})
 
+# The one status a channel may also pick up. The general flow publishes a case the builder's last
+# round simply never planned as BLOCKED_ADAPTER -- not UNKNOWN -- so every "UNKNOWN only" filter in
+# this package skipped exactly the largest hole in the corpus: measured on one 6-task batch, 157 of
+# 267 parents (59%) were blocked this way, against 88 undiscover and 22 actually judged. The status
+# stays BLOCKED_ADAPTER in the published row (the host did withhold it); what changes is that a
+# channel now gets the chance to execute that case before the parent is written off.
+CHANNEL_STATUSES = frozenset({"UNKNOWN", "BLOCKED_ADAPTER"})
+
+
+def _is_unplanned_by_builder(part) -> bool:
+    """A BLOCKED_ADAPTER this package may retry, as opposed to a host-withheld adapter defect.
+
+    Only the case whose own diagnostic says the builder never planned it qualifies. An adapter the
+    host refused for safety keeps its row and is not handed to a channel -- re-running a scene the
+    host judged unsafe is not a recovery.
+    """
+    return part.get("unknown_reason") == "unplanned_by_builder"
+
+
+def channel_eligible(part) -> bool:
+    """Whether a lean channel may try to decide this atom case at all."""
+    status = part.get("status")
+    if status == "UNKNOWN":
+        return True
+    return status == "BLOCKED_ADAPTER" and _is_unplanned_by_builder(part)
+
 
 def candidates(results, *, reasons=STATE_ROUTE_REASONS):
     """Atom cases in ``results`` that a lean channel could still decide.
@@ -42,21 +68,27 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS):
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or part.get("status") != "UNKNOWN":
+            if atom_id is None or not channel_eligible(part):
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
             if reason in NOT_A_CHANNEL_GAP:
                 continue  # a judging outcome; a channel has nothing to add
-            route = route_for({"feasible": False, "infeasible_reason": reason})
+            if _is_unplanned_by_builder(part):
+                # No route was declared at all, so there is no infeasibility reason to route on:
+                # ask the router what the CONTRACT needs. That is the same question it answers for
+                # an atom whose builder-declared route was refused.
+                route = route_for({"feasible": False, "infeasible_reason": "unplannable_adapter_route"})
+            else:
+                route = route_for({"feasible": False, "infeasible_reason": reason})
             if not route["available"]:
                 continue
             # The state channel is what this pass runs; a reason that routes anywhere else is
             # reported in the summary instead of being run through the wrong channel.
             if route["channel"] != "F1_state_assertion":
                 continue
-            if reasons is not None and reason not in reasons:
+            if reasons is not None and reason not in reasons and not _is_unplanned_by_builder(part):
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, route))
@@ -126,9 +158,11 @@ def merge(results, decided, *, criteria):
             cases = by_atom.get(atom_id)
             if not cases:
                 continue
-            statuses = {part.get("status") for part in cases}
-            if statuses != {"UNKNOWN"}:
-                blocked_reason[atom_id] = "a case of this atom is already decided"
+            if not all(channel_eligible(part) for part in cases):
+                # A decided case (PASS/FAIL), or a case the host withheld for an adapter DEFECT.
+                # Both must keep their row: overwriting a decided case would erase a verdict, and
+                # re-running a scene the host refused for safety is not a recovery.
+                blocked_reason[atom_id] = "a case of this atom is already decided or withheld"
             elif len(cases) > 1:
                 blocked_reason[atom_id] = f"{len(cases)} frozen cases; the channel decides one"
             elif any(part.get("score_status") or part.get("score_exclusion_reason")
@@ -265,12 +299,13 @@ def arrival_candidates(results, *, reasons=ARRIVAL_REASONS):
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or part.get("status") != "UNKNOWN":
+            if atom_id is None or not channel_eligible(part):
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
-            if reason in NOT_A_CHANNEL_GAP or reason not in reasons:
+            if reason in NOT_A_CHANNEL_GAP or (reason not in reasons
+                                               and not _is_unplanned_by_builder(part)):
                 continue
             route = route_for({"feasible": False, "infeasible_reason": reason})
             if route["channel"] != "arrival" or not route["available"]:
@@ -480,12 +515,12 @@ def visual_candidates(results, *, reasons=VISUAL_REASONS):
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or part.get("status") != "UNKNOWN":
+            if atom_id is None or not channel_eligible(part):
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
-            if reason and reason not in reasons:
+            if reason and reason not in reasons and not _is_unplanned_by_builder(part):
                 continue
             out.append((row["criterion_id"], atom_id, case_id, part))
             seen.add((atom_id, case_id))
@@ -725,12 +760,12 @@ def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASON
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or part.get("status") != "UNKNOWN" or atom_id not in wanted:
+            if atom_id is None or not channel_eligible(part) or atom_id not in wanted:
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
-            if reason and reason not in reasons:
+            if reason and reason not in reasons and not _is_unplanned_by_builder(part):
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
@@ -847,12 +882,12 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS):
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or part.get("status") != "UNKNOWN" or atom_id not in wanted:
+            if atom_id is None or not channel_eligible(part) or atom_id not in wanted:
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
-            if reason and reason not in reasons:
+            if reason and reason not in reasons and not _is_unplanned_by_builder(part):
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))

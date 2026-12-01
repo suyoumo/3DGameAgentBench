@@ -179,9 +179,24 @@ def prepare(spec_path):
             load_input_file(spec_path, item, "prompt", inputs)
             load_input_file(spec_path, item, "criteria", inputs, json_file=True)
             load_input_file(spec_path, item, "rubric_specification", inputs, json_file=True)
-            load_input_file(spec_path, item, "rubric_candidate", inputs, json_file=True)
+            # Inline candidate and candidate-file are alternatives; load_input_file rejects both.
+            if "rubric_candidate" not in item:
+                load_input_file(spec_path, item, "rubric_candidate", inputs, json_file=True)
+            # The shard splitter names the file `rubric_candidate_file` (not the `<field>_file`
+            # convention), and all 2,132 shards of one real batch used it. Without this the
+            # request carried no frozen specification and every POST answered 400
+            # "An evaluator fingerprint requires a frozen scene specification".
+            if "rubric_candidate" not in item and item.get("rubric_candidate_file"):
+                name = item.pop("rubric_candidate_file")
+                source = (spec_path.parent / name).resolve()
+                item["rubric_candidate"] = json.loads(source.read_text(encoding="utf-8-sig"))
+                inputs[str(source)] = digest(source)
             if "rubric_candidate" in item and "rubric_specification" in item:
-                raise ValueError("Supply either a rubric candidate or a frozen specification")
+                # Once the candidate has been reviewed, both keys are present in the trajectory:
+                # the candidate is the input and the specification is its result. Rejecting that
+                # state made a resumed run refuse its own published artifact. The specification
+                # wins, because it is the frozen one the evaluation is bound to.
+                item.pop("rubric_candidate", None)
             for history in item.get("history", []):
                 load_input_file(spec_path, history, "prompt", inputs)
                 load_input_file(spec_path, history, "criteria", inputs, json_file=True)
