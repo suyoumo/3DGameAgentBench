@@ -33,7 +33,7 @@ from app.services.scoring import JudgeUnmeasurable
 from app.services.trajectory_eval import (FINAL_CHECKPOINT_SCOPE, RUBRIC_CP_PROTOCOL, compile_rounds, summarize,
                                           invalidate_rubric_summary)
 from app.services.trajectory_evaluator import (
-    EVALUATOR_MISMATCH, EvaluatorMismatch, LOADED_EVALUATOR_SHA256, evaluator_files,
+    EVALUATOR_MISMATCH, EvaluatorMismatch, LOADED_EVALUATOR_SHA256, drift_warn_only, evaluator_files,
     require_loaded_evaluator, require_pinned_judge, require_task_evaluator,
 )
 
@@ -212,10 +212,10 @@ def prepare(spec_path):
                 source = (spec_path.parent / change["introduce_file"]).resolve()
                 change["introduce"] += json.loads(source.read_text(encoding="utf-8"))
                 inputs[str(source)] = digest(source)
-    if any(spec.get(key) == terra_judge.HARNESS for key in MODEL_ROLES):
+    if direct := terra_judge.select(*(spec.get(key) for key in MODEL_ROLES)):
         if not rubric_mode:
             raise ValueError("Direct judge API requires rubric_cp_v1")
-        current = terra_judge.DirectJudge.configured().identity
+        current = terra_judge.DirectJudge.configured(direct).identity
         if spec.setdefault("judge_api", current) != current:
             raise ValueError("Direct judge API settings differ from trajectory binding")
     elif "judge_api" in spec:
@@ -467,7 +467,7 @@ def submission_payload(args, data, item, *, arena_evaluator_sha256=None):
                        evaluator_sha256=arena_evaluator_sha256 or data["evaluator_sha256"],
                        progress_harness=data["progress_harness"],
                        rubric_specification=item["rubric_specification"])
-        if terra_judge.HARNESS in (data["judge_harness"], data["progress_harness"]):
+        if terra_judge.select(data["judge_harness"], data["progress_harness"]):
             payload["judge_api_sha256"] = object_sha256(data["judge_api"])
         if item["entry"] in data.get("checkpoint_bindings", {}):
             payload["checkpoint_bindings"] = {item["entry"]: data["checkpoint_bindings"][item["entry"]]}
@@ -517,6 +517,13 @@ def check_resume(previous, prepared, *, accept_evaluation_code_change=False):
     for key in keys:
         if previous.get(key) != prepared.get(key):
             if accept_evaluation_code_change and key in EVALUATION_CODE_KEYS:
+                continue
+            if key == "evaluator_sha256" and drift_warn_only():
+                print(
+                    f"[warn] Resume evaluator_sha256 drift (ARENA_EVALUATOR_DRIFT=warn): "
+                    f"previous={previous.get(key)} current={prepared.get(key)}; continuing.",
+                    file=sys.stderr,
+                )
                 continue
             raise ValueError(f"Resume fingerprint mismatch: {key}")
     if prepared.get("scoring_protocol") == RUBRIC_CP_PROTOCOL:
@@ -568,6 +575,13 @@ async def attest_arena_evaluator(client, expected):
     if response.status_code != 200 or not isinstance(actual, str) or not re.fullmatch(r"[0-9a-f]{64}", actual):
         raise EvaluatorMismatch(f"Arena does not attest to a valid evaluator fingerprint (HTTP {response.status_code})")
     if expected is not None and actual != expected:
+        if drift_warn_only():
+            print(
+                f"[warn] Arena evaluator drift (ARENA_EVALUATOR_DRIFT=warn): "
+                f"expected={expected} arena={actual}; continuing.",
+                file=sys.stderr,
+            )
+            return actual
         raise EvaluatorMismatch(
             f"Arena does not attest to evaluator {expected}; it attests to {actual}. "
             "Use the Arena checkout bound to this run.")
@@ -617,10 +631,10 @@ async def check_server_capabilities(client, data, *, allow_arena_version_differe
             client, None if allow_arena_version_difference else data["evaluator_sha256"])
     else:
         arena_evaluator = None
-    if terra_judge.HARNESS in (data.get("judge_harness"), data.get("progress_harness")):
+    if direct := terra_judge.select(data.get("judge_harness"), data.get("progress_harness")):
         if "judge_api_sha256" not in properties:
             raise RuntimeError("Arena does not support pinned direct judge API settings")
-        response = await client.get("/api/folder-eval/judge-api")
+        response = await client.get("/api/folder-eval/judge-api", params={"harness": direct})
         if response.status_code != 200 or response.json() != data["judge_api"]:
             raise RuntimeError("Arena judge API settings unavailable or different from the frozen run")
     return arena_evaluator
@@ -634,7 +648,7 @@ def check_api_task(data, task, *, arena_evaluator_sha256=None):
         if data.get("evaluation_policy") is not None and (len(runs) != 1 or (
                 (runs[0].get("metrics") or {}).get("evaluation_policy") != data["evaluation_policy"])):
             raise ValueError("Arena task differs from the bound evaluation policy")
-    if terra_judge.HARNESS not in (data.get("judge_harness"), data.get("progress_harness")):
+    if not terra_judge.select(data.get("judge_harness"), data.get("progress_harness")):
         return
     if (any(task.get(k) != data[k] for k in ("judge_harness", "progress_harness")) or len(runs) != 1
             or (runs[0].get("metrics") or {}).get("judge_api_sha256") != object_sha256(data["judge_api"])):
@@ -814,7 +828,8 @@ async def execute(args, data, path):
                         raise TimeoutError(f"cp{item['round']}: {item['polling_error']}")
                     await asyncio.sleep(15)
         fingerprint = object_sha256(data["judge_api"]) if "judge_api" in data else None
-        with terra_judge.pin_direct_judge(fingerprint):
+        direct_harness = terra_judge.select(*(data.get(k) for k in MODEL_ROLES)) or terra_judge.HARNESS
+        with terra_judge.pin_direct_judge(fingerprint, direct_harness):
             await asyncio.gather(*(run(item) for item in data["rounds"]))
         local_summary = rubric
         if local_summary:

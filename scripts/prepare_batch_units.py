@@ -17,10 +17,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from app.services.scene_harness import HARDBENCH_V5_XHIGH_JUDGE_HARNESS  # noqa: E402
 from scripts.prepare_final_only_shards import prepare as prepare_shards  # noqa: E402
 
 DEFAULT_MODELS = ("gpt6-astra", "claude-opus-55-1m", "claude-opus-5-1m")
-HARNESS = "deepseek-api+MiniMax-M3.1-Flash"
+HARNESS = HARDBENCH_V5_XHIGH_JUDGE_HARNESS
 
 
 def tasks(archive: Path) -> dict[str, Path]:

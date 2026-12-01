@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import HARNESS_PRESETS, settings
-from app.services.deepseek_judge import external_api_harness
 from app.services.rubric_decomposition.service import DEFAULT_HARNESS
 from app.database import get_db, async_session
 from app.models import EvalTask, ModelRun
@@ -19,6 +18,7 @@ from app.services.folder_eval import MAX_BYTES, folder_root, scan_folder, snapsh
 from app.services.orchestrator import LEGACY_OPT_IN
 from app.services.atomic_plugin import AtomicCaseStartPolicy, validate_case_policies
 from app.services import terra_judge
+from app.services.deepseek_judge import external_api_harness
 from app.services.judge_provenance import object_sha256
 from app.services.rubric_specification import validate_rubric_specification
 from app.services.rubric_decomposition import DecompositionRequest, decompose_rubrics
@@ -109,9 +109,9 @@ async def scan(req: ScanRequest):
 
 
 @router.get("/judge-api")
-async def judge_api():
+async def judge_api(harness: str = terra_judge.HARNESS):
     try:
-        return terra_judge.DirectJudge.configured().identity
+        return terra_judge.DirectJudge.configured(harness).identity
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
 
@@ -174,7 +174,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
         if "judge_harness" not in req.model_fields_set:
             req.judge_harness = HARDBENCH_V5_XHIGH_JUDGE_HARNESS if bound else DEFAULT_HARNESS
         if "progress_harness" not in req.model_fields_set:
-            req.progress_harness = (req.judge_harness if bound or req.judge_harness == terra_judge.HARNESS
+            req.progress_harness = (req.judge_harness if bound or req.judge_harness in terra_judge.HARNESSES
                                     else req.judge_harness.removesuffix(CODEX_XHIGH_SUFFIX))
         if "judge_model" not in req.model_fields_set:
             req.judge_model = req.judge_harness
@@ -196,36 +196,40 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
                 validate_case_policies(specification, binding.case_policies)
             except (ValueError, TypeError) as error:
                 raise HTTPException(400, str(error)) from error
-    direct = terra_judge.HARNESS in (req.judge_harness, req.progress_harness)
+    try:
+        direct = terra_judge.select(req.judge_harness, req.progress_harness)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
     if direct:
         if not req.scene_harness or specification is None:
             raise HTTPException(400, "Direct judge API requires a frozen scene specification")
-        if req.judge_api_sha256 != object_sha256(await judge_api()):
+        if req.judge_api_sha256 != object_sha256(await judge_api(direct)):
             raise HTTPException(400, "Direct judge API settings do not match the submitted fingerprint")
     elif req.judge_api_sha256 is not None:
         raise HTTPException(400, "Unexpected judge API fingerprint")
     # The scene path accepts the same vetted direct-API judges the runner's own preflight does.
     # Without this, a MiniMax/GLM/Kimi lane passed the runner and then answered
     # 400 "Unknown judge harness" at submission -- the fourth separate allow-list in the chain.
-    scene_judge = (req.judge_harness == terra_judge.HARNESS
+    # HARNESSES (not == HARNESS) so every pinned direct profile is accepted, not only Terra.
+    scene_judge = (req.judge_harness in terra_judge.HARNESSES
                    or external_api_harness(req.judge_harness)
                    or scene_codex_model(req.judge_harness, allow_xhigh=True))
     if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and scene_judge):
         raise HTTPException(400, "Unknown judge harness")
     if req.scene_harness and not scene_judge:
-        raise HTTPException(400, "自动场景准备需要选择 Codex judge 或直连 Terra @xhigh。")
+        raise HTTPException(400, "自动场景准备需要选择 Codex judge、直连 Terra/Kimi @xhigh 或已校验的外部 API judge。")
     if req.decompose_rubrics and req.judge_harness.endswith(CODEX_XHIGH_SUFFIX):
         raise HTTPException(400, "@xhigh requires a separately frozen rubric specification")
     if req.progress_harness is not None:
         if scoring_mode != "scene_harness":
             raise HTTPException(400, "进度控制模型仅用于 scene_harness 自动场景准备。")
-        progress_model = (req.progress_harness == terra_judge.HARNESS
+        progress_model = (req.progress_harness in terra_judge.HARNESSES
                           or external_api_harness(req.progress_harness)
                           or scene_codex_model(req.progress_harness, allow_xhigh=True))
         if not progress_model and req.progress_harness not in HARNESS_PRESETS:
             raise HTTPException(400, "Unknown progress harness")
         if not progress_model:
-            raise HTTPException(400, "进度控制需要选择 Codex harness 或直连 Terra @xhigh。")
+            raise HTTPException(400, "进度控制需要选择 Codex harness、直连 Terra/Kimi @xhigh 或已校验的外部 API judge。")
     if len({c.id for c in req.criteria}) != len(req.criteria):
         raise HTTPException(400, "评分标准 ID 不能重复。")
     policy = None
