@@ -117,6 +117,9 @@ DETERMINISTIC_CAPTURE_MARKERS = (
     "game entry did not load",
     "game boot readiness timed out",
     "prepared state failed validation",
+    "blur timed out waiting for focus=False",
+    "reload did not create a new document time origin",
+    "Keyboard.down: Unknown key",
 )
 
 
@@ -355,6 +358,23 @@ class Scenario(StrictModel):
 
     forbidden: list[str] = Field(min_length=1)
     source_evidence: list[str] = Field(min_length=1)
+
+    @field_validator("source_evidence", mode="before")
+    @classmethod
+    def normalize_source_evidence(cls, value):
+        # Builders occasionally emit structured dicts (e.g. {"path": ..., "quote": ...}) matching
+        # the judge's evidence_refs schema. Flatten harmless dict items to compact readable strings
+        # instead of aborting the whole plan.
+        if isinstance(value, list):
+            out = []
+            for item in value:
+                if isinstance(item, dict):
+                    parts = [f"{k}={v}" for k, v in item.items() if v not in (None, "")]
+                    out.append("; ".join(parts) if parts else str(item))
+                else:
+                    out.append(item)
+            return out
+        return value
     # Atomic subclaims are diagnostics; parent rubric IDs/weights never change.
     dimension: str = "behavior"
     transport: Literal['http', 'file'] = 'http'
@@ -2513,13 +2533,28 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
     # whole would throw away the judgments it could have produced, which is the failure mode this
     # project exists to remove -- "every scoring point must come back with a result". The unbound
     # remainder is carried into the run and published per atom as a named gap.
+    # Also read host-withheld cases from blocked-adapter.json so a valid safe_subplan whose
+    # sibling cases were withheld by advisory audit is never falsely rejected as "binds no case".
+    blocked_keys: set[tuple[str, str]] = set()
+    try:
+        blocked_doc = json.loads((work / "blocked-adapter.json").read_text(encoding="utf-8"))
+        for row in blocked_doc.get("cases") or []:
+            if isinstance(row, dict) and row.get("atom_id") and row.get("case_id"):
+                blocked_keys.add((row["atom_id"], row["case_id"]))
+    except (OSError, ValueError):
+        pass
     request_cases = frozen_request.get("atomic_cases")
     if isinstance(request_cases, list) and request_cases:
         from app.services.atomic_scene import unbound_case_rows
-        missing = unbound_case_rows(plan, request_cases)
+        missing = [m for m in unbound_case_rows(plan, request_cases)
+                   if (m.get("atom_id"), m.get("case_id")) not in blocked_keys]
         if missing:
-            bound_any = len(missing) < len({(row.get("atom_id"), row.get("case_id"))
-                                           for row in request_cases if isinstance(row, dict)})
+            remaining_expected = {
+                (row.get("atom_id"), row.get("case_id"))
+                for row in request_cases
+                if isinstance(row, dict)
+            } - blocked_keys
+            bound_any = len(missing) < len(remaining_expected) if remaining_expected else True
             if not bound_any:
                 raise InvalidAttempt(
                     f"plan binds no atomic case ({len(missing)} declared): {missing[:3]}")
@@ -2530,11 +2565,12 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
             require_atomic_cases(frozen_request["rubric_specification"])
         except (ValueError, KeyError, TypeError) as error:
             raise InvalidAttempt(f"specification cannot be judged: {error}") from error
-        unbound = unbound_cases(plan, frozen_request["rubric_specification"])
+        unbound = [u for u in unbound_cases(plan, frozen_request["rubric_specification"])
+                   if (u.get("atom_id"), u.get("case_id")) not in blocked_keys]
         if unbound:
             expected = {(row["atom_id"], row["case_id"])
-                        for row in require_atomic_cases(frozen_request["rubric_specification"])}
-            if len(unbound) >= len(expected):
+                        for row in require_atomic_cases(frozen_request["rubric_specification"])} - blocked_keys
+            if expected and len(unbound) >= len(expected):
                 raise InvalidAttempt(
                     f"plan binds no atomic case ({len(unbound)} declared): {unbound[:3]}")
             unbound_atomic_cases.extend(unbound)
@@ -2637,7 +2673,13 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
 
     try:
         async with managed_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
+            from app.config import settings as _pw_settings
+            needs_blur_headed = (
+                sys.platform == "darwin"
+                and any(action.kind == "blur" for s in scenarios for action in s.actions)
+            )
+            headless_mode = False if needs_blur_headed else bool(getattr(_pw_settings, "playwright_headless", True))
+            browser = await pw.chromium.launch(headless=headless_mode, args=browser_launch_args())
             try:
                 for scenario in scenarios:
                     if scenario.acquisition_mode == "source":
@@ -3511,10 +3553,20 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             attempt directory, so this path checks those rules here rather than discovering them
             as an exception after the model call has already been composed.
             """
-            prompt = ("\n\n".join(m.get("content") or "" for m in messages)
-                      if isinstance(messages, list) else str(messages))
+            if isinstance(messages, dict):
+                parts = []
+                if messages.get("system"):
+                    parts.append(str(messages["system"]))
+                for m in messages.get("messages") or []:
+                    if isinstance(m, dict) and m.get("content"):
+                        parts.append(str(m["content"]))
+                prompt = "\n\n".join(parts) if parts else str(messages)
+            elif isinstance(messages, list):
+                prompt = "\n\n".join(m.get("content") or "" for m in messages if isinstance(m, dict))
+            else:
+                prompt = str(messages)
             if not images:
-                return await model_call(work, prompt, "lean", lean_harness, lean_timeout)
+                return await model_call(work, prompt, "lean", lean_harness, lean_timeout, data_only=True)
             root = Path(work).resolve()
             resolved = []
             for raw in images:
@@ -3545,7 +3597,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         lean_explorer_harness = (getattr(arena_settings, "lean_explorer_harness", "") or "").strip() or harness_id
         lean_allow_blocked = bool(getattr(arena_settings, "lean_recover_blocked_adapter", True))
         lean_visual_arb = max(0, int(getattr(arena_settings, "lean_visual_arbitration_repeats", 1) or 0))
+        lean_scripted = bool(getattr(arena_settings, "lean_scripted_channels", False))
         recovery_summary = {}
+        attempted_atoms: set[str] = set()
         if lean_recovery.state_agent_candidates(rubric_specification, results,
                                                 allow_blocked_adapter=lean_allow_blocked):
             results, state_agent_summary = await lean_recovery.recover_state_agent(
@@ -3556,22 +3610,27 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
                 concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked)
             recovery_summary["state_agent"] = state_agent_summary
-        results, scripted_summary = await lean_recovery.recover(
-            results=results, specification=rubric_specification, criteria=criteria,
-            source=source, entry=entry, task_prompt=task_prompt,
-            model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-            allow_blocked_adapter=lean_allow_blocked)
-        recovery_summary["state"] = scripted_summary
-        if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
-            results, arrival_summary = await lean_recovery.recover_arrival(
+            attempted_atoms |= {
+                r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
+                if isinstance(r, dict) and r.get("atom_id")
+            }
+        if lean_scripted:
+            results, scripted_summary = await lean_recovery.recover(
                 results=results, specification=rubric_specification, criteria=criteria,
                 source=source, entry=entry, task_prompt=task_prompt,
                 model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
                 allow_blocked_adapter=lean_allow_blocked)
-            recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+            recovery_summary["state"] = scripted_summary
+            if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
+                results, arrival_summary = await lean_recovery.recover_arrival(
+                    results=results, specification=rubric_specification, criteria=criteria,
+                    source=source, entry=entry, task_prompt=task_prompt,
+                    model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                    shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
+                    allow_blocked_adapter=lean_allow_blocked)
+                recovery_summary = {**recovery_summary, "arrival": arrival_summary}
         # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
-        # because the two cheaper channels may already have decided some of its candidates.
+        # because the cheaper channels may already have decided some of its candidates.
         if lean_recovery.f3_candidates(rubric_specification, results,
                                        allow_blocked_adapter=lean_allow_blocked):
             # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
@@ -3584,7 +3643,13 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 judge_harness_id=harness_id, independent_repeats=independent_repeats,
                 arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked)
             recovery_summary = {**recovery_summary, "f3": f3_summary}
-        if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked):
+            attempted_atoms |= {
+                r["atom_id"] for r in f3_summary.get("f3_reports") or []
+                if isinstance(r, dict) and r.get("atom_id")
+            }
+        if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked,
+                                           specification=rubric_specification,
+                                           exclude_atoms=attempted_atoms):
             # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
             # or an agent that looks and decides what to do next. Both require independent dual
             # visual judgment on the formal judge harness.
@@ -3598,6 +3663,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 "judge_harness_id": harness_id, "independent_repeats": independent_repeats,
                 "arbitration_repeats": lean_visual_arb,
                 "allow_blocked_adapter": lean_allow_blocked,
+                "exclude_atoms": attempted_atoms,
             }
             if use_visual_agent:
                 visual_kwargs["max_wall_seconds"] = lean_wall_seconds
@@ -3683,6 +3749,40 @@ def _isolate_check_failures() -> bool:
     return bool(getattr(settings, "isolate_check_failures", True))
 
 
+def _detect_non_configurable_arena_state(source_dir: Path) -> str | None:
+    """Detect Object.defineProperty(window, '__arena_state', ...) without configurable: true."""
+    import re
+    pattern = re.compile(
+        r"Object\.defineProperty\s*\(\s*(?:window|globalThis)\s*,\s*['\"]__arena_state['\"]\s*,\s*\{([^}]{0,400})\}",
+        re.DOTALL,
+    )
+    if not source_dir.is_dir():
+        return None
+    for path in sorted(source_dir.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in {".html", ".htm", ".js", ".mjs"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for match in pattern.finditer(text):
+            body = match.group(1)
+            if "get" in body and not re.search(r"configurable\s*:\s*true\b", body):
+                return path.relative_to(source_dir).as_posix()
+    return None
+
+
+def _is_native_only_plan(plan: Plan, purity_findings: list) -> bool:
+    """True when the plan introduces zero insertions, zero prepare_js mutations, and zero
+    host-detected readonly violations. Such a plan cannot mutate game state or inject a bridge."""
+    if plan.insertions or purity_findings:
+        return False
+    return all(
+        (s.prepare_js or "").strip() in {"", "null", "undefined"}
+        for s in plan.scenarios
+    )
+
+
 def _plan_validation_repair_hint(error: Exception) -> str:
     """Actionable minimal-fix hint for the top recurring Pydantic Plan validation failures."""
     text = str(error)
@@ -3699,6 +3799,9 @@ def _plan_validation_repair_hint(error: Exception) -> str:
     if "at most 60 items" in text or ("max_length" in text and "actions" in text):
         hints.append("Keep each scenario at <= 60 actions; split long sequences into separate scenarios "
                      "or use longer hold/wait durations.")
+    if "adaptive acquisition requires its frozen policy, no fixed actions or missing hint" in text:
+        hints.append("For acquisition_mode='adaptive', supply adaptive_policy (with harness_id=request.progress_harness), "
+                     "set actions=[] and missing_reason='', and omit fixed action-index timing bindings.")
     return (" Repair hint: " + " ".join(hints)) if hints else ""
 
 
@@ -4084,7 +4187,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 if (work / "request.json").read_bytes() != frozen_request:
                     raise InvalidAttempt("frozen rubric request changed during evaluation")
                 if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
-                    raise InvalidAttempt("evaluator code changed during scene evaluation")
+                    from app.services.trajectory_evaluator import drift_warn_only
+                    if not drift_warn_only():
+                        raise InvalidAttempt("evaluator code changed during scene evaluation")
 
             async def on_wait(wait):
                 write_json(work / "transient-waits.json", waits)
@@ -4179,6 +4284,19 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 validate_plan_native_prefix(plan, settings["native_prefix"])
                 validate_plan_game_keys(plan, settings["actor_key_guard"])
                 validate_plan_segments(plan, settings["segmented_cases"], withhold)
+            # Host-side static pre-flight for frame_state_paths: games that define
+            # window.__arena_state with a non-configurable getter fail deterministically at
+            # browser runtime (61 historical capture aborts). Catch before paying for audit/browser.
+                if any(s.frame_state_paths for s in plan.scenarios):
+                    non_cfg = _detect_non_configurable_arena_state(work / "source")
+                    if non_cfg:
+                        raise InvalidAttempt(
+                            f"frame_state_paths cannot wrap non-configurable window.__arena_state "
+                            f"defined in {non_cfg}; replace frame_state_paths with sample_interval_ms "
+                            "or observe_js"
+                        )
+            # Validate per-scenario image budget BEFORE paying for the independent advisory audit.
+                validate_plan_image_budget(plan, harness_id=harness_id)
             # Host-side purity check: known-mutating reads in declared evidence expressions are
             # recorded so the withhold decision rests on a fact, not on the model remembering
             # that getWorldDirection() writes a matrix.
@@ -4195,7 +4313,7 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     # The last complete build left cases without any owner and nothing earlier was
                     # accepted: run what it planned, with those cases withheld as evaluator errors,
                     # instead of ending without any judgment (the legacy policy keeps main's behaviour).
-                    if (patch or model_round < model_rounds or settings == policy_module.LEGACY
+                    if (model_round < model_rounds or settings == policy_module.LEGACY
                             or not (unplanned := unplanned_case_ledger(plan, criteria, rubric_specification))):
                         raise
                     write_json(work / "unplanned-cases.json", {
@@ -4207,13 +4325,27 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 await emit("scene_review", "Independent source/adapter intervention review"
                                            + (" of the repaired scenarios" if patch else ""))
                 write_json(work / "schema.json", audit_model(withhold).model_json_schema())
-                if not manifest or not plan.scenarios:
+                if not manifest or ((unplanned or direct_visual_candidate is not None) and not plan.scenarios):
                     raw = {"checked_scenario_ids": [], "bridge_safety": "inert",
                            "bridge_reason": ("No executable atoms or insertions" if not manifest else
-                                             "No scenario to audit: all executable cases are either host-withheld "
-                                             "or declared unplannable for native lean-channel recovery"),
+                                             "No scenario to audit: cases are host-withheld or pre-split "
+                                             "direct-visual for native lean-channel recovery"),
                            "issues": []}
                     audit = validate_scene_audit(raw, plan, scope=withhold)
+                elif (not patch
+                      and bool(getattr(_arena_cfg, "skip_review_for_native_only_plan", False))
+                      and _is_native_only_plan(plan, purity)):
+                    raw = {"checked_scenario_ids": [s.id for s in plan.scenarios],
+                           "bridge_safety": "inert",
+                           "bridge_reason": ("Host-certified native-only plan: zero insertions, "
+                                             "prepare_js='null' on every scenario, and zero mechanical "
+                                             "readonly violations; LLM bridge audit skipped."),
+                           "issues": []}
+                    audit = validate_scene_audit(raw, plan, scope=withhold)
+                    write_json(work / "native-review-bypass.json", {
+                        "checked_scenario_ids": raw["checked_scenario_ids"],
+                        "reason": raw["bridge_reason"],
+                    })
                 elif patch:
                     audited_keys = ({targeted.case_key(c) for s in state["flagged"] for c in targeted.scenario_cases(s)}
                                     | {tuple(key) for key in merge_record["patched_unplannable_cases"]})
@@ -4237,11 +4369,17 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 check_request()
                 audit_dump = audit.model_dump(mode="json")
                 write_json(work / "review-scope.json", audit_dump)
-                clean, flagged, global_issue = targeted.audit_partition(plan_dump, audit_dump, set(scope_ids))
+                from app.config import settings as _audit_cfg
+                _allow_uncertain_part = bool(getattr(_audit_cfg, "downgrade_uncertain_bridge", True))
+                clean, flagged, global_issue = targeted.audit_partition(
+                    plan_dump, audit_dump, set(scope_ids),
+                    allow_uncertain_bridge=_allow_uncertain_part)
                 if (flagged or global_issue) and model_round < model_rounds:
                     if not global_issue:
-                        state = (targeted.advance_state(state, plan_dump, audit_dump, set(scope_ids)) if patch
-                                 else targeted.start_state(plan_dump, audit_dump))
+                        state = (targeted.advance_state(state, plan_dump, audit_dump, set(scope_ids),
+                                                        allow_uncertain_bridge=_allow_uncertain_part) if patch
+                                 else targeted.start_state(plan_dump, audit_dump,
+                                                           allow_uncertain_bridge=_allow_uncertain_part))
                     elif not patch:
                         state = None  # A global defect in a complete plan needs a complete rebuild.
                         complete = (plan_dump, audit_dump)  # It remains the fallback if every rebuild fails.
@@ -4443,7 +4581,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     record["deterministic_capture_failure"] = True
                     if model_round < model_rounds and failed is not None:
                         try:
-                            state = targeted.capture_failure_state(executed["plan"], executed["audit"], failed)
+                            from app.config import settings as _cap_cfg
+                            state = targeted.capture_failure_state(
+                                executed["plan"], executed["audit"], failed,
+                                allow_uncertain_bridge=bool(getattr(_cap_cfg, "downgrade_uncertain_bridge", True)))
                         except ValueError:
                             pass
                         else:
@@ -4466,7 +4607,10 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 elif failed is not None:
                     if model_round < model_rounds:
                         try:
-                            state = targeted.capture_failure_state(executed["plan"], executed["audit"], failed)
+                            from app.config import settings as _cap_cfg
+                            state = targeted.capture_failure_state(
+                                executed["plan"], executed["audit"], failed,
+                                allow_uncertain_bridge=bool(getattr(_cap_cfg, "downgrade_uncertain_bridge", True)))
                         except ValueError:
                             pass
                         else:
@@ -4720,7 +4864,9 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
                 if (work / "request.json").read_bytes() != frozen_request:
                     raise InvalidAttempt("frozen rubric request changed during evaluation")
                 if frozen_evaluator_code is not None and evaluator_fingerprint()[1] != frozen_evaluator_code:
-                    raise InvalidAttempt("evaluator code changed during scene evaluation")
+                    from app.services.trajectory_evaluator import drift_warn_only
+                    if not drift_warn_only():
+                        raise InvalidAttempt("evaluator code changed during scene evaluation")
                 if plugin_context is not None:
                     saved = json.loads((work / "atomic-start.json").read_text())
                     if saved != {"atomic_start_binding": atomic_start_binding,

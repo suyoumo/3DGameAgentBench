@@ -263,6 +263,13 @@ class Settings(BaseSettings):
     # as pure_visual by presplit skips fixed-plan build/review gambling and routes straight to
     # native observing agent + independent dual visual judgment.
     lean_presplit_direct_visual: bool = False
+    # Enable legacy scripted state/arrival channels inside lean_route_recovery. Measured 0%
+    # decisive yield across 4 providers in production while adding extra browser cold-starts and
+    # LLM calls, so default False unless explicitly opted in.
+    lean_scripted_channels: bool = False
+    # Opt-in fast path: when a plan has zero insertions, zero prepare_js, and zero mechanical
+    # readonly violations, certify bridge_safety="inert" directly without an extra LLM review call.
+    skip_review_for_native_only_plan: bool = False
 
     model_config = {"env_prefix": "ARENA_"}
 

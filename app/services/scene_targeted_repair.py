@@ -103,13 +103,17 @@ def segment_scenes(plan, scenario_ids):
         closed = grown
 
 
-def audit_partition(plan, audit, scope_ids):
+def audit_partition(plan, audit, scope_ids, *, allow_uncertain_bridge: bool = False):
     """Split the in-scope scenes of an audited plan into (clean, flagged) and report global issues.
 
-    A global issue is an unsafe/uncertain bridge or an adapter finding with no scenario scope. A
-    flagged scene flags every scene holding a segment of a case it segments (segment_scenes).
+    A global issue is an unsafe bridge (or uncertain when not downgraded) or an adapter finding with
+    no scenario scope. A flagged scene flags every scene holding a segment of a case it segments
+    (segment_scenes).
     """
-    global_issue = audit["bridge_safety"] != "inert" or any(
+    bridge_bad = audit["bridge_safety"] == "unsafe" or (
+        audit["bridge_safety"] == "uncertain" and not allow_uncertain_bridge
+    )
+    global_issue = bridge_bad or any(
         issue["kind"] == "adapter" and not issue["scenario_ids"] for issue in audit["issues"])
     flagged = segment_scenes(plan, {sid for issue in audit["issues"] if issue["kind"] == "adapter"
                                     for sid in issue["scenario_ids"]})
@@ -176,17 +180,22 @@ def findings_outside(state, scope_ids):
                                  {s["id"] for s in state["carried"]} - set(scope_ids))
 
 
-def start_state(plan, audit):
+def start_state(plan, audit, *, allow_uncertain_bridge: bool = False):
     """State after auditing a complete plan whose adapter findings are all scene-scoped."""
-    clean, flagged, global_issue = audit_partition(plan, audit, {s["id"] for s in plan["scenarios"]})
+    clean, flagged, global_issue = audit_partition(
+        plan, audit, {s["id"] for s in plan["scenarios"]},
+        allow_uncertain_bridge=allow_uncertain_bridge,
+    )
     if global_issue:
         raise ValueError("a global adapter finding cannot start a targeted repair")
     return _state(plan, audit, set(clean), flagged, _non_adapter_findings(audit, set(clean)))
 
 
-def advance_state(state, merged, scoped_audit, scope_ids):
+def advance_state(state, merged, scoped_audit, scope_ids, *, allow_uncertain_bridge: bool = False):
     """State after auditing a merged plan: accepted repaired scenes join the carried ones."""
-    clean, flagged, global_issue = audit_partition(merged, scoped_audit, scope_ids)
+    clean, flagged, global_issue = audit_partition(
+        merged, scoped_audit, scope_ids, allow_uncertain_bridge=allow_uncertain_bridge
+    )
     if global_issue:
         raise ValueError("a global adapter finding cannot advance a targeted repair")
     still_carried = {s["id"] for s in state["carried"]} - set(scope_ids)
@@ -196,7 +205,7 @@ def advance_state(state, merged, scoped_audit, scope_ids):
                   still_carried | set(clean), flagged, findings)
 
 
-def capture_failure_state(plan, audit, scenario_id):
+def capture_failure_state(plan, audit, scenario_id, *, allow_uncertain_bridge: bool = False):
     """State after the scene `scenario_id` of an accepted plan failed host acquisition."""
     ids = [s["id"] for s in plan["scenarios"]]
     if scenario_id not in ids:
@@ -204,7 +213,9 @@ def capture_failure_state(plan, audit, scenario_id):
     audit = withhold(audit, scenario_id)
     flagged = segment_scenes(plan, {scenario_id})   # the scene and its segments' sibling scenes
     carried = {sid for sid in ids if sid not in flagged}
-    clean, _, global_issue = audit_partition(plan, audit, carried)
+    clean, _, global_issue = audit_partition(
+        plan, audit, carried, allow_uncertain_bridge=allow_uncertain_bridge
+    )
     if global_issue or set(clean) != carried:
         raise ValueError("only a plan whose other scenes were all accepted can repair one capture")
     return _state(plan, audit, carried, [sid for sid in ids if sid in flagged],

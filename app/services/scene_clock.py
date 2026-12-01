@@ -47,6 +47,8 @@ def pauses_for_decisions(scenario):
     charged to the game's own clock: a game that ends on a timer would otherwise be graded on how
     fast the actor thinks. A fixed scene's inputs are known before it starts, so nothing but the
     host's own screenshots separates them and a pause would buy nothing.
+    """
+    return scenario.acquisition_mode == "adaptive"
 
 
 # #168 introduced this as `freezes_decisions` under a `freeze_clock=decisions` switch; main already
@@ -55,9 +57,6 @@ def pauses_for_decisions(scenario):
 # implementation -- two copies of "when may the host stop the clock" is how a policy setting ends
 # up honoured in one path and silently ignored in another.
 freezes_decisions = pauses_for_decisions
-
-    """
-    return scenario.acquisition_mode == "adaptive"
 
 
 async def page_date(page):

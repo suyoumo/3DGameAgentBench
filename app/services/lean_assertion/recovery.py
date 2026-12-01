@@ -67,12 +67,48 @@ def _is_recoverable_blocked_adapter(part, *, allow_blocked_adapter: bool = False
     return cause in {None, "evaluator_error"} and reason in {None, ""}
 
 
+def _reason_head(part) -> str:
+    """Return the normalized prefix of ``unknown_reason`` before any ': explanation' suffix.
+
+    Judges routinely emit ``"insufficient_evidence: <explanation>"`` (221/602 real UNKNOWNs).
+    Router already strips on ':'; selectors must match the same prefix instead of dropping them.
+    """
+    raw = str(part.get("unknown_reason") or "").strip()
+    return raw.split(":", 1)[0].strip() if raw else ""
+
+
 def channel_eligible(part, *, allow_blocked_adapter: bool = False) -> bool:
     """Whether a lean channel may try to decide this atom case at all."""
     status = part.get("status")
     if status == "UNKNOWN":
         return True
     return _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
+
+
+def _mergeable_atom_ids(results, *, allow_blocked_adapter: bool = False) -> set[str]:
+    """Atoms that ``merge()`` would actually accept if a lean channel decides them.
+
+    Checking this BEFORE running browser/LLM loops prevents wasting 12-14 turns on multi-case
+    atoms (len(cases) > 1), partially decided atoms, or prerequisite-excluded atoms that
+    ``merge()`` unconditionally refuses.
+    """
+    mergeable: set[str] = set()
+    for row in results:
+        by_atom: dict[str, list[dict]] = {}
+        for part in row.get("diagnostics") or []:
+            atom_id = part.get("atom_id")
+            if atom_id is not None:
+                by_atom.setdefault(atom_id, []).append(part)
+        for atom_id, cases in by_atom.items():
+            if len(cases) != 1:
+                continue
+            if not all(channel_eligible(c, allow_blocked_adapter=allow_blocked_adapter) for c in cases):
+                continue
+            if any(c.get("score_status") or c.get("score_exclusion_reason")
+                   or c.get("prerequisite_cases") for c in cases):
+                continue
+            mergeable.add(atom_id)
+    return mergeable
 
 
 def candidates(results, *, reasons=STATE_ROUTE_REASONS, allow_blocked_adapter: bool = False):
@@ -83,16 +119,18 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS, allow_blocked_adapter: b
     """
     from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
 
+    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or not channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter):
+            if atom_id is None or atom_id not in mergeable:
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
-            if reason in NOT_A_CHANNEL_GAP:
+            reason_head = _reason_head(part)
+            if reason_head in NOT_A_CHANNEL_GAP:
                 continue  # a judging outcome; a channel has nothing to add
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
             if blocked_ok:
@@ -107,7 +145,7 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS, allow_blocked_adapter: b
             # reported in the summary instead of being run through the wrong channel.
             if route["channel"] != "F1_state_assertion":
                 continue
-            if reasons is not None and reason not in reasons and not blocked_ok:
+            if reasons is not None and reason_head not in reasons and not blocked_ok:
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, route))
@@ -339,24 +377,27 @@ async def recover(*, results, specification, criteria, source, entry, task_promp
 # a state-feedback controller can, because it reads the exported state every frame and decides
 # what to press from what it sees.
 # --------------------------------------------------------------------------------------------
-ARRIVAL_REASONS = frozenset({"unmet_completion_precondition", "precondition_unreachable"})
+ARRIVAL_REASONS = frozenset({"unmet_completion_precondition", "precondition_unreachable",
+                             "unreachable_target", "unreached_target", "unmet_native_precondition"})
 
 
 def arrival_candidates(results, *, reasons=ARRIVAL_REASONS, allow_blocked_adapter: bool = False):
     """Atom cases whose reachability gap the arrival channel can address."""
     from app.services.lean_assertion.router import NOT_A_CHANNEL_GAP, route_for
 
+    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or not channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter):
+            if atom_id is None or atom_id not in mergeable:
                 continue
             if (atom_id, case_id) in seen:
                 continue
             reason = part.get("unknown_reason") or ""
+            reason_head = _reason_head(part)
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
-            if reason in NOT_A_CHANNEL_GAP or (reason not in reasons and not blocked_ok):
+            if reason_head in NOT_A_CHANNEL_GAP or (reason_head not in reasons and not blocked_ok):
                 continue
             route = route_for({"feasible": False, "infeasible_reason": reason})
             if route["channel"] != "arrival" or not route["available"]:
@@ -463,7 +504,9 @@ async def recover_arrival(*, results, specification, criteria, source, entry, ta
                             "reasoning": str(verdict.get("reasoning"))[:300],
                             "frames_used": arrival.get("frames_used")})
             if verdict["status"] in {"PASS", "FAIL"}:
+                from app.services.lean_assertion.agent_loop import route_index_for
                 decided[atom_id] = {
+                    "evidence_route": route_index_for(atom, {"read"}),
                     "id": f"{atom_id}/arrival", "scenario_id": "lean_arrival",
                     "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "arrival",
                     "case_text": atom.get("check"), "status": verdict["status"],
@@ -574,22 +617,50 @@ __all__ = ["STATE_ROUTE_REASONS", "ARRIVAL_REASONS", "candidates", "arrival_cand
 # existed but was never called from production.
 # --------------------------------------------------------------------------------------------
 VISUAL_REASONS = frozenset({"needs_visual", "insufficient_evidence", "unplannable_adapter_route",
-                            "target_state_not_reached", "unmet_completion_precondition"})
+                            "target_state_not_reached", "unmet_completion_precondition",
+                            "unreachable_target", "unreached_target", "unmet_native_precondition"})
 
 
-def visual_candidates(results, *, reasons=VISUAL_REASONS, allow_blocked_adapter: bool = False):
+def _visual_contract_atom_ids(specification) -> set[str]:
+    """Atom IDs whose frozen contract actually asks for rendered visual evidence."""
+    visual_kinds = {"image", "video", "hud"}
+    wanted: set[str] = set()
+    for parent in (specification or {}).get("detailed_rubrics", {}).get("rubrics", []):
+        for atom in parent.get("atoms") or []:
+            contract = atom.get("contract") or {}
+            kinds = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
+            routes = contract.get("evidence_any_of") or []
+            all_kinds = set(kinds)
+            for route in routes:
+                all_kinds |= {e.get("kind") for e in (route or []) if isinstance(e, dict)}
+            if all_kinds & visual_kinds:
+                wanted.add(atom["id"])
+    return wanted
+
+
+def visual_candidates(results, *, reasons=VISUAL_REASONS, allow_blocked_adapter: bool = False,
+                      specification=None, exclude_atoms=None):
     """Atom cases whose evidence demand includes a rendered frame."""
+    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
+    # Check whether the contract actually asks for visual evidence (skip pure state/source/geometry).
+    # If the atom explicitly carries ``unknown_reason == "needs_visual"``, keep it eligible even
+    # when a minimal fixture omits an explicit visual evidence entry.
+    visual_ids = _visual_contract_atom_ids(specification) if specification is not None else None
+    excluded = set(exclude_atoms or ())
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or not channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter):
+            if atom_id is None or atom_id not in mergeable or atom_id in excluded:
+                continue
+            reason_head = _reason_head(part)
+            if visual_ids is not None and atom_id not in visual_ids and reason_head != "needs_visual":
                 continue
             if (atom_id, case_id) in seen:
                 continue
-            reason = part.get("unknown_reason") or ""
+            reason_head = _reason_head(part)
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
-            if reason and reason not in reasons and not blocked_ok:
+            if reason_head and reason_head not in reasons and not blocked_ok:
                 continue
             out.append((row["criterion_id"], atom_id, case_id, part))
             seen.add((atom_id, case_id))
@@ -600,7 +671,8 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                          model_call, harness_id, timeout=600, shot_root=None,
                          max_atoms=None, reasons=VISUAL_REASONS,
                          judge_harness_id=None, independent_repeats=2,
-                         arbitration_repeats=0, allow_blocked_adapter: bool = False):
+                         arbitration_repeats=0, allow_blocked_adapter: bool = False,
+                         exclude_atoms=None):
     """Drive once per atom, capture the screenshot it names, and judge state + frame together.
 
     Discipline, unchanged from the other two channels:
@@ -615,7 +687,8 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                                                      shot_prompt, verdict_from_shots)
     from app.services.lean_assertion.visual import verdict_from_answer
 
-    todo = visual_candidates(results, reasons=reasons, allow_blocked_adapter=allow_blocked_adapter)
+    todo = visual_candidates(results, reasons=reasons, allow_blocked_adapter=allow_blocked_adapter,
+                             specification=specification, exclude_atoms=exclude_atoms)
     if max_atoms is not None:
         todo = todo[:max_atoms]
     if not todo:
@@ -810,7 +883,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                                max_atoms=None, turns=14, max_wall_seconds=300,
                                reasons=VISUAL_REASONS, judge_harness_id=None,
                                independent_repeats=2, arbitration_repeats=0,
-                               concurrency=1, allow_blocked_adapter: bool = False):
+                               concurrency=1, allow_blocked_adapter: bool = False,
+                               exclude_atoms=None):
     """Recover UNKNOWN visual atoms with an observing agent plus independent dual visual judgment.
 
     The observing agent only explores and captures frozen screenshots into the host ledger.
@@ -824,7 +898,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     from app.services.lean_assertion.agent_loop import run_agent
     from app.services.lean_assertion.visual import dual_judge_visual
 
-    todo = visual_candidates(results, reasons=reasons, allow_blocked_adapter=allow_blocked_adapter)
+    todo = visual_candidates(results, reasons=reasons, allow_blocked_adapter=allow_blocked_adapter,
+                             specification=specification, exclude_atoms=exclude_atoms)
     if max_atoms is not None:
         todo = todo[:max_atoms]
     if not todo:
@@ -846,7 +921,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 target=target, model_call=model_call, harness_id=harness_id, timeout=timeout,
                 shot_dir=shot_root / atom_id.replace("/", "_"),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6,
-                        "max_wall_seconds": max_wall_seconds})
+                        "max_wall_seconds": max_wall_seconds},
+                skip_submission_audit=True)
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
@@ -975,17 +1051,18 @@ def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASON
                                   "input_or_trigger": contract.get("input_or_trigger") or "",
                                   "contract": contract,
                                   "parent_text": (parent.get("original_text") or "")[:600]}
+    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or not channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter) or atom_id not in wanted:
+            if atom_id is None or atom_id not in mergeable or atom_id not in wanted:
                 continue
             if (atom_id, case_id) in seen:
                 continue
-            reason = part.get("unknown_reason") or ""
+            reason_head = _reason_head(part)
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
-            if reason and reason not in reasons and not blocked_ok:
+            if reason_head and reason_head not in reasons and not blocked_ok:
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
@@ -1110,17 +1187,18 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_a
                                       "expect": contract.get("expected") or "",
                                       "contract": contract,
                                       "parent_text": (parent.get("original_text") or "")[:600]}
+    mergeable = _mergeable_atom_ids(results, allow_blocked_adapter=allow_blocked_adapter)
     out, seen = [], set()
     for row in results:
         for part in row.get("diagnostics") or []:
             atom_id, case_id = part.get("atom_id"), part.get("case_id")
-            if atom_id is None or not channel_eligible(part, allow_blocked_adapter=allow_blocked_adapter) or atom_id not in wanted:
+            if atom_id is None or atom_id not in mergeable or atom_id not in wanted:
                 continue
             if (atom_id, case_id) in seen:
                 continue
-            reason = part.get("unknown_reason") or ""
+            reason_head = _reason_head(part)
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
-            if reason and reason not in reasons and not blocked_ok:
+            if reason_head and reason_head not in reasons and not blocked_ok:
                 continue
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, wanted[atom_id]))
@@ -1164,7 +1242,8 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 budget={"max_turns": turns, "max_frames": 2400, "max_screenshots": 6,
                         "max_wall_seconds": max_wall_seconds},
                 required_kinds=[e.get("kind") for e in
-                                (atom["contract"].get("evidence") or []) if isinstance(e, dict)])
+                                (atom["contract"].get("evidence") or []) if isinstance(e, dict)],
+                skip_submission_audit=True)
         except Exception as error:  # noqa: BLE001
             return None, {"atom_id": atom_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}

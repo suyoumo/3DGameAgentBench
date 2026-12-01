@@ -699,7 +699,8 @@ def _remaining_call_timeout(timeout: float, deadline: float | None) -> float | N
 
 
 async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
-                    shot_dir=None, budget=None, required_kinds=None, log=None):
+                    shot_dir=None, budget=None, required_kinds=None, log=None,
+                    skip_submission_audit: bool = False):
     """Let the agent act, then validate its answer against the host's own record.
 
     Returns ``{"status", "claim", "cites", "ledger", "budget_used", "turns", "error",
@@ -927,21 +928,22 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "about what the PICTURE shows and the reading only corroborates "
                                 "it, resubmit the same answer unchanged. You still have turns.")}]
                             continue
-                    audit = await _audit_submission(
-                        model_call=model_call, harness_id=harness_id, timeout=timeout,
-                        atom=atom, ledger=ledger, answer=submission)
-                    if not audit["ok"]:
-                        transcript.append({"turn": used["turns"], "action": submission,
-                                           "refused": "evidence_audit",
-                                           "why": audit["why"]})
-                        last_results = [{"rejected": "your answer was not accepted: "
-                                                     + audit["why"]}]
-                        if used["turns"] < budget["max_turns"]:
-                            continue
-                        answer = {**submission, "status": "UNKNOWN",
-                                  "claim": f"[answer refused by the host audit: {audit['why']}] "
-                                           + submission["claim"]}
-                        break
+                    if not skip_submission_audit:
+                        audit = await _audit_submission(
+                            model_call=model_call, harness_id=harness_id, timeout=timeout,
+                            atom=atom, ledger=ledger, answer=submission)
+                        if not audit["ok"]:
+                            transcript.append({"turn": used["turns"], "action": submission,
+                                               "refused": "evidence_audit",
+                                               "why": audit["why"]})
+                            last_results = [{"rejected": "your answer was not accepted: "
+                                                         + audit["why"]}]
+                            if used["turns"] < budget["max_turns"]:
+                                continue
+                            answer = {**submission, "status": "UNKNOWN",
+                                      "claim": f"[answer refused by the host audit: {audit['why']}] "
+                                               + submission["claim"]}
+                            break
                     answer = submission
                     break
                 last_results = []

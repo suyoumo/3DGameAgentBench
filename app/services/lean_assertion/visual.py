@@ -114,9 +114,18 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
         return {"status": statuses[0], "unknown_reason": None,
                 "reasoning": slots[0]["reasoning"],
                 "slots": slots, "agreed": True, "arbitrated": False}
-    # Optional 3rd-slot majority arbitration on a clean 1 PASS vs 1 FAIL split only.
-    # Never arbitrate when either primary slot errored or returned UNKNOWN.
-    if repeats == 2 and arbitration_repeats >= 1 and set(statuses) == {"PASS", "FAIL"}:
+    # Optional 3rd-slot majority arbitration on clean splits without VLM errors:
+    # either 1 PASS vs 1 FAIL, or 1 PASS/FAIL vs 1 non-error UNKNOWN (49/55 real disagreements).
+    # Never arbitrate when either primary slot hit a VLM transport/parse error.
+    has_vlm_error = any(s.get("unknown_reason") in {"vlm_error", "invalid_visual_answer"} for s in slots)
+    decisive_set = {s for s in statuses if s in {"PASS", "FAIL"}}
+    can_arbitrate = (
+        repeats == 2
+        and arbitration_repeats >= 1
+        and not has_vlm_error
+        and (set(statuses) == {"PASS", "FAIL"} or (len(decisive_set) == 1 and "UNKNOWN" in statuses))
+    )
+    if can_arbitrate:
         tie_slot = await _run_slot(3)
         slots.append(tie_slot)
         if tie_slot["status"] in {"PASS", "FAIL"}:
