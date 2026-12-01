@@ -60,6 +60,31 @@ def _parse_evaluation(node, source):
     return None
 
 
+def _batch_parse_evaluations(node, items):
+    """Validate all Plan JS expressions in a single Node.js process to avoid per-field timeouts."""
+    import json
+
+    if not items:
+        return []
+    script = (
+        "const {Script}=require('node:vm');"
+        "let raw='';process.stdin.setEncoding('utf8');"
+        "process.stdin.on('data',c=>raw+=c);"
+        "process.stdin.on('end',()=>{"
+        "const items=JSON.parse(raw);const errs=[];"
+        "for(const it of items){"
+        "try{new Script(it.src);}catch(e1){"
+        "try{new Script('('+it.src+'\\n)');}catch(e2){"
+        "errs.push({label:it.label,error:String(e1)});}}}"
+        "process.stdout.write(JSON.stringify(errs));});"
+    )
+    payload = json.dumps([{"label": label, "src": src} for label, src in items])
+    result = subprocess.run([node, "-e", script], input=payload, text=True, capture_output=True, timeout=30)
+    if result.returncode:
+        raise ValueError(f"JavaScript syntax checker failed: {(result.stderr or result.stdout)[-1000:]}")
+    return json.loads(result.stdout or "[]")
+
+
 def check_plan_javascript(plan, *, require_node=False):
     """Parse evaluated Plan fields without executing them or starting a browser."""
     node = shutil.which('node')
@@ -67,14 +92,19 @@ def check_plan_javascript(plan, *, require_node=False):
         if require_node:
             raise ValueError("Node.js is required for evaluated Plan JavaScript syntax validation")
         return
+    items = []
     for scenario in plan.scenarios:
         expressions = [(name, getattr(scenario, name)) for name in (
             'boot_js', 'prepare_js', 'ready_js', 'observe_js', 'sample_observe_js')]
         expressions += [(f'actions[{index}].until_js', action.until_js)
                         for index, action in enumerate(scenario.actions)]
         for name, source in expressions:
-            if source is not None and (error := _parse_evaluation(node, source)):
-                raise ValueError(f'{scenario.id}.{name}: JavaScript syntax error: {error}')
+            if source is not None:
+                items.append((f'{scenario.id}.{name}', source))
+    errors = _batch_parse_evaluations(node, items)
+    if errors:
+        first = errors[0]
+        raise ValueError(f"{first['label']}: JavaScript syntax error: {first['error']}")
 
 
 def check_inserted_javascript(original_root, game_root, paths):

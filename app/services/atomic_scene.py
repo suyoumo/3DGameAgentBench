@@ -1481,8 +1481,9 @@ def _evidence_gap(atom, resolved, status, temporal_evidence=None, *, binding=Non
                                      for entry in event_requirements).casefold()
         native_events = [event for _, event in event_refs
                          if event.get("stage") != "host_record" and isinstance(event.get("state"), dict)
-                         and any(isinstance(event["state"].get(key), list) and event["state"][key]
-                                 for key in ("events", "native_history"))]
+                         and (any(isinstance(event["state"].get(key), list) and event["state"][key]
+                                  for key in ("events", "native_history"))
+                              or _has_native_history(event["state"]))]
         native_result_terms = (
             "native game", "game-internal", "game internal", "caused by", "triggered by",
             "原生游戏", "游戏内", "游戏结果", "导致", "引发", "对应")

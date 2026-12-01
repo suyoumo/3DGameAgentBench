@@ -205,6 +205,9 @@ def build_runtime_env(
     env.setdefault("ARENA_LEAN_VISUAL_ARBITRATION_REPEATS", "1")
     env.setdefault("ARENA_LEAN_PRESPLIT_DIRECT_VISUAL", "true")
     env.setdefault("ARENA_PARALLEL_INDEPENDENT_JUDGMENTS", "true")
+    env.setdefault("ARENA_JUDGE_IMAGE_MAX_WIDTH", "640")
+    env.setdefault("ARENA_LEAN_ATOM_CONCURRENCY", "2")
+    env.setdefault("ARENA_SKIP_REVIEW_FOR_NATIVE_ONLY_PLAN", "true")
     # Respect ~/.codex/config.toml when the teammate configured a custom provider and did not
     # supply an explicit ARENA_CODEX_BASE_URL override.
     if not env.get("ARENA_CODEX_BASE_URL") and "ARENA_CODEX_USE_USER_CONFIG" not in env:
