@@ -122,6 +122,26 @@ def trajectory_for(shard: Path, provider: str | None, harness: str | None) -> Pa
     return target
 
 
+SHARD_TIMEOUT_ENV = "ARENA_SHARD_TIMEOUT_SECONDS"
+DEFAULT_SHARD_TIMEOUT = 3 * 60 * 60
+
+
+def shard_timeout() -> int:
+    """Wall-clock ceiling for one shard runner; generous, because a slow shard is not a hung one.
+
+    The longest observed legitimate shard took 4,152 s, so the default leaves a wide margin.
+    """
+    import os
+    raw = os.environ.get(SHARD_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_SHARD_TIMEOUT
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_SHARD_TIMEOUT
+    return value if value > 0 else DEFAULT_SHARD_TIMEOUT
+
+
 def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
         harness: str | None = None, reconcile_uncertain_post: bool = False) -> dict:
     log_root.mkdir(parents=True, exist_ok=True)
@@ -137,9 +157,28 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
         if reconcile_uncertain_post:
             argv.append("--reconcile-uncertain-post")
     started = time.time()
+    timed_out = False
     with log.open("w") as stream:
-        code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT).returncode
+        try:
+            code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT,
+                                  timeout=shard_timeout()).returncode
+        except subprocess.TimeoutExpired:
+            # A runner that hangs never exits, so the worker it occupies never returns. Five such
+            # shards were enough to turn a six-worker lane into a single-threaded one while the
+            # driver still looked alive: three terminal states in two hours.
+            timed_out = True
+            code = None
+            stream.write(f"\nDRIVER TIMEOUT after {shard_timeout()}s; shard left retryable\n")
     text = log.read_text(errors="replace")[-4000:]
+    if timed_out:
+        rejected = report_path(shard, provider)
+        if rejected.is_file() and status_of(shard, provider) not in {"completed", "failed"}:
+            rejected.unlink()
+        print(json.dumps({"shard": shard.name, "provider": provider or "default",
+                          "timeout": shard_timeout()}, ensure_ascii=False), flush=True)
+        return {"task": shard.parent.parent.parent.name, "model": shard.parent.parent.name,
+                "provider": provider or "default", "parent": shard.name, "exit": None,
+                "status": "timeout", "seconds": round(time.time() - started)}
     reason = stop_reason(text)
     if reason is not None:
         # Keep the shard retryable: the work never started, so the report must not become final.
