@@ -165,6 +165,28 @@ def thinking_reserve(budget: int | None) -> int | None:
     return max(1_024, int(budget * THINKING_RESERVE_FRACTION))
 
 
+# Models that reject any temperature but their own. Kimi answers
+# 400 "invalid temperature: only 1 is allowed for this model", so a hardcoded 0.0 made every call
+# to that lane fail before it produced a token -- measured on the kimi lane, where the request
+# never reached judging. `JUDGE_TEMPERATURE` was documented as the override but the OpenAI branch
+# read it nowhere, so the env var an operator set had no effect.
+FIXED_TEMPERATURE = {"kimi-for-coding": 1.0}
+
+
+def judge_temperature(model: str) -> float:
+    """The temperature to send: the model's fixed value, else JUDGE_TEMPERATURE, else 0.0."""
+    fixed = FIXED_TEMPERATURE.get(model)
+    if fixed is not None:
+        return fixed
+    configured = os.environ.get("JUDGE_TEMPERATURE")
+    if configured in (None, ""):
+        return 0.0
+    try:
+        return float(configured)
+    except ValueError as error:
+        raise ValueError(f"JUDGE_TEMPERATURE must be a number, got {configured!r}") from error
+
+
 def generation_request_parameters(model: str) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
     budget = _OUTPUT_TOKEN_BUDGET.get()
@@ -178,7 +200,7 @@ def generation_request_parameters(model: str) -> dict:
         return {"max_tokens": output_budget_for(model, requested),
                 "thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, "stream": False}
     requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS))
-    parameters = {"temperature": 0.0,
+    parameters = {"temperature": judge_temperature(model),
                   "max_tokens": output_budget_for(model, requested),
                   "response_format": {"type": "json_object"}, "stream": False}
     if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
