@@ -606,6 +606,41 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
             time.sleep(record["retry_delay_seconds"])
 
 
+def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple[bytes, str, dict]:
+    """Optionally downscale oversized screenshots for VLM transport (A2Z-GameSpec-Bench 640px).
+
+    Original file bytes and their sha256 remain the canonical provenance record; downscaling only
+    shrinks the wire payload when ``ARENA_JUDGE_IMAGE_MAX_WIDTH`` is explicitly > 0.
+    """
+    mime = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+    if not max_width or max_width <= 0:
+        return raw, mime, {}
+    try:
+        from PIL import Image
+    except ImportError:
+        return raw, mime, {}
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            width, height = img.size
+            if width <= max_width:
+                return raw, mime, {}
+            new_height = max(1, int(round(height * (max_width / width))))
+            resized = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            if mime == "image/jpeg":
+                resized.convert("RGB").save(buf, format="JPEG", quality=85)
+            else:
+                resized.save(buf, format="PNG", optimize=True)
+            wire = buf.getvalue()
+            if len(wire) >= len(raw):
+                return raw, mime, {}
+            return wire, mime, {"transport_resized": True, "transport_width": max_width,
+                                "transport_height": new_height, "transport_bytes": len(wire),
+                                "original_bytes": len(raw)}
+    except Exception:  # noqa: BLE001 - never break a valid image over optional resize
+        return raw, mime, {}
+
+
 def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout: int,
                          image_paths: list[Path], *, direct: terra_judge.DirectJudge | None = None) -> dict:
     work = Path(work)
@@ -623,15 +658,16 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     use_curl = not direct and os.environ.get("JUDGE_USE_CURL") == "1"
     content = [{"type": "text", "text": prompt}]
     images = []
+    max_width = int(os.environ.get("ARENA_JUDGE_IMAGE_MAX_WIDTH", "0") or "0")
     for index, path in enumerate(image_paths):
         path = Path(path).resolve()
         raw = path.read_bytes()
         if token_capacity and len(raw) > MINIMAX_MAX_IMAGE_BYTES:
             raise _CapacityExceeded("An original image exceeds the 10MB provider transport limit")
-        mime = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+        wire, mime, resize_meta = _encode_image_for_transport(raw, path, max_width)
         images.append({"index": index, "path": str(path), "name": path.name,
-                       "mime": mime, "sha256": hashlib.sha256(raw).hexdigest()})
-        encoded = base64.b64encode(raw).decode("ascii")
+                       "mime": mime, "sha256": hashlib.sha256(raw).hexdigest(), **resize_meta})
+        encoded = base64.b64encode(wire).decode("ascii")
         content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
                        if protocol == "anthropic" else
                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})

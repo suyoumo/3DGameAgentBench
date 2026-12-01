@@ -243,6 +243,15 @@ class Settings(BaseSettings):
     # Optional separate harness for lean agent exploration (falls back to progress_harness/harness_id),
     # while independent visual dual-judgment always stays on the formal judge harness.
     lean_explorer_harness: str = ""
+    # Opt-in parallel independent repeat judgments in _judge_scene_attempt (1=sequential, >1=concurrent).
+    # Off (False) by default to preserve strict sequential determinism unless explicitly enabled.
+    parallel_independent_judgments: bool = False
+    # Max concurrent atoms inside per-atom lean recovery passes (1=sequential; 2-3 recommended for
+    # multi-atom parents, modeled after GameGen-Verifier isolated parallel keypoint workers).
+    lean_atom_concurrency: int = 1
+    # Optional max image width (px) for VLM judge transport downscaling (0=original bytes untouched).
+    # A2Z-GameSpec-Bench measured 640px saves ~89% visual tokens at r=0.967 correlation.
+    judge_image_max_width: int = 0
 
     model_config = {"env_prefix": "ARENA_"}
 

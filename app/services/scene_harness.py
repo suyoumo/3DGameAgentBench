@@ -3247,17 +3247,18 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             # request, so that nothing it can read says what earlier judges wrote.
             judge_request = {key: value for key, value in json.loads((work / "request.json").read_text(
                 encoding="utf-8")).items() if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
+    from app.config import settings as arena_settings
     accepted, slots, slot_failures = [], [], []
     judgment_number, last_error = 0, None
-    # Each slot starts from the same prompt, with no earlier verdict or repair
-    # feedback. Sequential slots preserve invoke_json's existing batch limit.
-    for repeat_index in range(1, independent_repeats + arbitration_repeats + 1) if plan.scenarios else []:
-        if repeat_index > independent_repeats and not _slots_disagree(accepted):
-            # The first two judgments agree on every check: no arbitration needed.
-            break
+    checked = None
+
+    async def _run_judgment_slot(repeat_index: int) -> tuple[dict | None, dict, Exception | None, bool, object]:
+        nonlocal judgment_number
         invocation_prompt = judge_prompt
         slot = {"repeat_index": repeat_index, "accepted_attempt": None, "first_valid": False, "attempts": []}
         accepted_verdict = None
+        slot_checked = None
+        slot_last_error = None
         judgment_waits, slot_retries, slot_transient_only = [], {}, True
         compact_retry = False
         for repair_attempt in range(1, max_judgment_attempts + 1):
@@ -3314,7 +3315,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         raise InvalidAttempt("frozen judgment input changed during invocation")
                     check_integrity()
             if call_error is not None:
-                last_error = call_error
+                slot_last_error = call_error
                 from app.services import model_call_retry
                 if model_call_retry.transient_kind(call_error) is None:
                     slot_transient_only = False
@@ -3338,13 +3339,13 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             try:
                 if not isinstance(verdict, dict):
                     raise InvalidAttempt("judge must return an object")
-                checked = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
-                                            blocked_cases=blocked_cases,
-                                            isolate_check_failures=isolate_failures)
-                           if atomic_mode else aggregate(plan, verdict, criteria))
+                slot_checked = (aggregate_atomic(plan, verdict, criteria, rubric_specification, runtime, work,
+                                                 blocked_cases=blocked_cases,
+                                                 isolate_check_failures=isolate_failures)
+                                if atomic_mode else aggregate(plan, verdict, criteria))
             except InvalidAttempt as error:
                 check_integrity()
-                last_error = error
+                slot_last_error = error
                 slot_transient_only = False
                 write_json(archive / "validation-error.json", {"error": str(error)})
                 # An explicitly invalid adapter requires repair/recapture, not
@@ -3363,26 +3364,38 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 continue
             check_integrity()
             identity = judge_identity(archive, harness_id)
-            settings = [json.loads(p.read_text()) for p in sorted(archive.glob("judgment*-process.json"))]
+            settings_rows = [json.loads(p.read_text()) for p in sorted(archive.glob("judgment*-process.json"))]
             identity["generation_settings"] = sorted({json.dumps(
                 {key: value.get(key) for key in (
                     ("endpoint_sha256", "model", "configured_parameters")
                     if value.get("schema") == "local-judge-invocation/v1" else
                     ("endpoint_sha256", "temperature", "max_output_tokens", "reasoning_effort",
                      "actual_model", "model", "request_parameters"))},
-                sort_keys=True) for value in settings})
-            if slots and any(previous.get("judge_identity", identity) != identity for previous in slots):
-                raise InvalidAttempt("judge identity changed between independent judgments")
+                sort_keys=True) for value in settings_rows})
             slot.update(accepted_attempt=repair_attempt, first_valid=repair_attempt == 1,
                         archive=archive.relative_to(work).as_posix(), judge_identity=identity)
             request_path = archive / "judgment-request.json"
             submitted_prompt = (json.loads(request_path.read_text())["prompt"]
                                 if request_path.is_file() else invocation_prompt)
             slot["prompt_sha256"] = hashlib.sha256(submitted_prompt.encode()).hexdigest()
-            write_json(archive / "host-validation.json", {"valid": True, "results": checked})
+            write_json(archive / "host-validation.json", {"valid": True, "results": slot_checked})
             slot["artifact_sha256"] = {
                 p.relative_to(archive).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted(archive.rglob("*")) if p.is_file()}
+            accepted_verdict = verdict
+            break
+        return accepted_verdict, slot, slot_last_error, slot_transient_only, slot_checked
+
+    def _record_slot_outcome(accepted_verdict, slot, slot_last_error, slot_transient_only, slot_checked):
+        nonlocal last_error, checked
+        if slot_last_error is not None:
+            last_error = slot_last_error
+        if accepted_verdict is not None:
+            identity = slot.get("judge_identity")
+            if slots and any(previous.get("judge_identity", identity) != identity for previous in slots):
+                raise InvalidAttempt("judge identity changed between independent judgments")
+            checked = slot_checked
+            archive = work / slot["archive"]
             # These are compatibility aliases only; every raw call stays archived.
             for path in work.glob("judgment*"):
                 if path.is_file():
@@ -3390,17 +3403,33 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             for path in archive.glob("judgment*"):
                 if path.is_file() and path.name != "judgment.json":
                     shutil.copy2(path, work / path.name)
-            accepted_verdict = verdict
-            break
         accepted.append(accepted_verdict)
-        if accepted_verdict is None and last_error is not None:
-            slot_failures.append((last_error, slot_transient_only))
+        if accepted_verdict is None and slot_last_error is not None:
+            slot_failures.append((slot_last_error, slot_transient_only))
         slots.append(slot)
         write_json(work / "repeat-slots.json", {"expected_repeats": independent_repeats, "slots": slots})
-        # Stop further independent judgments only when THIS slot failed on a non-retryable error;
-        # an accepted slot may have waited out an error on the way.
-        if accepted_verdict is None and isinstance(last_error, JudgeUnmeasurable) and not last_error.retryable:
-            break
+
+    if plan.scenarios:
+        parallel_repeats = bool(getattr(arena_settings, "parallel_independent_judgments", False))
+        if parallel_repeats and independent_repeats > 1:
+            primary_outcomes = await asyncio.gather(
+                *(_run_judgment_slot(idx) for idx in range(1, independent_repeats + 1))
+            )
+            for outcome in primary_outcomes:
+                _record_slot_outcome(*outcome)
+            primary_indices_done = independent_repeats
+        else:
+            primary_indices_done = 0
+        for repeat_index in range(primary_indices_done + 1, independent_repeats + arbitration_repeats + 1):
+            if repeat_index > independent_repeats and not _slots_disagree(accepted):
+                # The first two judgments agree on every check: no arbitration needed.
+                break
+            outcome = await _run_judgment_slot(repeat_index)
+            _record_slot_outcome(*outcome)
+            # Stop further independent judgments only when THIS slot failed on a non-retryable error;
+            # an accepted slot may have waited out an error on the way.
+            if outcome[0] is None and isinstance(outcome[2], JudgeUnmeasurable) and not outcome[2].retryable:
+                break
     if plan.scenarios:
         if not any(value is not None for value in accepted):
             if raise_transient_partial:
@@ -3498,6 +3527,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         from app.config import settings as arena_settings
         lean_max_atoms = getattr(arena_settings, "lean_max_atoms_per_channel", 12) or None
         lean_wall_seconds = getattr(arena_settings, "lean_atom_wall_seconds", 300) or 300
+        lean_concurrency = max(1, int(getattr(arena_settings, "lean_atom_concurrency", 1) or 1))
         lean_explorer_harness = (getattr(arena_settings, "lean_explorer_harness", "") or "").strip() or harness_id
         recovery_summary = {}
         if lean_recovery.state_agent_candidates(rubric_specification, results):
@@ -3506,7 +3536,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 source=source, entry=entry, task_prompt=task_prompt,
                 model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                 shot_root=work / "lean-state-agent",
-                max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds)
+                max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
+                concurrency=lean_concurrency)
             recovery_summary["state_agent"] = state_agent_summary
         results, scripted_summary = await lean_recovery.recover(
             results=results, specification=rubric_specification, criteria=criteria,
@@ -3529,7 +3560,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 source=source, entry=entry, task_prompt=task_prompt,
                 model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                 shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
-                max_wall_seconds=lean_wall_seconds,
+                max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
                 judge_harness_id=harness_id, independent_repeats=independent_repeats)
             recovery_summary = {**recovery_summary, "f3": f3_summary}
         if lean_recovery.visual_candidates(results):
@@ -3547,6 +3578,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             }
             if use_visual_agent:
                 visual_kwargs["max_wall_seconds"] = lean_wall_seconds
+                visual_kwargs["concurrency"] = lean_concurrency
                 results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)
             else:
                 results, visual_summary = await lean_recovery.recover_visual(**visual_kwargs)

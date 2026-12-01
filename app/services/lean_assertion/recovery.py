@@ -756,11 +756,30 @@ def _contract_requires_state(contract: dict) -> bool:
     )
 
 
+async def _run_atoms_bounded(items, worker, *, concurrency: int = 1):
+    """Run per-atom coroutines with bounded concurrency while preserving input order.
+
+    Modeled after GameGen-Verifier's isolated parallel keypoint workers: each atom owns its own
+    shot directory and browser context, so bounded parallelism cuts wall time without cross-talk.
+    """
+    import asyncio
+    limit = max(1, int(concurrency or 1))
+    if limit == 1 or len(items) <= 1:
+        return [await worker(item) for item in items]
+    sem = asyncio.Semaphore(limit)
+
+    async def _guarded(item):
+        async with sem:
+            return await worker(item)
+
+    return list(await asyncio.gather(*(_guarded(item) for item in items)))
+
+
 async def recover_visual_agent(*, results, specification, criteria, source, entry, task_prompt,
                                model_call, harness_id, timeout=600, shot_root=None,
                                max_atoms=None, turns=14, max_wall_seconds=300,
                                reasons=VISUAL_REASONS, judge_harness_id=None,
-                               independent_repeats=2):
+                               independent_repeats=2, concurrency=1):
     """Recover UNKNOWN visual atoms with an observing agent plus independent dual visual judgment.
 
     The observing agent only explores and captures frozen screenshots into the host ledger.
@@ -781,11 +800,11 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     atoms = atoms_for(specification, [atom_id for _, atom_id, _, _ in todo])
     by_id = {atom["atom_id"]: atom for atom in atoms}
     shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-visual-agent-"))
-    decided, reports = {}, []
-    for criterion_id, atom_id, case_id, part in todo:
+
+    async def _one(item):
+        criterion_id, atom_id, case_id, part = item
         atom = by_id[atom_id]
         contract = atom.get("contract") or {}
-        # The agent must be told, in the atom's own terms, what reaching the state looks like.
         target = (contract.get("expected") or atom.get("expect") or "")[:400]
         try:
             outcome = await run_agent(
@@ -797,9 +816,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6,
                         "max_wall_seconds": max_wall_seconds})
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
-            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
-                            "error": f"{type(error).__name__}: {error}"[:400]})
-            continue
+            return None, {"atom_id": atom_id, "status": "RUN_ERROR",
+                          "error": f"{type(error).__name__}: {error}"[:400]}
         cites = outcome.get("cites") or []
         cited_shots = _cited_screenshot_paths(outcome.get("ledger") or {}, cites)
         dual = None
@@ -831,27 +849,26 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                     final_reason = None
             else:
                 final_reason = dual.get("unknown_reason") or "repeat_disagreement"
-        reports.append({"atom_id": atom_id, "status": final_status,
-                        "agent_status": outcome["status"],
-                        "substantiated": outcome["substantiated"],
-                        "turns": outcome["turns"],
-                        "wall_budget_exceeded": bool(outcome.get("wall_budget_exceeded")),
-                        "dual_judge_agreed": bool(dual and dual.get("agreed")),
-                        "dual_judge_slots": (dual or {}).get("slots", []),
-                        "reason": final_reason,
-                        "claim": final_reasoning[:200]})
+        report = {"atom_id": atom_id, "status": final_status,
+                  "agent_status": outcome["status"],
+                  "substantiated": outcome["substantiated"],
+                  "turns": outcome["turns"],
+                  "wall_budget_exceeded": bool(outcome.get("wall_budget_exceeded")),
+                  "dual_judge_agreed": bool(dual and dual.get("agreed")),
+                  "dual_judge_slots": (dual or {}).get("slots", []),
+                  "reason": final_reason,
+                  "claim": final_reasoning[:200]}
+        decided_row = None
         if final_status in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
             cited_kinds = {k for cid in cites if (k := _LedgerView(outcome.get("ledger") or {}).kind_of(cid))}
-            decided[atom_id] = {
+            decided_row = (atom_id, {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": f"{atom_id}/visual-agent", "scenario_id": "lean_visual_agent",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual-agent",
                 "case_text": atom.get("check"), "status": final_status,
                 "reasoning": final_reasoning,
                 "judgment_completed": True, "unknown_reason": None,
-                # No trace record is claimed: the evidence is the ledger plus the archived frames,
-                # and inventing a record name nothing writes would be an unresolvable pointer.
                 "evidence_refs": [],
                 "evaluator_route": "lean_state_assertion",
                 "agent": {"turns": outcome["turns"], "cites": cites,
@@ -860,7 +877,12 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                           "independent_judgments": independent_repeats,
                           "dual_judge_slots": (dual or {}).get("slots", []),
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or [])},
-            }
+            })
+        return decided_row, report
+
+    pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
+    reports = [rep for _, rep in pairs]
     merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "visual_agent_attempted": len(todo), "visual_agent_reports": reports}
@@ -934,7 +956,7 @@ def state_agent_candidates(specification, results, *, reasons=STATE_AGENT_REASON
 async def recover_state_agent(*, results, specification, criteria, source, entry, task_prompt,
                               model_call, harness_id, timeout=600, shot_root=None,
                               max_atoms=None, turns=14, max_wall_seconds=300,
-                              reasons=STATE_AGENT_REASONS):
+                              reasons=STATE_AGENT_REASONS, concurrency=1):
     """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
     import tempfile
     from pathlib import Path as _Path
@@ -947,8 +969,9 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
     if not todo:
         return results, {**recovery_summary(results, results, {}), "state_agent_attempted": 0}
     shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-state-agent-"))
-    decided, reports = {}, []
-    for criterion_id, atom_id, case_id, part, atom in todo:
+
+    async def _one(item):
+        criterion_id, atom_id, case_id, part, atom = item
         contract = atom.get("contract") or {}
         try:
             outcome = await run_agent(
@@ -962,22 +985,20 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 4,
                         "max_wall_seconds": max_wall_seconds})
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
-            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
-                            "error": f"{type(error).__name__}: {error}"[:400]})
-            continue
+            return None, {"atom_id": atom_id, "status": "RUN_ERROR",
+                          "error": f"{type(error).__name__}: {error}"[:400]}
         mechanized = bool(outcome.get("mechanized"))
-        reports.append({"atom_id": atom_id, "status": outcome["status"],
-                        "substantiated": outcome["substantiated"], "mechanized": mechanized,
-                        "turns": outcome["turns"],
-                        "reason": outcome.get("unsubstantiated_because"),
-                        "predicate_status": (outcome.get("predicate") or {}).get("status"),
-                        "predicate_reason": (outcome.get("predicate") or {}).get("unknown_reason"),
-                        "claim": outcome["claim"][:200]})
-        # A decisive status the MODEL produced is exactly the opinion this channel exists to
-        # replace; only a host-evaluated predicate may publish PASS or FAIL here.
+        report = {"atom_id": atom_id, "status": outcome["status"],
+                  "substantiated": outcome["substantiated"], "mechanized": mechanized,
+                  "turns": outcome["turns"],
+                  "reason": outcome.get("unsubstantiated_because"),
+                  "predicate_status": (outcome.get("predicate") or {}).get("status"),
+                  "predicate_reason": (outcome.get("predicate") or {}).get("unknown_reason"),
+                  "claim": outcome["claim"][:200]}
+        decided_row = None
         if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and mechanized:
             predicate = outcome.get("predicate") or {}
-            decided[atom_id] = {
+            decided_row = (atom_id, {
                 "id": f"{atom_id}/state-agent", "scenario_id": "lean_state_agent",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "state-agent",
                 "case_text": atom.get("check"), "status": outcome["status"],
@@ -989,7 +1010,12 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                 "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or []),
                           "predicate": predicate},
-            }
+            })
+        return decided_row, report
+
+    pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
+    reports = [rep for _, rep in pairs]
     merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "state_agent_attempted": len(todo), "state_agent_reports": reports}
@@ -1058,7 +1084,7 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS):
 async def recover_f3(*, results, specification, criteria, source, entry, task_prompt,
                      model_call, harness_id, timeout=600, shot_root=None, max_atoms=None,
                      turns=12, max_wall_seconds=300, reasons=F3_REASONS,
-                     judge_harness_id=None, independent_repeats=2):
+                     judge_harness_id=None, independent_repeats=2, concurrency=1):
     """Capture a frame that answers a purely visual atom, then dual-judge it independently.
 
     The agent only drives the browser and captures frozen PNGs into the host ledger; its own
@@ -1077,10 +1103,9 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
     if not todo:
         return results, {**recovery_summary(results, results, {}), "f3_attempted": 0}
     shot_root = _Path(shot_root) if shot_root else _Path(tempfile.mkdtemp(prefix="lean-f3-"))
-    decided, reports = {}, []
-    for criterion_id, atom_id, case_id, part, atom in todo:
-        # A pure-visual atom has no state predicate, so the "target" is the requirement itself in
-        # the agent's own terms; the host cannot evaluate it, and must not pretend to.
+
+    async def _one(item):
+        criterion_id, atom_id, case_id, part, atom = item
         target = (atom["expect"] or atom["check"])[:400]
         try:
             outcome = await run_agent(
@@ -1092,10 +1117,8 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 required_kinds=[e.get("kind") for e in
                                 (atom["contract"].get("evidence") or []) if isinstance(e, dict)])
         except Exception as error:  # noqa: BLE001
-            reports.append({"atom_id": atom_id, "status": "RUN_ERROR",
-                            "error": f"{type(error).__name__}: {error}"[:400]})
-            continue
-        # A visual verdict must be backed by a frozen screenshot and agreed by independent dual judge.
+            return None, {"atom_id": atom_id, "status": "RUN_ERROR",
+                          "error": f"{type(error).__name__}: {error}"[:400]}
         cites = outcome.get("cites") or []
         ledger_dict = outcome.get("ledger") or {}
         ledger = _LedgerView(ledger_dict)
@@ -1122,19 +1145,20 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 final_reason = None
             else:
                 final_reason = dual.get("unknown_reason") or "repeat_disagreement"
-        reports.append({"atom_id": atom_id, "status": final_status,
-                        "agent_status": outcome["status"],
-                        "substantiated": outcome["substantiated"], "turns": outcome["turns"],
-                        "wall_budget_exceeded": bool(outcome.get("wall_budget_exceeded")),
-                        "screenshot_cited": has_shot,
-                        "dual_judge_agreed": bool(dual and dual.get("agreed")),
-                        "dual_judge_slots": (dual or {}).get("slots", []),
-                        "claim": final_reasoning[:200],
-                        "reason": final_reason})
+        report = {"atom_id": atom_id, "status": final_status,
+                  "agent_status": outcome["status"],
+                  "substantiated": outcome["substantiated"], "turns": outcome["turns"],
+                  "wall_budget_exceeded": bool(outcome.get("wall_budget_exceeded")),
+                  "screenshot_cited": has_shot,
+                  "dual_judge_agreed": bool(dual and dual.get("agreed")),
+                  "dual_judge_slots": (dual or {}).get("slots", []),
+                  "claim": final_reasoning[:200],
+                  "reason": final_reason}
+        decided_row = None
         if final_status in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
             cited_kinds = {k for cid in cites if (k := ledger.kind_of(cid))}
-            decided[atom_id] = {
+            decided_row = (atom_id, {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": f"{atom_id}/f3", "scenario_id": "lean_f3_visual",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "f3-visual",
@@ -1147,7 +1171,12 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                        "judge_harness": judge_harness_id or harness_id,
                        "independent_judgments": independent_repeats,
                        "dual_judge_slots": (dual or {}).get("slots", [])},
-            }
+            })
+        return decided_row, report
+
+    pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
+    decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
+    reports = [rep for _, rep in pairs]
     merged, _ = merge(results, decided, criteria=criteria, specification=specification)
     summary = {**recovery_summary(results, merged, decided),
                "f3_attempted": len(todo), "f3_reports": reports}
