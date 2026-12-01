@@ -44,6 +44,11 @@ ROUTES = {
     # the largest single reason (3 of 9 unknown cases). The arrival controller drives the game
     # into the required state with a state-feedback policy instead of a fixed script.
     "unmet_completion_precondition": ("arrival", "a controller that reaches the required pre-state"),
+    "unreachable_target": ("arrival", "a controller that reaches the required target state"),
+    "unreached_target": ("arrival", "a controller that reaches the required target state"),
+    "unmet_native_precondition": ("arrival", "a controller that reaches the required native pre-state"),
+    "target_state_not_reached": ("arrival", "a controller that reaches the required target state"),
+    "host_validation_rejected": ("F1_state_assertion", "host-evaluated stepped-clock state assertion"),
     # Two independent judgments disagreed and the third slot could not break the tie. Re-running
     # a channel cannot settle it; this needs a third independent judgment, which the repeat
     # fusion already buys (scene_repeat._majority). Listed so it is not mistaken for a channel gap.

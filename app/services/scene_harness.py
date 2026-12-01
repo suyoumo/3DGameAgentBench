@@ -1403,8 +1403,11 @@ def _encode_judgment(material, prefix, *, labeled=False, allow_fit=False):
 
 async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeout: int,
                       scenario_ids=None, *, data_only=False, data_images=None, atomic_scope=None,
-                      check_scope=None, prepare_only=False, defer_sample_validation=False):
+                      check_scope=None, prepare_only=False, defer_sample_validation=False,
+                      standalone=False):
     """Pure model worker: supply source/evidence as data; no shell access needed."""
+    if standalone:
+        data_only = True
     if prepare_only and (data_only or not scenario_ids):
         raise ValueError("prepare_only requires explicit judgment scenarios")
     if defer_sample_validation and atomic_scope is None and check_scope is None:
@@ -1441,7 +1444,6 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         if not binary and not external_judgment:
             raise JudgeUnmeasurable("binary_missing", "codex is not on PATH")
     output = work / f"{name}.json"
-    request = json.loads((work / "request.json").read_text(encoding="utf-8"))
     judgment_call = name == "judgment" or scenario_ids is not None
     if atomic_scope is not None and (
             data_only or not judgment_call or not scenario_ids or len(scenario_ids) != 1
@@ -1456,17 +1458,24 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                        for key in check_scope)
                 or {key[0] for key in check_scope} != set(scenario_ids)):
             raise ValueError("check_scope requires its exact scenarios and excludes atomic_scope")
-    if judgment_call:
-        # These are obsolete build proposals, not the reviewed adapter or captured
-        # evidence. Keep the complete request archived, but never ask the judge to
-        # reason about a rejected predecessor alongside the actual frozen plan.
-        request = {key: value for key, value in request.items()
-                   if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
-    material = {"request.json": request}
     if data_images is not None and not data_only:
         raise ValueError("data_images are only for data-only authoring calls")
     if data_only and (scenario_ids is not None or name == "judgment"):
         raise ValueError("data-only calls cannot request game judgment")
+    if standalone:
+        # Self-contained lean/VLM call: do NOT attach work/request.json or the builder Plan
+        # schema.json (prevents 45x-62x token bloat, previous_candidate context poisoning, and
+        # Plan-schema confusion while keeping full work/invocations/ provenance).
+        material = {}
+    else:
+        request = json.loads((work / "request.json").read_text(encoding="utf-8"))
+        if judgment_call:
+            # These are obsolete build proposals, not the reviewed adapter or captured
+            # evidence. Keep the complete request archived, but never ask the judge to
+            # reason about a rejected predecessor alongside the actual frozen plan.
+            request = {key: value for key, value in request.items()
+                       if key not in JUDGE_EXCLUDED_REQUEST_KEYS}
+        material = {"request.json": request}
     if not data_only:
         source_dir = (work / "source").resolve()
         sources, omitted = source_bundle(source_dir, request["entry"])
@@ -1522,7 +1531,7 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
                               "when supplied, source_line_references defines allowed original line ranges."},
                 "source_files": sources,
                 "source_file_sha256": source_hashes})
-    filenames = ("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json")
+    filenames = () if standalone else (("schema.json",) if data_only else ("schema.json", "plan.json", "runtime.json", "interventions.json", "discovery.json"))
     for filename in filenames:
         if judgment_call and filename == "schema.json":
             # This is the builder's Plan schema, not the judgment output shape.
@@ -1530,24 +1539,25 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
             continue
         if (work / filename).is_file():
             material[filename] = json.loads((work / filename).read_text(encoding="utf-8"))
-    if atomic_scope is not None:
-        material = scope_atomic_judgment_material(material, scenario_ids[0], *atomic_scope)
-        prompt += (
-            "\nSINGLE-ATOM CALL: return only judgment_atomic_scope's exact atom/case "
-            "inside its scenario. Other captured checks are context and are judged "
-            "separately. Preserve original evidence indices and all frozen obligations.\n")
-    if check_scope is not None:
-        material = scope_check_judgment_material(material, check_scope)
-        prompt += (
-            "\nMULTI-CHECK CALL: return each judgment_check_scope check exactly once in its own "
-            "scenario. Give each its own status, reasoning and evidence references. Judge every "
-            "listed sibling even after a FAIL; return no unlisted checks. This call supplies one "
-            "independent judgment per check, not both repeats.\n")
-    material = compact_request_material(material)
-    if judgment_call:
-        material = project_native_evidence_material(material)
-    material = compact_source_inventory(material)
-    data_note = MODEL_DATA_NOTE
+    if not standalone:
+        if atomic_scope is not None:
+            material = scope_atomic_judgment_material(material, scenario_ids[0], *atomic_scope)
+            prompt += (
+                "\nSINGLE-ATOM CALL: return only judgment_atomic_scope's exact atom/case "
+                "inside its scenario. Other captured checks are context and are judged "
+                "separately. Preserve original evidence indices and all frozen obligations.\n")
+        if check_scope is not None:
+            material = scope_check_judgment_material(material, check_scope)
+            prompt += (
+                "\nMULTI-CHECK CALL: return each judgment_check_scope check exactly once in its own "
+                "scenario. Give each its own status, reasoning and evidence references. Judge every "
+                "listed sibling even after a FAIL; return no unlisted checks. This call supplies one "
+                "independent judgment per check, not both repeats.\n")
+        material = compact_request_material(material)
+        if judgment_call:
+            material = project_native_evidence_material(material)
+        material = compact_source_inventory(material)
+    data_note = "" if standalone else MODEL_DATA_NOTE
     # A single-atom reply must hold exactly one check (validate_single); never ask it for every subclaim.
     scope_rule = ("using all attached evidence" if atomic_scope is not None
                   else "with every subclaim and all attached evidence")
@@ -1678,7 +1688,9 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
         for image in images:
             image_args.extend(["--image", str(image.resolve())])
     visibility = None
-    if judgment_call:
+    if standalone:
+        encoded = ""
+    elif judgment_call:
         encoded, visibility = _encode_judgment(
             material, prompt, labeled=atomic_scope is not None or check_scope is not None,
             allow_fit=not token_capacity and (check_scope is None or len(check_scope) == 1))
@@ -2106,9 +2118,38 @@ async def perform_action(page, action: Action, *, timing=None, record=None, wait
                     temporary_session = await page.context.new_cdp_session(temporary)
                     await temporary_session.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
                     await temporary.bring_to_front()
-                    evidence["game_focus"] = await observe_focus(page, False)
-                    evidence["temporary_focus"] = await observe_focus(temporary, True)
-                    await keys_up(temporary.keyboard, action.key)
+                    minimized_window_id = None
+                    if (await page.evaluate(expression))["has_focus"]:
+                        # Headless Chromium (chrome-headless-shell) gives each tab its own Aura
+                        # window, so bringing a second tab to front does not deactivate the game
+                        # page. Minimizing the game window via CDP triggers a genuine native browser
+                        # focus loss (document.hasFocus() === false and native window blur) with
+                        # zero synthetic JS events.
+                        try:
+                            win = await session.send("Browser.getWindowForTarget", {})
+                            win_id = win.get("windowId") if isinstance(win, dict) else None
+                            if win_id is not None:
+                                await session.send(
+                                    "Browser.setWindowBounds",
+                                    {"windowId": win_id, "bounds": {"windowState": "minimized"}},
+                                )
+                                minimized_window_id = win_id
+                                evidence["headless_window_minimized"] = True
+                        except Exception:
+                            pass
+                    try:
+                        evidence["game_focus"] = await observe_focus(page, False)
+                        evidence["temporary_focus"] = await observe_focus(temporary, True)
+                        await keys_up(temporary.keyboard, action.key)
+                    finally:
+                        if minimized_window_id is not None:
+                            try:
+                                await session.send(
+                                    "Browser.setWindowBounds",
+                                    {"windowId": minimized_window_id, "bounds": {"windowState": "normal"}},
+                                )
+                            except Exception:
+                                pass
                     await page.bring_to_front()
                     evidence["returned_focus"] = await observe_focus(page, True)
                 finally:
@@ -2770,12 +2811,12 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                 or (pause_for_decisions and pauses_for_decisions(scenario))):
                             # The clock must be installed before the page navigates.
                             await timing.run("page clock install", lambda: page.clock.install())
+                            decisions_mode = bool(pause_for_decisions and pauses_for_decisions(scenario))
                             row["clock_control"] = {
                                 "source": CLOCK_SOURCE,
-                                "mode": "preparation" if freeze_clock and freezes_preparation(scenario) else "decisions",
+                                "mode": "decisions" if decisions_mode else "preparation",
                                 "status": "installed"}
-                            if (pause_for_decisions and pauses_for_decisions(scenario)
-                                    and row["clock_control"]["mode"] == "decisions"):
+                            if decisions_mode:
                                 # #168's long-wait policy: recorded so the judge can see that a single
                                 # real-time wait was allowed to span more than one frame.
                                 row["clock_control"]["decision_stops"] = []
@@ -3042,7 +3083,10 @@ async def execute_plan(root: Path, entry: str, plan: Plan, work: Path, record_vi
                                 # decision's input, show exactly the state the next fragment starts from.
                                 stopped, stop_interval = await timing.run("page clock stop", lambda: pause_page_clock(page))
                                 row["clock_control"]["status"] = "stopped"
-                                row["clock_control"]["decision_stops"].append(
+                                row["clock_control"]["decisions_stopped"] = (
+                                    row["clock_control"].get("decisions_stopped", 0) + 1
+                                )
+                                row["clock_control"].setdefault("decision_stops", []).append(
                                     {"after_action_index": action_index, "stop": {**stopped, **stop_interval}})
                             if action_index + 1 == prefix and row.get("clock_control") is not None:
                                 # The native prefix is complete: stop page time before its last
@@ -3394,11 +3438,15 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                     # Repeating the identical prompt through a provider that already cut the
                     # answer off reproduces the truncation. Spend the next attempt on a compact
                     # reply instead; only then give up.
-                    if call_error.kind == "truncated" and not compact_retry:
-                        compact_retry = True
-                        write_json(archive / "compact-retry.json", {"reason": str(call_error)})
-                        invocation_prompt = judge_prompt + COMPACT_REPLY_RULES
-                        continue
+                    if call_error.kind == "truncated":
+                        if not compact_retry:
+                            compact_retry = True
+                            write_json(archive / "compact-retry.json", {"reason": str(call_error)})
+                            invocation_prompt = judge_prompt + COMPACT_REPLY_RULES
+                            continue
+                        # Compact retry already truncated once; repeating the identical prompt a
+                        # 3rd time only burns 3-4 min for guaranteed re-truncation.
+                        break
                 if isinstance(call_error, JudgeUnmeasurable) and not call_error.retryable:
                     break
                 continue
@@ -3577,12 +3625,22 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             else:
                 prompt = str(messages)
             from app.services import model_call_retry
+            import inspect as _inspect
 
             call_name = f"lean-{uuid.uuid4().hex[:12]}"
+            extra_kwargs: dict = {"data_only": True, "retry_timeouts": False}
+            try:
+                sig = _inspect.signature(model_call)
+                if "standalone" in sig.parameters or any(
+                    p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    extra_kwargs["standalone"] = True
+            except (TypeError, ValueError):
+                pass
             if not images:
                 return await model_call_retry.call_with_retry(
                     model_call, work, prompt, call_name, lean_harness, lean_timeout,
-                    data_only=True, retry_timeouts=False,
+                    **extra_kwargs,
                 )
             root = Path(work).resolve()
             resolved = []
@@ -3599,7 +3657,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 raise InvalidAttempt("lean visual evidence supports at most 20 images per call")
             return await model_call_retry.call_with_retry(
                 model_call, work, prompt, call_name, lean_harness, lean_timeout,
-                data_only=True, data_images=resolved, retry_timeouts=False,
+                data_images=resolved, **extra_kwargs,
             )
 
         # Kept so a lean row that the evidence contract cannot describe is dropped instead of
@@ -3619,93 +3677,105 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         lean_scripted = bool(getattr(arena_settings, "lean_scripted_channels", False))
         recovery_summary = {}
         attempted_atoms: set[str] = set()
-        if lean_recovery.state_agent_candidates(rubric_specification, results,
-                                                allow_blocked_adapter=lean_allow_blocked):
-            try:
-                results, state_agent_summary = await lean_recovery.recover_state_agent(
-                    results=results, specification=rubric_specification, criteria=criteria,
-                    source=source, entry=entry, task_prompt=task_prompt,
-                    model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                    shot_root=work / "lean-state-agent",
-                    max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
-                    concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked)
-                recovery_summary["state_agent"] = state_agent_summary
-                attempted_atoms |= {
-                    r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
-                    if isinstance(r, dict) and r.get("atom_id")
-                }
-            except Exception as exc:  # noqa: BLE001 - never discard already-validated main judgment
-                recovery_summary["state_agent"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
-        if lean_scripted:
-            try:
-                results, scripted_summary = await lean_recovery.recover(
-                    results=results, specification=rubric_specification, criteria=criteria,
-                    source=source, entry=entry, task_prompt=task_prompt,
-                    model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                    allow_blocked_adapter=lean_allow_blocked)
-                recovery_summary["state"] = scripted_summary
-            except Exception as exc:  # noqa: BLE001
-                recovery_summary["state"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
-            if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
+        use_shared_lean_pool = os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
+            "0", "false", "no", "off",
+        }
+        from app.services.lean_assertion.agent_loop import LeanBrowserPool
+        shared_lean_pool = LeanBrowserPool(Path(source) / entry) if use_shared_lean_pool else None
+        try:
+            if lean_recovery.state_agent_candidates(rubric_specification, results,
+                                                    allow_blocked_adapter=lean_allow_blocked):
                 try:
-                    results, arrival_summary = await lean_recovery.recover_arrival(
+                    results, state_agent_summary = await lean_recovery.recover_state_agent(
                         results=results, specification=rubric_specification, criteria=criteria,
                         source=source, entry=entry, task_prompt=task_prompt,
                         model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                        shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
+                        shot_root=work / "lean-state-agent",
+                        max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
+                        concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked,
+                        browser_pool=shared_lean_pool)
+                    recovery_summary["state_agent"] = state_agent_summary
+                    attempted_atoms |= {
+                        r["atom_id"] for r in state_agent_summary.get("state_agent_reports") or []
+                        if isinstance(r, dict) and r.get("atom_id")
+                    }
+                except Exception as exc:  # noqa: BLE001 - never discard already-validated main judgment
+                    recovery_summary["state_agent"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
+            if lean_scripted:
+                try:
+                    results, scripted_summary = await lean_recovery.recover(
+                        results=results, specification=rubric_specification, criteria=criteria,
+                        source=source, entry=entry, task_prompt=task_prompt,
+                        model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                         allow_blocked_adapter=lean_allow_blocked)
-                    recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+                    recovery_summary["state"] = scripted_summary
                 except Exception as exc:  # noqa: BLE001
-                    recovery_summary = {**recovery_summary, "arrival": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
-        # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
-        # because the cheaper channels may already have decided some of its candidates.
-        if lean_recovery.f3_candidates(rubric_specification, results,
-                                       allow_blocked_adapter=lean_allow_blocked):
-            # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
-            try:
-                results, f3_summary = await lean_recovery.recover_f3(
-                    results=results, specification=rubric_specification, criteria=criteria,
-                    source=source, entry=entry, task_prompt=task_prompt,
-                    model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
-                    shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
-                    max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
-                    judge_harness_id=harness_id, independent_repeats=independent_repeats,
-                    arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked)
-                recovery_summary = {**recovery_summary, "f3": f3_summary}
-                attempted_atoms |= {
-                    r["atom_id"] for r in f3_summary.get("f3_reports") or []
-                    if isinstance(r, dict) and r.get("atom_id")
+                    recovery_summary["state"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
+                if lean_recovery.arrival_candidates(results, allow_blocked_adapter=lean_allow_blocked):
+                    try:
+                        results, arrival_summary = await lean_recovery.recover_arrival(
+                            results=results, specification=rubric_specification, criteria=criteria,
+                            source=source, entry=entry, task_prompt=task_prompt,
+                            model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                            shot_root=work / "lean-arrival", max_atoms=lean_max_atoms,
+                            allow_blocked_adapter=lean_allow_blocked)
+                        recovery_summary = {**recovery_summary, "arrival": arrival_summary}
+                    except Exception as exc:  # noqa: BLE001
+                        recovery_summary = {**recovery_summary, "arrival": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
+            # Last, because it is the most expensive (one drive + dual VLM judgment per atom) and
+            # because the cheaper channels may already have decided some of its candidates.
+            if lean_recovery.f3_candidates(rubric_specification, results,
+                                           allow_blocked_adapter=lean_allow_blocked):
+                # Pure-visual atoms: agent explores to capture frozen PNGs; formal judge dual-judges them.
+                try:
+                    results, f3_summary = await lean_recovery.recover_f3(
+                        results=results, specification=rubric_specification, criteria=criteria,
+                        source=source, entry=entry, task_prompt=task_prompt,
+                        model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
+                        shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
+                        max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
+                        judge_harness_id=harness_id, independent_repeats=independent_repeats,
+                        arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked,
+                        browser_pool=shared_lean_pool)
+                    recovery_summary = {**recovery_summary, "f3": f3_summary}
+                    attempted_atoms |= {
+                        r["atom_id"] for r in f3_summary.get("f3_reports") or []
+                        if isinstance(r, dict) and r.get("atom_id")
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    recovery_summary = {**recovery_summary, "f3": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
+            if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked,
+                                               specification=rubric_specification,
+                                               exclude_atoms=attempted_atoms):
+                # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
+                # or an agent that looks and decides what to do next. Both require independent dual
+                # visual judgment on the formal judge harness.
+                use_visual_agent = bool(getattr(arena_settings, "lean_visual_agent", False))
+                visual_kwargs = {
+                    "results": results, "specification": rubric_specification, "criteria": criteria,
+                    "source": source, "entry": entry, "task_prompt": task_prompt,
+                    "model_call": lean_model_call, "harness_id": lean_explorer_harness,
+                    "timeout": timeout, "shot_root": work / "lean-visual",
+                    "max_atoms": lean_max_atoms,
+                    "judge_harness_id": harness_id, "independent_repeats": independent_repeats,
+                    "arbitration_repeats": lean_visual_arb,
+                    "allow_blocked_adapter": lean_allow_blocked,
+                    "exclude_atoms": attempted_atoms,
                 }
-            except Exception as exc:  # noqa: BLE001
-                recovery_summary = {**recovery_summary, "f3": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
-        if lean_recovery.visual_candidates(results, allow_blocked_adapter=lean_allow_blocked,
-                                           specification=rubric_specification,
-                                           exclude_atoms=attempted_atoms):
-            # Two ways to decide a visual atom: a blind plan that guesses the screenshot moment,
-            # or an agent that looks and decides what to do next. Both require independent dual
-            # visual judgment on the formal judge harness.
-            use_visual_agent = bool(getattr(arena_settings, "lean_visual_agent", False))
-            visual_kwargs = {
-                "results": results, "specification": rubric_specification, "criteria": criteria,
-                "source": source, "entry": entry, "task_prompt": task_prompt,
-                "model_call": lean_model_call, "harness_id": lean_explorer_harness,
-                "timeout": timeout, "shot_root": work / "lean-visual",
-                "max_atoms": lean_max_atoms,
-                "judge_harness_id": harness_id, "independent_repeats": independent_repeats,
-                "arbitration_repeats": lean_visual_arb,
-                "allow_blocked_adapter": lean_allow_blocked,
-                "exclude_atoms": attempted_atoms,
-            }
-            try:
-                if use_visual_agent:
-                    visual_kwargs["max_wall_seconds"] = lean_wall_seconds
-                    visual_kwargs["concurrency"] = lean_concurrency
-                    results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)
-                else:
-                    results, visual_summary = await lean_recovery.recover_visual(**visual_kwargs)
-                recovery_summary = {**recovery_summary, "visual": visual_summary}
-            except Exception as exc:  # noqa: BLE001
-                recovery_summary = {**recovery_summary, "visual": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
+                try:
+                    if use_visual_agent:
+                        visual_kwargs["max_wall_seconds"] = lean_wall_seconds
+                        visual_kwargs["concurrency"] = lean_concurrency
+                        visual_kwargs["browser_pool"] = shared_lean_pool
+                        results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)
+                    else:
+                        results, visual_summary = await lean_recovery.recover_visual(**visual_kwargs)
+                    recovery_summary = {**recovery_summary, "visual": visual_summary}
+                except Exception as exc:  # noqa: BLE001
+                    recovery_summary = {**recovery_summary, "visual": {"error": f"{type(exc).__name__}: {exc}"[:400]}}
+        finally:
+            if shared_lean_pool is not None:
+                await shared_lean_pool.aclose()
         metadata["lean_route_recovery"] = recovery_summary
         write_json(work / "lean-route-recovery.json", recovery_summary)
     if atomic_mode:
@@ -3902,21 +3972,32 @@ remains an unsafe adapter defect.
 POLICY_DECISION_CLOCK_RULES = """
 EVALUATION POLICY (request.evaluation_policy.settings.clock_during_decisions = stopped). This host
 fact supersedes any earlier statement that the game keeps running while the acquisition actor
-decides. For an adaptive scene the host stops page time before each decision and runs it again as
-soon as that fragment arrives, so the actor's thinking is host time and not game time. Every game
-clock that counts down, every timer and every age or cooldown is therefore still where the previous
-fragment left it when the new fragment runs. Do not design around a paused clock and do not treat
-the host's wall time as elapsed game time: the game's own readings remain the only evidence of
-elapsed game time. Page time runs normally during each fragment's own inputs, between a fragment's
-last input and the next decision, and throughout a fixed scene. A timed game must still be observed
-long enough to actually reach the state a contract names; a paused decision clock does not excuse
-inventing, predicting or extrapolating that state.
+decides. For an adaptive scene the host stops page time before each decision (and at the end of
+each fragment before its final observation and screenshot) and runs it again as soon as the next
+fragment arrives, so the actor's thinking is host time and not game time. Every game clock that
+counts down, every timer and every age or cooldown is therefore still where the previous fragment
+left it when the new fragment runs. Stopped time does not make a long native route the better
+choice: the game-time bounds below still limit the scene. When the step under test lies far along
+a native sequence (a later section of a course, a later game or set, a later stage), prepare a
+lossless precondition right before that step as the preparation rules above allow, and play the
+step itself natively. Play the earlier sequence natively only when reaching that point is itself
+under test, or when its prior conditions cannot be made consistent. Because page time advances only while the actor's actions execute, a scene
+has about the smaller of max_actions x 2 s and max_decisions x 5 s of game time (about 92 s at 46
+actions and 46 decisions), and the actor's thinking adds none. A native route whose length is
+mostly passage of time with no input to choose fits a fixed scene: a fixed wait or hold lasts up
+to 60000 ms, and several can follow one another. An until_js that is not satisfied within its own
+ms invalidates the attempt, so each chained wait's until_js names a state reached within that wait;
+for one far state, chain plain waits and put the until_js on the last one. Do not design around a
+paused clock and do not treat the host's wall time as elapsed game time: the game's own readings
+remain the only evidence of elapsed game time. A timed game must still be observed long enough to
+actually reach the state a contract names; a paused decision clock does not excuse inventing,
+predicting or extrapolating that state.
 """
 
 
 POLICY_LONG_WAIT_RULES = """
 EVALUATION POLICY (request.evaluation_policy.settings.adaptive_long_wait = true). With
-freeze_clock = decisions, an adaptive actor's wait with no key or button held may last up to
+clock_during_decisions = stopped, an adaptive actor's wait with no key or button held may last up to
 10000 ms, and one fragment's waits and holds total at most 10000 ms; a hold still lasts at most
 2000 ms. This supersedes driver_contract's adaptive bounds of 2000 ms per wait and 5000 ms per
 fragment. An adaptive scene's game time is then about the smaller of max_actions x 10 s and
@@ -4306,15 +4387,32 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             else:
                 write_json(work / "schema.json", plan_schema_for_request(request))
                 from app.config import settings as _arena_cfg
-                from app.services.lean_assertion.presplit import presplit_direct_visual_plan
+                from app.services.lean_assertion.presplit import (
+                    presplit_direct_source_plan,
+                    presplit_direct_visual_plan,
+                )
+                direct_source_candidate = (
+                    presplit_direct_source_plan(rubric_specification)
+                    if (manifest and not patch
+                        and bool(getattr(_arena_cfg, "lean_presplit_direct_source", False)))
+                    else None
+                )
                 direct_visual_candidate = (
                     presplit_direct_visual_plan(rubric_specification)
-                    if (manifest and not patch and lean_recovery_enabled()
+                    if (manifest and not patch and direct_source_candidate is None
+                        and lean_recovery_enabled()
                         and bool(getattr(_arena_cfg, "lean_presplit_direct_visual", False)))
                     else None
                 )
                 if not manifest:
                     candidate = {"summary": "Only unresolved requirements; no executable atoms", "scenarios": []}
+                elif direct_source_candidate is not None:
+                    candidate = direct_source_candidate
+                    write_json(work / "presplit-direct-source.json", {
+                        "routed_scenarios": len(candidate["scenarios"]),
+                        "routed_cases": sum(len(s["atomic_checks"]) for s in candidate["scenarios"]),
+                        "note": "Skipped build/review LLM and browser capture; all atoms verified source_only",
+                    })
                 elif direct_visual_candidate is not None:
                     candidate = direct_visual_candidate
                     write_json(work / "presplit-direct-visual.json", {
@@ -4381,11 +4479,25 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                 write_json(work / "schema.json", audit_model(withhold).model_json_schema())
                 if not manifest or ((unplanned or direct_visual_candidate is not None) and not plan.scenarios):
                     raw = {"checked_scenario_ids": [], "bridge_safety": "inert",
-                           "bridge_reason": ("No executable atoms or insertions" if not manifest else
-                                             "No scenario to audit: cases are host-withheld or pre-split "
-                                             "direct-visual for native lean-channel recovery"),
+                           "bridge_reason": ("No executable atoms or insertions" if not manifest else (
+                                             "No scenario to audit: cases are pre-split direct-visual for "
+                                             "native lean-channel recovery" if direct_visual_candidate is not None
+                                             else "No scenario to audit: remaining cases are host-withheld and "
+                                                  "declarations were not audited")),
                            "issues": []}
                     audit = validate_scene_audit(raw, plan, scope=withhold)
+                elif direct_source_candidate is not None:
+                    raw = {"checked_scenario_ids": [s.id for s in plan.scenarios],
+                           "bridge_safety": "inert",
+                           "bridge_reason": ("Host-certified deterministic source-only plan: zero insertions, "
+                                             "zero browser execution, validated static_source contract; "
+                                             "LLM bridge audit skipped."),
+                           "issues": []}
+                    audit = validate_scene_audit(raw, plan, scope=withhold)
+                    write_json(work / "native-review-bypass.json", {
+                        "checked_scenario_ids": raw["checked_scenario_ids"],
+                        "reason": raw["bridge_reason"],
+                    })
                 elif (not patch
                       and bool(getattr(_arena_cfg, "skip_review_for_native_only_plan", False))
                       and _is_native_only_plan(plan, purity)):

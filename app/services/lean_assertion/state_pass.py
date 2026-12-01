@@ -188,19 +188,45 @@ def normalise_key(raw) -> str:
         return text[5]
     return text
 
+
+def expand_keys(raw) -> list[str]:
+    """Expand a key or '+'-joined chord (e.g. 'W+Shift+D') into Playwright-valid key names."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        out: list[str] = []
+        for item in raw:
+            out.extend(expand_keys(item))
+        return out
+    text = str(raw)
+    if text == " ":
+        return [" "]
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if "+" in stripped and len(stripped) > 1:
+        parts = [p for p in stripped.split("+") if p.strip()]
+        if len(parts) > 1:
+            return [k for k in (normalise_key(p) for p in parts) if k]
+    norm = normalise_key(stripped)
+    return [norm] if norm else []
+
+
 async def _press(page, key, hold_frames):
-    key = normalise_key(key)
-    await page.keyboard.down(key)
+    keys = expand_keys(key)
+    for k in keys:
+        await page.keyboard.down(k)
     await page.evaluate(f"window.__step({int(hold_frames)})")
-    await page.keyboard.up(key)
+    for k in reversed(keys):
+        await page.keyboard.up(k)
 
 
 async def _hold(page, keys, frames):
-    keys = [normalise_key(k) for k in keys]
-    for key in keys:
+    expanded = expand_keys(keys)
+    for key in expanded:
         await page.keyboard.down(key)
     await page.evaluate(f"window.__step({int(frames)})")
-    for key in reversed(keys):
+    for key in reversed(expanded):
         await page.keyboard.up(key)
 
 
@@ -209,23 +235,34 @@ async def _eval(page, expression, arg_name=None, arg=None):
 
 
 async def settle(page, timeout_ms=2500, fallback_ms=700):
-    """Wait until the artifact has exported its state, instead of sleeping a fixed 700 ms.
+    """Wait until the artifact has exported its state without stalling on a frozen stepped clock.
 
-    The fixed sleep was inherited from free-running pages, where the game keeps playing while the
-    host waits. Under the stepped clock the game CANNOT advance during a sleep -- nothing runs
-    until __step is called -- so the only thing the sleep ever waited for is the load, and
-    ``wait_until="load"`` already awaited that. Measured on T026: __arena_state exists 10 ms after
-    goto returns, so a 700 ms sleep was 70x longer than needed, paid once per atom.
-
-    Games that publish their state only after some frames are not left behind: the poll times out,
-    the old fixed sleep runs, and the caller's own "__step(20)" follows either way.
+    Under STEPPED_CLOCK_JS, ``setTimeout`` and ``requestAnimationFrame`` are frozen until
+    ``window.__step(...)`` is invoked. A bare ``wait_for_function(..., timeout=2500)`` therefore
+    stalled for 2.5s + 0.7s on every game that initializes ``window.__arena_state`` inside rAF or
+    a boot timer. Instead, check immediately and advance a few stepped frames so boot hooks run
+    in ~20 ms while still keeping a bounded fallback for async script loads.
     """
+    check_expr = "() => Boolean(window.__arena_state && typeof window.__arena_state === 'object')"
+    try:
+        if await page.evaluate(check_expr):
+            return "exported_state"
+    except Exception:  # noqa: BLE001
+        pass
+    # Advance stepped frames in small increments so rAF/setTimeout initializers fire promptly.
+    for _ in range(5):
+        try:
+            await page.evaluate("() => { if (typeof window.__step === 'function') window.__step(4); }")
+            if await page.evaluate(check_expr):
+                return "exported_state"
+        except Exception:  # noqa: BLE001
+            break
     try:
         await page.wait_for_function(
             "() => window.__arena_state && typeof window.__arena_state === 'object'",
             timeout=timeout_ms, polling=25)
         return "exported_state"
-    except Exception:  # noqa: BLE001 - any failure falls back to the previous behaviour
+    except Exception:  # noqa: BLE001 - any failure falls back to bounded settle
         await page.wait_for_timeout(fallback_ms)
         return "fixed_sleep"
 
@@ -518,7 +555,8 @@ def _self_consistency(trace_expression: str, frames: list, *, assertion_kind: st
     # changes -- the weakest possible input. If the predicate returns false here too, it cannot be
     # telling "still" from "moving"; if it returns true, it at least admits a still world, and a
     # real FAIL then means "the world moved".
-    frozen = [{"t": 0, "S": frames[-1].get("S") if isinstance(frames[-1], dict) else frames[-1]}]
+    snap = frames[-1].get("S") if isinstance(frames[-1], dict) else frames[-1]
+    frozen = [{"t": 0, "S": snap}, {"t": 16.67, "S": snap}, {"t": 33.33, "S": snap}]
     program = ("let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>{"
                "const {frames,expr}=JSON.parse(s);"
                "try{const f=new Function('return ('+expr+')')();"

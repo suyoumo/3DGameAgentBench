@@ -653,10 +653,8 @@ game console error does not automatically fail unrelated checks; assess each con
 For a temporal/throughout PASS, each check must include temporal_evidence:
 {"basis":"native_log|sampled_state|rendered_sequence|source_runtime","reasoning":"how the actual
 references cover the contract window, clock and sampling"}. A single observation may
-contain a complete native timestamped event/trajectory log under events or native_history;
-cite that observation for native_log. For authorized host error scopes cite the completed
-collector instead. A state snapshot without history does not count as native_log.
-Image/video temporal proof obligations require
+contain a complete native timestamped event/trajectory log; this is valid native_log
+evidence, not a requirement to repeat snapshots. Image/video temporal proof obligations require
 rendered_sequence. A frozen image temporal_role=context retains the mandatory image but allows
 other actual evidence to prove the temporal relation, as described below; the judge cannot set this role.
 Throughout claims based only on snapshots need intermediate evidence, not just endpoints.
@@ -680,6 +678,13 @@ _PRE_CASE_POLARITY_JUDGE_PROMPT = _LEGACY_JUDGE_PROMPT_BODY.replace(
     "For a runtime temporal/throughout PASS, each check must include temporal_evidence:",
 ) + EVIDENCE_CAPABILITIES
 JUDGE_PROMPT = _PRE_CASE_POLARITY_JUDGE_PROMPT.replace(
+    "contain a complete native timestamped event/trajectory log; this is valid native_log\n"
+    "evidence, not a requirement to repeat snapshots. Image/video temporal proof obligations require",
+    "contain a complete native timestamped event/trajectory log under events or native_history;\n"
+    "cite that observation for native_log. For authorized host error scopes cite the completed\n"
+    "collector instead. A state snapshot without history does not count as native_log.\n"
+    "Image/video temporal proof obligations require",
+).replace(
     "Distinguish representative case inputs from explicit numeric obligations using the frozen\n",
     "PASS/FAIL always describes whether the artifact satisfies contract.expected for the\n"
     "applicable case. A case may describe an excluded failure example: absence of that\n"
@@ -734,7 +739,7 @@ def _check_segments(plan, segmented):
     criterion of every occurrence is already checked against the frozen case.
     """
     for key, rows in segmented.items():
-        if any(check.segment is None for _, check in rows):
+        if any(getattr(check, "segment", None) is None for _, check in rows):
             raise InvalidAttempt(f"{key}: a segmented case needs a segment on every occurrence; an unsegmented "
                                  "occurrence beside segments is duplicate atom/case coverage")
         scenes = [scenario.id for scenario, _ in rows]
@@ -743,16 +748,16 @@ def _check_segments(plan, segmented):
                                  "each segment needs its own scenario")
         if any(scenario.acquisition_mode == "source" for scenario, _ in rows):
             raise InvalidAttempt(f"{key}: a segment needs a browser-executed scene, not source acquisition")
-        counts = {check.segment.count for _, check in rows}
+        counts = {getattr(check, "segment").count for _, check in rows}
         if len(counts) != 1:
             raise InvalidAttempt(f"{key}: its segments disagree on count: {sorted(counts)}")
         count = counts.pop()
-        indexes = sorted(check.segment.index for _, check in rows)
+        indexes = sorted(getattr(check, "segment").index for _, check in rows)
         if indexes != list(range(1, count + 1)):
             raise InvalidAttempt(f"{key}: segment indexes must be exactly 1..{count}, each once, not {indexes}")
         if len({tuple(sorted((p.atom_id, p.case_id) for p in check.prerequisites)) for _, check in rows}) != 1:
             raise InvalidAttempt(f"{key}: every segment of a case needs identical prerequisites")
-        covers = [" ".join(check.segment.covers.lower().split()) for _, check in rows]
+        covers = [" ".join(getattr(check, "segment").covers.lower().split()) for _, check in rows]
         if len(set(covers)) != len(covers):
             # Two segments naming the same instances leave another instance unobserved.
             raise InvalidAttempt(f"{key}: two of its segments have the same covers; each segment names "
@@ -832,7 +837,7 @@ def check_coverage(plan, specification, *, blocked_cases=None):
             occurrences.setdefault((check.atom_id, check.case_id), []).append((scenario, check))
     # A segmented case (policy segmented_cases; validate_plan_segments gates its use) is the one case
     # that may appear in several scenarios: one segment per scenario, verdicts fused by the host.
-    segmented = {key for key, rows in occurrences.items() if any(c.segment is not None for _, c in rows)}
+    segmented = {key for key, rows in occurrences.items() if any(getattr(c, "segment", None) is not None for _, c in rows)}
     seen = set()
     earlier = set()
     for scenario in plan.scenarios:
@@ -956,8 +961,8 @@ def _fused_segment_case(parts):
 
 def _fuse_segments(plan, diagnostics):
     """One diagnostic per segmented case (policy segmented_cases), placed at its first segment's."""
-    segments = {(s.id, c.atom_id, c.case_id): c.segment for s in plan.scenarios for c in s.atomic_checks
-                if c.segment is not None}
+    segments = {(s.id, c.atom_id, c.case_id): getattr(c, "segment", None) for s in plan.scenarios for c in s.atomic_checks
+                if getattr(c, "segment", None) is not None}
     if not segments:
         return diagnostics
     groups, ordered = {}, []
@@ -2006,6 +2011,5 @@ def parent_row(criterion, parts):
                 any(p["status"] == "FAIL" for p in required_cases)
                 and not any(p["atom_id"] is None for p in parts)
                 and not any(p.get("unknown_reason") in _UNJUDGED_GAP_REASONS for p in parts)),
-            "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
             "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),
             "diagnostics": parts, "atoms": atoms}

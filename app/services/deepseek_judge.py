@@ -859,6 +859,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             allow_stepdown = (
                 direct is None
                 and effort_override is None
+                and _OUTPUT_TOKEN_BUDGET.get() is None
                 and reasoning_model(model)
                 and os.environ.get("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true").strip().lower()
                 not in {"0", "false", "no", "off"}

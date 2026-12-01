@@ -265,12 +265,17 @@ async def evaluate_statistical(*, atom, model_call, harness_id, timeout=600, tri
         count = int(trials or plan.get("min_trials") or 10)
         required = float(plan.get("required_rate", 0.5))
         outcomes = []
+        from app.services.lean_assertion.determinism import _seeded_clock
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, args=browser_launch_args())
-            context = await browser.new_context(viewport={"width": 1280, "height": 720})
-            await context.add_init_script(STEPPED_CLOCK_JS)
-            for _ in range(count):
-                session = await _run_session(context, url, plan.get("steps"), trace_frames=600, trace_every=6)
+            for trial_idx in range(count):
+                seed = (0x2F6E2B1 + trial_idx * 0x9E3779B1) & 0xFFFFFFFF
+                context = await browser.new_context(viewport={"width": 1280, "height": 720})
+                try:
+                    await context.add_init_script(_seeded_clock(seed))
+                    session = await _run_session(context, url, plan.get("steps"), trace_frames=600, trace_every=6)
+                finally:
+                    await context.close()
                 if not isinstance(session.get("final"), dict) or not session["final"]:
                     outcomes.append({"ok": False, "err": "empty exported state"})
                     continue

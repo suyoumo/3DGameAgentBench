@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.services.deepseek_judge import (
-    DEFAULT_BASE_URL, api_protocol, generation_request_parameters, output_token_budget,
+    DEFAULT_BASE_URL, api_protocol, generation_request_parameters, output_budget_for, output_token_budget,
 )
 from app.services.evidence_contract import canonical_hash
 from app.services.judge_provenance import InvocationResult, verify_invocation
@@ -167,8 +167,9 @@ class Recovery:
         budget = record.get("max_output_tokens", initial)
         if budget not in {initial, self.identity["max_output_tokens_ceiling"]}:
             raise ValueError("attempt output budget exceeds the frozen policy")
+        effective_budget = output_budget_for(provider["harness"].split("+", 1)[1], budget)
         expected_parameters = generation_parameters(
-            {**provider["parameters"], "max_tokens": budget}, source="api_request")["sent"]
+            {**provider["parameters"], "max_tokens": effective_budget}, source="api_request")["sent"]
         expected_transport = provider["transport_label"] or (
             "anthropic-messages" if provider["api_protocol"] == "anthropic" else
             "stepfun-openai-chat" if "stepfun" in provider["endpoint"] else "deepseek-openai-chat")

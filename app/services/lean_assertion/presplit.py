@@ -77,9 +77,18 @@ def classify_atom_route(atom: dict[str, Any]) -> str:
     if alts and all(alt & GEOMETRY_KINDS for alt in alts):
         return "geometry"
 
-    # Pure visual: demands rendered frames, never demands state/geometry/audio/event.
-    if (all_kinds & PURE_VISUAL_KINDS) and all_kinds <= (PURE_VISUAL_KINDS | SOURCE_ONLY_KINDS):
-        if "state" not in all_kinds and not (all_kinds & GEOMETRY_KINDS):
+    # Pure visual: demands rendered frames, never demands state/geometry/audio/event, and NEVER
+    # requires source/code alongside image (since pure-visual lean channels judge only rendered
+    # screenshots and would silently drop a mandatory source half).
+    if common <= PURE_VISUAL_KINDS:
+        has_pure_visual_route = (
+            (bool(common & PURE_VISUAL_KINDS) and not alts)
+            or (bool(alts) and any(
+                bool((common | alt) & PURE_VISUAL_KINDS) and (common | alt) <= PURE_VISUAL_KINDS
+                for alt in alts
+            ))
+        )
+        if has_pure_visual_route:
             return "pure_visual"
 
     return "general_scene"
@@ -180,10 +189,91 @@ def presplit_direct_visual_plan(specification: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def is_all_source_only(specification: dict[str, Any]) -> bool:
+    """True when >=1 executable atom exists and EVERY atom satisfies a complete static_source route.
+
+    Uses the exact deterministic contract check enforced by ``validate_source_scenario``
+    (``evidence_selection(..., preferred_route="static_source")`` + ``evidence_semantics_gap``),
+    so any atom whose contract actually requires runtime behavior stays on the general pipeline.
+    """
+    buckets = partition_specification_atoms(specification)
+    total = sum(len(rows) for rows in buckets.values())
+    if total <= 0 or len(buckets["source_only"]) != total:
+        return False
+    from app.services.rubric_semantics import evidence_semantics_gap
+    from scripts.evidence_routing import evidence_selection
+
+    for row in buckets["source_only"]:
+        atom = row.get("atom") or {}
+        try:
+            selection = evidence_selection(atom, preferred_route="static_source")
+        except ValueError:
+            return False
+        if evidence_semantics_gap(atom, selection["selected_evidence"]):
+            return False
+    return True
+
+
+def presplit_direct_source_plan(specification: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a deterministic zero-LLM acquisition_mode="source" Plan when every atom is source_only.
+
+    Eliminates unnecessary build LLM, review LLM, and Chromium launches on static-source parents
+    while keeping full hash-verified original-source independent dual judgment unchanged.
+    """
+    if not is_all_source_only(specification):
+        return None
+    from app.services.atomic_scene import atomic_cases
+
+    cases = atomic_cases(specification)
+    if not cases:
+        return None
+    by_parent: dict[str, list[dict[str, Any]]] = {}
+    for row in cases:
+        cid = str(row.get("criterion_id") or "")
+        by_parent.setdefault(cid, []).append(row)
+    scenarios = []
+    for idx, (cid, p_cases) in enumerate(by_parent.items(), 1):
+        test_desc = "; ".join(str(c.get("case_text") or c.get("atom_id") or "") for c in p_cases if c)[:500]
+        scenarios.append({
+            "id": f"source_direct_{idx}",
+            "criterion_id": cid,
+            "goal": "Verify frozen static-source contract directly against hash-verified original source files",
+            "tests": test_desc or "Static source contract verification",
+            "forbidden": ["Runtime browser execution or source modification"],
+            "source_evidence": ["Original source files supplied in judgment bundle (host hash-verified)"],
+            "dimension": "static_source",
+            "acquisition_mode": "source",
+            "boot_js": "true",
+            "ready_js": "true",
+            "prepare_js": "null",
+            "observe_js": "null",
+            "actions": [],
+            "sample_interval_ms": 0,
+            "frame_state_paths": [],
+            "atomic_checks": [
+                {
+                    "atom_id": str(c["atom_id"]),
+                    "case_id": str(c["case_id"]),
+                    "criterion_id": str(c["criterion_id"]),
+                }
+                for c in p_cases
+            ],
+        })
+    return {
+        "version": 1,
+        "summary": "Pre-split deterministic source-only plan: all atoms satisfy static_source contract without browser capture",
+        "insertions": [],
+        "scenarios": scenarios,
+        "unplannable": [],
+    }
+
+
 __all__ = [
     "classify_atom_route",
     "partition_specification_atoms",
     "presplit_summary",
     "is_all_pure_visual",
     "presplit_direct_visual_plan",
+    "is_all_source_only",
+    "presplit_direct_source_plan",
 ]

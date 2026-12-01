@@ -291,7 +291,7 @@ def safe_subplan(plan, audit, *, missing_overlap_recovery=None, scope="scenario"
     segments = {}   # segmented (atom_id, case_id) -> the scenes holding its segments, in plan order
     for scenario in plan.scenarios:
         for check in scenario.atomic_checks:
-            if check.segment is not None:
+            if getattr(check, "segment", None) is not None:
                 segments.setdefault((check.atom_id, check.case_id), []).append(scenario.id)
     if segments and scope != "atom":
         raise ValueError("segmented cases require the atom withhold scope")

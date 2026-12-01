@@ -263,6 +263,10 @@ class Settings(BaseSettings):
     # as pure_visual by presplit skips fixed-plan build/review gambling and routes straight to
     # native observing agent + independent dual visual judgment.
     lean_presplit_direct_visual: bool = False
+    # Deterministic zero-LLM fast path: when every atom in a parent satisfies a complete
+    # static_source route with zero semantic gap, construct the canonical acquisition_mode="source"
+    # plan directly and skip build LLM, review LLM, and browser startup.
+    lean_presplit_direct_source: bool = False
     # Enable legacy scripted state/arrival channels inside lean_route_recovery. Measured 0%
     # decisive yield across 4 providers in production while adding extra browser cold-starts and
     # LLM calls, so default False unless explicitly opted in.

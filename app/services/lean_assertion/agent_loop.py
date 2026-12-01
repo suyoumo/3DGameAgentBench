@@ -206,6 +206,8 @@ def check_citations(ledger: Ledger, cites, atom: dict | None = None,
             return {"ok": False, "why": "cited only actions; an action is not an observation"}
         return {"ok": True, "why": "no evidence kind declared; an observation was cited"}
     have = {entry.kind for entry in resolved}
+    if "assert_verified" in have:
+        have.add("read")
     if any(route <= have for route in routes):
         return {"ok": True, "why": f"cited {sorted(have)} covering {sorted(routes[0])}"}
     return {"ok": False,
@@ -231,6 +233,7 @@ Reply with ONE JSON action per turn:
   {"tool": "hold", "keys": ["k"], "frames": 60}        press and KEEP holding, advancing frames
   {"tool": "unhold", "keys": ["k"]}                    release held keys
   {"tool": "unhold"}                                   release everything held
+  {"tool": "click", "x": 640, "y": 360, "frames": 10}  click viewport (x,y) or CSS "selector", then step
   {"tool": "step", "frames": 30}
   {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
   {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
@@ -259,6 +262,9 @@ WHEN THE REQUIREMENT IS A STATE CONDITION, USE `assert`, NOT `answer`. `assert` 
 to get a decisive state verdict: YOU write the predicate, the HOST evaluates it in the live page
 and derives PASS/FAIL from the value, ignoring any status you write yourself. An `answer` that
 only cites a state reading is treated as an unproven narrative.
+For hybrid state+image atoms, either cite both the state reading AND screenshot in `assert`, or
+run `assert` first (the host records a verified `assert_verified` ledger id) and then submit
+`answer` citing BOTH that `assert_verified` id and your screenshot id.
 
 Your predicate is then checked by a second reader for ONE thing: does it actually establish what
 the atom asks? These are refused, with the reason returned to you:
@@ -898,6 +904,50 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
             await settle(page)
             await page.evaluate("window.__step(20)")
             frame = 20
+            # Deterministic Turn-0 pre-flight probe (0 LLM calls):
+            # 1) If a state-only atom runs on a game that has no __arena_state at boot AND does not
+            #    mention __arena_state anywhere in its local JS/HTML files, fail fast with 0 LLM calls.
+            # 2) Otherwise pre-populate Turn 1 with live state schema + visible key hints so the
+            #    agent skips 2-3 mandatory discovery turns.
+            try:
+                boot_schema = await page.evaluate(FIELD_SHAPE_JS)
+            except Exception:  # noqa: BLE001
+                boot_schema = None
+            state_exported = isinstance(boot_schema, dict) and bool(boot_schema)
+            if not state_exported and _is_state_only(atom, required_kinds):
+                source_mentions_state = False
+                try:
+                    candidates_files = [entry_path] + sorted(
+                        p for p in entry_path.parent.rglob("*")
+                        if p.is_file() and p.suffix.lower() in {".js", ".mjs"}
+                        and "node_modules" not in p.parts
+                    )[:64]
+                    for src_file in candidates_files:
+                        if src_file.is_file() and "__arena_state" in src_file.read_text(encoding="utf-8", errors="ignore"):
+                            source_mentions_state = True
+                            break
+                except Exception:  # noqa: BLE001
+                    source_mentions_state = True
+                if not source_mentions_state:
+                    answer = {
+                        "status": "UNKNOWN",
+                        "claim": "state_not_exported: artifact exports no window.__arena_state and source does not define it",
+                        "cites": [],
+                    }
+                    error = "state_not_exported"
+            if error is None:
+                preflight_info: dict = {}
+                if state_exported:
+                    schema_entry = ledger.add("read", frame, boot_schema)
+                    preflight_info["initial_fields"] = schema_entry.public()
+                try:
+                    boot_hints = await _visible_hints(page)
+                    if boot_hints:
+                        preflight_info["visible_key_hints"] = boot_hints
+                except Exception:  # noqa: BLE001
+                    pass
+                if preflight_info:
+                    last_results = [{"preflight": preflight_info}]
 
             async def do_read(fields):
                 nonlocal frame
@@ -939,7 +989,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     except Exception:  # noqa: BLE001 - a probe page that is already gone is fine
                         pass
 
-            while used["turns"] < budget["max_turns"]:
+            while error is None and used["turns"] < budget["max_turns"]:
                 call_timeout = _remaining_call_timeout(timeout, deadline)
                 if call_timeout is None:
                     wall_budget_exceeded = True
@@ -1055,16 +1105,29 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     # only the pixels were audited -- the state half was a citation the judge
                     # could read any way it liked. `assert` remains the way to strengthen it, so
                     # the agent is told that rather than the answer being silently accepted.
+                    # If the submission cites host-verified `assert_verified` ledger entries,
+                    # bind mechanized provenance + host-derived state_status directly from the
+                    # ledger (never trusting self-reported status; FAIL dominates if multiple).
+                    verified_entries = []
+                    for raw_cid in submission.get("cites") or []:
+                        cid = raw_cid.get("id") if isinstance(raw_cid, dict) else raw_cid
+                        v_entry = ledger.get(str(cid))
+                        if (v_entry is not None and v_entry.kind == "assert_verified"
+                                and isinstance(v_entry.payload, dict)
+                                and v_entry.payload.get("audit_ok") is True
+                                and v_entry.payload.get("status") in {"PASS", "FAIL"}):
+                            verified_entries.append(v_entry)
+                    if verified_entries:
+                        chosen = next(
+                            (e for e in verified_entries if e.payload.get("status") == "FAIL"),
+                            verified_entries[-1],
+                        )
+                        submission["verdict_basis"] = "host_evaluated_predicate"
+                        submission["state_status"] = chosen.payload["status"]
+                        submission["predicate"] = chosen.payload
                     if (not mechanized_answer(submission)
                             and _needs_state_half(atom, required_kinds, ledger, submission)):
-                        # Ask ONCE for a mechanized state half, then accept. A hard refusal is
-                        # wrong here: some state+image atoms are shape descriptions where the
-                        # reading is incidental, and burning the remaining turns on them would be
-                        # worse than publishing an audited visual verdict. The advisory is
-                        # recorded either way, so a review can see which answers were not
-                        # mechanized.
-                        # Keyed on the RUN, not on the dict: `submission` is rebuilt on every
-                        # turn, so id(submission) never repeats and the memo would never hit.
+                        # Ask ONCE for a mechanized state half via `assert`.
                         advised = not state_half_advised
                         transcript.append({"turn": used["turns"], "action": submission,
                                            "advised": "state_half_not_mechanized",
@@ -1072,12 +1135,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         if advised and used["turns"] < budget["max_turns"]:
                             state_half_advised = True
                             last_results = [{"hint": (
-                                "good: you cited a reading AND a frame. If the atom's condition "
-                                "is really about a VALUE (a count, a score, a position), "
-                                "strengthen it with {\"tool\": \"assert\", \"expr\": ...} over the "
-                                "same condition and cite that reading too. If the condition is "
-                                "about what the PICTURE shows and the reading only corroborates "
-                                "it, resubmit the same answer unchanged. You still have turns.")}]
+                                "good: you cited a reading AND a frame. This contract requires a "
+                                "mechanized state half: run {\"tool\": \"assert\", \"expr\": ...} "
+                                "to get a host-verified assert_verified ledger id, then cite BOTH "
+                                "that assert_verified id and your screenshot id in `answer`. "
+                                "You still have turns.")}]
                             continue
                     if not skip_submission_audit:
                         audit_timeout = _remaining_call_timeout(timeout, deadline)
@@ -1128,7 +1190,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             needs_trigger = trigger_is_required(atom)
                             vacuity = await vacuity_probe(expr) if needs_trigger else None
                             input_performed = any(
-                                (t.get("action") or {}).get("tool") in {"keys", "hold", "burst"}
+                                (t.get("action") or {}).get("tool") in {"keys", "hold", "burst", "click"}
                                 for t in transcript
                             )
                             goal_ok = None
@@ -1154,7 +1216,15 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             last_results.append(record)
                             last_refusal = record
                             decisive = status in {"PASS", "FAIL"}
-                            if decisive and citation_check["ok"]:
+                            # For hybrid state+image atoms, allow host-verifying the state predicate
+                            # even if the screenshot citation hasn't been added yet: record a tamper-proof
+                            # `assert_verified` entry so the agent can cite [L_assert, L_shot] in `answer`.
+                            routes = required_evidence_routes(atom) if atom is not None else []
+                            hybrid_needs_visual = (
+                                decisive and not citation_check["ok"]
+                                and any("read" in r and "screenshot" in r for r in routes)
+                            )
+                            if decisive and (citation_check["ok"] or hybrid_needs_visual):
                                 # The mechanical half proved what the predicate RETURNED. It
                                 # cannot see that the predicate is a tautology or is about a
                                 # different quantity, so the semantic half runs before the value
@@ -1170,12 +1240,29 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 transcript.append({"turn": used["turns"], "action": action,
                                                    "predicate_audit": audit})
                                 if audit["ok"]:
-                                    answer = {"status": status,
-                                              "claim": str(action.get("claim") or "")[:1000],
-                                              "cites": cites,
-                                              "verdict_basis": "host_evaluated_predicate",
-                                              "predicate": record}
-                                    break
+                                    if citation_check["ok"]:
+                                        answer = {"status": status,
+                                                  "state_status": status,
+                                                  "claim": str(action.get("claim") or "")[:1000],
+                                                  "cites": cites,
+                                                  "verdict_basis": "host_evaluated_predicate",
+                                                  "predicate": record}
+                                        break
+                                    verified = ledger.add("assert_verified", frame, {
+                                        "predicate": expr[:400],
+                                        "status": status,
+                                        "evaluated": now,
+                                        "audit_ok": True,
+                                    })
+                                    last_results.append({
+                                        **verified.public(),
+                                        "note": (
+                                            f"host verified your state predicate ({status}) as {verified.id}. "
+                                            f"Now take/cite a screenshot and submit `answer` citing BOTH "
+                                            f"{verified.id} and your screenshot id."
+                                        ),
+                                    })
+                                    continue
                                 status, unknown_reason = "UNKNOWN", (
                                     "predicate_not_faithful: " + str(audit["why"])[:200])
                                 record["status"] = status
@@ -1199,7 +1286,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         entry = ledger.add("action", frame, {"step": frames})
                         last_results.append(entry.public())
                     elif tool == "keys":
-                        keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                        from app.services.lean_assertion.state_pass import expand_keys
+                        keys = expand_keys(action.get("keys") or [])[:6]
                         frames = min(int(action.get("frames") or 2), max(0, left["frames"]))
                         for key in keys:
                             if key not in held:
@@ -1213,7 +1301,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         entry = ledger.add("action", frame, {"keys": keys, "frames": frames})
                         last_results.append(entry.public())
                     elif tool == "hold":
-                        keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                        from app.services.lean_assertion.state_pass import expand_keys
+                        keys = expand_keys(action.get("keys") or [])[:6]
                         for key in keys:
                             if key not in held:
                                 await page.keyboard.down(key)
@@ -1232,13 +1321,35 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                            {"holding": sorted(held), "stepped": frames})
                         last_results.append(entry.public())
                     elif tool == "unhold":
-                        keys = ([normalise_key(k) for k in action.get("keys")] if action.get("keys")
+                        from app.services.lean_assertion.state_pass import expand_keys
+                        keys = (expand_keys(action.get("keys")) if action.get("keys")
                                 else list(held))
                         for key in keys:
                             if key in held:
                                 await page.keyboard.up(key)
                                 held.discard(key)
                         entry = ledger.add("action", frame, {"holding": sorted(held)})
+                        last_results.append(entry.public())
+                    elif tool == "click":
+                        selector = action.get("selector")
+                        button = str(action.get("button") or "left")
+                        if button not in {"left", "right", "middle"}:
+                            button = "left"
+                        frames = min(int(action.get("frames") or 10), max(0, left["frames"]))
+                        if selector:
+                            loc = page.locator(str(selector)).first
+                            await loc.click(button=button, timeout=5000)
+                            click_meta = {"selector": str(selector)[:120], "button": button, "frames": frames}
+                        else:
+                            cx = float(action.get("x") if action.get("x") is not None else 640)
+                            cy = float(action.get("y") if action.get("y") is not None else 360)
+                            await page.mouse.click(cx, cy, button=button)
+                            click_meta = {"x": cx, "y": cy, "button": button, "frames": frames}
+                        if frames:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                            used["frames"] += frames
+                        entry = ledger.add("action", frame, {"click": click_meta})
                         last_results.append(entry.public())
                     elif tool == "hints":
                         hints = await _visible_hints(page)
@@ -1308,9 +1419,9 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 # for twenty turns.
                                 described = await model_call(
                                     {"system": "Describe only what is visible in this screenshot, "
-                                               "including any key prompts or instructions printed "
-                                               "on screen. One short paragraph, no guesses.",
-                                     "messages": [{"role": "user", "content": "What is on screen?"}]},
+                                               "including any key prompts, buttons, or instructions printed "
+                                               "on screen. Return JSON only: {\"caption\": \"one short paragraph, no guesses\"}.",
+                                     "messages": [{"role": "user", "content": "What is on screen? Reply with JSON {\"caption\": \"...\"}"}]},
                                     # A CAPTION is best-effort, so it gets its own short budget.
                                     # Measured: a vision request against glmflash hung for 3+
                                     # minutes mid-run while the screenshot itself had already been
@@ -1319,7 +1430,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     # as caption_error rather than costing the atom its turns.
                                     harness_id, min(float(timeout or 60), 60.0),
                                     images=[str(path)])
-                                captioned["caption"] = str(described)[:800]
+                                if isinstance(described, dict):
+                                    captioned["caption"] = str(described.get("caption") or described)[:800]
+                                else:
+                                    captioned["caption"] = str(described)[:800]
                             except Exception as exc:  # noqa: BLE001
                                 captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]
                             entry = ledger.add("screenshot", frame, {**captioned, "path": str(path)})
@@ -1345,7 +1459,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             total_frames = min(max(1, int(action.get("frames") or 40)), max(0, left["frames"]))
                             every = max(1, int(action.get("every") or max(1, total_frames // min(4, remaining_shots))))
                             max_count = min(int(action.get("count") or 4), remaining_shots, 6)
-                            keys = [normalise_key(k) for k in (action.get("keys") or [])][:4]
+                            from app.services.lean_assertion.state_pass import expand_keys
+                            keys = expand_keys(action.get("keys") or [])[:6]
                             label = str(action.get("label") or "burst")
                             pressed = []
                             captured = []
@@ -1365,7 +1480,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-{idx}.png"
                                     await page.screenshot(path=str(path), type="png")
                                     used["screenshots"] += 1
-                                    entry = ledger.add("screenshot", frame, str(path))
+                                    entry = ledger.add("screenshot", frame, {
+                                        "path": str(path),
+                                        "caption": f"burst frame {idx}/{max_count} ({label}) at frame {frame}",
+                                    })
                                     captured.append(entry.public())
                             finally:
                                 for key in reversed(pressed):
@@ -1382,10 +1500,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             })
                     else:
                         last_results.append({"rejected": f"unknown tool {tool!r}; "
-                                                        f"use read/step/keys/screenshot/answer"})
+                                                        f"use read/step/keys/click/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool in {"step", "keys", "hold", "unhold", "burst"}:
+                if tool in {"step", "keys", "hold", "unhold", "burst", "click"}:
                     # Every state-mutating action's result includes what the state looks like now.
                     # Read-only tools (read/look/screenshot/hints/listeners/source/goal/fields)
                     # cannot mutate game state, so skipping the extra read saves DOM/context bloat.
@@ -1442,6 +1560,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                "model's own reading of the values, which is not checkable after the fact")
     used["wall_seconds"] = round(time.monotonic() - started_monotonic, 2)
     return {"status": status,
+            "state_status": answer.get("state_status"),
             "claim": answer["claim"], "cites": answer["cites"],
             "substantiated": check["ok"], "unsubstantiated_because": why,
             # "mechanized" is the difference between a verdict and an opinion: it is True only

@@ -96,7 +96,7 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
     segments = {}   # segmented (atom_id, case_id) -> the scenes holding its segments, in plan order
     for plan_scenario in plan.scenarios if atomic else []:
         for binding in plan_scenario.atomic_checks:
-            if binding.segment is not None:
+            if getattr(binding, "segment", None) is not None:
                 segments.setdefault((binding.atom_id, binding.case_id), []).append(plan_scenario.id)
 
     def replacement_for(summary):

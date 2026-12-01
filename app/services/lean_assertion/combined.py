@@ -51,8 +51,10 @@ Rules:
   existed EARLIER in the run, put a {"screenshot": ...} or a step there instead of expecting it in
   the trace: a predicate that requires a value the plan never samples is unsatisfiable and will be
   rejected as inconsistent.
-- each shot_checks entry is one yes/no question about that screenshot, phrased exactly as the
-  atom words it. "present": false means the thing must NOT be visible.
+- each shot_checks entry is one yes/no question about that screenshot. When "present" is true
+  (default), phrase "check" as the requirement as written (yes = requirement holds). When
+  "present" is false, phrase "check" positively as the forbidden element/defect to look for
+  (e.g. "overlapping HUD text is visible", so yes = defect visible -> FAIL, no = absent -> PASS).
 - Name at least one screenshot moment if the atom mentions appearance, text, HUD, model, colour,
   animation or anything a state field cannot show.
 - Do not invent thresholds. If the atom is silent, ask only what it names."""

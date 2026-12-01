@@ -52,8 +52,47 @@ Reply with JSON only:
  "confidence": "high" | "medium" | "low"}}"""
 
 
-def visual_prompt(*, check: str, parent_text: str = "", expect: str = "", image_count: int = 1) -> str:
-    template = VISUAL_SEQUENCE_PROMPT if image_count > 1 else VISUAL_PROMPT
+VISUAL_PRESENCE_PROMPT = """You answer ONE visual presence question about ONE screenshot of a browser game.
+
+Answer strictly whether the described element or condition IS VISIBLE in the screenshot (do NOT invert polarity yourself):
+- Answer "yes" ONLY when the described element/condition IS CLEARLY VISIBLE in the screenshot.
+- Answer "no" ONLY when the screenshot clearly shows the required region/moment AND the described element/condition is CLEARLY NOT visible.
+- Answer "unknown" if the screenshot does not show the required region or the required moment, OR if a precondition has not occurred. Do not guess, and do not infer motion or behaviour that a single frame cannot show.
+
+Element/condition to check for presence: {check}
+Context (the parent rubric it belongs to): {parent_text}
+What the evidence must show: {expect}
+
+Reply with JSON only:
+{{"answer": "yes" | "no" | "unknown",
+ "what_is_visible": "one sentence describing only what is on screen",
+ "missing": "what would be needed to decide (empty when answer is yes/no)",
+ "confidence": "high" | "medium" | "low"}}"""
+
+VISUAL_SEQUENCE_PRESENCE_PROMPT = """You answer ONE visual presence question from a CHRONOLOGICAL SEQUENCE of {count} screenshots (ordered earliest to latest).
+
+Answer strictly whether the described element or condition OCCURS / IS VISIBLE across these frames (do NOT invert polarity yourself):
+- Answer "yes" ONLY when the described element/condition CLEARLY OCCURS in these frames.
+- Answer "no" ONLY when the sequence clearly covers the required trigger/moment AND the described element/condition CLEARLY DOES NOT occur.
+- Answer "unknown" if the sequence does not cover the required moment, trigger, action, motion, or outcome. Do not guess or invent events not visible in the sequence.
+
+Element/condition to check for presence: {check}
+Context (the parent rubric it belongs to): {parent_text}
+What the evidence must show: {expect}
+
+Reply with JSON only:
+{{"answer": "yes" | "no" | "unknown",
+ "what_is_visible": "one sentence describing what is visible across the chronological frames",
+ "missing": "what would be needed to decide (empty when answer is yes/no)",
+ "confidence": "high" | "medium" | "low"}}"""
+
+
+def visual_prompt(*, check: str, parent_text: str = "", expect: str = "", image_count: int = 1,
+                  atom_says_present: bool = True) -> str:
+    if not atom_says_present:
+        template = VISUAL_SEQUENCE_PRESENCE_PROMPT if image_count > 1 else VISUAL_PRESENCE_PROMPT
+    else:
+        template = VISUAL_SEQUENCE_PROMPT if image_count > 1 else VISUAL_PROMPT
     return template.format(
         count=image_count,
         check=check,
@@ -62,15 +101,26 @@ def visual_prompt(*, check: str, parent_text: str = "", expect: str = "", image_
     )
 
 
+def _norm_confidence(value) -> str | None:
+    if value is None:
+        return None
+    norm = str(value).strip().lower()
+    return norm if norm in {"high", "medium", "low"} else None
+
+
 def verdict_from_answer(answer: dict, *, atom_says_present: bool = True) -> dict:
     """Map a yes/no/unknown answer onto the atom's PASS/FAIL/UNKNOWN vocabulary.
 
-    ``atom_says_present`` is the polarity of the requirement: most visual atoms ask "does X appear",
-    so yes -> PASS. An atom phrased as "X must not appear" sets it False and the mapping flips;
-    getting this wrong would silently invert a whole family, so callers must pass it explicitly.
+    ``atom_says_present`` is the polarity of the query:
+      * ``True`` (default): requirement-as-written query (``VISUAL_PROMPT``) where ``yes`` means
+        the requirement holds (PASS) and ``no`` means it is violated (FAIL).
+      * ``False``: presence query (``VISUAL_PRESENCE_PROMPT``) for a forbidden condition, where
+        ``yes`` means the forbidden condition IS visible (FAIL) and ``no`` means absent (PASS).
     """
     value = (answer or {}).get("answer")
-    confidence = (answer or {}).get("confidence")
+    if isinstance(value, str):
+        value = value.strip().lower()
+    confidence = _norm_confidence((answer or {}).get("confidence"))
     if value not in {"yes", "no", "unknown"}:
         return {"status": "UNKNOWN", "unknown_reason": "invalid_visual_answer",
                 "reasoning": f"vision model did not answer yes/no/unknown: {value!r}"}
@@ -92,8 +142,9 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
     """Run ``repeats`` independent VLM judgments concurrently over the same frozen screenshot(s).
 
     Every call sees the exact same prompt and frozen PNGs with no prior verdict or agent opinion.
-    A decisive PASS/FAIL is published only when ALL independent slots agree on that exact status;
-    any disagreement, error, or UNKNOWN downgrades to UNKNOWN (``repeat_disagreement`` on split).
+    A decisive PASS/FAIL is published only when ALL independent slots agree on that exact status
+    and at least one slot is not ``low`` confidence; any disagreement, error, or UNKNOWN
+    downgrades to UNKNOWN (``repeat_disagreement`` on split).
 
     When ``repeats == 2`` and ``arbitration_repeats >= 1`` and the first two slots produce a clean
     decisive split (one PASS vs one FAIL, with no UNKNOWN or VLM error), a single independent
@@ -113,7 +164,8 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
                 "reasoning": "no frozen screenshot supplied for independent visual judgment",
                 "slots": [], "agreed": False}
     frozen_images = list(images)[:6]
-    prompt = visual_prompt(check=check, parent_text=parent_text, expect=expect, image_count=len(frozen_images))
+    prompt = visual_prompt(check=check, parent_text=parent_text, expect=expect,
+                           image_count=len(frozen_images), atom_says_present=atom_says_present)
 
     async def _run_slot(slot_index: int) -> dict:
         try:
@@ -135,6 +187,11 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
     slots = list(await asyncio.gather(*(_run_slot(i) for i in range(1, repeats + 1))))
     statuses = [slot["status"] for slot in slots]
     if len(slots) == repeats and len(set(statuses)) == 1 and statuses[0] in {"PASS", "FAIL"}:
+        confs = [_norm_confidence(slot.get("confidence")) for slot in slots]
+        if all(c == "low" for c in confs):
+            return {"status": "UNKNOWN", "unknown_reason": "low_visual_confidence",
+                    "reasoning": f"all independent visual slots reported low confidence for {statuses[0]}",
+                    "slots": slots, "agreed": False, "arbitrated": False}
         return {"status": statuses[0], "unknown_reason": None,
                 "reasoning": slots[0]["reasoning"],
                 "slots": slots, "agreed": True, "arbitrated": False}
@@ -156,14 +213,14 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
         if tie_slot["status"] in {"PASS", "FAIL"}:
             winner = tie_slot["status"]
             winners = [s for s in slots if s["status"] == winner]
-            confidences = [s.get("confidence") for s in winners]
+            confidences = [_norm_confidence(s.get("confidence")) for s in winners]
             valid_confs = all(c in {"high", "medium"} for c in confidences)
             # When one primary slot explicitly refused with UNKNOWN, overriding it requires
             # BOTH winning slots to be "high" confidence (never 1 high + 1 medium/None).
             conf_ok = (all(c == "high" for c in confidences) if had_unknown_primary
                        else (valid_confs and any(c == "high" for c in confidences)))
             if len(winners) >= 2 and conf_ok:
-                best = next((s for s in winners if s.get("confidence") == "high"), winners[0])
+                best = next((s for s in winners if _norm_confidence(s.get("confidence")) == "high"), winners[0])
                 return {"status": winner, "unknown_reason": None,
                         "reasoning": best["reasoning"],
                         "slots": slots, "agreed": True, "arbitrated": True}

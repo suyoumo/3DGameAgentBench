@@ -175,16 +175,18 @@ def candidates(results, *, reasons=STATE_ROUTE_REASONS, allow_blocked_adapter: b
 
 
 def atoms_for(specification, wanted):
-    """The frozen atom dicts (parent_id, check, parent_text included) for the atom ids in ``wanted``."""
+    """The frozen atom dicts (parent_id, check, expect, parent_text included) for ``wanted``."""
     from app.services.lean_assertion import atom_text
 
     by_id = {}
     for parent in specification["detailed_rubrics"]["rubrics"]:
-        parent_text = (parent.get("original_text") or "")[:600]
+        parent_text = (parent.get("original_text") or "")[:800]
         for atom in parent.get("atoms") or []:
+            contract = atom.get("contract") or {}
             by_id[atom["id"]] = {**atom, "atom_id": atom["id"],
                                  "parent_id": parent["criterion_id"],
                                  "check": atom.get("check") or atom_text(atom),
+                                 "expect": atom.get("expect") or contract.get("expected") or "",
                                  "parent_text": atom.get("parent_text") or parent_text}
     unique = list(dict.fromkeys(wanted))
     missing = [atom_id for atom_id in unique if atom_id not in by_id]
@@ -650,24 +652,35 @@ __all__ = ["STATE_ROUTE_REASONS", "ARRIVAL_REASONS", "candidates", "arrival_cand
 # existed but was never called from production.
 # --------------------------------------------------------------------------------------------
 VISUAL_REASONS = frozenset({"needs_visual", "insufficient_evidence", "unplannable_adapter_route",
+                            "unplannable_capacity", "missing_judgment",
                             "target_state_not_reached", "unmet_completion_precondition",
                             "unreachable_target", "unreached_target", "unmet_native_precondition",
                             "host_validation_rejected"})
 
 
 def _visual_contract_atom_ids(specification) -> set[str]:
-    """Atom IDs whose frozen contract actually asks for rendered visual evidence."""
+    """Atom IDs whose frozen contract asks for visual evidence without unsolvable geometry/audio."""
     visual_kinds = {"image", "video", "hud"}
+    unsupported_kinds = {"geometry", "audio"}
     wanted: set[str] = set()
     for parent in (specification or {}).get("detailed_rubrics", {}).get("rubrics", []):
         for atom in parent.get("atoms") or []:
             contract = atom.get("contract") or {}
-            kinds = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
-            routes = contract.get("evidence_any_of") or []
-            all_kinds = set(kinds)
-            for route in routes:
-                all_kinds |= {e.get("kind") for e in (route or []) if isinstance(e, dict)}
-            if all_kinds & visual_kinds:
+            common = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
+            if common & unsupported_kinds:
+                continue
+            routes = [
+                {e.get("kind") for e in (route or []) if isinstance(e, dict)}
+                for route in (contract.get("evidence_any_of") or [])
+            ]
+            if routes:
+                feasible = any(
+                    bool((common | alt) & visual_kinds) and not ((common | alt) & unsupported_kinds)
+                    for alt in routes
+                )
+                if feasible:
+                    wanted.add(atom["id"])
+            elif common & visual_kinds:
                 wanted.add(atom["id"])
     return wanted
 
@@ -912,13 +925,27 @@ async def _run_atoms_bounded(items, worker, *, concurrency: int = 1):
     return list(await asyncio.gather(*(_guarded(item) for item in items)))
 
 
+def _contract_always_requires_visual(contract: dict) -> bool:
+    """True when EVERY valid route in the contract requires visual evidence (no non-visual alternative)."""
+    visual_kinds = {"image", "video", "hud"}
+    common = {str(e.get("kind")).strip().lower() for e in (contract.get("evidence") or [])
+              if isinstance(e, dict) and e.get("kind")}
+    if common & visual_kinds:
+        return True
+    routes = contract.get("evidence_any_of") or []
+    return bool(routes) and all(
+        bool({str(e.get("kind")).strip().lower() for e in (r or []) if isinstance(e, dict) and e.get("kind")} & visual_kinds)
+        for r in routes
+    )
+
+
 async def recover_visual_agent(*, results, specification, criteria, source, entry, task_prompt,
                                model_call, harness_id, timeout=600, shot_root=None,
                                max_atoms=None, turns=14, max_wall_seconds=300,
                                reasons=VISUAL_REASONS, judge_harness_id=None,
                                independent_repeats=2, arbitration_repeats=0,
                                concurrency=1, allow_blocked_adapter: bool = False,
-                               exclude_atoms=None):
+                               exclude_atoms=None, browser_pool=None):
     """Recover UNKNOWN visual atoms with an observing agent plus independent dual visual judgment.
 
     The observing agent only explores and captures frozen screenshots into the host ledger.
@@ -945,7 +972,10 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     use_pool = _os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
         "0", "false", "no", "off",
     }
-    shared_pool = LeanBrowserPool(_Path(source) / entry) if use_pool else None
+    owns_pool = browser_pool is None and use_pool
+    shared_pool = browser_pool if browser_pool is not None else (
+        LeanBrowserPool(_Path(source) / entry) if use_pool else None
+    )
 
     async def _one(item):
         criterion_id, atom_id, case_id, part = item
@@ -984,30 +1014,50 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 repeats=independent_repeats,
                 arbitration_repeats=arbitration_repeats,
             )
+            common_kinds = {
+                str(e.get("kind")).strip().lower()
+                for e in (contract.get("evidence") or [])
+                if isinstance(e, dict) and e.get("kind")
+            }
+            requires_source = bool(common_kinds & {"source", "code"})
             if dual["agreed"] and dual["status"] in {"PASS", "FAIL"}:
                 if _contract_requires_state(contract):
                     if not outcome.get("mechanized"):
-                        final_reason = "unmechanized_state_half"
-                    elif outcome["status"] in {"PASS", "FAIL"}:
-                        # Conjunctive contract (state AND image): PASS only when both halves PASS;
-                        # if either mechanized state or dual visual judge decisively FAILs, the
-                        # conjunctive atom verdict is FAIL.
-                        if outcome["status"] == "PASS" and dual["status"] == "PASS":
-                            final_status = "PASS"
-                            final_reasoning = dual["reasoning"][:1000]
-                        else:
+                        # Visual FAIL alone falsifies a conjunctive state+image requirement ONLY
+                        # when visual is mandatory across every route (never when a non-visual
+                        # alternative route exists); PASS always demands mechanized state.
+                        if dual["status"] == "FAIL" and _contract_always_requires_visual(contract):
                             final_status = "FAIL"
-                            final_reasoning = (
-                                f"[state={outcome['status']}, visual={dual['status']}] "
-                                f"state: {outcome.get('claim', '')[:400]} | visual: {dual['reasoning'][:500]}"
-                            )[:1000]
-                        final_reason = None
+                            final_reasoning = dual["reasoning"][:1000]
+                            final_reason = None
+                        else:
+                            final_reason = "unmechanized_state_half"
                     else:
-                        final_reason = "repeat_disagreement"
+                        state_status = outcome.get("state_status") or outcome["status"]
+                        if state_status in {"PASS", "FAIL"}:
+                            if state_status == "PASS" and dual["status"] == "PASS":
+                                if requires_source:
+                                    final_reason = "unverified_source_half"
+                                else:
+                                    final_status = "PASS"
+                                    final_reasoning = dual["reasoning"][:1000]
+                                    final_reason = None
+                            else:
+                                final_status = "FAIL"
+                                final_reasoning = (
+                                    f"[state={state_status}, visual={dual['status']}] "
+                                    f"state: {outcome.get('claim', '')[:400]} | visual: {dual['reasoning'][:500]}"
+                                )[:1000]
+                                final_reason = None
+                        else:
+                            final_reason = "repeat_disagreement"
                 else:
-                    final_status = dual["status"]
-                    final_reasoning = dual["reasoning"][:1000]
-                    final_reason = None
+                    if dual["status"] == "PASS" and requires_source:
+                        final_reason = "unverified_source_half"
+                    else:
+                        final_status = dual["status"]
+                        final_reasoning = dual["reasoning"][:1000]
+                        final_reason = None
             else:
                 final_reason = dual.get("unknown_reason") or "repeat_disagreement"
         report = {"atom_id": atom_id, "status": final_status,
@@ -1023,6 +1073,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
         if final_status in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
             cited_kinds = {k for cid in cites if (k := _LedgerView(outcome.get("ledger") or {}).kind_of(cid))}
+            if "assert_verified" in cited_kinds:
+                cited_kinds.add("read")
             refs = [{"scenario_id": "lean_visual_agent", "kind": "image", "record": "combined-log"}]
             if "read" in cited_kinds:
                 refs.append({"scenario_id": "lean_visual_agent", "kind": "state", "record": "combined-log"})
@@ -1047,7 +1099,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
     try:
         pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
     finally:
-        if shared_pool is not None:
+        if owns_pool and shared_pool is not None:
             await shared_pool.aclose()
     decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
     reports = [rep for _, rep in pairs]
@@ -1075,6 +1127,7 @@ STATE_AGENT_REASONS = frozenset({
     "unplannable_adapter_route", "unplannable_capacity", "insufficient_evidence",
     "state_field_missing", "unclear", "precondition_unreachable",
     "target_state_not_reached", "unmet_completion_precondition", "unclassified",
+    "unreachable_target", "unreached_target", "unmet_native_precondition",
     "host_validation_rejected",
 })
 
@@ -1130,7 +1183,7 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                               model_call, harness_id, timeout=600, shot_root=None,
                               max_atoms=None, turns=14, max_wall_seconds=300,
                               reasons=STATE_AGENT_REASONS, concurrency=1,
-                              allow_blocked_adapter: bool = False):
+                              allow_blocked_adapter: bool = False, browser_pool=None):
     """Decide state atoms with a host-evaluated predicate, refusing an unmechanized verdict."""
     import os as _os
     import tempfile
@@ -1148,7 +1201,10 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
     use_pool = _os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
         "0", "false", "no", "off",
     }
-    shared_pool = LeanBrowserPool(_Path(source) / entry) if use_pool else None
+    owns_pool = browser_pool is None and use_pool
+    shared_pool = browser_pool if browser_pool is not None else (
+        LeanBrowserPool(_Path(source) / entry) if use_pool else None
+    )
 
     async def _one(item):
         criterion_id, atom_id, case_id, part, atom = item
@@ -1200,7 +1256,7 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
     try:
         pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
     finally:
-        if shared_pool is not None:
+        if owns_pool and shared_pool is not None:
             await shared_pool.aclose()
     decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
     reports = [rep for _, rep in pairs]
@@ -1225,27 +1281,33 @@ __all__ = [name for name in __all__ if name != "__all__"] + ["recover_state_agen
 # --------------------------------------------------------------------------------------------
 F3_REASONS = frozenset({"needs_visual", "insufficient_evidence", "capture_failed",
                         "screenshot_of_required_state_missing", "unclear",
-                        "unplannable_adapter_route", "host_validation_rejected"})
+                        "unplannable_adapter_route", "unplannable_capacity",
+                        "missing_judgment", "host_validation_rejected"})
 
 
 def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_adapter: bool = False):
-    """UNKNOWN atom cases whose frozen contract asks for rendered evidence and no state."""
+    """UNKNOWN atom cases whose frozen contract can be fully satisfied by rendered frames alone."""
+    pure_visual_kinds = {"image", "video", "hud"}
     wanted = {}
     for parent in specification["detailed_rubrics"]["rubrics"]:
         for atom in parent.get("atoms") or []:
             contract = atom.get("contract") or {}
-            kinds = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
-            routes = contract.get("evidence_any_of") or []
-            state_anywhere = "state" in kinds or any(
-                "state" in {e.get("kind") for e in (route or []) if isinstance(e, dict)}
-                for route in routes)
-            # Excluding only `state` let 46 of 53 "pure visual" atoms through (86.8%) even though
-            # they also demand geometry (10/10 on T011) -- and the ledger maps `geometry` onto a
-            # plain state read, so those verdicts were substantiated by nothing. A channel may only
-            # claim an atom whose ENTIRE contract it can produce evidence for.
-            beyond_frames = kinds - {"image", "video", "hud"}
-            if (kinds & {"image", "video", "hud"} and not state_anywhere
-                    and not beyond_frames):
+            common = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict) and e.get("kind")}
+            routes = [
+                {e.get("kind") for e in (route or []) if isinstance(e, dict) and e.get("kind")}
+                for route in (contract.get("evidence_any_of") or [])
+            ]
+            if common <= pure_visual_kinds:
+                has_pure_visual_route = (
+                    (bool(common & pure_visual_kinds) and not routes)
+                    or (bool(routes) and any(
+                        bool((common | alt) & pure_visual_kinds) and (common | alt) <= pure_visual_kinds
+                        for alt in routes
+                    ))
+                )
+            else:
+                has_pure_visual_route = False
+            if has_pure_visual_route:
                 # A frozen v5 atom has no `check`: the same information lives in the contract.
                 from app.services.lean_assertion import atom_text
                 wanted[atom["id"]] = {"atom_id": atom["id"],
@@ -1276,7 +1338,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                      model_call, harness_id, timeout=600, shot_root=None, max_atoms=None,
                      turns=12, max_wall_seconds=300, reasons=F3_REASONS,
                      judge_harness_id=None, independent_repeats=2, arbitration_repeats=0,
-                     concurrency=1, allow_blocked_adapter: bool = False):
+                     concurrency=1, allow_blocked_adapter: bool = False, browser_pool=None):
     """Capture a frame that answers a purely visual atom, then dual-judge it independently.
 
     The agent only drives the browser and captures frozen PNGs into the host ledger; its own
@@ -1301,7 +1363,10 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
     use_pool = _os.environ.get("ARENA_LEAN_SHARED_BROWSER_POOL", "true").strip().lower() not in {
         "0", "false", "no", "off",
     }
-    shared_pool = LeanBrowserPool(_Path(source) / entry) if use_pool else None
+    owns_pool = browser_pool is None and use_pool
+    shared_pool = browser_pool if browser_pool is not None else (
+        LeanBrowserPool(_Path(source) / entry) if use_pool else None
+    )
 
     async def _one(item):
         criterion_id, atom_id, case_id, part, atom = item
@@ -1381,7 +1446,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
     try:
         pairs = await _run_atoms_bounded(todo, _one, concurrency=concurrency)
     finally:
-        if shared_pool is not None:
+        if owns_pool and shared_pool is not None:
             await shared_pool.aclose()
     decided = {k: v for row, _ in pairs if row is not None for k, v in (row,)}
     reports = [rep for _, rep in pairs]

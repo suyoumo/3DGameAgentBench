@@ -62,7 +62,10 @@ def judged_only_track(parents):
             "passed": sum(row["judged_only_status"] == "PASS" for row in decided),
             "failed": sum(row["judged_only_status"] == "FAIL" for row in decided),
             "coverage": measured / total if total else 0,
-            "score_bounds": {"lower": 0.0, "upper": 1.0} if measured else {"lower": 0.0, "upper": 1.0},
+            "score_bounds": (
+                {"lower": earned / total, "upper": (earned + (total - measured)) / total}
+                if total else {"lower": None, "upper": None}
+            ),
             "undecided_atom_cases": sum(row.get("undecided_atom_cases", 0) for row in selected),
             "judged_atom_cases": sum(row.get("judged_atom_cases", 0) for row in selected),
             "not_decided": [row["criterion_id"] for row in selected
