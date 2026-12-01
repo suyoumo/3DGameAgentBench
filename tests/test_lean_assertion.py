@@ -499,6 +499,19 @@ def test_a_source_only_label_cannot_decide_a_runtime_requirement():
     assert ok["status"] == "FAIL"   # the term is absent
 
 
+def test_the_visual_plan_prompt_names_only_the_fields_the_build_exports():
+    """Measured on the batch: invented field names were the top reason a visual plan was refused."""
+    from app.services.lean_assertion.combined import combined_prompt
+    atom = {"atom_id": "T.cp1.X.a01", "contract": {"expected": "the tray stays level"}}
+    assert "EXPORTED STATE FIELDS" not in combined_prompt(atom)
+    named = combined_prompt(atom, fields=["tray_tilt_deg", "speed"])
+    assert "EXPORTED STATE FIELDS (real, from a live visit of this artifact)" in named
+    assert "speed, tray_tilt_deg" in named
+    assert "Use ONLY these names under S." in named
+    # An empty visit result carries no information, so it must not claim a field list either.
+    assert "EXPORTED STATE FIELDS" not in combined_prompt(atom, fields=[])
+
+
 def test_the_lean_package_is_inside_the_evaluator_fingerprint():
     """A verdict the lean channels write must be attributable to the code that produced it."""
     from app.services.trajectory_evaluator import evaluator_files

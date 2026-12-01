@@ -1,10 +1,13 @@
-"""Partition tasks into disjoint student slices and merge/verify returned handback archives.
+"""Partition tasks into disjoint student slices, pack portable bundles, and merge/verify handbacks.
 
 Usage:
     # 1) Generate disjoint 10-task slice manifests from a prepared spec root
     python scripts/student_slices.py split /path/to/specs --size 10 --out /path/to/slices
 
-    # 2) Merge returned handback_*.tar.gz archives into a target spec root and check consistency
+    # 2) Rewrite hardcoded absolute game `root` paths in a slice's specs to a new local runs root
+    python scripts/student_slices.py relocate /path/to/specs --runs-root /path/to/local/runs
+
+    # 3) Merge returned handback_*.tar.gz archives into a target spec root and check consistency
     python scripts/student_slices.py merge /path/to/specs handback_*.tar.gz --report /path/to/merge_report.json
 """
 from __future__ import annotations
@@ -124,6 +127,43 @@ def merge_handbacks(spec_root: Path, archives: list[Path]) -> dict:
     }
 
 
+def _find_relocated_root(old_root: str, runs_root: Path) -> Path | None:
+    """Locate the matching checkpoint game directory under a teammate's ``runs_root``."""
+    parts = Path(old_root).parts
+    # Match suffix starting from `<TaskDir>/<model>/...` under runs_root
+    for idx in range(len(parts) - 1, -1, -1):
+        candidate = runs_root.joinpath(*parts[idx:])
+        if candidate.is_dir():
+            return candidate.resolve()
+    return None
+
+
+def relocate_roots(spec_root: Path, runs_root: Path, tasks: list[str] | None = None) -> dict:
+    """Rewrite machine-specific `root` paths in prepared trajectory.json files to ``runs_root``."""
+    runs_root = runs_root.resolve()
+    selected = set(tasks) if tasks else None
+    updated, already_valid, missing = 0, 0, []
+    for traj in sorted(spec_root.glob("*/*/parent_shards/*/prepared*/trajectory.json")):
+        task_id = traj.parents[4].name
+        if selected is not None and task_id not in selected:
+            continue
+        doc = json.loads(traj.read_text(encoding="utf-8"))
+        old_root = doc.get("root")
+        if not isinstance(old_root, str) or not old_root:
+            continue
+        if Path(old_root).is_dir():
+            already_valid += 1
+            continue
+        new_root = _find_relocated_root(old_root, runs_root)
+        if new_root is None:
+            missing.append({"trajectory": str(traj.relative_to(spec_root)), "old_root": old_root})
+            continue
+        doc["root"] = str(new_root)
+        traj.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        updated += 1
+    return {"updated": updated, "already_valid": already_valid, "missing": missing}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -132,6 +172,11 @@ def main(argv: list[str] | None = None) -> int:
     p_split.add_argument("spec_root", type=Path)
     p_split.add_argument("--size", type=int, default=10)
     p_split.add_argument("--out", type=Path, required=True)
+
+    p_reloc = sub.add_parser("relocate", help="Rewrite hardcoded `root` paths in prepared trajectories")
+    p_reloc.add_argument("spec_root", type=Path)
+    p_reloc.add_argument("--runs-root", type=Path, required=True)
+    p_reloc.add_argument("--only", nargs="*")
 
     p_merge = sub.add_parser("merge", help="Merge handback_*.tar.gz archives and audit consistency")
     p_merge.add_argument("spec_root", type=Path)
@@ -143,6 +188,10 @@ def main(argv: list[str] | None = None) -> int:
         summary = write_slices(args.spec_root.resolve(), args.size, args.out.resolve())
         print(json.dumps({"slices": summary}, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd == "relocate":
+        summary = relocate_roots(args.spec_root.resolve(), args.runs_root.resolve(), args.only)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0 if not summary["missing"] else 1
     result = merge_handbacks(args.spec_root.resolve(), [p.resolve() for p in args.archives])
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

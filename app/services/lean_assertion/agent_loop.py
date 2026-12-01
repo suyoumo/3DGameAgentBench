@@ -679,7 +679,23 @@ def normalise_key(raw: str) -> str:
         return text[5]          # Digit1 -> 1
     return text
 
-DEFAULT_BUDGET = {"max_turns": 20, "max_frames": 3000, "max_screenshots": 6}
+DEFAULT_BUDGET = {"max_turns": 20, "max_frames": 3000, "max_screenshots": 6, "max_wall_seconds": 600}
+
+
+def _budget_time_left(deadline: float | None) -> float | None:
+    if deadline is None:
+        return None
+    return max(0.0, deadline - time.monotonic())
+
+
+def _remaining_call_timeout(timeout: float, deadline: float | None) -> float | None:
+    """Cap a single model call by the atom's remaining wall-clock budget."""
+    remaining = _budget_time_left(deadline)
+    if remaining is None:
+        return timeout
+    if remaining <= 0:
+        return None
+    return min(timeout, remaining)
 
 
 async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
@@ -699,11 +715,15 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     from app.services.lean_assertion.state_pass import PROJECTED_SNAPSHOT_JS, _serve, settle
 
     budget = {**DEFAULT_BUDGET, **(budget or {})}
+    max_wall_seconds = budget.get("max_wall_seconds")
+    started_monotonic = time.monotonic()
+    deadline = (started_monotonic + float(max_wall_seconds)) if max_wall_seconds else None
     shot_dir = Path(shot_dir) if shot_dir else Path(tempfile.mkdtemp(prefix="agent-shots-"))
     shot_dir.mkdir(parents=True, exist_ok=True)
     ledger = Ledger()
     held: set[str] = set()   # latched keys, survive across turns
-    used = {"turns": 0, "frames": 0, "screenshots": 0}
+    used = {"turns": 0, "frames": 0, "screenshots": 0, "wall_seconds": 0.0}
+    wall_budget_exceeded = False
     transcript, last_results = [], []
     answer = {"status": "UNKNOWN", "claim": "the agent never answered", "cites": []}
     # The last predicate the host refused, kept so the atom's reason survives the run. Measured:
@@ -772,10 +792,17 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         pass
 
             while used["turns"] < budget["max_turns"]:
+                call_timeout = _remaining_call_timeout(timeout, deadline)
+                if call_timeout is None:
+                    wall_budget_exceeded = True
+                    error = f"wall_clock_budget_exceeded ({max_wall_seconds}s)"
+                    break
                 used["turns"] += 1
                 left = {"turns": budget["max_turns"] - used["turns"],
                         "frames": budget["max_frames"] - used["frames"],
                         "screenshots": budget["max_screenshots"] - used["screenshots"]}
+                if deadline is not None:
+                    left["wall_seconds"] = round(_budget_time_left(deadline) or 0.0, 1)
                 # The host evaluates the goal itself and shows the answer every turn. An agent
                 # that has to remember to read the goal field, and to interpret it, spends its
                 # turns guessing: measured, a run pressed Enter six times and never read
@@ -789,10 +816,18 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     left["goal"] = goal_state["expr"][:200]
                 prompt = render_observation(atom, goal_state["expr"], ledger, left, last_results)
                 try:
-                    reply = await model_call(
-                        {"system": AGENT_SYSTEM_PROMPT,
-                         "messages": [{"role": "user", "content": prompt}]},
-                        harness_id, timeout)
+                    import asyncio
+                    reply = await asyncio.wait_for(
+                        model_call(
+                            {"system": AGENT_SYSTEM_PROMPT,
+                             "messages": [{"role": "user", "content": prompt}]},
+                            harness_id, call_timeout),
+                        timeout=call_timeout,
+                    )
+                except asyncio.TimeoutError:
+                    wall_budget_exceeded = True
+                    error = f"wall_clock_budget_exceeded ({max_wall_seconds}s)"
+                    break
                 except Exception as exc:  # noqa: BLE001
                     error = f"{type(exc).__name__}: {exc}"[:400]
                     break
@@ -1185,6 +1220,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         # an evidence problem. It is the shape of the claim that is unusable.
         why = ("state-only atom answered without a host-evaluated predicate: the status was the "
                "model's own reading of the values, which is not checkable after the fact")
+    used["wall_seconds"] = round(time.monotonic() - started_monotonic, 2)
     return {"status": status,
             "claim": answer["claim"], "cites": answer["cites"],
             "substantiated": check["ok"], "unsubstantiated_because": why,
@@ -1193,6 +1229,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
             "mechanized": mechanized,
             "verdict_basis": answer.get("verdict_basis"),
             "predicate": answer.get("predicate"),
+            "wall_budget_exceeded": wall_budget_exceeded,
             "ledger": ledger.to_json(), "budget_used": used, "budget": budget,
             "turns": used["turns"], "error": error, "transcript": transcript,
             "screenshots": [e.payload for e in ledger.entries if e.kind == "screenshot"]}
