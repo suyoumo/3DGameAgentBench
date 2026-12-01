@@ -345,6 +345,21 @@ def arrival_candidates(results, *, reasons=ARRIVAL_REASONS):
     return out
 
 
+
+def _plan_failure(error):
+    """A capacity failure is not a channel failure.
+
+    ``JudgeUnmeasurable`` with a non-retryable kind (quota, auth, model_mismatch) means the call
+    never had a chance. Recording it as PLAN_ERROR mixes an exhausted account into the channel's
+    own success rate -- measured on the batch: 10 of 19 visual plans were quota failures, which
+    made a 5.7% channel look like 4.4%.
+    """
+    from app.services.scoring import JudgeUnmeasurable
+    if isinstance(error, JudgeUnmeasurable) and error.kind in JudgeUnmeasurable.NON_RETRYABLE:
+        return "UNAVAILABLE", f"{error.kind}: {error}"[:400]
+    return "PLAN_ERROR", f"{type(error).__name__}: {error}"[:400]
+
+
 async def recover_arrival(*, results, specification, criteria, source, entry, task_prompt,
                           model_call, harness_id, timeout=600, shot_root=None,
                           max_atoms=None, reasons=ARRIVAL_REASONS):
@@ -392,8 +407,8 @@ async def recover_arrival(*, results, specification, criteria, source, entry, ta
                 plan = await _plan_arrival(atom, task_prompt, model_call, harness_id, timeout,
                                            snapshots=snapshots)
             except Exception as error:  # noqa: BLE001
-                reports.append({"atom_id": atom_id, "status": "PLAN_ERROR",
-                                "error": f"{type(error).__name__}: {error}"[:400]})
+                status, detail = _plan_failure(error)
+                reports.append({"atom_id": atom_id, "status": status, "error": detail})
                 continue
             if not arrival_usable(plan):
                 reports.append({"atom_id": atom_id, "status": "FEASIBLE_FALSE",
@@ -602,8 +617,8 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                                      harness_id, timeout)
             plan = reply if isinstance(reply, dict) else _json_loads(reply, "visual plan")
         except Exception as error:  # noqa: BLE001
-            reports.append({"atom_id": atom_id, "status": "PLAN_ERROR",
-                            "error": f"{type(error).__name__}: {error}"[:400]})
+            status, detail = _plan_failure(error)
+            reports.append({"atom_id": atom_id, "status": status, "error": detail})
             continue
         if plan.get("feasible") is False:
             reports.append({"atom_id": atom_id, "status": "NOT_FEASIBLE",
