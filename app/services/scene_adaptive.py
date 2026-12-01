@@ -514,6 +514,16 @@ def _decision(raw, policy, remaining, request=None):
     return decision, actions
 
 
+def effective_decision_timeout_s(policy: AdaptivePolicy) -> int:
+    """Effective per-decision timeout, applying optional ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S floor."""
+    import os as _os
+    try:
+        min_timeout_s = max(0, int(_os.environ.get("ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S", "0") or 0))
+    except ValueError:
+        min_timeout_s = 0
+    return max(policy.decision_timeout_s, min_timeout_s)
+
+
 class AdaptiveCapture:
     """One model call per fragment, with its exact input retained before dispatch."""
 
@@ -547,13 +557,8 @@ class AdaptiveCapture:
 
     async def _send(self, directory, step, record, save, prompt=PROMPT):
         """One decision's request, resent only after a failed send; every send is retained."""
-        import os as _os
         name = f"acquire-{step:04d}"
-        try:
-            min_timeout_s = max(0, int(_os.environ.get("ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S", "0") or 0))
-        except ValueError:
-            min_timeout_s = 0
-        effective_timeout_s = max(self.policy.decision_timeout_s, min_timeout_s)
+        effective_timeout_s = effective_decision_timeout_s(self.policy)
 
         def decide(check_dispatch=None):
             async def send():
@@ -757,7 +762,7 @@ def captured_adaptive_actions(scenario, row, work):
                     _fail("adaptive decision has invalid timing")
             start, end = (interval[edge]["monotonic_ms"] for edge in ("host_start", "host_end"))
             screenshot_end = request["observation"]["event"]["capture"]["screenshot"]["host_end"]["monotonic_ms"]
-            if (not screenshot_end <= start <= end or end - start > policy.decision_timeout_s * 1000
+            if (not screenshot_end <= start <= end or end - start > effective_decision_timeout_s(policy) * 1000
                     or record["screenshot_age_ms_at_response"] != end - screenshot_end
                     or batch and row["actions"][cursor]["host_start"]["monotonic_ms"] < end):
                 _fail("adaptive decision/input timing changed")

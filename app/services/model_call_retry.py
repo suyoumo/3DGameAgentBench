@@ -162,14 +162,14 @@ async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, o
             if delay is None:
                 raise
             retries[kind] = retries.get(kind, 0) + 1
-            entry = {"call": name, "kind": kind, "retry": retries[kind], "wait_seconds": delay,
+            actual_delay = delay
+            if _sleep is _DEFAULT_SLEEP and delay > 0:
+                import random as _random
+                actual_delay = round(delay * _random.uniform(0.85, 1.15), 2)
+            entry = {"call": name, "kind": kind, "retry": retries[kind], "wait_seconds": actual_delay,
                      "error_type": type(error).__name__, "error": str(error)[:1000]}
             if ledger is not None:
                 ledger.append(entry)
             if on_wait is not None:
                 await on_wait(entry)
-            actual_delay = delay
-            if _sleep is _DEFAULT_SLEEP and delay > 0:
-                import random as _random
-                actual_delay = round(delay * _random.uniform(0.85, 1.15), 2)
             await _sleep(actual_delay)

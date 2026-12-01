@@ -623,7 +623,10 @@ def _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeou
             time.sleep(record["retry_delay_seconds"])
 
 
+import threading as _threading
+
 _TRANSPORT_IMAGE_CACHE: dict[tuple[str, int, str], tuple[bytes, str, dict]] = {}
+_TRANSPORT_IMAGE_CACHE_LOCK = _threading.Lock()
 _TRANSPORT_IMAGE_CACHE_MAX = 128
 
 
@@ -637,7 +640,8 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
     if not max_width or max_width <= 0:
         return raw, mime, {}
     cache_key = (hashlib.sha256(raw).hexdigest(), max_width, mime)
-    cached = _TRANSPORT_IMAGE_CACHE.get(cache_key)
+    with _TRANSPORT_IMAGE_CACHE_LOCK:
+        cached = _TRANSPORT_IMAGE_CACHE.get(cache_key)
     if cached is not None:
         return cached[0], cached[1], dict(cached[2])
     try:
@@ -664,9 +668,10 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
                     result = (wire, mime, {"transport_resized": True, "transport_width": max_width,
                                            "transport_height": new_height, "transport_bytes": len(wire),
                                            "original_bytes": len(raw)})
-            if len(_TRANSPORT_IMAGE_CACHE) >= _TRANSPORT_IMAGE_CACHE_MAX:
-                _TRANSPORT_IMAGE_CACHE.pop(next(iter(_TRANSPORT_IMAGE_CACHE)))
-            _TRANSPORT_IMAGE_CACHE[cache_key] = result
+            with _TRANSPORT_IMAGE_CACHE_LOCK:
+                if len(_TRANSPORT_IMAGE_CACHE) >= _TRANSPORT_IMAGE_CACHE_MAX:
+                    _TRANSPORT_IMAGE_CACHE.pop(next(iter(_TRANSPORT_IMAGE_CACHE)))
+                _TRANSPORT_IMAGE_CACHE[cache_key] = result
             return result[0], result[1], dict(result[2])
     except Exception:  # noqa: BLE001 - never break a valid image over optional resize
         return raw, mime, {}

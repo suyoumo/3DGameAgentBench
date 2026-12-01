@@ -182,3 +182,18 @@ def test_dispatch_run_repeated_reaggregates_parent_row(monkeypatch):
     assert out[0]["diagnostics"][0]["status"] == "UNKNOWN"
     assert out[0]["passed"] is False
     assert out[0]["scene_status"] == "UNKNOWN"
+
+
+def test_effective_decision_timeout_s_respects_floor(monkeypatch):
+    from app.services.scene_adaptive import AdaptivePolicy, effective_decision_timeout_s
+
+    policy = AdaptivePolicy(harness_id="deepseek-api+MiniMax-M3.1-Flash", decision_timeout_s=30)
+    monkeypatch.delenv("ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S", raising=False)
+    assert effective_decision_timeout_s(policy) == 30
+
+    monkeypatch.setenv("ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S", "90")
+    assert effective_decision_timeout_s(policy) == 90
+
+    longer_policy = AdaptivePolicy(harness_id="deepseek-api+MiniMax-M3.1-Flash", decision_timeout_s=120)
+    assert effective_decision_timeout_s(longer_policy) == 120
+
