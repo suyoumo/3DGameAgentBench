@@ -4024,7 +4024,9 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                     request["targeted_repair"] = targeted.targeted_request(state)
                 elif previous_candidate is not None:
                     request["previous_candidate"] = previous_candidate
+                from app.services.lean_assertion.presplit import presplit_summary
                 request.update(rubric_specification=rubric_specification, atomic_cases=manifest,
+                               presplit_routing=presplit_summary(rubric_specification),
                                **specification_metadata)
                 if evaluation_policy is not None:
                     request["evaluation_policy"] = evaluation_policy
@@ -4646,7 +4648,9 @@ async def evaluate_scenes(*, source: Path, entry: str, criteria: list[dict], pro
             if previous_candidate is not None:
                 request["previous_candidate"] = previous_candidate
             if atomic_mode:
+                from app.services.lean_assertion.presplit import presplit_summary
                 request.update(rubric_specification=rubric_specification, atomic_cases=manifest,
+                               presplit_routing=presplit_summary(rubric_specification),
                                **specification_metadata)
             if plugin_context is not None:
                 request["atomic_plugin"] = _atomic_plugin_material(plugin_context)
