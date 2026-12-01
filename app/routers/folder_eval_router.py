@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import HARNESS_PRESETS, settings
-from app.services.deepseek_judge import external_api_harness
 from app.services.rubric_decomposition.service import DEFAULT_HARNESS
 from app.database import get_db, async_session
 from app.models import EvalTask, ModelRun
@@ -209,6 +208,10 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     elif req.judge_api_sha256 is not None:
         raise HTTPException(400, "Unexpected judge API fingerprint")
     # The scene path accepts the same vetted direct-API judges the runner's own preflight does.
+    # Without this, a MiniMax/GLM/Kimi lane passed the runner and then answered
+    # 400 "Unknown judge harness" at submission -- the fourth separate allow-list in the chain.
+    # HARNESSES (not == HARNESS) so every pinned direct profile is accepted, not only Terra.
+    scene_judge = (req.judge_harness in terra_judge.HARNESSES
                    or external_api_harness(req.judge_harness)
                    or scene_codex_model(req.judge_harness, allow_xhigh=True))
     if req.judge_harness not in HARNESS_PRESETS and not (req.scene_harness and scene_judge):
@@ -220,7 +223,7 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
     if req.progress_harness is not None:
         if scoring_mode != "scene_harness":
             raise HTTPException(400, "进度控制模型仅用于 scene_harness 自动场景准备。")
-        progress_model = (req.progress_harness == terra_judge.HARNESS
+        progress_model = (req.progress_harness in terra_judge.HARNESSES
                           or external_api_harness(req.progress_harness)
                           or scene_codex_model(req.progress_harness, allow_xhigh=True))
         if not progress_model and req.progress_harness not in HARNESS_PRESETS:

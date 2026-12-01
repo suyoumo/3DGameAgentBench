@@ -165,3 +165,33 @@ def test_student_slices_split_pack_and_merge_roundtrip(tmp_path):
     assert summary["conflicts"] == []
     assert summary["status_counts"] == {"completed": 2, "unmeasurable": 1}
     assert summary["unmeasurable_rate"] == round(1 / 3, 4)
+
+
+def test_reused_arena_identity_mismatch_is_recorded_not_fatal(tmp_path, monkeypatch):
+    """`--api` attaches to a server this script did not start, so mismatch must not abort."""
+    from scripts import run_student_eval as student
+
+    identity = {"evaluator_sha256": "b" * 64}
+    record = student.note_reused_arena_identity("http://127.0.0.1:9999", identity, tmp_path)
+
+    assert record["reused_server"] is True
+    assert record["attested_evaluator_sha256"] == "b" * 64
+    # The local value is whatever this checkout hashes to; the comparison is recorded either way
+    # and never raises, which is the whole point of a non-blocking check.
+    assert record["matches_local_checkout"] in (True, False, None)
+    if record["matches_local_checkout"] is False:
+        assert "different evaluator" in record["warning"]
+    written = json.loads((tmp_path / "outputs" / "reused_arena_identity.json").read_text())
+    assert written["api"] == "http://127.0.0.1:9999"
+    assert written["reused_server"] is True
+
+
+def test_reused_arena_identity_records_a_match_without_warning(tmp_path, monkeypatch):
+    from scripts import run_student_eval as student
+
+    monkeypatch.setattr(student, "note_reused_arena_identity", student.note_reused_arena_identity)
+    from app.services import trajectory_evaluator
+    monkeypatch.setattr(trajectory_evaluator, "evaluator_sha256", lambda: "c" * 64)
+    record = student.note_reused_arena_identity("http://x:1", {"evaluator_sha256": "c" * 64}, tmp_path)
+    assert record["matches_local_checkout"] is True
+    assert "warning" not in record

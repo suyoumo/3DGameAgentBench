@@ -181,6 +181,45 @@ def stop_process_tree(proc: subprocess.Popen | None) -> None:
         proc.wait(timeout=5)
 
 
+def note_reused_arena_identity(api_url: str, identity: dict, runtime_dir: Path) -> dict:
+    """Record whether a reused Arena is this checkout, without blocking the run.
+
+    `--api` deliberately attaches to a server this script did not start, so the run cannot assume
+    the remote checkout matches. Refusing on a mismatch would make the flag useless for the one
+    case it exists for (a shared long-running Arena); silently continuing would leave the report
+    with no evidence of where it ran. So the comparison is recorded next to the identity, echoed
+    as one line, and the run proceeds either way.
+    """
+    from app.services.trajectory_evaluator import evaluator_sha256
+
+    try:
+        local = evaluator_sha256()
+    except OSError as error:
+        local = None
+        local_error = f"{type(error).__name__}: {error}"
+    else:
+        local_error = None
+    attested = identity.get("evaluator_sha256")
+    record = {
+        "api": api_url,
+        "local_evaluator_sha256": local,
+        "attested_evaluator_sha256": attested,
+        "matches_local_checkout": (local == attested) if (local and attested) else None,
+        "reused_server": True,
+    }
+    if local_error:
+        record["local_evaluator_error"] = local_error
+    if record["matches_local_checkout"] is False:
+        record["warning"] = (
+            "The reused Arena attests to a different evaluator than this checkout; reports "
+            "written by it describe that code, not this one.")
+    out = runtime_dir / "outputs" / "reused_arena_identity.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"reused_arena_identity": record}, ensure_ascii=False), flush=True)
+    return record
+
+
 def package_handback(
     spec_root: Path,
     tasks: list[str],
@@ -298,6 +337,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         identity = wait_for_arena(api_url)
+        if args.api:
+            reused_identity = note_reused_arena_identity(api_url, identity, runtime_dir)
+            identity = {**identity, "reused_arena": reused_identity}
         identity_file = runtime_dir / "outputs" / "evaluator_identity.json"
         identity_file.write_text(
             json.dumps({**identity, "harness": args.harness, "provider": args.provider, "tasks": tasks},
