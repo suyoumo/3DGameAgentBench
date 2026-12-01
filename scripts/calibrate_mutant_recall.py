@@ -94,8 +94,15 @@ def materialize_mutant(source_dir: Path, entry: str, kind: str, dest_dir: Path) 
     return target
 
 
-def discover_pass_samples(spec_root: Path, *, limit: int = 20) -> list[dict[str, Any]]:
-    """Collect distinct PASS atoms from completed shard reports whose game directory exists."""
+def discover_pass_samples(spec_root: Path, *, limit: int = 20, route_filter: str = "all") -> list[dict[str, Any]]:
+    """Collect distinct PASS atoms from completed shard reports whose game directory exists.
+
+    When ``route_filter`` is not ``"all"`` (e.g. ``"pure_visual"``), filter by
+    ``presplit.classify_atom_route`` against the diagnostic's frozen contract so visual
+    mutations calibrate genuine visual atoms rather than dynamic state/trajectory checks.
+    """
+    from app.services.lean_assertion.presplit import classify_atom_route
+
     samples: list[dict[str, Any]] = []
     seen_atoms: set[tuple[str, str, str]] = set()
     for report in sorted(spec_root.glob("*/*/parent_shards/*/report_*/*.json")):
@@ -121,6 +128,9 @@ def discover_pass_samples(spec_root: Path, *, limit: int = 20) -> list[dict[str,
             for diag in fusion.get("diagnostics") or []:
                 if diag.get("status") != "PASS":
                     continue
+                route = classify_atom_route({"contract": diag.get("contract") or {}})
+                if route_filter != "all" and route != route_filter:
+                    continue
                 atom_id = str(diag.get("atom_id") or "")
                 key = (task_id, model, atom_id)
                 if not atom_id or key in seen_atoms:
@@ -131,6 +141,7 @@ def discover_pass_samples(spec_root: Path, *, limit: int = 20) -> list[dict[str,
                     "model": model,
                     "shard": shard,
                     "atom_id": atom_id,
+                    "route": route,
                     "criterion_id": jr.get("criterion_id"),
                     "case_text": diag.get("case_text") or jr.get("criterion_description") or "",
                     "root": root,
@@ -254,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec_root", type=Path)
     parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--route", choices=("all", "pure_visual", "source_only", "geometry", "general_scene"),
+                        default="all", help="Filter PASS samples by presplit route bucket")
     parser.add_argument("--mutation", choices=MUTATION_KINDS, default="blank_canvas")
     parser.add_argument("--harness", default="deepseek-api+MiniMax-M3.1-Flash")
     parser.add_argument("--repeats", type=int, default=2)
@@ -261,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
 
-    samples = discover_pass_samples(args.spec_root.resolve(), limit=args.limit)
+    samples = discover_pass_samples(args.spec_root.resolve(), limit=args.limit, route_filter=args.route)
     if args.dry_run:
         out = {"dry_run": True, "discovered_pass_samples": len(samples), "samples": samples}
         print(json.dumps(out, ensure_ascii=False, indent=2))

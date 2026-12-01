@@ -682,15 +682,18 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                         "dual_judge_slots": dual_slots})
         if verdict["status"] in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
+            refs = [{"scenario_id": "lean_visual", "kind": "image", "record": "combined-log"}]
+            if verdict.get("state_half") is not None:
+                refs.append({"scenario_id": "lean_visual", "kind": "state", "record": "combined-log"})
             decided[atom_id] = {
                 "evidence_route": route_index_for(
-                    atom, {"read", "screenshot"} if verdict.get("state_half") else {"screenshot"}),
+                    atom, {"read", "screenshot"} if verdict.get("state_half") is not None else {"screenshot"}),
                 "id": f"{atom_id}/visual", "scenario_id": "lean_visual",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual",
                 "case_text": atom.get("check"), "status": verdict["status"],
                 "reasoning": str(verdict.get("reasoning"))[:1000],
                 "judgment_completed": True, "unknown_reason": None,
-                "evidence_refs": [],
+                "evidence_refs": refs,
                 "evaluator_route": "lean_state_assertion",
                 "visual": {"shots": sorted((record.get("shots") or {})),
                            "state_half": verdict.get("state_half"),
@@ -862,6 +865,9 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
         if final_status in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
             cited_kinds = {k for cid in cites if (k := _LedgerView(outcome.get("ledger") or {}).kind_of(cid))}
+            refs = [{"scenario_id": "lean_visual_agent", "kind": "image", "record": "combined-log"}]
+            if "read" in cited_kinds:
+                refs.append({"scenario_id": "lean_visual_agent", "kind": "state", "record": "combined-log"})
             decided_row = (atom_id, {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": f"{atom_id}/visual-agent", "scenario_id": "lean_visual_agent",
@@ -869,7 +875,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 "case_text": atom.get("check"), "status": final_status,
                 "reasoning": final_reasoning,
                 "judgment_completed": True, "unknown_reason": None,
-                "evidence_refs": [],
+                "evidence_refs": refs,
                 "evaluator_route": "lean_state_assertion",
                 "agent": {"turns": outcome["turns"], "cites": cites,
                           "explorer_harness": harness_id,
@@ -997,15 +1003,18 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                   "claim": outcome["claim"][:200]}
         decided_row = None
         if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and mechanized:
+            from app.services.lean_assertion.agent_loop import route_index_for
             predicate = outcome.get("predicate") or {}
             decided_row = (atom_id, {
+                "evidence_route": route_index_for(atom, {"read"}),
                 "id": f"{atom_id}/state-agent", "scenario_id": "lean_state_agent",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "state-agent",
                 "case_text": atom.get("check"), "status": outcome["status"],
                 "reasoning": (str(predicate.get("predicate") or "")[:300] + " -> "
                               + str((predicate.get("evaluated") or {}).get("raw"))[:200]),
                 "judgment_completed": True, "unknown_reason": None,
-                "evidence_refs": [],
+                "evidence_refs": [{"scenario_id": "lean_state_agent", "kind": "state",
+                                   "record": "lean-assertion-trace"}],
                 "evaluator_route": "lean_state_assertion",
                 "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or []),
@@ -1164,7 +1173,9 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "f3-visual",
                 "case_text": atom.get("check"), "status": final_status,
                 "reasoning": final_reasoning, "judgment_completed": True,
-                "unknown_reason": None, "evidence_refs": [],
+                "unknown_reason": None,
+                "evidence_refs": [{"scenario_id": "lean_f3_visual", "kind": "image",
+                                   "record": "combined-log"}],
                 "evaluator_route": "lean_state_assertion",
                 "f3": {"turns": outcome["turns"], "cites": cites,
                        "explorer_harness": harness_id,
