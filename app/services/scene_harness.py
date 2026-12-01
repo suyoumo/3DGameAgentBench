@@ -1393,14 +1393,14 @@ async def invoke_json(work: Path, prompt: str, name: str, harness_id: str, timeo
     if deepseek_api:
         from app.services.deepseek_judge import supports_minimax_token_capacity
         direct = None
-        if harness_id == terra_judge.HARNESS:
+        if harness_id in terra_judge.HARNESSES:
             try:
-                direct = terra_judge.DirectJudge.configured()
+                direct = terra_judge.DirectJudge.configured(harness_id)
             except ValueError as error:
                 raise JudgeUnmeasurable("unsupported_judge_configuration", str(error)) from error
         elif reasoning_effort == "xhigh":
             raise JudgeUnmeasurable("unsupported_judge_configuration", "Unsupported @xhigh API selector")
-        model = terra_judge.MODEL if direct else harness_id.split("+", 1)[1]
+        model = direct.model if direct else harness_id.split("+", 1)[1]
         if not model:
             raise JudgeUnmeasurable("binary_missing", "deepseek-api requires an explicit model")
         binary = None
@@ -3811,7 +3811,7 @@ def unplanned_case_ledger(plan, criteria, rubric_specification):
     seen = {(c.atom_id, c.case_id) for s in plan.scenarios for c in s.atomic_checks}
     declared = {(u.atom_id, u.case_id) for u in plan.unplannable}
     rows = [{"scenario_id": None, "criterion_id": expected[key]["criterion_id"], "atom_id": key[0],
-             "case_id": key[1], "cause": "evaluator_error", "reason": UNPLANNED_CASE_REASON}
+             "case_id": key[1], "cause": "unplanned_by_builder", "reason": UNPLANNED_CASE_REASON}
             for key in sorted(set(expected) - seen - declared)]
     if not rows:
         return None

@@ -89,11 +89,11 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                     if evaluator is not None:
                         require_pinned_judge()
                         await asyncio.to_thread(require_loaded_evaluator, evaluator)
-                    if terra_judge.HARNESS in (task.judge_harness, task.progress_harness):
+                    if direct := terra_judge.select(task.judge_harness, task.progress_harness):
                         fingerprint = (run.metrics_json or {}).get("judge_api_sha256")
                         if not fingerprint:
                             raise ValueError("Missing direct judge API fingerprint")
-                        api_context.enter_context(terra_judge.pin_direct_judge(fingerprint))
+                        api_context.enter_context(terra_judge.pin_direct_judge(fingerprint, direct))
                     start_binding = None
                     start_policies = None
                     previous_attempt = dict((run.metrics_json or {}).get("evaluation_attempt") or {})
@@ -134,7 +134,7 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                         **({"evaluator_sha256": evaluator,
                             "browser_gate": settings.sandbox_dir / ".scene-browser.lock",
                             "judge_api_sha256": (run.metrics_json or {}).get("judge_api_sha256")
-                            if terra_judge.HARNESS in (task.judge_harness, task.progress_harness) else None}
+                            if terra_judge.select(task.judge_harness, task.progress_harness) else None}
                            if by_parent else {}),
                         source=root, entry=entry_path(run.generated_html_path, root),
                         criteria=task.criteria_json, prompt=task.prompt,
