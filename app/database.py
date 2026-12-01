@@ -19,18 +19,40 @@ async def get_db():
         yield session
 
 
+# Several workers post their shard's final status at once. In SQLite's default rollback-journal
+# mode one writer blocks every reader, and a loser of that race gets "database is locked" --
+# which surfaces as an HTTP 500 on /api/folder-eval/bound and leaves the task row stuck in
+# `submitting`. WAL lets readers proceed during a write and the timeout makes a second writer
+# wait instead of failing.
+SQLITE_PRAGMAS = ("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=30000",
+                  "PRAGMA synchronous=NORMAL")
+
+
 async def init_db():
     async with engine.begin() as conn:
+        for statement in SQLITE_PRAGMAS:
+            await conn.execute(text(statement))
         await conn.run_sync(Base.metadata.create_all)
 
         # Additive migration for existing local databases; old clients may still insert tasks.
-        columns = await conn.run_sync(lambda c: {col["name"] for col in inspect(c).get_columns("eval_tasks")})
-        if "record_video" not in columns:
-            await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN record_video BOOLEAN NOT NULL DEFAULT 1"))
-        if "progress_harness" not in columns:
-            await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN progress_harness VARCHAR(100)"))
-        if "rubric_specification_json" not in columns:
-            await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN rubric_specification_json JSON"))
+        # A brand-new data directory has no eval_tasks yet, and `inspect()` raises NoSuchTableError
+        # rather than returning an empty set -- which made a fresh install fail at startup. Absence
+        # must mean "nothing to migrate": returning `set()` here instead made every column look
+        # missing and sent three ALTERs at a table that does not exist.
+        def _eval_task_columns(sync_conn):
+            inspector = inspect(sync_conn)
+            if "eval_tasks" not in inspector.get_table_names():
+                return None
+            return {col["name"] for col in inspector.get_columns("eval_tasks")}
+
+        columns = await conn.run_sync(_eval_task_columns)
+        if columns is not None:
+            if "record_video" not in columns:
+                await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN record_video BOOLEAN NOT NULL DEFAULT 1"))
+            if "progress_harness" not in columns:
+                await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN progress_harness VARCHAR(100)"))
+            if "rubric_specification_json" not in columns:
+                await conn.execute(text("ALTER TABLE eval_tasks ADD COLUMN rubric_specification_json JSON"))
 
         def _create_missing_indexes(sync_conn):
             # create_all does not add indexes to tables created by earlier versions.

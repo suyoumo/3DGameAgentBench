@@ -3811,7 +3811,7 @@ def unplanned_case_ledger(plan, criteria, rubric_specification):
     seen = {(c.atom_id, c.case_id) for s in plan.scenarios for c in s.atomic_checks}
     declared = {(u.atom_id, u.case_id) for u in plan.unplannable}
     rows = [{"scenario_id": None, "criterion_id": expected[key]["criterion_id"], "atom_id": key[0],
-             "case_id": key[1], "cause": "evaluator_error", "reason": UNPLANNED_CASE_REASON}
+             "case_id": key[1], "cause": "unplanned_by_builder", "reason": UNPLANNED_CASE_REASON}
             for key in sorted(set(expected) - seen - declared)]
     if not rows:
         return None

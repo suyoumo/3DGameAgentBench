@@ -707,6 +707,12 @@ JUDGE_PROMPT = _PRE_CASE_POLARITY_JUDGE_PROMPT.replace(
 )
 JUDGE_PROMPT_VERSIONS = (JUDGE_PROMPT, _PRE_CASE_POLARITY_JUDGE_PROMPT, LEGACY_JUDGE_PROMPT)
 
+# Ledger causes the HOST itself writes for a case it refused to execute. Both mean "no game
+# verdict"; they differ in who gave up and therefore in whether a lean channel may retry:
+#   evaluator_error     -- the host withheld a case from an audited plan (unsafe/invalid adapter)
+#   unplanned_by_builder-- the builder's last round returned no scenario for the case at all
+HOST_WITHHELD_CAUSES = frozenset({"evaluator_error", "unplanned_by_builder"})
+
 
 def atomic_cases(specification):
     """Free-text cases receive stable positional IDs without synthesizing requirements."""
@@ -799,7 +805,12 @@ def check_coverage(plan, specification, *, blocked_cases=None):
     expected = {(r["atom_id"], r["case_id"]): r for r in atomic_cases(specification)}
     blocked = set()
     for row in blocked_cases or []:
-        if (not isinstance(row, dict) or row.get("cause") != "evaluator_error"
+        # Two host-built ledger entries reach here. `evaluator_error` is a case the host withheld
+        # from an audited plan (unsafe adapter, or a case the plan left unowned); the host produced
+        # that row and no game verdict is implied. `unplanned_by_builder` is the same withholding
+        # for a case the builder's last round never planned at all -- it is still a host row, but it
+        # is the one a lean channel may retry, so the two must stay distinguishable here.
+        if (not isinstance(row, dict) or row.get("cause") not in HOST_WITHHELD_CAUSES
                 or not isinstance(row.get("reason"), str) or not row["reason"].strip()):
             raise InvalidAttempt("invalid host blocked-adapter ledger")
         key = (row.get("atom_id"), row.get("case_id"))
@@ -1895,6 +1906,13 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "evidence_refs": []})
     for blocked in blocked_cases or []:
         ref = manifest[blocked["atom_id"], blocked["case_id"]]
+        # Two different facts wear BLOCKED_ADAPTER. A case the host deliberately withheld for an
+        # unsafe/invalid adapter keeps the adapter wording. A case the builder simply never planned
+        # says so in its own words: calling that "unsafe/invalid evaluator adapter" misdescribed
+        # every withheld case of a run whose build pass returned an empty plan (measured on one
+        # corpus: 134 of 134 cases, 157 of 267 parents). The cause is carried as unknown_reason so
+        # the lean channels can tell the two apart instead of both being invisible to them.
+        unplanned = blocked.get("cause") == "unplanned_by_builder"
         diagnostics.append({"id": f"{blocked['atom_id']}/{blocked['case_id']}",
                             "scenario_id": blocked.get("scenario_id"), "criterion_id": ref["criterion_id"],
                             "atom_id": blocked["atom_id"], "case_id": blocked["case_id"],
@@ -1902,8 +1920,10 @@ def aggregate_atomic(plan, verdict, criteria, specification, runtime, work: Path
                             "category": ref["atom"]["category"], "role": ref["atom"]["role"],
                             "status": "BLOCKED_ADAPTER", "cause": "evaluator_error",
                             "judgment_completed": False,
-                            "unknown_reason": None,
-                            "reasoning": "Not executed: unsafe/invalid evaluator adapter was withheld. " + blocked["reason"],
+                            "unknown_reason": "unplanned_by_builder" if unplanned else None,
+                            "reasoning": (blocked["reason"] if unplanned else
+                                          "Not executed: unsafe/invalid evaluator adapter was withheld. "
+                                          + blocked["reason"]),
                             "evidence_refs": [],
                             **({"segment_scenario_ids": list(blocked["segment_scenario_ids"])}
                                if "segment_scenario_ids" in blocked else {})})
