@@ -38,7 +38,13 @@ def evaluator_files():
     for package, directory in LOCAL_PACKAGES.items():
         orchestration.update(path.relative_to(REPOSITORY).as_posix()
                              for path in (REPOSITORY / directory / package).rglob("*.py"))
-    return sorted(orchestration.union(EVALUATOR_FILES))
+    lean = {path.relative_to(REPOSITORY).as_posix()
+            for path in (REPOSITORY / "app/services/lean_assertion").glob("*.py")}
+    # The lean channels write verdicts, so their code belongs inside the fingerprint. It was
+    # outside it: editing agent_loop/recovery changed what a report means while its
+    # evaluator_sha256 stayed the same, and two different agent implementations produced
+    # indistinguishable reports.
+    return sorted(orchestration.union(EVALUATOR_FILES).union(lean))
 
 
 def evaluator_sha256():

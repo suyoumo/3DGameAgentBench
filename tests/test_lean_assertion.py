@@ -510,3 +510,11 @@ def test_the_visual_plan_prompt_names_only_the_fields_the_build_exports():
     assert "Use ONLY these names under S." in named
     # An empty visit result carries no information, so it must not claim a field list either.
     assert "EXPORTED STATE FIELDS" not in combined_prompt(atom, fields=[])
+
+
+def test_the_lean_package_is_inside_the_evaluator_fingerprint():
+    """A verdict the lean channels write must be attributable to the code that produced it."""
+    from app.services.trajectory_evaluator import evaluator_files
+    files = set(evaluator_files())
+    for name in ("agent_loop.py", "recovery.py", "combined.py", "state_pass.py"):
+        assert f"app/services/lean_assertion/{name}" in files
