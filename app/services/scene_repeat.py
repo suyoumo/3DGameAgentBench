@@ -67,6 +67,23 @@ def _majority(rows):
     return None
 
 
+def repeatability_verified(repeat_summary: dict | None) -> bool:
+    """True when every judged case completed its planned quorum unanimously OR via 3-slot majority arbitration."""
+    if not isinstance(repeat_summary, dict):
+        return False
+    if repeat_summary.get("all_state_agreement"):
+        return True
+    cases = repeat_summary.get("cases")
+    if not cases:
+        return False
+    return all(
+        isinstance(c, dict)
+        and c.get("judgments_completed") is True
+        and (c.get("all_state_agreement") is True or c.get("majority") in {"PASS", "FAIL"})
+        for c in cases
+    )
+
+
 def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, work=None, *,
                            blocked_cases=None, attempts=None, arbitrate=None):
     """Return results, a host-derived verdict and per-case repeat metrics.
@@ -120,6 +137,13 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
                 if atomic and diag.get("atom_id") is not None:
                     dkey = (diag.get("scenario_id"), diag.get("atom_id"), diag.get("case_id"))
                     slot_map[dkey] = diag
+                    for seg in diag.get("segments") or []:
+                        if isinstance(seg, dict) and seg.get("scenario_id"):
+                            skey = (seg["scenario_id"], diag.get("atom_id"), diag.get("case_id"))
+                            slot_map[skey] = {
+                                **seg,
+                                "status": seg.get("status") or seg.get("verdict"),
+                            }
         isolated_by_slot.append(slot_map)
     indexed = [_checks(verdict, atomic) for verdict in accepted]
     if atomic:
@@ -249,7 +273,7 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
             # A sibling that was never testable (unplannable route, unresolved spec, missing
             # capability) is a test-design gap, not an unjudged case: the run stays incomplete.
             decided_by_required_failure=(
-                any(part.get("status") == "FAIL" for part in required)
+                any(part.get("score_status", part.get("status")) == "FAIL" for part in required)
                 and not parent.get("unresolved_requirement_count")
                 and not any(part.get("unknown_reason") in _UNJUDGED_GAP_REASONS for part in required)))
     repeat_summary = {

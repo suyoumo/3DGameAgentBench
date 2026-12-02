@@ -60,8 +60,21 @@ VISUAL_FLOOR_TIERS = ("anchor-class", "normal", "sub-floor")
 _tier_cache: dict[str, str] = {}
 
 
+def _gen_variant_key(model: str, config: dict) -> str:
+    """Stable identity for model + generation sampling config (excluding post-judging identity)."""
+    if not config:
+        return model
+    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"{model}~gen:{hashlib.sha1(canonical.encode('utf-8')).hexdigest()[:10]}"
+
+
 def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
-    """Keep sampling and scoring-identity variants separate without changing the executable harness id."""
+    """Keep sampling and scoring-identity variants separate without changing the executable harness id.
+
+    IMPORTANT: Bind ``base_judge_prompt_sha256`` (the fixed judge template hash), NEVER the
+    per-run ``judge_prompt_hash`` (which embeds per-game source/plan/runtime and would shard
+    every scene_harness run into a 1-task singleton bucket).
+    """
     metrics = run.metrics_json or {}
     stored = (metrics.get("generation_config") or {})
     config = {
@@ -69,8 +82,6 @@ def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
         for key in ("max_tokens", "temperature")
         if stored.get(key) is not None
     }
-    # Bind evaluation identity (evaluator_sha256 / evaluation_policy / judge_harness) when present
-    # so runs evaluated under different evaluator code or policy are never averaged as repeats.
     eval_identity: dict[str, object] = {}
     scoring = metrics.get("scoring") or {}
     scene_ev = metrics.get("scene_evidence") or {}
@@ -78,6 +89,9 @@ def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
         metrics.get("evaluator_sha256")
         or scoring.get("evaluator_sha256")
         or scene_ev.get("evaluator_sha256")
+        or metrics.get("evaluator_code_sha256")
+        or scoring.get("evaluator_code_sha256")
+        or scene_ev.get("evaluator_code_sha256")
     )
     if isinstance(eval_sha, str) and eval_sha.strip():
         eval_identity["evaluator_sha256"] = eval_sha.strip()
@@ -102,13 +116,20 @@ def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
     )
     if isinstance(judge_model, str) and judge_model.strip():
         eval_identity["judge_model"] = judge_model.strip()
-    prompt_hash = (
-        metrics.get("judge_prompt_hash")
-        or scoring.get("judge_prompt_hash")
-        or scene_ev.get("judge_prompt_hash")
+    base_prompt_hash = (
+        metrics.get("base_judge_prompt_sha256")
+        or scoring.get("base_judge_prompt_sha256")
+        or scene_ev.get("base_judge_prompt_sha256")
     )
-    if isinstance(prompt_hash, str) and prompt_hash.strip():
-        eval_identity["judge_prompt_hash"] = prompt_hash.strip()
+    if isinstance(base_prompt_hash, str) and base_prompt_hash.strip():
+        eval_identity["base_judge_prompt_sha256"] = base_prompt_hash.strip()
+    reasoning_effort = (
+        metrics.get("reasoning_effort")
+        or scoring.get("reasoning_effort")
+        or scene_ev.get("reasoning_effort")
+    )
+    if isinstance(reasoning_effort, str) and reasoning_effort.strip():
+        eval_identity["reasoning_effort"] = reasoning_effort.strip()
     transport = (
         metrics.get("judge_transport")
         or scoring.get("judge_transport")
@@ -218,17 +239,26 @@ def _in_board(suite_id: str | None, board: str) -> bool:
 
 
 def _item_content_digest(task: EvalTask) -> str | None:
-    """Short stable content digest of a task's rubric/specification so different rubric versions
-    sharing the same suite_id/prompt_id are never paired as identical items."""
+    """Short stable content digest of a task's rubric/specification (or prompt when criteria are absent)
+    so different rubric/prompt versions sharing the same suite_id/prompt_id are never paired."""
     spec = getattr(task, "rubric_specification_json", None)
     criteria = getattr(task, "criteria_json", None)
-    if not spec and not criteria:
-        return None
+    prompt = getattr(task, "prompt", None)
     payload: dict[str, object] = {}
     if spec is not None:
         payload["rubric_specification"] = spec
     if criteria is not None:
-        payload["criteria"] = criteria
+        if isinstance(criteria, list) and all(isinstance(c, dict) for c in criteria):
+            payload["criteria"] = sorted(
+                criteria,
+                key=lambda c: (str(c.get("id") or ""), json.dumps(c, sort_keys=True, ensure_ascii=False)),
+            )
+        else:
+            payload["criteria"] = criteria
+    if not payload and isinstance(prompt, str) and prompt.strip():
+        payload["prompt"] = " ".join(prompt.split())
+    if not payload:
+        return None
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:10]
 
@@ -254,9 +284,21 @@ def _best_group(items_by_harness: dict[str, set[str]], min_shared: int):
     """Largest set of harnesses that all ran at least `min_shared` of the same items.
 
     Prefers more harnesses first, then more shared items. Returns (harness_ids, shared)
-    or None when nothing qualifies.
+    or None when nothing qualifies. Prunes harnesses without at least one qualifying
+    peer BEFORE truncating to MAX_GROUP_SEARCH so disjoint high-count harnesses cannot
+    crowd out a valid shared comparison group.
     """
-    hids = sorted(items_by_harness, key=lambda h: (-len(items_by_harness[h]), h))
+    all_hids = list(items_by_harness)
+    eligible_hids = [
+        h for h in all_hids
+        if any(
+            other != h and len(items_by_harness[h] & items_by_harness[other]) >= min_shared
+            for other in all_hids
+        )
+    ]
+    if len(eligible_hids) < 2:
+        return None
+    hids = sorted(eligible_hids, key=lambda h: (-len(items_by_harness[h]), h))
     hids = hids[:MAX_GROUP_SEARCH]
     for size in range(len(hids), 1, -1):
         best = None
@@ -315,7 +357,16 @@ async def get_leaderboard(
     # harness -> item_key -> [scores]   (a repeat of the same item is averaged, not double-counted)
     matrix: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     bounds_matrix: dict[str, dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
-    tier_scores: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    unknown_ratio_matrix: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    exact_matrix: dict[str, dict[str, list[bool]]] = defaultdict(lambda: defaultdict(list))
+    tier_item_scores: dict[str, dict[str, dict[str, list[float]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list))
+    )
+    failed_items_by_hid: dict[str, set[str]] = defaultdict(set)
+    gen_key_to_hids: dict[str, set[str]] = defaultdict(set)
+    # Generation failures/cancellations without post-judging eval_identity are queued by gen_key
+    # so they can be attributed back to their model's scored cohort(s) instead of orphaned.
+    pending_gen_outcomes: dict[str, list[tuple[str, str]]] = defaultdict(list)
     items_seen: set[str] = set()
     excluded_protocol_runs = 0
     below_coverage_runs = 0
@@ -332,10 +383,59 @@ async def get_leaderboard(
             excluded_protocol_runs += 1
             continue
         hid, variant_name, generation_config = _run_variant(run)
+        gen_key = _gen_variant_key(run.model, generation_config)
+        has_eval_identity = (hid != run.model and hid != gen_key and (
+            metrics.get("evaluator_sha256") or metrics.get("evaluator_code_sha256")
+            or (metrics.get("scoring") or {}).get("evaluator_sha256")
+            or (metrics.get("scene_evidence") or {}).get("evaluator_sha256")
+            or (metrics.get("scene_evidence") or {}).get("evaluator_code_sha256")
+            or metrics.get("evaluation_policy") or (metrics.get("scoring") or {}).get("evaluation_policy")
+            or (metrics.get("scene_evidence") or {}).get("evaluation_policy")
+            or metrics.get("judge_harness") or (metrics.get("scoring") or {}).get("judge_harness")
+            or (metrics.get("scene_evidence") or {}).get("judge_harness")
+            or metrics.get("judge_model") or (metrics.get("scoring") or {}).get("judge_model")
+            or (metrics.get("scene_evidence") or {}).get("judge_model")
+            or metrics.get("base_judge_prompt_sha256") or (metrics.get("scene_evidence") or {}).get("base_judge_prompt_sha256")
+            or metrics.get("reasoning_effort") or (metrics.get("scene_evidence") or {}).get("reasoning_effort")
+            or metrics.get("judge_transport") or (metrics.get("scene_evidence") or {}).get("judge_transport")
+            or metrics.get("grading_policy") or (metrics.get("scoring") or {}).get("grading_policy")
+        ))
+        item_key = _item_key(task)
+        if run.status in {"failed", "cancelled"} and not has_eval_identity:
+            pending_gen_outcomes[gen_key].append((run.status, item_key))
+            # Still ensure an entry exists in case this model has zero scored variants
+            stats.setdefault(hid, {
+                "harness_id": hid,
+                "display_name": variant_name,
+                "generation_config": generation_config,
+                "gen_key": gen_key,
+                "has_eval_identity": False,
+                "scores": [],
+                "score_lowers": [],
+                "score_uppers": [],
+                "unknown_weight_ratios": [],
+                "exact_count": 0,
+                "times_ms": [],
+                "criteria_passed": 0,
+                "criteria_judged": 0,
+                "unmeasurable_count": 0,
+                "unmeasurable_reasons": defaultdict(int),
+                "failed_count": 0,
+                "cancelled_count": 0,
+                "unjudged_count": 0,
+                "repeat_unverified_count": 0,
+                "diagnostic_count": 0,
+                "below_coverage_count": 0,
+                "suite_ids": set(),
+                "visual_floor": defaultdict(int),
+            })
+            continue
         s = stats.setdefault(hid, {
             "harness_id": hid,
             "display_name": variant_name,
             "generation_config": generation_config,
+            "gen_key": gen_key,
+            "has_eval_identity": bool(has_eval_identity),
             "scores": [],
             "score_lowers": [],
             "score_uppers": [],
@@ -355,6 +455,7 @@ async def get_leaderboard(
             "suite_ids": set(),
             "visual_floor": defaultdict(int),
         })
+        gen_key_to_hids[gen_key].add(hid)
 
         # Visual-floor tier counts: an advisory axis over every run carrying the
         # evidence, whatever its scoring status. Never enters any mean.
@@ -380,12 +481,14 @@ async def get_leaderboard(
             # A model failure (generation errored or timed out), so it belongs in the denominator
             # as a count — but never in a mean, even on the 3 runs that DO carry a score.
             s["failed_count"] += 1
+            failed_items_by_hid[hid].add(item_key)
             continue
         if run.status != STATUS_COMPLETED or run.score is None:
             continue
 
-        run_lower = run.score
-        run_upper = run.score
+        run_score = float(run.score)
+        run_lower = run_score
+        run_upper = run_score
         run_unknown_ratio = 0.0
         run_exact = True
         if is_scene:
@@ -414,15 +517,22 @@ async def get_leaderboard(
                 run_lower = float(bounds_info["score_lower"])
             if isinstance(bounds_info.get("score_upper"), (int, float)):
                 run_upper = float(bounds_info["score_upper"])
+            # Fail closed on contradictory run.score outside [score_lower, score_upper];
+            # otherwise anchor the point score to the conservative Enhanced Plan B lower bound.
+            if not (run_lower - 1e-6 <= run_score <= run_upper + 1e-6):
+                s["unjudged_count"] += 1
+                continue
+            run_score = run_lower
             run_unknown_ratio = float(bounds_info.get("unknown_weight_ratio", 0.0))
             run_exact = bool(bounds_info.get("score_exact", True))
 
-        key = _item_key(task)
-        items_seen.add(key)
-        matrix[hid][key].append(run.score)
-        bounds_matrix[hid][key].append((run_lower, run_upper))
-        tier_scores[hid][_tier_of(task.suite_id)].append(run.score)
-        s["scores"].append(run.score)
+        items_seen.add(item_key)
+        matrix[hid][item_key].append(run_score)
+        bounds_matrix[hid][item_key].append((run_lower, run_upper))
+        unknown_ratio_matrix[hid][item_key].append(run_unknown_ratio)
+        exact_matrix[hid][item_key].append(run_exact)
+        tier_item_scores[hid][_tier_of(task.suite_id)][item_key].append(run_score)
+        s["scores"].append(run_score)
         s["score_lowers"].append(run_lower)
         s["score_uppers"].append(run_upper)
         s["unknown_weight_ratios"].append(run_unknown_ratio)
@@ -435,15 +545,65 @@ async def get_leaderboard(
         s["criteria_passed"] += p
         s["criteria_judged"] += n
 
+    # Re-attach pre-judging generation failures/cancellations to their model's active scored cohort(s)
+    # so evaluation identity suffixes never hide generation failures in an orphan 0-score bucket.
+    for gen_key, outcomes in pending_gen_outcomes.items():
+        scored_targets = [
+            h for h in gen_key_to_hids.get(gen_key, set())
+            if matrix.get(h)
+        ]
+        if scored_targets:
+            for target_hid in scored_targets:
+                for st, ik in outcomes:
+                    if st == "failed":
+                        stats[target_hid]["failed_count"] += 1
+                        failed_items_by_hid[target_hid].add(ik)
+                    elif st == "cancelled":
+                        stats[target_hid]["cancelled_count"] += 1
+            # Remove empty orphan bucket(s) that only held these unjudged failures
+            for orphan_hid in [
+                h for h, st_row in list(stats.items())
+                if st_row.get("gen_key") == gen_key
+                and not st_row.get("has_eval_identity")
+                and not matrix.get(h)
+                and st_row["unmeasurable_count"] == 0
+                and st_row["unjudged_count"] == 0
+                and st_row["diagnostic_count"] == 0
+                and st_row["repeat_unverified_count"] == 0
+            ]:
+                stats.pop(orphan_hid, None)
+        else:
+            # No scored variant for this model/config: keep failures on the base bucket
+            base_hids = [
+                h for h, st_row in stats.items()
+                if st_row.get("gen_key") == gen_key and not st_row.get("has_eval_identity")
+            ]
+            for base_hid in base_hids:
+                for st, ik in outcomes:
+                    if st == "failed":
+                        stats[base_hid]["failed_count"] += 1
+                        failed_items_by_hid[base_hid].add(ik)
+                    elif st == "cancelled":
+                        stats[base_hid]["cancelled_count"] += 1
+
     items_by_harness = {h: set(m) for h, m in matrix.items() if m}
 
     harnesses = []
     for hid, s in stats.items():
-        n = len(s["scores"])
-        attempted = n + s["failed_count"]
-        completion_rate = round(n / attempted, 3) if attempted else None
-        avg_score = round(_mean(s["scores"]), 3) if n else None
-        adjusted_score = round(_mean(s["scores"]) * (n / attempted), 3) if (n and attempted) else None
+        # Deduplicate repeats by item_key so repeating one easy item cannot inflate averages or completion_rate.
+        item_keys = sorted(matrix.get(hid, {}))
+        n_items = len(item_keys)
+        item_scores = [_mean(matrix[hid][k]) for k in item_keys]
+        item_lowers = [_mean([pair[0] for pair in bounds_matrix[hid][k]]) for k in item_keys]
+        item_uppers = [_mean([pair[1] for pair in bounds_matrix[hid][k]]) for k in item_keys]
+        item_unknowns = [_mean(unknown_ratio_matrix[hid][k]) for k in item_keys]
+        all_items_exact = bool(n_items) and all(all(exact_matrix[hid][k]) for k in item_keys)
+
+        failed_n = s["failed_count"]
+        attempted = n_items + failed_n
+        completion_rate = round(n_items / attempted, 3) if attempted else None
+        avg_score = round(_mean(item_scores), 3) if n_items else None
+        adjusted_score = round(_mean(item_scores) * (n_items / attempted), 3) if (n_items and attempted) else None
         harnesses.append({
             "harness_id": hid,
             "display_name": s["display_name"],
@@ -451,28 +611,31 @@ async def get_leaderboard(
             "avg_score": avg_score,
             "completion_rate": completion_rate,
             "adjusted_score": adjusted_score,
-            "score_lower": round(_mean(s["score_lowers"]), 3) if n else None,
-            "score_upper": round(_mean(s["score_uppers"]), 3) if n else None,
-            "unknown_weight_ratio": round(_mean(s["unknown_weight_ratios"]), 3) if n else None,
-            "score_exact": (s["exact_count"] == n) if n else None,
-            "task_count": n,
+            "score_lower": round(_mean(item_lowers), 3) if n_items else None,
+            "score_upper": round(_mean(item_uppers), 3) if n_items else None,
+            "unknown_weight_ratio": round(_mean(item_unknowns), 3) if n_items else None,
+            "score_exact": all_items_exact if n_items else None,
+            "task_count": n_items,
             "suite_count": len(s["suite_ids"]),
             "criteria_passed": s["criteria_passed"],
             # denominator = criteria with a real verdict, not len(criteria_json)
             "criteria_total": s["criteria_judged"],
             "pass_rate": round(s["criteria_passed"] / s["criteria_judged"], 3) if s["criteria_judged"] else None,
-            "avg_time_s": round(_mean(s["times_ms"]) / 1000, 1) if n else None,
+            "avg_time_s": round(_mean(s["times_ms"]) / 1000, 1) if s["times_ms"] else None,
             "unmeasurable_count": s["unmeasurable_count"],
             "unmeasurable_reasons": dict(s["unmeasurable_reasons"]),
-            "failed_count": s["failed_count"],
+            "failed_count": failed_n,
             "cancelled_count": s["cancelled_count"],
             "unjudged_count": s["unjudged_count"],
             "repeat_unverified_count": s["repeat_unverified_count"],
             "diagnostic_count": s["diagnostic_count"],
             "below_coverage_count": s["below_coverage_count"],
             "by_tier": {
-                tier: {"n": len(v), "mean": round(_mean(v), 3)}
-                for tier, v in sorted(tier_scores[hid].items(), key=lambda kv: TIER_ORDER.index(kv[0]))
+                tier: {
+                    "n": len(by_item),
+                    "mean": round(_mean([_mean(vals) for vals in by_item.values()]), 3),
+                }
+                for tier, by_item in sorted(tier_item_scores[hid].items(), key=lambda kv: TIER_ORDER.index(kv[0]))
             },
             "visual_floor": {t: s["visual_floor"].get(t, 0) for t in VISUAL_FLOOR_TIERS},
             "suites": sorted(s["suite_ids"]),
@@ -531,27 +694,44 @@ async def get_leaderboard(
     if group:
         gids, shared = group
         name = {h["harness_id"]: h["display_name"] for h in harnesses}
-        comp_rate_by_hid = {h["harness_id"]: h["completion_rate"] for h in harnesses}
-        failed_by_hid = {h["harness_id"]: h["failed_count"] for h in harnesses}
+        # Paired attempted domain = items every harness in the group attempted (scored or failed).
+        # Failures inside this paired domain count against completion_rate / adjusted_mean, while
+        # failures on unshared suites that peer models never attempted do not distort paired ranking.
+        paired_attempted = set.intersection(
+            *((set(matrix[h]) | failed_items_by_hid[h]) for h in gids)
+        )
+        ranking_rows = []
+        for h in gids:
+            mean_h = _mean([_mean(matrix[h][k]) for k in shared])
+            lower_h = _mean([_mean([pair[0] for pair in bounds_matrix[h][k]]) for k in shared])
+            upper_h = _mean([_mean([pair[1] for pair in bounds_matrix[h][k]]) for k in shared])
+            paired_failed = len(failed_items_by_hid[h] & paired_attempted)
+            paired_completed = len(set(matrix[h]) & paired_attempted)
+            paired_total = paired_completed + paired_failed
+            paired_comp = round(paired_completed / paired_total, 3) if paired_total else None
+            ranking_rows.append({
+                "harness_id": h,
+                "display_name": name.get(h, h),
+                "mean": round(mean_h, 3),
+                "score_lower": round(lower_h, 3),
+                "score_upper": round(upper_h, 3),
+                "completion_rate": paired_comp,
+                "failed_count": paired_failed,
+                "adjusted_mean": round(mean_h * (paired_completed / paired_total), 3) if paired_total else None,
+                "n": len(shared),
+            })
+        ranking_rows.sort(key=lambda r: (-r["mean"], -r["score_lower"], r["harness_id"]))
+        if ranking_rows:
+            top_lo, top_hi = ranking_rows[0]["score_lower"], ranking_rows[0]["score_upper"]
+            for idx, r in enumerate(ranking_rows):
+                r["intervals_overlap_leader"] = (
+                    False if idx == 0 else bool(r["score_lower"] <= top_hi + 1e-9 and top_lo <= r["score_upper"] + 1e-9)
+                )
         ranking = {
             "harness_ids": gids,
             "shared_count": len(shared),
             "shared_items": sorted(shared)[:40],
-            "rows": sorted(
-                [{
-                    "harness_id": h,
-                    "display_name": name.get(h, h),
-                    "mean": round(_mean([_mean(matrix[h][k]) for k in shared]), 3),
-                    "completion_rate": comp_rate_by_hid.get(h),
-                    "failed_count": failed_by_hid.get(h, 0),
-                    "adjusted_mean": (
-                        round(_mean([_mean(matrix[h][k]) for k in shared]) * comp_rate_by_hid[h], 3)
-                        if comp_rate_by_hid.get(h) is not None else None
-                    ),
-                    "n": len(shared),
-                } for h in gids],
-                key=lambda r: -r["mean"],
-            ),
+            "rows": ranking_rows,
         }
 
     # ── warnings: say out loud when the numbers are not comparable ──
@@ -592,9 +772,9 @@ async def get_leaderboard(
         rows_t = [{
             "harness_id": hid,
             "display_name": stats[hid]["display_name"],
-            "n": len(tier_scores[hid][tier]),
-            "mean": round(_mean(tier_scores[hid][tier]), 3),
-        } for hid in items_by_harness if tier_scores[hid].get(tier)]
+            "n": len(tier_item_scores[hid][tier]),
+            "mean": round(_mean([_mean(vals) for vals in tier_item_scores[hid][tier].values()]), 3),
+        } for hid in items_by_harness if tier_item_scores[hid].get(tier)]
         if rows_t:
             by_tier[tier] = sorted(rows_t, key=lambda r: -r["mean"])
 

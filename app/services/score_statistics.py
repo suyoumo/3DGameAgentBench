@@ -28,7 +28,8 @@ def scene_ranking_eligibility(
     if scoring.get("evaluation_completed") is not True:
         return False, "evaluation_incomplete", {}
     exact = scoring.get("score_exact") is True
-    available = scoring.get("score_available") is True or exact
+    explicit_available = scoring.get("score_available")
+    available = (explicit_available is True) or (exact and explicit_available is not False)
     lower = scoring.get("score_lower")
     upper = scoring.get("score_upper")
     if lower is None and exact:
@@ -53,10 +54,16 @@ def scene_ranking_eligibility(
         "unknown_weight_ratio": round(unknown_ratio, 6),
         "min_coverage": min_coverage,
     }
-    if exact:
-        return True, None, info
     if not available:
         return False, "score_unavailable", info
+    if exact:
+        bounds_inconsistent = (
+            isinstance(lower, (int, float)) and isinstance(upper, (int, float))
+            and abs(float(upper) - float(lower)) > 1e-9
+        )
+        if bounds_inconsistent or weight_cov + 1e-9 < min_coverage:
+            return False, "inconsistent_exact_score", info
+        return True, None, info
     if weight_cov + 1e-9 < min_coverage:
         return False, "below_formal_coverage_threshold", info
     return True, None, info
@@ -161,9 +168,17 @@ def score_tracks(parents):
         measured = math.fsum(row.get("weight", 1) for row in selected if row["verdict"] != "UNKNOWN")
         processed = bool(selected) and all(row.get("processing_completed") is True for row in selected)
         judged = bool(selected) and all(row.get("judgments_completed") is True for row in selected)
-        exact = processed and not undecided
-        available = processed and all(row.get("judgments_completed") is True
-                                      and row.get("score_eligible", True) is True for row in undecided)
+        passes_valid = all(
+            row.get("judgments_completed", True) is True and row.get("score_eligible", True) is True
+            for row in selected if row["verdict"] == "PASS"
+        )
+        exact = processed and not undecided and passes_valid
+        available = (
+            processed
+            and passes_valid
+            and all(row.get("judgments_completed") is True
+                    and row.get("score_eligible", True) is True for row in undecided)
+        )
         lower, upper = (earned / total, (earned + unknown) / total) if total else (None, None)
         weight_cov = (measured / total) if total else 0.0
         unknown_ratio = (unknown / total) if total else 0.0

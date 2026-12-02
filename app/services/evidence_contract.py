@@ -273,9 +273,17 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
             # method. Keeping it method-keyed is what stops a scene reply from borrowing a lean
             # record name to skip the event/sample index requirement.
             lean_records = LEAN_TRACE_RECORDS if contract["evidence_method"] == "lean_channel" else frozenset()
+            host_event_records = frozenset({"navigation", "pageerror_collection", "console_error_collection"})
+            record_name = ref["record"]
+            valid_record = (
+                isinstance(record_name, str) and bool(record_name)
+                and (
+                    (ref["kind"] == "event" and record_name in host_event_records)
+                    or (record_name in lean_records)
+                )
+            )
             if (not {"kind", "record"} <= set(ref) or set(ref) - {"kind", "record", "scenario_id"}
-                    or (ref["kind"] != "event" and ref["record"] not in lean_records)
-                    or not isinstance(ref["record"], str) or not ref["record"]):
+                    or not valid_record):
                 raise ValueError("invalid host evidence record")
             continue
         indices = [key for key in ("event_index", "sample_index") if key in ref]
@@ -429,3 +437,14 @@ def enforce_score_admission(results: list[dict]) -> None:
                 raise ValueError(
                     f"{row.get('criterion_id')}: non-accepted {contract['observed_verdict']} cannot enter the measured denominator"
                 )
+        if contracts:
+            if row.get("passed") is True:
+                if not all(c["observed_verdict"] == "PASS" and c["admission_status"] == "accepted" for c in contracts):
+                    raise ValueError(
+                        f"{row.get('criterion_id')}: scene_harness PASS requires all child contracts to be accepted PASS"
+                    )
+            elif row.get("passed") is False:
+                if not any(c["observed_verdict"] == "FAIL" and c["admission_status"] == "accepted" for c in contracts):
+                    raise ValueError(
+                        f"{row.get('criterion_id')}: scene_harness FAIL requires at least one accepted FAIL child contract"
+                    )

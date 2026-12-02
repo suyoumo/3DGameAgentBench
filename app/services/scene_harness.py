@@ -3623,9 +3623,10 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         from app.services.judge_repeat_metrics import summarize_atoms
         repeat_summary = summarize_atoms([])
     write_json(work / "judgment.json", verdict)
+    from app.services.scene_repeat import repeatability_verified as _repeatability_verified
     metadata.update(independent_judgments=sum(value is not None for value in accepted),
                     judgment_attempts=judgment_number,
-                    repeatability_verified=bool(repeat_summary and repeat_summary["all_state_agreement"]),
+                    repeatability_verified=_repeatability_verified(repeat_summary),
                     repeat_summary=repeat_summary, repeat_slots=slots,
                     base_judge_prompt_sha256=hashlib.sha256(judge_prompt.encode()).hexdigest(),
                     score_use="diagnostic", formal_ranking=False)

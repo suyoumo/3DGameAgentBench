@@ -21,19 +21,37 @@ from __future__ import annotations
 W_NEW, W_REG, W_REM = 0.4, 0.4, 0.2
 
 
+_NON_MEASURED_EVIDENCE = frozenset({
+    "not_evaluated",
+    "undiscover",
+    "spec_unavailable",
+    "adapter_withheld",
+})
+
+
+def _dedupe_rows(judge_rows: list[dict] | None) -> list[dict]:
+    """Keep one row per criterion_id (last wins) so duplicate rows cannot skew pass rates."""
+    by_id: dict[str, dict] = {}
+    for r in (judge_rows or []):
+        cid = r.get("criterion_id")
+        if cid is not None:
+            by_id[cid] = r
+    return list(by_id.values())
+
+
 def _pass_rate(judge_rows: list[dict], ids: list[str]) -> float | None:
     """judge_rows 中 criterion_id ∈ ids 的行的通过率。
 
-    evidence_type == "not_evaluated" 的行移出分母（沿用 scoring 语义）。
-    ids 为空集、或这些判据全部未实际评判（分母为 0）时返回 None ——
-    无证据不记 0，由合成阶段剔除该权重。
+    非测量型 evidence_type（not_evaluated / undiscover / spec_unavailable / adapter_withheld）
+    移出分母，并按 criterion_id 去重。
+    ids 为空集、或这些判据全部未实际评判（分母为 0）时返回 None。
     """
     wanted = set(ids or [])
     if not wanted:
         return None
-    evaluated = [r for r in (judge_rows or [])
+    evaluated = [r for r in _dedupe_rows(judge_rows)
                  if r.get("criterion_id") in wanted
-                 and r.get("evidence_type") != "not_evaluated"]
+                 and r.get("evidence_type") not in _NON_MEASURED_EVIDENCE]
     if not evaluated:
         return None
     return sum(1 for r in evaluated if r.get("passed")) / len(evaluated)
@@ -54,8 +72,11 @@ def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
     返回 {score, new, reg, rem, judged, full_rewrite}。
     full_rewrite 由调用方（runner 的 diff 度量）填入，此处固定 None 占位。
     """
-    new = _pass_rate(judge_rows, new_ids)
-    reg = _pass_rate(judge_rows, regression_ids)
+    deduped = _dedupe_rows(judge_rows)
+    new = _pass_rate(deduped, new_ids)
+    reg = _pass_rate(deduped, regression_ids)
+    unverified_new = bool(new_ids) and new is None
+    unverified_reg = bool(regression_ids) and reg is None
     unverified_absence = False
     if absence_results:
         decided_abs = [a for a in absence_results if a.get("verdict") in {"PASS", "FAIL"}]
@@ -69,14 +90,14 @@ def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
 
     parts = [(W_NEW, new), (W_REG, reg), (W_REM, rem)]
     available = [(w, v) for w, v in parts if v is not None]
-    # Do not silently renormalize to 1.0 when a planned absence component was completely unverified
-    # due to runner errors; the checkpoint score stays None (unmeasured) instead of inflating.
-    if not available or unverified_absence:
+    # Do not silently renormalize when a planned non-empty component (new / reg / absence) was
+    # completely unverified; the checkpoint score stays None (unmeasured) instead of inflating.
+    if not available or unverified_new or unverified_reg or unverified_absence:
         score = None
     else:
         score = sum(w * v for w, v in available) / sum(w for w, _ in available)
 
-    judged = sum(1 for r in (judge_rows or []) if r.get("evidence_type") != "not_evaluated")
+    judged = sum(1 for r in deduped if r.get("evidence_type") not in _NON_MEASURED_EVIDENCE)
     return {"score": score, "new": new, "reg": reg, "rem": rem,
             "judged": judged, "full_rewrite": None}
 

@@ -67,17 +67,22 @@ def test_trajectory_score_does_not_skip_none_rounds():
     assert t["per_checkpoint"] == [1.0, None]
 
 
-def test_run_variant_distinguishes_judge_model_prompt_hash_and_transport():
+def test_run_variant_distinguishes_judge_model_base_prompt_hash_and_transport():
     base = {"evaluator_sha256": "aaa", "evaluation_policy": "v1", "judge_harness": "h1"}
     r1 = ModelRun(id="1", task_id="t", model="m", display_name="M",
-                  metrics_json={**base, "judge_model": "gpt-a", "judge_prompt_hash": "p1"})
+                  metrics_json={**base, "judge_model": "gpt-a", "base_judge_prompt_sha256": "tpl1",
+                                "judge_prompt_hash": "per-run-1"})
+    r1_other_run = ModelRun(id="1b", task_id="t2", model="m", display_name="M",
+                            metrics_json={**base, "judge_model": "gpt-a", "base_judge_prompt_sha256": "tpl1",
+                                          "judge_prompt_hash": "per-run-2"})
     r2 = ModelRun(id="2", task_id="t", model="m", display_name="M",
-                  metrics_json={**base, "judge_model": "gpt-b", "judge_prompt_hash": "p1"})
+                  metrics_json={**base, "judge_model": "gpt-b", "base_judge_prompt_sha256": "tpl1"})
     r3 = ModelRun(id="3", task_id="t", model="m", display_name="M",
-                  metrics_json={**base, "judge_model": "gpt-a", "judge_prompt_hash": "p2"})
+                  metrics_json={**base, "judge_model": "gpt-a", "base_judge_prompt_sha256": "tpl2"})
     r4 = ModelRun(id="4", task_id="t", model="m", display_name="M",
-                  metrics_json={**base, "judge_model": "gpt-a", "judge_prompt_hash": "p1",
+                  metrics_json={**base, "judge_model": "gpt-a", "base_judge_prompt_sha256": "tpl1",
                                 "judge_transport": {"jpeg": True}})
+    assert _run_variant(r1)[0] == _run_variant(r1_other_run)[0]
     ids = {_run_variant(r)[0] for r in (r1, r2, r3, r4)}
     assert len(ids) == 4
 

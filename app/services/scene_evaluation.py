@@ -165,7 +165,8 @@ async def run_scene_judging(task_id, db_factory, emit, *, recovery_from=None):
                                 "diagnostics": row["diagnostics"],
                                 **{key: row[key] for key in (
                                     "required_case_count", "completed_case_count", "missing_case_ids",
-                                    "judgments_completed", "unknown_case_ids", "unresolved_requirement_count",
+                                    "judgments_completed", "decided_by_required_failure",
+                                    "unknown_case_ids", "unresolved_requirement_count",
                                     "judged_only_status", "judged_atom_cases", "undecided_atom_cases",
                                     "repeat_summary") if key in row},
                                 "repeat_slots": evidence.get("repeat_slots", [])}))

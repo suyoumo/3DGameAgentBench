@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from app.services.rubric_semantics import ClaimType
 
@@ -19,6 +19,13 @@ class HumanRubric(Strict):
     id: Text
     text: Text
     weight: float | None = Field(default=None, ge=0)
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _reject_bool_weight(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("weight must be numeric, not bool")
+        return value
 
 
 class CheckpointContext(Strict):
@@ -210,6 +217,13 @@ class RubricBreakdown(Strict):
     requirements: list[Requirement]
     atoms: list[AtomicRubric]
     unresolved: list[UnresolvedRequirement]
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _reject_bool_weight(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("weight must be numeric, not bool")
+        return value
 
     @model_validator(mode="after")
     def accounted_for(self):

@@ -17,6 +17,8 @@ def _criterion(criterion):
     if not isinstance(cid, str) or not cid.strip() or not isinstance(text, str) or not text.strip():
         raise ValueError("Each rubric needs a nonempty id and description/text")
     weight = criterion.get("weight")
+    if isinstance(weight, bool):
+        raise ValueError("Rubric weights must be finite and positive")
     weight = 1 if weight is None else float(weight)
     if not math.isfinite(weight) or weight <= 0:
         raise ValueError("Rubric weights must be finite and positive")
@@ -172,25 +174,33 @@ def _judgments_completed(row, verdict):
     """Read native sibling completion before turning a settled parent into a score."""
     if not row or row.get("evidence_type") in {"spec_unavailable", "adapter_withheld"}:
         return False
-    if (row.get("decided_by_required_failure") and verdict == "FAIL"
-            and not row.get("unresolved_requirement_count")):
+    fusion = row.get("fusion") if isinstance(row.get("fusion"), dict) else {}
+
+    def _field(name):
+        return row[name] if name in row else fusion.get(name)
+
+    def _has(name):
+        return name in row or name in fusion
+
+    unresolved_count = _field("unresolved_requirement_count")
+    if (_field("decided_by_required_failure") and verdict == "FAIL"
+            and not unresolved_count):
         # A failed required condition settles the clause; missing siblings cannot restore it.
         return True
-    if "required_case_count" in row or "completed_case_count" in row:
-        required, completed = row.get("required_case_count"), row.get("completed_case_count")
+    if _has("required_case_count") or _has("completed_case_count"):
+        required, completed = _field("required_case_count"), _field("completed_case_count")
         if not (type(required) is int and type(completed) is int and required > 0
                 and completed == required):
             return False
     diagnostics = judge_diagnostics(row)
-    if (row.get("unresolved_requirement_count")
-            or (row.get("fusion") or {}).get("unresolved_requirement_count")
+    if (unresolved_count
             or any(part.get("unknown_reason") == "unresolved_specification" for part in diagnostics)):
         return False
     cases = [part for part in diagnostics if part.get("atom_id")]
-    if (row.get("missing_case_ids") or row.get("judgments_completed") is False
+    if (_field("missing_case_ids") or _field("judgments_completed") is False
             or any(part.get("judgment_completed") is False for part in cases)):
         return False
-    if row.get("judgments_completed") is True:
+    if _field("judgments_completed") is True:
         return True
     if cases:
         return all(part.get("judgment_completed") is True for part in cases)

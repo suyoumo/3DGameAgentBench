@@ -17,6 +17,7 @@ import json
 from app.services.evidence_contract import CONTRACT_VERSION, PROTOCOL_VERSION, canonical_hash, evaluator_fingerprint
 from app.services.judge_repeat_metrics import summarize_atoms
 from app.services.rubric_specification import specification_hash
+from app.services.scene_repeat import repeatability_verified as _parent_repeatability_verified
 
 DIRECTORY = "parents"
 STATUSES = {"completed", "failed", "skipped", "no_cases"}
@@ -138,7 +139,7 @@ def merge_evidence(specification, parts, *, source_hashes, harness_id, progress_
         "plan_sha256": canonical_hash({entry["criterion_id"]: entry["plan_sha256"] for entry, _ in done}),
         "independent_judgments": independent,
         "judgment_attempts": sum(evidence["judgment_attempts"] for _, evidence in done),
-        "repeatability_verified": bool(repeat_summary["all_state_agreement"]),
+        "repeatability_verified": _parent_repeatability_verified(repeat_summary),
         "repeat_summary": repeat_summary,
         "repeat_slots": slots,
         "base_judge_prompt_sha256": canonical_hash(

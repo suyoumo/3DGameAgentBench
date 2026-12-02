@@ -585,10 +585,28 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
         stable = len(set(values)) == 1
         if strict_certification:
             _require(stable, f"{key}: repeat flip requires UNKNOWN")
-        consensus[key] = values[0] if stable else "UNKNOWN"
+        if stable:
+            consensus[key] = values[0]
+            winning_original = originals[0][1]
+        elif len(values) >= 3:
+            # 3rd-slot tie-break arbitration: accept strict majority (e.g. [PASS, FAIL, PASS] -> PASS)
+            # matching scene_repeat._majority(), while 2-slot splits remain UNKNOWN/repeat_disagreement.
+            decisive_counts: dict[str, int] = {}
+            for v in values:
+                if v in {"PASS", "FAIL"}:
+                    decisive_counts[v] = decisive_counts.get(v, 0) + 1
+            maj = next((v for v, c in decisive_counts.items() if c * 2 > len(values)), None)
+            consensus[key] = maj or "UNKNOWN"
+            winning_original = (
+                next(chk for _, chk in originals if chk["status"] == maj)
+                if maj is not None else originals[0][1]
+            )
+        else:
+            consensus[key] = "UNKNOWN"
+            winning_original = originals[0][1]
         _require(consensus[key] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
         diagnostic = diagnostics[key]
-        if not stable and diagnostic["evidence_refs"] == []:
+        if consensus[key] == "UNKNOWN" and not stable and diagnostic["evidence_refs"] == []:
             # Production fusion clears single-vote evidence after a verified disagreement.
             # Every original vote and reference has still passed the checks above.
             _require(diagnostic.get("unknown_reason") == "repeat_disagreement",
@@ -597,14 +615,13 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                 _require(diagnostic.get(field) is None,
                          f"{key}: fused disagreement cannot retain {field}")
         else:
-            # Stable results and legacy fusion retain the first original judgment's evidence.
-            _, first = originals[0]
+            # Stable / majority-arbitrated results and legacy fusion retain the winning original judgment's evidence.
             published = [{k: v for k, v in ref.items() if k != "scenario_id"}
                          for ref in diagnostic["evidence_refs"]]
-            _require(published == (first.get("evidence_refs") or []),
+            _require(published == (winning_original.get("evidence_refs") or []),
                      f"{key}: published references differ from original judgment")
             for field in ("failure_basis", "missing_feature_evidence"):
-                _require(diagnostic.get(field) == first.get(field),
+                _require(diagnostic.get(field) == winning_original.get(field),
                          f"{key}: published {field} differs from original judgment")
         case_results.append({"atom_id": key[0], "case_id": key[1],
                              "processing_completed": True, "judgment_completed": True,

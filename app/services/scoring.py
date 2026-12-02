@@ -271,7 +271,9 @@ def score_run(criteria: list[dict], results: list[dict], *,
                     return False
                 # A clause already lost to a failed required condition is settled: missing
                 # siblings can only have earned credit, they cannot restore the clause.
-                if (row.get("decided_by_required_failure") and row.get("passed") is False
+                if (row.get("decided_by_required_failure")
+                        and row.get("evidence_type") == evaluator
+                        and row.get("passed") is False
                         and not row.get("unresolved_requirement_count")):
                     return True
                 if "required_case_count" in row or "completed_case_count" in row:
