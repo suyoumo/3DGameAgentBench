@@ -239,3 +239,135 @@ def test_text_only_model_call_without_images_kwarg_does_not_crash(tmp_path: Path
     assert len(calls) == 1
     assert "ATTACHED LIVE SCREENSHOTS" not in calls[0]["messages"][0]["content"]
     assert res["status"] == "UNKNOWN"
+
+
+def test_steer_closed_loop_navigation_and_missing_paths_guard(tmp_path: Path):
+    """Verify `steer` drives real keyboard events until STOP, captures screenshots,
+    is recognized by `_input_performed`, and aborts immediately on missing_paths."""
+    entry = tmp_path / "index.html"
+    entry.write_text("<html><body><canvas></canvas></body></html>", encoding="utf-8")
+
+    atom = {
+        "atom_id": "T998.cp1.C1.a01",
+        "check": "Reach target x >= 2 and verify visual state",
+        "expect": "Target reached",
+        "contract": {
+            "input_or_trigger": "steer toward target",
+            "evidence": [{"kind": "image"}],
+        },
+    }
+
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    key_events: list[tuple[str, str]] = []
+    state = {"x": 0}
+
+    class FakeKeyboard:
+        async def down(self, key):
+            key_events.append(("down", key))
+
+        async def up(self, key):
+            key_events.append(("up", key))
+
+    class FakeMouse:
+        async def click(self, x, y, button="left"):
+            return None
+
+    class FakePage:
+        def __init__(self):
+            self.keyboard = FakeKeyboard()
+            self.mouse = FakeMouse()
+
+        async def goto(self, url, wait_until="load", timeout=30000):
+            return None
+
+        async def evaluate(self, script, arg=None):
+            s = str(script)
+            if "STEER_EVAL_JS" in s or "steer control_js cannot mutate" in s:
+                body = str(arg or "")
+                if "nonexistent" in body:
+                    return {"ok": False, "err": "missing_paths: nonexistent", "missing_paths": ["nonexistent"], "stop": True, "keys": []}
+                if state["x"] >= 2:
+                    return {"ok": True, "stop": True, "keys": []}
+                return {"ok": True, "stop": False, "keys": ["d"]}
+            if "window.__step" in s:
+                if ("down", "d") in key_events and key_events.count(("down", "d")) > key_events.count(("up", "d")):
+                    state["x"] += 1
+                return None
+            if "__arena_state" in s:
+                return {"x": state["x"]}
+            return []
+
+        async def screenshot(self, path, type="png"):
+            Path(path).write_bytes(fake_png)
+
+    class FakeContext:
+        async def add_init_script(self, script):
+            return None
+
+        async def new_page(self):
+            return FakePage()
+
+        async def close(self):
+            return None
+
+    class FakeBrowser:
+        def is_connected(self):
+            return True
+
+        async def new_context(self, **kwargs):
+            return FakeContext()
+
+        async def close(self):
+            return None
+
+    class FakePW:
+        def __init__(self):
+            self.chromium = type("C", (), {"launch": lambda self, **kw: asyncio.sleep(0, result=FakeBrowser())})()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    turn = {"n": 0}
+
+    async def fake_model_call(prompt, harness_id, timeout, *, images=None):
+        turn["n"] += 1
+        if turn["n"] == 1:
+            # First test missing_paths guard
+            return {"tool": "steer", "control_js": "return S.nonexistent ? ['d'] : 'STOP';", "label": "bad_field"}
+        if turn["n"] == 2:
+            # Second test real closed-loop navigation until STOP
+            return {"tool": "steer", "control_js": "return S.x >= 2 ? 'STOP' : ['d'];", "max_frames": 100, "step_size": 10, "label": "reach_x"}
+        return {"tool": "verdict", "status": "PASS", "claim": "Reached x=2", "cites": ["L6"]}
+
+    async def _run():
+        with (
+            patch("playwright.async_api.async_playwright", return_value=FakePW()),
+            patch.object(agent_loop, "_game_listeners", return_value=[]),
+            patch("app.services.lean_assertion.state_pass.settle", return_value=None),
+        ):
+            return await agent_loop.run_agent(
+                entry=entry,
+                atom=atom,
+                target="S.x >= 2",
+                model_call=fake_model_call,
+                harness_id="test-harness",
+                timeout=30,
+                shot_dir=tmp_path / "shots",
+                budget={"max_turns": 5, "max_frames": 300, "max_screenshots": 6},
+                skip_submission_audit=True,
+            )
+
+    res = asyncio.run(_run())
+    assert state["x"] >= 2
+    assert ("down", "d") in key_events and ("up", "d") in key_events
+    assert res["input_performed"] is True
+    entries = res["ledger"]["entries"]
+    steer_entries = [e for e in entries if e["kind"] == "action" and isinstance(e["payload"], dict) and "steer" in e["payload"]]
+    assert len(steer_entries) == 2
+    assert "missing_paths" in str(steer_entries[0]["payload"].get("error"))
+    assert steer_entries[1]["payload"]["stopped"] is True
+    assert steer_entries[1]["payload"]["frames_stepped"] == 20
+

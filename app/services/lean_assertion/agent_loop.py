@@ -251,6 +251,19 @@ Reply with ONE JSON action per turn:
                                                        a baseline frame right before entering the window,
                                                        and `burst_after: N` to capture N frames after entry
                                                        for before/after and motion comparison!
+  {"tool": "steer", "control_js": "if (S.checkpoint && S.checkpoint.active) return 'STOP'; const t = S.lighthouses[0]; const dx = t.x - S.ship.x, dz = t.z - S.ship.z; if (Math.hypot(dx, dz) < 4) return 'STOP'; const desired = Math.atan2(dx, -dz); let err = desired - S.ship.heading; while (err > Math.PI) err -= 2*Math.PI; while (err < -Math.PI) err += 2*Math.PI; return err > 0.15 ? ['w','d'] : err < -0.15 ? ['w','a'] : ['w'];",
+   "max_frames": 2400, "step_size": 10, "capture_before": true, "burst_after": 2, "label": "reach_lighthouse"}
+                                                       CLOSED-LOOP KEYBOARD NAVIGATION! Supply a small JS
+                                                       function body `control_js` over read-only `S` that
+                                                       returns `'STOP'` when arrived, or an array of keys
+                                                       to hold for the next `step_size` frames (e.g. `['w','d']`
+                                                       or `['a']` or `[]`). Use ONLY fields that actually
+                                                       exist in `S` (missing fields abort immediately and
+                                                       report `missing_paths`). For top-down/world-axis WASD
+                                                       games (no heading field), drive directly by dx/dz sign
+                                                       (`dx < -0.3 ? 'a' : dx > 0.3 ? 'd'`, `dz < -0.3 ? 'w' : 's'`).
+                                                       The host runs the closed loop with REAL keyboard events
+                                                       under the stepped clock!
   {"tool": "act", "steps": [{"tool": "click", "text": "Grand Relay", "frames": 20},
    {"tool": "look", "label": "grand_relay_flight"}]}   run up to 8 short actions in ONE turn (saves turns)
   {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
@@ -1140,6 +1153,7 @@ def _input_performed(ledger) -> bool:
                 or entry.payload.get("holding")
                 or entry.payload.get("click")
                 or entry.payload.get("mouse")
+                or (entry.payload.get("steer") and int(entry.payload.get("frames_stepped") or 0) > 0)
                 or (entry.payload.get("step_until") and int(entry.payload.get("frames_stepped") or 0) > 0)):
             return True
     return False
@@ -2073,6 +2087,148 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "cites": [c["id"] for c in captured_shots],
                             }
                             last_results.append(res_row)
+                    elif tool == "steer":
+                        control_js = str(action.get("control_js") or "").strip()
+                        if not control_js:
+                            last_results.append({"rejected": "steer requires `control_js`: a JS body over S returning 'STOP' or a key list like ['w','d']"})
+                        else:
+                            max_f = min(max(10, int(action.get("max_frames") or 1800)), 12000)
+                            step_sz = min(max(2, int(action.get("step_size") or 10)), 60)
+                            capture_before = bool(action.get("capture_before", False))
+                            burst_after = min(max(0, int(action.get("burst_after") or 0)), 3)
+                            burst_every = min(max(4, int(action.get("burst_every") or 15)), 60)
+                            label = str(action.get("label") or "steer_arrived")
+                            from app.services.lean_assertion.state_pass import expand_keys
+                            STEER_EVAL_JS = r"""
+                            (body) => {
+                              const rawS = window.__arena_state || {};
+                              let cloned;
+                              try { cloned = typeof structuredClone === 'function' ? structuredClone(rawS) : JSON.parse(JSON.stringify(rawS)); }
+                              catch (e) { cloned = rawS; }
+                              const missingPaths = new Set();
+                              const wrap = (obj, prefix) => {
+                                if (!obj || typeof obj !== 'object') return obj;
+                                return new Proxy(obj, {
+                                  get(target, prop, receiver) {
+                                    if (typeof prop === 'symbol') return Reflect.get(target, prop, receiver);
+                                    const val = Reflect.get(target, prop, receiver);
+                                    const path = prefix ? (prefix + '.' + String(prop)) : String(prop);
+                                    if (val === undefined && !(prop in target) && !Array.isArray(target)) {
+                                      missingPaths.add(path);
+                                      return undefined;
+                                    }
+                                    return (val && typeof val === 'object') ? wrap(val, path) : val;
+                                  },
+                                  set() { throw new TypeError('steer control_js cannot mutate exported state'); }
+                                });
+                              };
+                              try {
+                                const fn = new Function('S', '"use strict";\n' + body);
+                                const out = fn(wrap(cloned, ''));
+                                const missing = [...missingPaths].slice(0, 8);
+                                if (missing.length > 0) {
+                                  return {ok: false, err: 'missing_paths: ' + missing.join(', '), missing_paths: missing, stop: true, keys: []};
+                                }
+                                if (out === 'STOP' || out === true || out === null) return {ok: true, stop: true, keys: []};
+                                if (Array.isArray(out)) return {ok: true, stop: false, keys: out.map(String).slice(0, 6)};
+                                if (typeof out === 'string' && out) return {ok: true, stop: false, keys: [out]};
+                                return {ok: true, stop: false, keys: []};
+                              } catch (e) {
+                                return {ok: false, err: String(e).slice(0, 200), missing_paths: [...missingPaths].slice(0, 8), stop: true, keys: []};
+                              }
+                            }
+                            """
+                            captured_shots = []
+                            active_keys: list[str] = []
+                            key_history: list[list[str]] = []
+                            stepped_total = 0
+                            stopped = False
+                            steer_err = None
+                            if capture_before and wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                                bp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-before.png"
+                                await page.screenshot(path=str(bp), type="png")
+                                used["screenshots"] += 1
+                                be = ledger.add("screenshot", frame, {
+                                    "path": str(bp),
+                                    "caption": f"before steer ({label}) at frame {frame}",
+                                })
+                                captured_shots.append(be.public())
+                            try:
+                                while stepped_total < max_f:
+                                    ev = await page.evaluate(STEER_EVAL_JS, control_js)
+                                    if not isinstance(ev, dict) or not ev.get("ok"):
+                                        steer_err = (ev or {}).get("err") or "steer_eval_failed"
+                                        break
+                                    if ev.get("stop"):
+                                        stopped = True
+                                        break
+                                    desired = expand_keys(ev.get("keys") or [])[:6]
+                                    if not key_history or key_history[-1] != desired:
+                                        if len(key_history) < 8:
+                                            key_history.append(list(desired))
+                                    # Release keys no longer desired, press newly desired keys
+                                    for k in list(active_keys):
+                                        if k not in desired and k not in held:
+                                            await page.keyboard.up(k)
+                                            active_keys.remove(k)
+                                    for k in desired:
+                                        if k not in active_keys and k not in held:
+                                            await page.keyboard.down(k)
+                                            active_keys.append(k)
+                                    chunk = min(step_sz, max_f - stepped_total)
+                                    await page.evaluate(f"window.__step({chunk})")
+                                    frame += chunk
+                                    stepped_total += chunk
+                                    used["frames"] += min(chunk, 10)
+                                    if deadline is not None and (_budget_time_left(deadline) or 0.0) <= 5.0:
+                                        break
+                            finally:
+                                for k in reversed(active_keys):
+                                    if k not in held:
+                                        try:
+                                            await page.keyboard.up(k)
+                                        except Exception:  # noqa: BLE001
+                                            pass
+                            entry = ledger.add("action", frame, {
+                                "steer": label,
+                                "stopped": stopped,
+                                "frames_stepped": stepped_total,
+                                "key_sequence": key_history,
+                                "error": steer_err,
+                            })
+                            if wants_visual and used["screenshots"] < budget["max_screenshots"] and (stopped or stepped_total > 0):
+                                sp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}.png"
+                                await page.screenshot(path=str(sp), type="png")
+                                used["screenshots"] += 1
+                                se = ledger.add("screenshot", frame, {
+                                    "path": str(sp),
+                                    "caption": f"after steer ({label}, stopped={stopped}) at frame {frame}",
+                                })
+                                captured_shots.append(se.public())
+                                latest_preview_path = None
+                                for bi in range(1, burst_after + 1):
+                                    if used["screenshots"] >= budget["max_screenshots"]:
+                                        break
+                                    await page.evaluate(f"window.__step({burst_every})")
+                                    frame += burst_every
+                                    stepped_total += burst_every
+                                    used["frames"] += min(burst_every, 10)
+                                    mp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-t{bi}.png"
+                                    await page.screenshot(path=str(mp), type="png")
+                                    used["screenshots"] += 1
+                                    me = ledger.add("screenshot", frame, {
+                                        "path": str(mp),
+                                        "caption": f"post-steer frame {bi}/{burst_after} ({label}) at frame {frame}",
+                                    })
+                                    captured_shots.append(me.public())
+                            last_results.append({
+                                **entry.public(),
+                                "stopped": stopped,
+                                "frames_stepped": stepped_total,
+                                "error": steer_err,
+                                "captured": captured_shots,
+                                "cites": [c["id"] for c in captured_shots],
+                            })
                     elif tool == "act":
                         steps = action.get("steps")
                         if not isinstance(steps, list) or not steps:
@@ -2402,7 +2558,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/click/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool in {"step", "keys", "hold", "unhold", "burst", "click", "mouse", "step_until", "act"}:
+                if tool in {"step", "keys", "hold", "unhold", "burst", "click", "mouse", "step_until", "steer", "act"}:
                     # Every state-mutating action's result includes what the state looks like now.
                     # Read-only tools (read/look/screenshot/hints/listeners/source/goal/fields)
                     # cannot mutate game state, so skipping the extra read saves DOM/context bloat.
