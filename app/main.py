@@ -25,6 +25,23 @@ from app.services.replay import stop_all as stop_replays
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
+def _is_loopback_host(host: str | None) -> bool:
+    return (host or "").strip().lower() in {"127.0.0.1", "localhost", "::1", "testclient"}
+
+
+def _preview_cors_origins_for_host(host: str | None) -> list[str]:
+    # Sandboxed iframes (without allow-same-origin) send Origin: null and require '*' on loopback;
+    # non-loopback binds never allow wildcard CORS.
+    if _is_loopback_host(host):
+        return ["*"]
+    return [
+        f"http://127.0.0.1:{settings.server_port}",
+        f"http://localhost:{settings.server_port}",
+        f"http://127.0.0.1:{settings.preview_port}",
+        f"http://localhost:{settings.preview_port}",
+    ]
+
+
 preview_app = FastAPI(
     title="Three.js Arena Preview",
     docs_url=None,
@@ -33,15 +50,29 @@ preview_app = FastAPI(
 )
 preview_app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_preview_cors_origins_for_host(settings.preview_host),
     allow_credentials=False,
     allow_methods=["GET", "HEAD", "OPTIONS"],
     allow_headers=["*"],
 )
 
 
-def _is_loopback_host(host: str | None) -> bool:
-    return (host or "").strip().lower() in {"127.0.0.1", "localhost", "::1"}
+@preview_app.middleware("http")
+async def _preview_auth_middleware(request: Request, call_next):
+    client_host = request.client.host if request.client else None
+    token = (settings.api_token or "").strip()
+    if request.url.path != "/health" and not _is_loopback_host(client_host):
+        if not token:
+            return JSONResponse({"detail": "Forbidden: non-loopback preview access requires ARENA_API_TOKEN"}, status_code=403)
+        auth = request.headers.get("authorization") or ""
+        presented = (
+            auth[7:].strip()
+            if auth.lower().startswith("bearer ")
+            else (request.headers.get("x-arena-token") or request.query_params.get("token") or "").strip()
+        )
+        if not presented or not hmac.compare_digest(presented, token):
+            return JSONResponse({"detail": "Unauthorized: missing or invalid API token"}, status_code=401)
+    return await call_next(request)
 
 
 def _safe_segment(value: str | None) -> bool:
@@ -186,11 +217,19 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 @app.middleware("http")
 async def _api_token_auth_middleware(request: Request, call_next):
     token = (settings.api_token or "").strip()
-    if token and request.url.path.startswith("/api/") and request.method in _MUTATING_METHODS:
-        auth = request.headers.get("authorization") or ""
-        presented = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.headers.get("x-arena-token") or "").strip()
-        if not presented or not hmac.compare_digest(presented, token):
-            return JSONResponse({"detail": "Unauthorized: missing or invalid API token"}, status_code=401)
+    client_host = request.client.host if request.client else None
+    is_mutating_api = request.url.path.startswith("/api/") and request.method in _MUTATING_METHODS
+    if is_mutating_api:
+        if not token and not _is_loopback_host(client_host):
+            return JSONResponse(
+                {"detail": "Forbidden: non-loopback mutating API access requires ARENA_API_TOKEN"},
+                status_code=403,
+            )
+        if token:
+            auth = request.headers.get("authorization") or ""
+            presented = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.headers.get("x-arena-token") or "").strip()
+            if not presented or not hmac.compare_digest(presented, token):
+                return JSONResponse({"detail": "Unauthorized: missing or invalid API token"}, status_code=401)
     return await call_next(request)
 
 app.include_router(eval_router.router)
@@ -331,11 +370,14 @@ async def serve_games(file_path: str = ""):
     benchmarks/ — so the same files also run under games/serve.py with no changes.
     """
     base = (Path(__file__).parent.parent / "games").resolve()
-    target = _safe_path(base, file_path) if file_path else base
+    target = _safe_path(base, file_path, forbid_symlinks=True) if file_path else base
     if target is None:
         return HTMLResponse("Forbidden", status_code=403)
     if target.is_dir():
-        target = target / "index.html"
+        index_candidate = _safe_path(base, str(target.relative_to(base)), "index.html", forbid_symlinks=True)
+        if index_candidate is None:
+            return HTMLResponse("Forbidden", status_code=403)
+        target = index_candidate
     if not target.exists() or not target.is_file():
         return HTMLResponse("Not found", status_code=404)
     return FileResponse(

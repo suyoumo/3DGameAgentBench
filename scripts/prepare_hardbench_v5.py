@@ -487,7 +487,7 @@ async def _advisory_review(call, work, prompt, request, detailed, *, harness, ti
     from app.services.scene_harness import InvalidAttempt
 
     request_model = DecompositionRequest.model_validate(request)
-    if harness == terra_judge.HARNESS:
+    if harness in terra_judge.HARNESSES:
         raw_review = await call(work, prompt, "review", harness, timeout, data_only=True)
         atomic_write_json(work / "response.json", raw_review)
         review = SemanticReview.model_validate(raw_review)

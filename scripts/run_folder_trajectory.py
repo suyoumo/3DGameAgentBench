@@ -315,7 +315,7 @@ async def freeze_specification(item, data, path):
     """Publish once, recover a completed publication after interruption, and reuse it."""
     artifact = item.get("rubric_specification")
     artifact_path = item.get("rubric_specification_path")
-    api_review = data["judge_api"] if data["decomposition_harness"] == terra_judge.HARNESS else None
+    api_review = data["judge_api"] if data["decomposition_harness"] in terra_judge.HARNESSES else None
     if artifact is not None:
         artifact = validate_checkpoint_specification(item, artifact, data["decomposition_harness"])
         if specification_hash(artifact) != item["rubric_specification_sha256"]:

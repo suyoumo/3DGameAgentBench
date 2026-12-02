@@ -253,6 +253,18 @@ def _trimmed_authoring_package_binding(root, explicit_build_dir=None):
     if not cp_dir.is_dir() or cp_dir.is_symlink():
         raise ValueError(f"Missing final checkpoint directory: cp{final_cp}")
     cp_json_rel = f"{path}/checkpoints/cp{final_cp}/checkpoint.json"
+    # Verify manifest hashes for task.json / build.json / checkpoint.json when listed in manifest.
+    for meta_rel in (
+        "task.json",
+        f"{path}/build.json",
+        cp_json_rel,
+    ):
+        if meta_rel in manifest_files:
+            meta_file = root / meta_rel
+            if meta_file.is_symlink() or not meta_file.is_file():
+                raise ValueError(f"Trimmed authoring package metadata missing or symlink: {meta_rel}")
+            if sha(meta_file) != manifest_files[meta_rel]["sha256"]:
+                raise ValueError(f"Trimmed authoring package metadata hash mismatch: {meta_rel}")
     checkpoint = packages._read_json(root, cp_json_rel)
     if checkpoint.get("publish_state") != "ready" or checkpoint.get("round_position") != final_cp:
         raise ValueError(f"Final authoring checkpoint is not ready: cp{final_cp}")
@@ -269,10 +281,12 @@ def _trimmed_authoring_package_binding(root, explicit_build_dir=None):
                 and parts[3] == f"cp{final_cp}" and parts[4] == "game"):
             rel_parts = parts[5:]
             rel_in_game = Path(*rel_parts).as_posix()
-            disk_file = game_dir / rel_in_game
-            if disk_file.is_symlink():
-                # Never silently skip a manifest-listed game file replaced by a symlink.
-                raise ValueError(f"Trimmed authoring package final game file must not be a symlink: {name}")
+            disk_file = game_dir
+            for seg in rel_parts:
+                disk_file = disk_file / seg
+                if disk_file.is_symlink():
+                    # Never silently skip a manifest-listed game file or intermediate dir replaced by a symlink.
+                    raise ValueError(f"Trimmed authoring package final game file must not be a symlink: {name}")
             if not disk_file.is_file():
                 # Trimmed exports may omit hidden/tool cache paths (e.g. .arena/, .git/, node_modules/)
                 # that web_files() never serves anyway.
@@ -659,8 +673,8 @@ def game_files(result, n, archive_hashes=None, *, authoring=None, final_round_on
 
 def bind(package, result, requested, work_base, *, authoring=None,
          judge_harness=HARDBENCH_V5_XHIGH_JUDGE_HARNESS, final_round_only=False, policy=None, rounds=None):
-    if judge_harness == terra_judge.HARNESS:
-        api = {"judge_api": terra_judge.DirectJudge.configured().identity}
+    if judge_harness in terra_judge.HARNESSES:
+        api = {"judge_api": terra_judge.DirectJudge.configured(judge_harness).identity}
     elif judge_harness.endswith(CODEX_XHIGH_SUFFIX) and scene_codex_model(judge_harness, allow_xhigh=True):
         api = {}
     else:

@@ -4,7 +4,7 @@
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
 cd "$(dirname "$0")/.." || exit 1
 
-pgrep -f "run_change_experiment.py" >/dev/null && { echo "ABORT: change 实验在跑，稍后再试"; exit 1; }
+pgrep -f "run_folder_trajectory.py|run_final_only_shards.py" >/dev/null && { echo "ABORT: 评测任务在跑，稍后再试"; exit 1; }
 .venv/bin/python - <<'PY' || exit 1
 import sqlite3
 rows = sqlite3.connect("data/arena.db").execute(

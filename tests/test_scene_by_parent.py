@@ -1296,8 +1296,11 @@ PIDS = textwrap.dedent("""
     import json, os, signal, subprocess, sys, time
     request, outcome = sys.argv[1:3]
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    with open(os.path.join(os.path.dirname(request), "pids.json"), "w") as f:
+    pids_path = os.path.join(os.path.dirname(request), "pids.json")
+    tmp_path = pids_path + ".tmp"
+    with open(tmp_path, "w") as f:
         json.dump([os.getpid(), child.pid], f)
+    os.replace(tmp_path, pids_path)
 """)
 
 

@@ -223,7 +223,7 @@ class RuntimeOptimizationTests(unittest.TestCase):
     def test_nonzero_timeout_and_spawn_failure_finalize_capture(self):
         cases = (
             ("import os; os.write(1,b'before-exit'); raise SystemExit(7)", 2, None, "failed"),
-            ("import os,time; os.write(2,b'before-timeout'); time.sleep(10)", .05, None, "timeout"),
+            ("import os,time; os.write(2,b'before-timeout'); time.sleep(10)", .25, None, "timeout"),
             ("pass", 2, "/definitely/missing/harness-binary", "binary_missing"),
         )
         for index, (code, timeout, binary, outcome) in enumerate(cases):

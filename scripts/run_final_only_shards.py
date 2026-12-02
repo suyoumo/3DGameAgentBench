@@ -75,10 +75,16 @@ def heal(spec_root: Path) -> dict:
         return {}
 
 
+def _safe_shard_id(shard_name: str, provider: str | None = None) -> str:
+    import re as _re
+    suffix = f"_{provider}" if provider else ""
+    return _re.sub(r"[^A-Za-z0-9_-]+", "_", f"{shard_name}{suffix}").strip("_") or "shard"
+
+
 def report_path(shard: Path, provider: str | None = None) -> Path:
     suffix = f"_{provider}" if provider else ""
-    safe_name = shard.name.replace(".", "_")
-    return shard / f"report{suffix}" / f"{safe_name}{suffix}.json"
+    safe_id = _safe_shard_id(shard.name, provider)
+    return shard / f"report{suffix}" / f"{safe_id}.json"
 
 
 def status_of(shard: Path, provider: str | None = None) -> str | None:
@@ -153,8 +159,7 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
     task, model = shard.parent.parent.parent.name, shard.parent.parent.name
     suffix = f"_{provider}" if provider else ""
     log = log_root / f"{task}__{model}__{shard.name}{suffix}.log"
-    import re as _re
-    safe_id = _re.sub(r"[^A-Za-z0-9_-]+", "_", f"{shard.name}{suffix}").strip("_") or "shard"
+    safe_id = _safe_shard_id(shard.name, provider)
     argv = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
             str(trajectory_for(shard, provider, harness)), "--id",
             safe_id,

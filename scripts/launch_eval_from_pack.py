@@ -480,6 +480,10 @@ def _compute_prep_identity(
         "projection_sha256": _sha256(spec_entry.projection_file) if spec_entry.projection_file else None,
         "round_docs_sha256": round_doc_hashes,
         "harness": harness,
+        "judge_api": (
+            terra_judge.DirectJudge.configured(harness).identity
+            if harness in terra_judge.HARNESSES else None
+        ),
         "evaluation_policy": resolved_policy,
         "only_parents": sorted(only_parents) if only_parents else None,
         "record_video": bool(record_video),
@@ -665,8 +669,9 @@ def summarize_results(
         })
         totals["shards_total"] += 1
         bucket["shards_total"] += 1
-        safe_name = shard.name.replace(".", "_")
-        rep_path = shard / f"report{suffix}" / f"{safe_name}{suffix}.json"
+        import re as _re
+        safe_id = _re.sub(r"[^A-Za-z0-9_-]+", "_", f"{shard.name}{suffix}").strip("_") or "shard"
+        rep_path = shard / f"report{suffix}" / f"{safe_id}.json"
         if not rep_path.is_file():
             totals["pending"] += 1
             bucket["pending"] += 1

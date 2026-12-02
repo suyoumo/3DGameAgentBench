@@ -729,22 +729,34 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int, *,
                 target = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
                 resized = {"transport_resized": True, "transport_width": max_width,
                            "transport_height": new_height}
-            else:
+            elif reencode:
                 target = img
                 resized = {"transport_reencoded": True}
+            else:
+                # Width is already within max_width and lossy JPEG reencode is OFF: keep original lossless bytes.
+                result = (raw, mime, {})
+                with _TRANSPORT_IMAGE_CACHE_LOCK:
+                    if len(_TRANSPORT_IMAGE_CACHE) >= _TRANSPORT_IMAGE_CACHE_MAX:
+                        _TRANSPORT_IMAGE_CACHE.pop(next(iter(_TRANSPORT_IMAGE_CACHE)))
+                    _TRANSPORT_IMAGE_CACHE[cache_key] = result
+                return result[0], result[1], dict(result[2])
             png_buf = io.BytesIO()
             target.save(png_buf, format="PNG", optimize=True)
-            jpeg_buf = io.BytesIO()
-            alpha = target.mode in {"RGBA", "LA", "P"}
-            flat = target.convert("RGBA") if alpha else target.convert("RGB")
-            if alpha:
-                background = Image.new("RGB", flat.size, (255, 255, 255))
-                background.paste(flat, mask=flat.split()[-1])
-                flat = background
-            flat.save(jpeg_buf, format="JPEG", quality=jpeg_quality)
-            if len(jpeg_buf.getvalue()) < len(png_buf.getvalue()):
-                wire, wire_mime = jpeg_buf.getvalue(), "image/jpeg"
+            if reencode:
+                jpeg_buf = io.BytesIO()
+                alpha = target.mode in {"RGBA", "LA", "P"}
+                flat = target.convert("RGBA") if alpha else target.convert("RGB")
+                if alpha:
+                    background = Image.new("RGB", flat.size, (255, 255, 255))
+                    background.paste(flat, mask=flat.split()[-1])
+                    flat = background
+                flat.save(jpeg_buf, format="JPEG", quality=jpeg_quality)
+                if len(jpeg_buf.getvalue()) < len(png_buf.getvalue()):
+                    wire, wire_mime = jpeg_buf.getvalue(), "image/jpeg"
+                else:
+                    wire, wire_mime = png_buf.getvalue(), "image/png"
             else:
+                # Lossless PNG only when reencode=False (even after downscaling).
                 wire, wire_mime = png_buf.getvalue(), "image/png"
             if len(wire) >= len(raw):
                 result = (raw, mime, {})

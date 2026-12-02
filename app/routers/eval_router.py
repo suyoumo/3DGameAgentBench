@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import case, func, select
@@ -352,10 +352,14 @@ def _safe_sandbox_folder(*segments: str) -> Path:
     return target
 
 
-def _open_local_folder(folder: Path) -> dict:
+def _open_local_folder(folder: Path, request: Request | None = None) -> dict:
     host = (settings.server_host or "127.0.0.1").strip().lower()
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise HTTPException(403, "Opening local folders is only permitted on loopback binds")
+    if request is not None and request.client is not None:
+        client_host = (request.client.host or "").strip().lower()
+        if client_host not in {"127.0.0.1", "localhost", "::1", "testclient"}:
+            raise HTTPException(403, "Opening local folders is only permitted from loopback clients")
     if folder.exists():
         import subprocess
         subprocess.Popen(["open", str(folder)])
@@ -371,9 +375,9 @@ async def get_task_folder(task_id: str, open: bool = False):
 
 
 @router.post("/{task_id}/folder/open")
-async def open_task_folder(task_id: str):
+async def open_task_folder(task_id: str, request: Request):
     folder = _safe_sandbox_folder(task_id)
-    return _open_local_folder(folder)
+    return _open_local_folder(folder, request=request)
 
 
 @router.get("/{task_id}/runs/{run_id}/folder")
@@ -385,9 +389,9 @@ async def get_run_folder(task_id: str, run_id: str, open: bool = False):
 
 
 @router.post("/{task_id}/runs/{run_id}/folder/open")
-async def open_run_folder(task_id: str, run_id: str):
+async def open_run_folder(task_id: str, run_id: str, request: Request):
     folder = _safe_sandbox_folder(task_id, run_id)
-    return _open_local_folder(folder)
+    return _open_local_folder(folder, request=request)
 
 
 async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskResponse:
