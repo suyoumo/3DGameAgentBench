@@ -48,7 +48,8 @@ def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
         new_ids: 本轮新生效判据 id（change_spec.new_ids）。
         regression_ids: 回归判据 id（change_spec.regression_ids）。
         absence_results: 缺席检查结果 [{"assertion_id", "verdict"}...]，
-            verdict == "PASS" 计 1，其余（FAIL/UNVERIFIED/SKIP）计 0。
+            只对明确决定（PASS / FAIL）的检查计分；执行器异常或未验证的 UNVERIFIED / SKIP
+            不计入模型零分（全部未验证时 rem=None）。
 
     返回 {score, new, reg, rem, judged, full_rewrite}。
     full_rewrite 由调用方（runner 的 diff 度量）填入，此处固定 None 占位。
@@ -56,7 +57,11 @@ def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
     new = _pass_rate(judge_rows, new_ids)
     reg = _pass_rate(judge_rows, regression_ids)
     if absence_results:
-        rem = sum(1 for a in absence_results if a.get("verdict") == "PASS") / len(absence_results)
+        decided_abs = [a for a in absence_results if a.get("verdict") in {"PASS", "FAIL"}]
+        if decided_abs:
+            rem = sum(1 for a in decided_abs if a.get("verdict") == "PASS") / len(decided_abs)
+        else:
+            rem = None
     else:
         rem = None
 

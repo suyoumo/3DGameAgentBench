@@ -154,9 +154,18 @@ def summarize(rounds, *, final_checkpoint=None, scope=None):
                 count["rate"] = None
             survival.append({"introduced": k + 1, "round": n + 1, "cohort": len(cohort),
                              "retired": len(cohort) - len(eligible), **count})
-    complete = bool(rounds) and all(r["status"] in ("completed", "failed", "cancelled", "unmeasurable") for r in report)
+    missing_rounds = [r["round"] for r in report if r.get("score") is None]
+    complete = (
+        bool(rounds)
+        and not missing_rounds
+        and all(r["status"] == "completed" for r in report)
+    )
+    traj = trajectory_score(report)
+    if missing_rounds:
+        traj["trajectory"] = None
     return {"rounds": report, "survival": survival, "regression_events": events,
-            "complete": complete, **trajectory_score(report), "tax": None, "pass_n": None}
+            "complete": complete, "missing_checkpoints": missing_rounds,
+            **traj, "tax": None, "pass_n": None}
 
 
 def _judgments_completed(row, verdict):

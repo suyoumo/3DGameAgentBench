@@ -667,7 +667,29 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
 
                 await emit_event(task_id, {"phase": "judge_done", "run_id": run_id, "score": run.score})
 
-    await asyncio.gather(*[_judge_one(*rd) for rd in run_data])
+    try:
+        await asyncio.gather(*[_judge_one(*rd) for rd in run_data])
+    except asyncio.CancelledError:
+        # Restore task status from persisted runs (preserving last-known-good accepted results)
+        # and clean up task registries so cancellation never leaves a task stuck in `judging`.
+        try:
+            async with db_factory() as db:
+                task = await db.get(EvalTask, task_id)
+                if task is not None:
+                    runs = (await db.execute(
+                        select(ModelRun).where(ModelRun.task_id == task_id)
+                    )).scalars().all()
+                    if any(r.status == STATUS_COMPLETED for r in runs):
+                        task.status = "completed"
+                    elif any(r.status == STATUS_UNMEASURABLE for r in runs):
+                        task.status = STATUS_UNMEASURABLE
+                    else:
+                        task.status = "cancelled"
+                    await db.commit()
+        except Exception:
+            log.exception(f"Failed to restore status on cancelled legacy rejudge {task_id}")
+        _cleanup_task(task_id)
+        raise
 
     # Determine final status. A task whose only runs were unmeasurable is neither a success
     # nor a model failure — it needs re-judging, so say so instead of calling it "completed".

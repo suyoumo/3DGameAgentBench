@@ -66,7 +66,12 @@ def test_unmeasurable_is_terminal_and_never_zero():
     rounds = fixture_rounds()[:1]
     rounds[0].update(task_status="unmeasurable", run={"status": "unmeasurable", "score": None})
     result = summarize(rounds)
-    assert result["complete"] and result["final"] is None
+    # PR #218 R3-014: an unmeasurable round has no usable score, so complete is False
+    # and missing_checkpoints records the unmeasured round rather than hiding it.
+    assert result["complete"] is False
+    assert result["missing_checkpoints"] == [1]
+    assert result["final"] is None
+    assert result["trajectory"] is None
     assert result["rounds"][0]["counts"]["new"]["evaluated"] == 0
 
 

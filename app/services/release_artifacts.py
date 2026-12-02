@@ -795,9 +795,10 @@ def _parent_scores(spec, candidate, selected):
     for original in spec["input"]["rubrics"]:
         parent = detailed.get(original["id"], {})
         ids = {atom["id"] for atom in parent.get("atoms", [])}
-        complete = bool(ids) and ids <= selected
+        has_unresolved = bool(parent.get("unresolved"))
+        complete = bool(ids) and ids <= selected and not has_unresolved
         values = [candidate["statuses"].get(aid, "UNKNOWN") for aid in ids]
-        if parent.get("unresolved"):
+        if has_unresolved:
             values.append("UNKNOWN")
         verdict = _and_status(values)
         if ids & selected:
@@ -808,8 +809,9 @@ def _parent_scores(spec, candidate, selected):
         parents.append({"criterion_id": original["id"], "weight": effective_weight(original.get("weight")),
                         "rubric_track": tracks[original["id"]],
                         "verdict": verdict, "processing_completed": complete, "judgments_completed": judged,
-                        "score_eligible": not parent.get("unresolved") and not (
+                        "score_eligible": not has_unresolved and not (
                             ids & set(candidate.get("ineligible_score_atoms", []))),
+                        "unresolved": has_unresolved,
                         "missing_decomposition": original["id"] not in detailed,
                         "missing_atom_ids": sorted(ids - selected),
                         "score_lower": int(verdict == "PASS"),

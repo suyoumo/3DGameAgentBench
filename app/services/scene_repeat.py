@@ -53,11 +53,12 @@ def _repeat_rows(checks, attempts):
 
 
 def _majority(rows):
-    """Return the status that a strict majority of completed judgments agreed on, else None.
+    """Return the status that a strict majority of planned slots agreed on, else None.
 
     Only explicit statuses from completed judgments count; an incomplete or host-rejected slot
-    contributes nothing. A tie (e.g. PASS/FAIL with a lost third slot) deliberately returns None:
-    no majority, keep UNKNOWN.
+    contributes nothing, while the denominator remains all planned slots (`len(rows)`) so missing
+    or host-rejected slots cannot silently lower the quorum required for consensus. A tie or
+    sub-quorum split (e.g. PASS/FAIL with a lost third slot, or PASS/PASS/FAIL/None) returns None.
     """
     values = [row.get("status") for row in rows if _is_completed_check(row)]
     for status in ("PASS", "FAIL", "UNKNOWN"):

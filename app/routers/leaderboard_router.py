@@ -61,19 +61,64 @@ _tier_cache: dict[str, str] = {}
 
 
 def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
-    """Keep sampling variants separate without changing the executable harness id."""
-    stored = ((run.metrics_json or {}).get("generation_config") or {})
+    """Keep sampling and scoring-identity variants separate without changing the executable harness id."""
+    metrics = run.metrics_json or {}
+    stored = (metrics.get("generation_config") or {})
     config = {
         key: stored[key]
         for key in ("max_tokens", "temperature")
         if stored.get(key) is not None
     }
-    if not config:
+    # Bind evaluation identity (evaluator_sha256 / evaluation_policy / judge_harness) when present
+    # so runs evaluated under different evaluator code or policy are never averaged as repeats.
+    eval_identity: dict[str, object] = {}
+    scoring = metrics.get("scoring") or {}
+    scene_ev = metrics.get("scene_evidence") or {}
+    eval_sha = (
+        metrics.get("evaluator_sha256")
+        or scoring.get("evaluator_sha256")
+        or scene_ev.get("evaluator_sha256")
+    )
+    if isinstance(eval_sha, str) and eval_sha.strip():
+        eval_identity["evaluator_sha256"] = eval_sha.strip()
+    eval_policy = (
+        metrics.get("evaluation_policy")
+        or scoring.get("evaluation_policy")
+        or scene_ev.get("evaluation_policy")
+    )
+    if eval_policy is not None:
+        eval_identity["evaluation_policy"] = eval_policy
+    judge_harness = (
+        metrics.get("judge_harness")
+        or scoring.get("judge_harness")
+        or scene_ev.get("judge_harness")
+    )
+    if isinstance(judge_harness, str) and judge_harness.strip():
+        eval_identity["judge_harness"] = judge_harness.strip()
+
+    if not config and not eval_identity:
         return run.model, run.display_name, {}
-    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    identity_payload: dict[str, object] = {}
+    if config:
+        identity_payload.update(config)
+    if eval_identity:
+        identity_payload["eval_identity"] = eval_identity
+    canonical = json.dumps(identity_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     digest = hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:10]
-    details = ", ".join(f"{key}={value}" for key, value in config.items())
-    return f"{run.model}~{digest}", f"{run.display_name} [{details}]", config
+    detail_parts = [f"{key}={value}" for key, value in config.items()]
+    if eval_identity:
+        if "judge_harness" in eval_identity:
+            detail_parts.append(f"judge={eval_identity['judge_harness']}")
+        if "evaluator_sha256" in eval_identity:
+            detail_parts.append(f"eval={str(eval_identity['evaluator_sha256'])[:8]}")
+        if "evaluation_policy" in eval_identity:
+            pol = eval_identity["evaluation_policy"]
+            pol_name = pol.get("name") if isinstance(pol, dict) else str(pol)
+            if pol_name:
+                detail_parts.append(f"policy={pol_name}")
+    details = ", ".join(detail_parts)
+    display = f"{run.display_name} [{details}]" if details else run.display_name
+    return f"{run.model}~{digest}", display, config
 
 
 def _tier_of(suite_id: str | None) -> str:
@@ -144,14 +189,32 @@ def _in_board(suite_id: str | None, board: str) -> bool:
     return (board == "change") == (tax is not None)
 
 
+def _item_content_digest(task: EvalTask) -> str | None:
+    """Short stable content digest of a task's rubric/specification so different rubric versions
+    sharing the same suite_id/prompt_id are never paired as identical items."""
+    spec = getattr(task, "rubric_specification_json", None)
+    criteria = getattr(task, "criteria_json", None)
+    if not spec and not criteria:
+        return None
+    payload: dict[str, object] = {}
+    if spec is not None:
+        payload["rubric_specification"] = spec
+    if criteria is not None:
+        payload["criteria"] = criteria
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:10]
+
+
 def _item_key(task: EvalTask) -> str:
-    """The unit of comparison: one prompt of one suite.
+    """The unit of comparison: one prompt of one suite bound to its rubric content version.
 
     Every task in this database holds exactly one run (one harness), so pairing has to
-    happen on the suite/prompt identity, not on task_id.
+    happen on the suite/prompt + rubric content identity, not on task_id alone.
     """
     if task.suite_id:
-        return f"{task.suite_id}/{task.prompt_id}" if task.prompt_id else task.suite_id
+        base = f"{task.suite_id}/{task.prompt_id}" if task.prompt_id else task.suite_id
+        digest = _item_content_digest(task)
+        return f"{base}@{digest}" if digest else base
     return f"task:{task.id}"
 
 

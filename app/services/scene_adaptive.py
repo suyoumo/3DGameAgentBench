@@ -535,7 +535,15 @@ class AdaptiveCapture:
         root = self.work / "acquisition" / scenario.id
         root.mkdir(parents=True, exist_ok=False)
         self.settings = _model_settings(self.policy.harness_id)
-        atomic_write_json(root / "policy.json", {"policy": self.policy.model_dump(), "model_settings": self.settings})
+        self.effective_timeout_s = effective_decision_timeout_s(self.policy)
+        atomic_write_json(
+            root / "policy.json",
+            {
+                "policy": self.policy.model_dump(),
+                "model_settings": self.settings,
+                "effective_decision_timeout_s": self.effective_timeout_s,
+            },
+        )
         self.metadata = row["acquisition"] = {
             "mode": "adaptive", "policy_sha256": _sha(root / "policy.json"),
             "status": "running", "stop_reason": None, "decisions": []}
@@ -558,7 +566,7 @@ class AdaptiveCapture:
     async def _send(self, directory, step, record, save, prompt=PROMPT):
         """One decision's request, resent only after a failed send; every send is retained."""
         name = f"acquire-{step:04d}"
-        effective_timeout_s = effective_decision_timeout_s(self.policy)
+        effective_timeout_s = self.effective_timeout_s
 
         def decide(check_dispatch=None):
             async def send():
@@ -762,7 +770,14 @@ def captured_adaptive_actions(scenario, row, work):
                     _fail("adaptive decision has invalid timing")
             start, end = (interval[edge]["monotonic_ms"] for edge in ("host_start", "host_end"))
             screenshot_end = request["observation"]["event"]["capture"]["screenshot"]["host_end"]["monotonic_ms"]
-            if (not screenshot_end <= start <= end or end - start > effective_decision_timeout_s(policy) * 1000
+            # Use the effective timeout frozen in policy.json when present so the same archive
+            # validates identically regardless of the verifier's local env var settings.
+            frozen_timeout_s = frozen.get("effective_decision_timeout_s")
+            if isinstance(frozen_timeout_s, int) and not isinstance(frozen_timeout_s, bool) and frozen_timeout_s >= policy.decision_timeout_s:
+                allowed_timeout_s = frozen_timeout_s
+            else:
+                allowed_timeout_s = effective_decision_timeout_s(policy)
+            if (not screenshot_end <= start <= end or end - start > allowed_timeout_s * 1000
                     or record["screenshot_age_ms_at_response"] != end - screenshot_end
                     or batch and row["actions"][cursor]["host_start"]["monotonic_ms"] < end):
                 _fail("adaptive decision/input timing changed")

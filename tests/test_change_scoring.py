@@ -32,13 +32,21 @@ class TestCheckpointScoreComponents:
         assert sc["judged"] == 4
         assert sc["full_rewrite"] is None  # 由调用方填入
 
-    def test_rem_pass_only_counts_verdict_pass(self):
+    def test_rem_ignores_unverified_and_skip_instead_of_zeroing_model(self):
+        # PR #218 R3-033: runner-side UNVERIFIED/SKIP must not be penalized as model 0.
         absence = [{"assertion_id": "x", "verdict": "PASS"},
                    {"assertion_id": "y", "verdict": "FAIL"},
-                   {"assertion_id": "z", "verdict": "UNVERIFIED"}]
+                   {"assertion_id": "z", "verdict": "UNVERIFIED"},
+                   {"assertion_id": "w", "verdict": "SKIP"}]
         sc = checkpoint_score([], [], [], absence)
-        assert sc["rem"] == pytest.approx(1 / 3)
-        assert sc["score"] == pytest.approx(1 / 3)  # 唯一分量，权重归一到 1
+        assert sc["rem"] == pytest.approx(0.5)
+        assert sc["score"] == pytest.approx(0.5)
+
+        all_unverified = [{"assertion_id": "z", "verdict": "UNVERIFIED", "reason": "runner_error"}]
+        sc_u = checkpoint_score([], [], [], all_unverified)
+        assert sc_u["rem"] is None
+        assert sc_u["score"] is None
+        assert sc_u["judged"] == 0
 
     def test_rows_outside_id_sets_ignored(self):
         rows = [row("a", True), row("absent:x", False), row("zzz", False)]
