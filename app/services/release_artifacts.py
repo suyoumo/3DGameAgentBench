@@ -195,17 +195,68 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted,
              all(character in "0123456789abcdef" for character in endpoint),
              "raw judge invocation lacks endpoint identity")
     settings = {key: value for key, value in request.items() if key != "messages"}
-    if "max_tokens" in settings:
-        _require(type(settings["max_tokens"]) is int and settings["max_tokens"] > 0,
-                 "raw judge invocation has an invalid output budget")
-        # A slot can escalate its output cap without changing the scoring policy.
-        # The exact cap is still verified and retained in the original request.
-        settings["max_tokens"] = None
+    system_messages = [
+        m.get("content") for m in (request.get("messages") or [])
+        if isinstance(m, dict) and m.get("role") == "system"
+    ]
+    if system_messages:
+        settings["system_messages"] = system_messages
+    for tok_field in ("max_tokens", "max_completion_tokens"):
+        if tok_field in settings:
+            _require(type(settings[tok_field]) is int and settings[tok_field] > 0,
+                     "raw judge invocation has an invalid output budget")
+            # A slot can escalate its output cap without changing the scoring policy.
+            # The exact cap is still verified and retained in the original request.
+            settings[tok_field] = None
     policy = canonical_hash({"endpoint_sha256": endpoint, "transport": process.get("transport"),
                              "request": settings})
     prompt = (invocation / "prompt.txt").read_bytes()
     _require(sha256(prompt) == verified["process"]["prompt_sha256"], "verified judge prompt changed")
-    return {**verified, "judge_policy_sha256": policy, "api_response": provider, "prompt": prompt.decode("utf-8")}
+    return {**verified, "judge_policy_sha256": policy, "api_response": provider,
+            "api_request": request, "prompt": prompt.decode("utf-8")}
+
+
+def _verify_transformed_wire_images(directory: Path, verified: dict, process: dict) -> None:
+    """When transport_resized/transport_reencoded is set, verify wire bytes match the archived screenshot."""
+    images = process.get("images") or []
+    if not any(isinstance(im, dict) and (im.get("transport_resized") or im.get("transport_reencoded")) for im in images):
+        return
+    request = verified.get("api_request") or {}
+    messages = request.get("messages") or []
+    user_msg = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+    content = user_msg.get("content") if isinstance(user_msg.get("content"), list) else []
+    img_parts = [p for p in content if isinstance(p, dict) and p.get("type") in {"image", "image_url"}]
+    _require(len(img_parts) == len(images), "transformed wire image count mismatch")
+    import base64 as _b64
+    import io as _io
+    from PIL import Image as _PILImage
+
+    for part, image in zip(img_parts, images):
+        if not (image.get("transport_resized") or image.get("transport_reencoded")):
+            continue
+        if part.get("type") == "image":
+            encoded = (part.get("source") or {}).get("data", "")
+        else:
+            uri = (part.get("image_url") or {}).get("url", "")
+            _, _, encoded = uri.partition(";base64,")
+        wire_bytes = _b64.b64decode(encoded, validate=True)
+        # Locate the archived original screenshot under directory/screenshots/
+        rel_name = Path(str(image.get("path") or image.get("name") or "")).name
+        archived_path = directory / "screenshots" / rel_name
+        _require(archived_path.is_file(), f"archived screenshot missing for transformed wire image: {rel_name}")
+        archived_bytes = archived_path.read_bytes()
+        _require(sha256(archived_bytes) == image.get("sha256"),
+                 f"archived screenshot hash mismatch for transformed wire image: {rel_name}")
+        try:
+            with _PILImage.open(_io.BytesIO(archived_bytes)) as orig_im, _PILImage.open(_io.BytesIO(wire_bytes)) as wire_im:
+                orig_rgb = orig_im.convert("RGB").resize((16, 16), _PILImage.Resampling.BILINEAR)
+                wire_rgb = wire_im.convert("RGB").resize((16, 16), _PILImage.Resampling.BILINEAR)
+                orig_raw = orig_rgb.tobytes()
+                wire_raw = wire_rgb.tobytes()
+                mad = sum(abs(a - b) for a, b in zip(orig_raw, wire_raw)) / len(orig_raw)
+        except Exception as exc:  # noqa: BLE001
+            raise ArtifactError(f"transformed wire image cannot be verified against archived screenshot: {exc}") from exc
+        _require(mad <= 15.0, f"transformed wire image visually diverges from archived screenshot (MAD={mad:.1f})")
 
 
 def _attached_screenshots(prompt, process):
@@ -364,6 +415,14 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     plan = Plan.model_validate(read("plan.json"))
     runtime_rows = read("runtime.json", list)
     _require(isinstance(runtime_rows, list), "runtime must be the scene scenario list")
+    # Always reject runtime rows carrying an integrity_error or unvalidated preparation,
+    # and enforce planned-action execution even on ordinary fixed scenarios.
+    for row in runtime_rows:
+        _require(isinstance(row, dict), "runtime scenario row must be a JSON object")
+        _require(not row.get("integrity_error"), f"runtime scenario has integrity_error: {row.get('id')}")
+        prep = row.get("preparation")
+        if isinstance(prep, dict):
+            _require(prep.get("validated") is not False, f"runtime scenario preparation was not validated: {row.get('id')}")
     if any(scenario.acquisition_mode == "adaptive" for scenario in plan.scenarios) or any(
            check.observe_before_action is not None or check.required_phase is not None
            or check.input_duration is not None or check.action_response is not None
@@ -373,6 +432,31 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     _require(len(runtime) == len(runtime_rows), "duplicate runtime scenario")
     _require(set(runtime) == {scenario.id for scenario in plan.scenarios}, "plan/runtime scenario mismatch")
     _require(len({scenario.id for scenario in plan.scenarios}) == len(plan.scenarios), "duplicate plan scenario")
+    for scenario in plan.scenarios:
+        row = runtime[scenario.id]
+        prep = row.get("preparation")
+        if isinstance(prep, dict):
+            _require(prep.get("validated") is True, f"runtime scenario {scenario.id}: preparation was not validated")
+            if "expression" in prep:
+                _require(prep.get("expression") == scenario.prepare_js,
+                         f"runtime scenario {scenario.id}: preparation expression differs from plan")
+        if scenario.acquisition_mode != "source" and scenario.actions and not scenario.missing_reason:
+            if "actions" in row or not row.get("events"):
+                recorded_actions = row.get("actions")
+                _require(
+                    isinstance(recorded_actions, list) and len(recorded_actions) == len(scenario.actions),
+                    f"runtime scenario {scenario.id}: recorded actions do not match planned actions",
+                )
+    # Verify archived game/ directory against source/ and interventions.json (prevent silent tampering)
+    game_hashes = {name.removeprefix("game/"): digest for name, digest in files.items()
+                   if name.startswith("game/")}
+    if game_hashes:
+        if "interventions.json" not in files and not plan.insertions:
+            _require(game_hashes == source_hashes,
+                     "archived game/ differs from source/ without declared plan insertions or interventions.json")
+    result = read("result.json")
+    if isinstance(result.get("game_sha256"), dict) and game_hashes:
+        _require(result["game_sha256"] == game_hashes, "result game_sha256 differs from archived game/")
     planned, bindings, prerequisites, scenario_cases = {}, {}, {}, {}
     for scenario in plan.scenarios:
         _require(set(scenario.depends_on) <= set(scenario_cases),
@@ -385,7 +469,7 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             prerequisites[key] = sorted(inherited | {(p.atom_id, p.case_id) for p in check.prerequisites})
         scenario_cases[scenario.id] = [(c.atom_id, c.case_id) for c in scenario.atomic_checks]
     planned_indices = {key: index for index, key in enumerate(planned, 1)}
-    result = read("result.json")
+    result = read("result.json") if "result" not in locals() else result
     _require(result.get("source_sha256") == source_hashes, "result source identity mismatch")
     code_hashes = result.get("evaluator_code_hashes") or {}
     _require(code_hashes, "result evaluator file identities missing")
@@ -502,6 +586,13 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             response_key = ("provider_response", process["endpoint_sha256"], process["model"], response_id)
             _require(response_key not in seen_judgments, "reused provider response cannot count as an independent judgment")
             seen_judgments.add(response_key)
+        elif verified.get("api_request", {}).get("stream") is True and process.get("response_sha256"):
+            # Streamed responses lacking a provider id must still have distinct wire digests across slots.
+            wire_key = ("stream_wire", process["endpoint_sha256"], process["model"], process["response_sha256"])
+            _require(wire_key not in seen_judgments, "reused streamed wire response cannot count as an independent judgment")
+            seen_judgments.add(wire_key)
+        # Verify transformed (resized/reencoded) wire images actually match their archived screenshots
+        _verify_transformed_wire_images(directory, verified, process)
         checks = _repeat_checks(accepted, repeat, verified)
         _require(set(checks) <= set(planned), "raw judgment contains unplanned cases")
         try:

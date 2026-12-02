@@ -99,6 +99,7 @@ def retry_delay(error, retry_index, *, call_name=None, now=None):
     Raises JudgeUnmeasurable("quota") for a usage limit that will not reset soon, so callers
     stop instead of spending attempts against an exhausted subscription.
     """
+    error = _coerce_transport_error(error)
     if isinstance(error, TimeoutError):
         return float(BACKOFF_SECONDS[0]) if retry_index < TIMEOUT_RETRIES else None
     if not isinstance(error, JudgeUnmeasurable):
@@ -146,6 +147,7 @@ def _coerce_transport_error(error):
 
 def transient_kind(error):
     """The wait budget a failed call belongs to, or None when waiting cannot help."""
+    error = _coerce_transport_error(error)
     if isinstance(error, TimeoutError):
         return "timeout"
     if isinstance(error, JudgeUnmeasurable):

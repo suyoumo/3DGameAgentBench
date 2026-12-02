@@ -270,10 +270,13 @@ def _trimmed_authoring_package_binding(root, explicit_build_dir=None):
             rel_parts = parts[5:]
             rel_in_game = Path(*rel_parts).as_posix()
             disk_file = game_dir / rel_in_game
-            if not disk_file.is_file() or disk_file.is_symlink():
-                # Trimmed exports strip hidden/tool cache paths (e.g. .arena/, .git/, node_modules/)
-                # and symlinks that web_files() never serves anyway.
-                if any(p.startswith(".") or p == "node_modules" for p in rel_parts) or disk_file.is_symlink():
+            if disk_file.is_symlink():
+                # Never silently skip a manifest-listed game file replaced by a symlink.
+                raise ValueError(f"Trimmed authoring package final game file must not be a symlink: {name}")
+            if not disk_file.is_file():
+                # Trimmed exports may omit hidden/tool cache paths (e.g. .arena/, .git/, node_modules/)
+                # that web_files() never serves anyway.
+                if any(p.startswith(".") or p == "node_modules" for p in rel_parts):
                     omitted_non_servable.append(rel_in_game)
                     continue
                 raise ValueError(f"Trimmed authoring package missing final game file: {name}")
@@ -284,6 +287,8 @@ def _trimmed_authoring_package_binding(root, explicit_build_dir=None):
     actual_files = web_files(game_dir)
     actual_hashes = {f.relative_to(game_dir).as_posix(): sha(f) for f in actual_files}
     unlisted = sorted(set(actual_hashes) - set(expected_final_hashes))
+    if unlisted:
+        raise ValueError(f"Trimmed authoring package contains unlisted final game files: {unlisted[:5]}")
     entry = checkpoint.get("entry_path")
     if not entry or entry not in actual_hashes:
         raise ValueError(f"Final authoring checkpoint entry cannot be served: cp{final_cp}/{entry}")

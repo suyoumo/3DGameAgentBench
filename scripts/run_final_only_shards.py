@@ -153,9 +153,11 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
     task, model = shard.parent.parent.parent.name, shard.parent.parent.name
     suffix = f"_{provider}" if provider else ""
     log = log_root / f"{task}__{model}__{shard.name}{suffix}.log"
+    import re as _re
+    safe_id = _re.sub(r"[^A-Za-z0-9_-]+", "_", f"{shard.name}{suffix}").strip("_") or "shard"
     argv = [sys.executable, str(REPO / "scripts/run_folder_trajectory.py"),
             str(trajectory_for(shard, provider, harness)), "--id",
-            f"{shard.name.replace('.', '_')}{suffix}",
+            safe_id,
             "--api", api, "--report-dir", str(shard / f"report{suffix}")]
     if report_path(shard, provider).is_file():
         argv += ["--resume", "--accept-evaluation-code-change"]
@@ -242,7 +244,10 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
             report_error_text = ""
     combined_lower = (text + "\n" + report_error_text).lower()
     if any(marker in combined_lower for marker in QUOTA_MARKERS):
-        # Stop spending a provider whose credit is gone; a human swaps the key and relaunches.
+        # Stop spending a provider whose credit is gone; unlink non-terminal unmeasurable reports
+        # so the shard stays retryable under --no-heal once a human swaps the key and relaunches.
+        if rep_file.is_file() and status_of(shard, provider) not in {"completed", "failed"}:
+            rep_file.unlink()
         STOP.set()
         print(json.dumps({"stopped": "provider quota exhausted", "shard": shard.name}), flush=True)
     return {"task": task, "model": model, "provider": provider or "default",

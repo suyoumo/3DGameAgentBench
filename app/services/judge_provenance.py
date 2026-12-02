@@ -113,13 +113,13 @@ def anthropic_response_text(provider):
 
 def openai_stream_envelope(raw):
     """Rebuild the single-choice envelope from complete OpenAI SSE events."""
-    model = finish = usage = None
+    response_id = model = finish = usage = None
     answer, reasoning, event = [], [], []
     done = False
-    for line in raw.split(b"\n")[:-1]:
+    for line in raw.split(b"\n"):
         line = line.removesuffix(b"\r")
         if line in (b"data: [DONE]", b"data:[DONE]"):
-            # Kimi terminates the sentinel line with LF but sends no empty line.
+            # Kimi terminates the sentinel line with LF (or EOF) and sends no empty line.
             _require(not event and not done, "invalid provider stream end")
             done = True
             continue
@@ -132,6 +132,11 @@ def openai_stream_envelope(raw):
         _require(not done, "unexpected event after stream end")
         chunk = json.loads(data)
         _require(isinstance(chunk, dict) and not chunk.get("error"), "invalid provider stream chunk")
+        chunk_id = chunk.get("id")
+        if chunk_id is not None:
+            _require(isinstance(chunk_id, str) and bool(chunk_id.strip())
+                     and response_id in (None, chunk_id), "inconsistent provider stream id")
+            response_id = chunk_id
         chunk_model = chunk.get("model")
         if chunk_model is not None:
             _require(isinstance(chunk_model, str) and bool(chunk_model.strip())
@@ -150,15 +155,18 @@ def openai_stream_envelope(raw):
                 if text is not None:
                     _require(isinstance(text, str), "invalid provider stream text")
                     target.append(text)
-            finish = choice.get("finish_reason")
+            finish = choice.get("finish_reason") or None
             chunk_usage = choices[0].get("usage", chunk_usage)
         if chunk_usage is not None:
             _require(isinstance(chunk_usage, dict), "invalid provider stream usage")
             usage = chunk_usage
     _require(not event and done and model and finish in ("stop", "length"), "incomplete provider stream")
-    return {"model": model, "usage": usage, "choices": [{
+    envelope = {"model": model, "usage": usage, "choices": [{
         "message": {"content": "".join(answer), "reasoning_content": "".join(reasoning)},
         "finish_reason": finish}]}
+    if response_id is not None:
+        envelope["id"] = response_id
+    return envelope
 
 
 def anthropic_stream_envelope(raw):
@@ -168,14 +176,14 @@ def anthropic_stream_envelope(raw):
     verify_invocation() and anthropic_response_text() treat streamed and non-streamed
     Anthropic responses identically.
     """
-    model = stop_reason = None
+    response_id = model = stop_reason = None
     usage: dict = {}
     blocks: dict[int, dict] = {}
     data_lines: list[bytes] = []
     saw_start = saw_stop = False
 
     def _flush_event():
-        nonlocal model, stop_reason, saw_start, saw_stop
+        nonlocal response_id, model, stop_reason, saw_start, saw_stop
         if not data_lines:
             return
         payload_bytes = b"\n".join(data_lines)
@@ -190,6 +198,10 @@ def anthropic_stream_envelope(raw):
             msg = event.get("message")
             _require(isinstance(msg, dict), "invalid Anthropic message_start")
             saw_start = True
+            msg_id = msg.get("id")
+            if msg_id is not None:
+                _require(isinstance(msg_id, str) and bool(msg_id.strip()), "invalid stream message id")
+                response_id = msg_id
             msg_model = msg.get("model")
             if msg_model is not None:
                 _require(isinstance(msg_model, str) and bool(msg_model.strip()), "invalid Anthropic stream model")
@@ -242,7 +254,7 @@ def anthropic_stream_envelope(raw):
     _flush_event()
     _require(saw_start and saw_stop and model and stop_reason is not None, "incomplete Anthropic provider stream")
     ordered = [blocks[i] for i in sorted(blocks)]
-    return {
+    envelope = {
         "type": "message",
         "role": "assistant",
         "model": model,
@@ -250,6 +262,9 @@ def anthropic_stream_envelope(raw):
         "stop_reason": stop_reason,
         "usage": usage or None,
     }
+    if response_id is not None:
+        envelope["id"] = response_id
+    return envelope
 
 
 def _verify_capacity_check(path, process, payload, request):
@@ -399,8 +414,18 @@ def verify_invocation(path, *, require_completed=True):
             if (image.get("transport_resized") or image.get("transport_reencoded"))
             else image.get("sha256")
         )
-        _require(bool(expected_hash) and sha256(base64.b64decode(encoded, validate=True)) == expected_hash,
+        wire_bytes = base64.b64decode(encoded, validate=True)
+        _require(bool(expected_hash) and sha256(wire_bytes) == expected_hash,
                  "request image hash mismatch")
+        if image.get("transport_resized") or image.get("transport_reencoded"):
+            # Transformed wire images must be decodable images (never arbitrary substituted bytes).
+            try:
+                import io as _io
+                from PIL import Image as _PILImage
+                with _PILImage.open(_io.BytesIO(wire_bytes)) as _im:
+                    _im.verify()
+            except Exception as _img_err:  # noqa: BLE001
+                raise ValueError(f"judge provenance: invalid transformed transport image: {_img_err}") from _img_err
     if "capacity_check" in process or (path / "capacity-check.json").exists():
         _verify_capacity_check(path, process, payload, request)
     raw = None

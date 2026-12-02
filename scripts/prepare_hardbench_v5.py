@@ -373,7 +373,12 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     if "judge_api" in binding:
         from app.services import terra_judge
 
-        identity = terra_judge.DirectJudge.configured().identity
+        selected_harness = terra_judge.select(
+            binding.get("judge_harness"),
+            binding.get("progress_harness"),
+            binding.get("decomposition_harness"),
+        )
+        identity = terra_judge.DirectJudge.configured(selected_harness).identity
         if binding["judge_api"] != identity:
             raise ValueError("Unexpected judge API binding")
         manifest["judge_api"] = identity

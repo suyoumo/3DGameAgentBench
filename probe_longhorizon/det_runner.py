@@ -65,7 +65,10 @@ def _make_handler(directory: Path, mounts: dict[str, Path]):
 
     class Handler(_QuietHandler):
         def translate_path(self, path: str) -> str:
-            clean = path.split("?", 1)[0].split("#", 1)[0]
+            from urllib.parse import unquote
+            clean = unquote(path.split("?", 1)[0].split("#", 1)[0])
+            if "\x00" in clean:
+                return str(base_dir / "__forbidden_symlink__")
             for prefix, root in resolved_mounts:
                 if clean.startswith(prefix):
                     rel = clean[len(prefix):]

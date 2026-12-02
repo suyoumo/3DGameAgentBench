@@ -423,6 +423,7 @@ def _review_harness(data):
 
 def _review_cache_endpoint_identity(harness: str, judge_api=None) -> dict:
     """Capture non-secret transport/endpoint parameters that affect the reviewer response."""
+    import hashlib
     import os
 
     ident: dict[str, object] = {}
@@ -435,13 +436,16 @@ def _review_cache_endpoint_identity(harness: str, judge_api=None) -> dict:
         "JUDGE_API_PROTOCOL",
         "JUDGE_REASONING_EFFORT",
         "JUDGE_MAX_OUTPUT_TOKENS",
-        "ARENA_C0D3X_BASE_URL",
-        "ARENA_C0D3X_MODEL",
+        "ARENA_CODEX_BASE_URL",
+        "ARENA_CODEX_USE_USER_CONFIG",
         "ARENA_JUDGE_TRANSPORT",
     ):
         val = os.environ.get(env_key)
         if val:
-            ident[env_key] = val
+            ident[env_key] = (
+                hashlib.sha256(val.encode("utf-8")).hexdigest()[:16]
+                if env_key.endswith("_BASE_URL") else val
+            )
     return ident
 
 

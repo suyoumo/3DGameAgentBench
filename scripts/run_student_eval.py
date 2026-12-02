@@ -424,9 +424,21 @@ def main(argv: list[str] | None = None) -> int:
     lock_fd = None
     prev_sigterm = None
     if os.name != "nt":
+        import errno as _errno
         import fcntl
         lock_path = runtime_dir / "runner.lock"
-        lock_fd = lock_path.open("w", encoding="utf-8")
+        if lock_path.is_symlink():
+            raise SystemExit(f"ERROR: refusing to open symlink lock file {lock_path}")
+        flags = os.O_CREAT | os.O_RDWR
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            raw_fd = os.open(str(lock_path), flags, 0o600)
+        except OSError as exc:
+            if exc.errno in {_errno.ELOOP, _errno.EPERM}:
+                raise SystemExit(f"ERROR: unsafe lock path {lock_path}: {exc}") from exc
+            raise
+        lock_fd = os.fdopen(raw_fd, "r+", encoding="utf-8")
         try:
             fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -434,6 +446,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(
                 f"ERROR: another run_student_eval.py instance is already running for {runtime_dir} ({lock_path})"
             ) from exc
+        lock_fd.seek(0)
+        lock_fd.truncate()
         lock_fd.write(f"{os.getpid()}\n")
         lock_fd.flush()
         prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))

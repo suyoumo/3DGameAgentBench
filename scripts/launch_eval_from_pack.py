@@ -460,11 +460,25 @@ def _compute_prep_identity(
     for _, _, mapping in outputs:
         for dest, original in sorted(mapping.items(), key=lambda kv: str(kv[0])):
             file_hashes[Path(dest).as_posix()] = _sha256(Path(original))
+    # Hash per-round prompt/rubric files referenced by spec.json so edits invalidate stale shards.
+    round_doc_hashes: dict[str, str] = {}
+    try:
+        spec_doc = _read_json(spec_entry.spec_json)
+        for cp, row in enumerate(spec_doc.get("rounds") or [], 1):
+            for field in ("prompt_path", "rubric_path"):
+                rel = row.get(field)
+                if isinstance(rel, str) and rel.strip():
+                    p = spec_entry.task_dir / rel
+                    if p.is_file():
+                        round_doc_hashes[f"cp{cp}/{field}:{rel}"] = _sha256(p)
+    except (OSError, ValueError):
+        pass
     identity = {
         "schema": "launcher-shard-prep-identity/v1",
         "task_id": spec_entry.task_id,
         "spec_sha256": _sha256(spec_entry.spec_json),
         "projection_sha256": _sha256(spec_entry.projection_file) if spec_entry.projection_file else None,
+        "round_docs_sha256": round_doc_hashes,
         "harness": harness,
         "evaluation_policy": resolved_policy,
         "only_parents": sorted(only_parents) if only_parents else None,
@@ -578,7 +592,7 @@ def prepare_submission_shards(
     if spec_entry.projection_file is not None:
         bindings["projection_file"] = str(spec_entry.projection_file)
     if harness in terra_judge.HARNESSES:
-        bindings["judge_api"] = terra_judge.DirectJudge.configured().identity
+        bindings["judge_api"] = terra_judge.DirectJudge.configured(harness).identity
 
     bindings_path = bound_work / "bindings.json"
     atomic_write_json(bindings_path, bindings)
@@ -799,10 +813,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _derive_provider_tag(explicit_tag: str | None, preset_name: str, harness: str, preset_harness: str) -> str:
     if explicit_tag:
-        return explicit_tag
+        return re.sub(r"[^A-Za-z0-9_-]+", "_", explicit_tag).strip("_") or preset_name
     if harness == preset_harness:
         return preset_name
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", harness).strip("_")
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", harness).strip("_")
     return slug or preset_name
 
 
@@ -1039,7 +1053,13 @@ def main(argv: list[str] | None = None) -> int:
         atomic_write_json(out_dir / "summary.json", summary)
         (out_dir / "summary.md").write_text(render_summary_markdown(summary), encoding="utf-8")
         print(render_summary_markdown(summary), flush=True)
-        if rc == 0 and (totals["failed"] > 0 or totals["corrupt"] > 0 or totals["pending"] > 0):
+        if rc == 0 and (
+            totals["failed"] > 0
+            or totals["corrupt"] > 0
+            or totals["pending"] > 0
+            or totals.get("unmeasurable", 0) > 0
+            or not summary["complete"]
+        ):
             rc = 1
         return rc
     finally:
