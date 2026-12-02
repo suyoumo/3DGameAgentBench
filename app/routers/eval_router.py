@@ -337,22 +337,57 @@ async def _continue_in_background(
         _continuation_claims.discard(run_id)
 
 
-@router.get("/{task_id}/folder")
-async def get_task_folder(task_id: str, open: bool = False):
-    folder = (settings.sandbox_dir / task_id).resolve()
-    if open and folder.exists():
+def _safe_sandbox_folder(*segments: str) -> Path:
+    base_resolved = settings.sandbox_dir.resolve()
+    raw = base_resolved
+    for seg in segments:
+        if not isinstance(seg, str) or not seg or seg in {".", ".."} or "/" in seg or "\\" in seg or "\x00" in seg:
+            raise HTTPException(403, "Invalid sandbox path segment")
+        raw = raw / seg
+        if raw.is_symlink():
+            raise HTTPException(403, "Symlink traversal is forbidden")
+    target = raw.resolve()
+    if not target.is_relative_to(base_resolved):
+        raise HTTPException(403, "Path escapes sandbox directory")
+    return target
+
+
+def _open_local_folder(folder: Path) -> dict:
+    host = (settings.server_host or "127.0.0.1").strip().lower()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise HTTPException(403, "Opening local folders is only permitted on loopback binds")
+    if folder.exists():
         import subprocess
         subprocess.Popen(["open", str(folder)])
     return {"path": str(folder), "exists": folder.exists()}
+
+
+@router.get("/{task_id}/folder")
+async def get_task_folder(task_id: str, open: bool = False):
+    if open:
+        raise HTTPException(405, "Use POST /api/eval/{task_id}/folder/open to open a local folder")
+    folder = _safe_sandbox_folder(task_id)
+    return {"path": str(folder), "exists": folder.exists()}
+
+
+@router.post("/{task_id}/folder/open")
+async def open_task_folder(task_id: str):
+    folder = _safe_sandbox_folder(task_id)
+    return _open_local_folder(folder)
 
 
 @router.get("/{task_id}/runs/{run_id}/folder")
 async def get_run_folder(task_id: str, run_id: str, open: bool = False):
-    folder = (settings.sandbox_dir / task_id / run_id).resolve()
-    if open and folder.exists():
-        import subprocess
-        subprocess.Popen(["open", str(folder)])
+    if open:
+        raise HTTPException(405, "Use POST /api/eval/{task_id}/runs/{run_id}/folder/open to open a local folder")
+    folder = _safe_sandbox_folder(task_id, run_id)
     return {"path": str(folder), "exists": folder.exists()}
+
+
+@router.post("/{task_id}/runs/{run_id}/folder/open")
+async def open_run_folder(task_id: str, run_id: str):
+    folder = _safe_sandbox_folder(task_id, run_id)
+    return _open_local_folder(folder)
 
 
 async def _task_to_response(task: EvalTask, db: AsyncSession) -> EvalTaskResponse:

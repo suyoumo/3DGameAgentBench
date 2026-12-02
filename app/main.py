@@ -44,6 +44,31 @@ def _is_loopback_host(host: str | None) -> bool:
     return (host or "").strip().lower() in {"127.0.0.1", "localhost", "::1"}
 
 
+def _safe_segment(value: str | None) -> bool:
+    """Validate a single URL path parameter before combining it under a base directory."""
+    if not isinstance(value, str) or not value or value in {".", ".."}:
+        return False
+    return "/" not in value and "\\" not in value and "\x00" not in value
+
+
+def _enforce_bind_security() -> None:
+    """Refuse non-loopback control or preview binds unless ARENA_API_TOKEN is configured."""
+    token = (settings.api_token or "").strip()
+    server_host = (settings.server_host or "127.0.0.1").strip()
+    if not _is_loopback_host(server_host) and not token:
+        raise RuntimeError(
+            f"Refusing to bind Arena control API to non-loopback host {server_host!r} without ARENA_API_TOKEN. "
+            "Use 127.0.0.1 (default) or set ARENA_API_TOKEN."
+        )
+    if settings.preview_server_enabled:
+        preview_host = (settings.preview_host or "127.0.0.1").strip()
+        if not _is_loopback_host(preview_host) and not token:
+            raise RuntimeError(
+                f"Refusing to bind Arena preview server to non-loopback host {preview_host!r} without ARENA_API_TOKEN. "
+                "Use 127.0.0.1 (default) or set ARENA_API_TOKEN."
+            )
+
+
 def _safe_path(base: Path, *parts: str, forbid_symlinks: bool = False) -> Path | None:
     """Resolve a path and verify it's within base. Returns None if traversal detected."""
     base_resolved = base.resolve()
@@ -108,6 +133,7 @@ async def recover_orphaned_judging_tasks() -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _enforce_bind_security()
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
@@ -189,8 +215,9 @@ async def runtime_config():
 
 
 async def serve_sandbox(task_id: str, run_id: str, file_path: str):
-    base = (settings.sandbox_dir / task_id / run_id).resolve()
-    target = _safe_path(base, file_path)
+    if not _safe_segment(task_id) or not _safe_segment(run_id):
+        return HTMLResponse("Forbidden", status_code=403)
+    target = _safe_path(settings.sandbox_dir, task_id, run_id, file_path, forbid_symlinks=True)
     if target is None:
         return HTMLResponse("Forbidden", status_code=403)
     if not target.exists() or not target.is_file():
@@ -207,19 +234,21 @@ async def serve_sandbox(task_id: str, run_id: str, file_path: str):
 
 @app.get("/screenshots/{task_id}/{filename}")
 async def serve_screenshot(task_id: str, filename: str):
-    base = (settings.sandbox_dir / task_id / "screenshots").resolve()
-    target = _safe_path(base, filename)
+    if not _safe_segment(task_id) or not _safe_segment(filename):
+        return HTMLResponse("Forbidden", status_code=403)
+    target = _safe_path(settings.sandbox_dir, task_id, "screenshots", filename, forbid_symlinks=True)
     if target is None:
         return HTMLResponse("Forbidden", status_code=403)
-    if not target.exists():
+    if not target.exists() or not target.is_file():
         return HTMLResponse("Not found", status_code=404)
     return FileResponse(str(target), media_type="image/png")
 
 
 @app.get("/judge-evidence/{task_id}/{run_id}/{file_path:path}")
 async def serve_judge_evidence(task_id: str, run_id: str, file_path: str):
-    base = (settings.sandbox_dir / task_id / f"judge_{run_id}").resolve()
-    target = _safe_path(base, file_path)
+    if not _safe_segment(task_id) or not _safe_segment(run_id):
+        return HTMLResponse("Forbidden", status_code=403)
+    target = _safe_path(settings.sandbox_dir, task_id, f"judge_{run_id}", file_path, forbid_symlinks=True)
     if target is None:
         return HTMLResponse("Forbidden", status_code=403)
     if not target.exists() or not target.is_file():
@@ -342,11 +371,10 @@ app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 def cli():
     import uvicorn
     host = (settings.server_host or "127.0.0.1").strip()
-    if not _is_loopback_host(host) and not (settings.api_token or "").strip():
-        raise SystemExit(
-            f"Refusing to bind Arena control API to non-loopback host {host!r} without ARENA_API_TOKEN. "
-            "Use 127.0.0.1 (default) or set ARENA_API_TOKEN."
-        )
+    try:
+        _enforce_bind_security()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
     uvicorn.run("app.main:app", host=host, port=settings.server_port, reload=False)
 
 

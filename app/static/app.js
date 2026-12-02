@@ -593,7 +593,7 @@ function renderRuns(task) {
         await fetch(`${API}/api/eval/${btn.dataset.task}/runs/${btn.dataset.run}/continue`, {method:'POST'});
     }));
     el.querySelectorAll('.btn-folder').forEach(btn => btn.addEventListener('click', async () => {
-        const resp = await fetch(`${API}/api/eval/${btn.dataset.task}/runs/${btn.dataset.run}/folder?open=true`);
+        const resp = await fetch(`${API}/api/eval/${btn.dataset.task}/runs/${btn.dataset.run}/folder/open`, {method: 'POST'});
         const data = await resp.json();
         if (data.exists) {
             btn.textContent = '✓ Opened';
@@ -746,7 +746,8 @@ document.getElementById('eval-form').addEventListener('submit', async (e) => {
         };
     });
     if (!pairs.length) { alert('Add at least one model'); return; }
-    if (!document.getElementById('eval-legacy-opt-in').checked) return;
+    alert('Legacy whole-run evaluation has been removed. Use Folder scene_harness evaluation instead.');
+    return;
     const body = {
         // A version-backed evaluation is defined by its frozen source; the server rejects a prompt alongside it.
         ...(seed ? {authoring_source: {
@@ -1196,56 +1197,15 @@ function updateSuiteSummary() {
     document.getElementById('suite-run-summary').innerHTML = pCount > 0 && mCount > 0
         ? `Will create <strong style="color:#4a9eff">${pCount}</strong> prompt task(s) with ${mCount} model config(s) each — ${totalTasks} run(s) total`
         : '';
-    document.getElementById('run-suite-btn').disabled = !(pCount > 0 && mCount > 0 &&
-        document.getElementById('suite-legacy-opt-in').checked);
+    document.getElementById('run-suite-btn').disabled = true;
 }
 
-document.getElementById('suite-legacy-opt-in').addEventListener('change', updateSuiteSummary);
-document.getElementById('run-suite-btn').addEventListener('click', async () => {
-    if (!currentSuite || !document.getElementById('suite-legacy-opt-in').checked) return;
-    const btn = document.getElementById('run-suite-btn');
-    btn.disabled = true; btn.textContent = 'Starting...';
-
-    const promptChecks = document.querySelectorAll('#suite-prompt-list input[type="checkbox"]:checked');
-    const promptIds = Array.from(promptChecks).map(c => c.value);
-    if (!promptIds.length) { alert('Select at least one prompt'); btn.disabled = false; btn.textContent = 'Run Legacy Benchmark'; return; }
-
-    const rowEls = document.querySelectorAll('#suite-model-rows .harness-row');
-    const harnessPairs = Array.from(rowEls).map(row => {
-        const sel = row.querySelector('.hr-select');
-        const label = row.querySelector('.hr-label').value.trim();
-        const conc = parseInt(row.querySelector('.hr-conc')?.value || '1');
-        return {
-            harness_id: sel.value,
-            display_name: label || sel.options[sel.selectedIndex].dataset.display || sel.value,
-            concurrency: conc,
-            max_tokens: optionalNumber(row, '.hr-max-tokens', v => parseInt(v)),
-            temperature: optionalNumber(row, '.hr-temperature', v => parseFloat(v)),
-        };
+const _runSuiteBtn = document.getElementById('run-suite-btn');
+if (_runSuiteBtn) {
+    _runSuiteBtn.addEventListener('click', () => {
+        alert('Legacy suite evaluation has been removed. Use scene_harness evaluation instead.');
     });
-    if (!harnessPairs.length) { alert('Add at least one model'); btn.disabled = false; btn.textContent = 'Run Legacy Benchmark'; return; }
-
-    const body = {
-        suite_id: currentSuite.id,
-        harness_pairs: harnessPairs,
-        scoring_mode: 'legacy',
-        judge_model: document.getElementById('judge-model').value,
-        judge_harness: document.getElementById('judge-harness').value,
-        prompt_ids: promptIds,
-        auto_approve: document.getElementById('suite-auto-approve').value === 'true',
-    };
-
-    try {
-        const resp = await fetch(`${API}/api/suites/run`, {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-        });
-        if (!resp.ok) { const err = await resp.json(); throw new Error(err.detail || 'Failed'); }
-        const result = await resp.json();
-        alert(`Started ${result.task_ids.length} prompt task(s) with ${harnessPairs.length} model config(s) each.\nCheck the Tasks tab to monitor.`);
-        showView('tasks');
-    } catch (e) { alert('Failed: ' + e.message); }
-    finally { updateSuiteSummary(); btn.textContent = 'Run Legacy Benchmark'; }
-});
+}
 
 // Init
 (async () => {

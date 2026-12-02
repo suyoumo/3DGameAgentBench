@@ -61,7 +61,7 @@ from app.services.executor import (  # noqa: E402
     qoder_session_exists,
 )
 from probe_longhorizon.det_runner import serve_dir, stop  # noqa: E402
-from probe_longhorizon.run_probe import classify_infra, crash_report  # noqa: E402
+from probe_longhorizon.archive_infra import classify_infra, crash_report  # noqa: E402
 from probe_longhorizon.smoke import smoke_check  # noqa: E402
 
 SCHEMA_VERSION = 3
@@ -205,7 +205,7 @@ def protocol_sha256() -> str:
         ROOT / "app" / "services" / "archive_package_v3.py",
         ROOT / "app" / "services" / "scoring.py",
         ROOT / "probe_longhorizon" / "det_runner.py",
-        ROOT / "probe_longhorizon" / "run_probe.py",
+        ROOT / "probe_longhorizon" / "archive_infra.py",
         ROOT / "probe_longhorizon" / "smoke.py",
         ROOT / "runtime_module" / "arena_runtime" / "harness_invocation.py",
         ROOT / "runtime_module" / "arena_runtime" / "owned_process.py",

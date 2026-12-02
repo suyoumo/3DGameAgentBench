@@ -6,10 +6,27 @@ from test_folder_eval import built, client, payload  # noqa: F401
 
 def test_report_uses_live_judgments_and_keeps_originals(client, built, tmp_path, monkeypatch):
     from app.config import settings
-    api, _, seen = client
-    body = {**payload(built), "scoring_mode": "legacy"}
+    from app.services import scene_evaluation
+    api, _, _ = client
+    seen = []
+
+    async def fake_evaluate_scenes(**kwargs):
+        seen.append(kwargs)
+        return (
+            [{"criterion_id": c["id"], "passed": True, "evidence_type": "scene_harness",
+              "scene_status": "PASS", "judgments_completed": True,
+              "diagnostics": [{"id": f"{c['id']}.a1", "status": "PASS", "judgment_completed": True}],
+              "judge_reasoning": "Mocked scene evidence"}
+             for c in kwargs["criteria"]],
+            {"directory": "attempt-1", "attempt": 1},
+        )
+
+    monkeypatch.setattr(scene_evaluation, "evaluate_scenes", fake_evaluate_scenes)
+    body = {**payload(built), "scoring_mode": "scene_harness"}
     body["display_title"] = "Trajectory / cp1"
-    task = api.post("/api/folder-eval", json=body).json()
+    resp = api.post("/api/folder-eval", json=body)
+    assert resp.status_code == 200, resp.text
+    task = resp.json()
     assert task["display_title"] == "Trajectory / cp1"
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     directory = tmp_path / "trajectories"

@@ -121,52 +121,39 @@ class GenerationConfigTests(unittest.TestCase):
         self.assertEqual(req.harness_pairs[0].temperature, 0.2)
         self.assertEqual(req.harness_pairs[0].concurrency, 3)
 
-    def test_create_eval_persists_generation_config(self):
-        async def scenario():
-            engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-            sessions = async_sessionmaker(engine, expire_on_commit=False)
-            async with engine.begin() as connection:
-                await connection.run_sync(Base.metadata.create_all)
-            try:
-                async with sessions() as session:
-                    request = CreateEvalRequest(
-                        scoring_mode="legacy",
-                        prompt="Build a test game",
-                        harness_pairs=[{
-                            "harness_id": "kimi+kimi-k3",
-                            "display_name": "Kimi controlled",
-                            "max_tokens": 8192,
-                            "temperature": 0.2,
-                            "concurrency": 3,
-                        }],
-                    )
-                    response = await create_eval(request, BackgroundTasks(), session)
-                    run = (await session.execute(select(ModelRun))).scalar_one()
-                    return response.runs[0].generation_config, run.metrics_json
-            finally:
-                await engine.dispose()
-
-        response_config, stored_metrics = asyncio.run(scenario())
-        self.assertEqual(response_config["max_tokens"], 8192)
-        self.assertEqual(response_config["temperature"], 0.2)
-        self.assertEqual(response_config["concurrency"], 3)
-        self.assertEqual(stored_metrics["generation_config"], response_config)
-        self.assertEqual(stored_metrics["scoring_mode"], "legacy")
-
-    def test_create_eval_rejects_unsupported_controls(self):
+    def test_create_eval_legacy_route_returns_410(self):
         async def scenario():
             request = CreateEvalRequest(
                 scoring_mode="legacy",
                 prompt="Build a test game",
                 harness_pairs=[{
-                    "harness_id": "codex+gpt-5.6-sol",
-                    "display_name": "Codex controlled",
+                    "harness_id": "kimi+kimi-k3",
+                    "display_name": "Kimi controlled",
+                    "max_tokens": 8192,
+                    "temperature": 0.2,
+                    "concurrency": 3,
+                }],
+            )
+            with self.assertRaises(HTTPException) as raised:
+                await create_eval(request, BackgroundTasks(), None)
+            self.assertEqual(raised.exception.status_code, 410)
+
+        asyncio.run(scenario())
+
+    def test_create_eval_rejects_removed_legacy_even_with_unsupported_controls(self):
+        async def scenario():
+            request = CreateEvalRequest(
+                scoring_mode="legacy",
+                prompt="Build a test game",
+                harness_pairs=[{
+                    "harness_id": "kimi+kimi-k3",
+                    "display_name": "Kimi controlled",
                     "temperature": 0.2,
                 }],
             )
             with self.assertRaises(HTTPException) as raised:
                 await create_eval(request, BackgroundTasks(), None)
-            self.assertEqual(raised.exception.status_code, 400)
+            self.assertEqual(raised.exception.status_code, 410)
 
         asyncio.run(scenario())
 

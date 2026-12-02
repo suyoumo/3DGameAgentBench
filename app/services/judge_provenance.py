@@ -394,8 +394,12 @@ def verify_invocation(path, *, require_completed=True):
             uri = part.get("image_url", {}).get("url", "")
             _require(part.get("type") == "image_url" and uri.startswith(expected_prefix), "request image MIME mismatch")
             encoded = uri[len(expected_prefix):]
-        expected_hash = image.get("transport_sha256") if image.get("transport_resized") else image.get("sha256")
-        _require(sha256(base64.b64decode(encoded, validate=True)) == expected_hash,
+        expected_hash = (
+            image.get("transport_sha256")
+            if (image.get("transport_resized") or image.get("transport_reencoded"))
+            else image.get("sha256")
+        )
+        _require(bool(expected_hash) and sha256(base64.b64decode(encoded, validate=True)) == expected_hash,
                  "request image hash mismatch")
     if "capacity_check" in process or (path / "capacity-check.json").exists():
         _verify_capacity_check(path, process, payload, request)

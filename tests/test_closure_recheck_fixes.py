@@ -113,21 +113,39 @@ def test_leaderboard_scoring_protocol_all_never_publishes_ranking(tmp_path):
     asyncio.run(_run())
 
 
-def test_generation_request_parameters_includes_opt_in_image_transport_knobs(monkeypatch):
+def test_image_transport_knobs_kept_out_of_provider_payload_and_bound_to_identity(monkeypatch):
+    from app.services import evaluation_identity
+
     monkeypatch.setenv("JUDGE_API_PROTOCOL", "openai")
+    monkeypatch.delenv("ARENA_JUDGE_IMAGE_MAX_WIDTH", raising=False)
+    monkeypatch.delenv("ARENA_JUDGE_IMAGE_JPEG", raising=False)
+    monkeypatch.delenv("ARENA_JUDGE_IMAGE_JPEG_REENCODE", raising=False)
+    monkeypatch.delenv("ARENA_JUDGE_IMAGE_JPEG_QUALITY", raising=False)
     monkeypatch.setattr(settings, "judge_image_max_width", 0)
     monkeypatch.setattr(settings, "judge_image_jpeg_reencode", False)
-    base = deepseek_judge.generation_request_parameters("step-5-preview")
-    assert "image_max_width" not in base
-    assert "image_jpeg_reencode" not in base
+    base_params = deepseek_judge.generation_request_parameters("step-5-preview")
+    assert "image_max_width" not in base_params
+    assert "image_jpeg_reencode" not in base_params
+    assert deepseek_judge.image_transport_parameters() == {}
+    id_base = evaluation_identity.build_identity(
+        {"judge_model": "step-5-preview"}, b"{}", "p", "c", {"index.html": "h"}
+    )["identity_sha256"]
 
     monkeypatch.setattr(settings, "judge_image_max_width", 960)
     monkeypatch.setattr(settings, "judge_image_jpeg_reencode", True)
     monkeypatch.setattr(settings, "judge_image_jpeg_quality", 88)
-    with_transport = deepseek_judge.generation_request_parameters("step-5-preview")
-    assert with_transport["image_max_width"] == 960
-    assert with_transport["image_jpeg_reencode"] is True
-    assert with_transport["image_jpeg_quality"] == 88
+    # Outbound HTTP request parameters must NEVER contain internal image_* keys.
+    after_params = deepseek_judge.generation_request_parameters("step-5-preview")
+    assert "image_max_width" not in after_params
+    assert "image_jpeg_reencode" not in after_params
+    assert "image_jpeg_quality" not in after_params
+    # Client-side image transport metadata is exposed separately and bound into identity.
+    img_t = deepseek_judge.image_transport_parameters()
+    assert img_t == {"image_max_width": 960, "image_jpeg_reencode": True, "image_jpeg_quality": 88}
+    id_with = evaluation_identity.build_identity(
+        {"judge_model": "step-5-preview"}, b"{}", "p", "c", {"index.html": "h"}
+    )["identity_sha256"]
+    assert id_with != id_base
 
 
 def test_launcher_lock_rejects_symlink_target(tmp_path):

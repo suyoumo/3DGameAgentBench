@@ -223,19 +223,46 @@ def _external_stream_enabled() -> bool:
     )
 
 
+def image_transport_parameters() -> dict[str, object]:
+    """Opt-in client-side image transport knobs (never sent in provider HTTP JSON payloads).
+
+    Supports both ``ARENA_JUDGE_IMAGE_JPEG_REENCODE`` (Settings field name) and the shorter
+    alias ``ARENA_JUDGE_IMAGE_JPEG`` so CLI/env callers and pydantic Settings stay aligned.
+    Returns ``{}`` when all image transport transforms are disabled (preserving default identity).
+    """
+    from app.config import settings as _cfg
+
+    max_width = int(
+        os.environ.get("ARENA_JUDGE_IMAGE_MAX_WIDTH")
+        or getattr(_cfg, "judge_image_max_width", 0)
+        or 0
+    )
+    reencode_raw = (
+        os.environ.get("ARENA_JUDGE_IMAGE_JPEG_REENCODE")
+        or os.environ.get("ARENA_JUDGE_IMAGE_JPEG")
+    )
+    if reencode_raw is not None:
+        reencode = str(reencode_raw).strip().lower() not in {"", "0", "false", "no", "off"}
+    else:
+        reencode = bool(getattr(_cfg, "judge_image_jpeg_reencode", False))
+    jpeg_quality = int(
+        os.environ.get("ARENA_JUDGE_IMAGE_JPEG_QUALITY")
+        or getattr(_cfg, "judge_image_jpeg_quality", 85)
+        or 85
+    )
+    out: dict[str, object] = {}
+    if max_width > 0:
+        out["image_max_width"] = max_width
+    if reencode:
+        out["image_jpeg_reencode"] = True
+        out["image_jpeg_quality"] = jpeg_quality
+    return out
+
+
 def generation_request_parameters(model: str, *, effort_override: str | None = None) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
     budget = _OUTPUT_TOKEN_BUDGET.get()
     stream_flag = _external_stream_enabled()
-    from app.config import settings as _cfg
-    transport_extra: dict[str, object] = {}
-    img_w = int(getattr(_cfg, "judge_image_max_width", 0) or 0)
-    img_re = bool(getattr(_cfg, "judge_image_jpeg_reencode", False))
-    if img_w > 0:
-        transport_extra["image_max_width"] = img_w
-    if img_re:
-        transport_extra["image_jpeg_reencode"] = True
-        transport_extra["image_jpeg_quality"] = int(getattr(_cfg, "judge_image_jpeg_quality", 85) or 85)
     if api_protocol() == "anthropic":
         if os.environ.get("JUDGE_DISABLE_THINKING") == "1":
             raise ValueError("Anthropic judge requires adaptive thinking; unset JUDGE_DISABLE_THINKING")
@@ -245,11 +272,11 @@ def generation_request_parameters(model: str, *, effort_override: str | None = N
         requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768))
         return {"max_tokens": output_budget_for(model, requested),
                 "thinking": {"type": "adaptive"}, "output_config": {"effort": effort},
-                "stream": stream_flag, **transport_extra}
+                "stream": stream_flag}
     requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS))
     parameters = {"temperature": judge_temperature(model),
                   "max_tokens": output_budget_for(model, requested),
-                  "response_format": {"type": "json_object"}, "stream": stream_flag, **transport_extra}
+                  "response_format": {"type": "json_object"}, "stream": stream_flag}
     if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
         parameters["thinking"] = {"type": "disabled"}
     else:
@@ -754,18 +781,10 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     content = ([{"type": "text", "text": static_prefix}, {"type": "text", "text": prompt}]
                if static_prefix else [{"type": "text", "text": prompt}])
     images = []
-    from app.config import settings as _dj_settings
-
-    max_width = int(
-        os.environ.get("ARENA_JUDGE_IMAGE_MAX_WIDTH")
-        or getattr(_dj_settings, "judge_image_max_width", 0)
-        or 0
-    )
-    reencode_flag = (os.environ.get("ARENA_JUDGE_IMAGE_JPEG")
-                     or getattr(_dj_settings, "judge_image_jpeg_reencode", False))
-    reencode = str(reencode_flag).strip().lower() not in {"", "0", "false", "no", "off"}
-    jpeg_quality = int(os.environ.get("ARENA_JUDGE_IMAGE_JPEG_QUALITY")
-                       or getattr(_dj_settings, "judge_image_jpeg_quality", 85) or 85)
+    img_transport = image_transport_parameters()
+    max_width = int(img_transport.get("image_max_width") or 0)
+    reencode = bool(img_transport.get("image_jpeg_reencode", False))
+    jpeg_quality = int(img_transport.get("image_jpeg_quality") or 85)
     for index, path in enumerate(image_paths):
         path = Path(path).resolve()
         raw = path.read_bytes()
@@ -832,6 +851,8 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                "request_bytes": len(body),
                "request_sha256": hashlib.sha256(body).hexdigest(),
                "prompt_sha256": hashlib.sha256(full_prompt.encode()).hexdigest(), "images": images}
+    if img_transport:
+        process["image_transport"] = img_transport
     if protocol == "anthropic" or direct:
         process["api_protocol"] = protocol
 

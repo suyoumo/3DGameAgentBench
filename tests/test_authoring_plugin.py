@@ -53,7 +53,7 @@ class AuthoringPluginEvalTests(unittest.TestCase):
             "source_fingerprint_sha256": "a" * 64,
         }
 
-    def test_eval_uses_plugin_contract_and_persists_generic_provenance(self):
+    def test_eval_legacy_route_returns_410_without_database_mutation(self):
         async def admit():
             async with self.sessions() as session:
                 request = CreateEvalRequest(
@@ -64,25 +64,13 @@ class AuthoringPluginEvalTests(unittest.TestCase):
                         "display_name": "Fresh Kimi",
                     }],
                 )
-                response = await create_eval(request, BackgroundTasks(), session)
-                provenance = (await session.execute(select(EvalTaskPluginSource))).scalar_one()
-                return response, provenance
+                await create_eval(request, BackgroundTasks(), session)
 
-        with patch(
-            "app.routers.eval_router.plugin_registry.resolve_handoff",
-            new_callable=AsyncMock,
-            return_value=CONTRACT,
-        ) as resolve:
-            response, provenance = asyncio.run(admit())
+        with self.assertRaises(HTTPException) as raised:
+            asyncio.run(admit())
+        self.assertEqual(raised.exception.status_code, 410)
 
-        resolve.assert_awaited_once()
-        self.assertEqual(response.prompt, CONTRACT["prompt"])
-        self.assertEqual(response.display_title, CONTRACT["display_title"])
-        self.assertEqual(provenance.plugin_id, "arena-authoring")
-        self.assertEqual(provenance.source_version_id, "version-1")
-        self.assertEqual(provenance.source_fingerprint_sha256, "a" * 64)
-
-    def test_unknown_plugin_is_rejected_before_database_mutation(self):
+    def test_unknown_plugin_on_removed_legacy_route_returns_410_before_database_mutation(self):
         async def admit():
             async with self.sessions() as session:
                 request = CreateEvalRequest(
@@ -97,7 +85,7 @@ class AuthoringPluginEvalTests(unittest.TestCase):
 
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(admit())
-        self.assertEqual(raised.exception.status_code, 422)
+        self.assertEqual(raised.exception.status_code, 410)
 
 
 class AuthoringPluginBoundaryTests(unittest.TestCase):

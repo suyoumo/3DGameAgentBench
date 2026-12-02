@@ -125,7 +125,12 @@ def build_identity(config, spec_raw, prompt, code_sha256, source_hashes, *,
                      navigation_scheme=config.get("navigation_scheme", "http"),
                      initial_wait_ms=config.get("initial_wait_ms", 400), scope_evidence_by_atom=config.get("scope_evidence_by_atom", False))
     # Include transport semantics, not secrets. Hash the endpoint rather than publishing it.
-    from app.services.deepseek_judge import DEFAULT_BASE_URL, api_protocol, generation_request_parameters
+    from app.services.deepseek_judge import (
+        DEFAULT_BASE_URL,
+        api_protocol,
+        generation_request_parameters,
+        image_transport_parameters,
+    )
     endpoint = os.environ.get("JUDGE_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)
     request_parameters = generation_request_parameters(effective["judge_model"])
     provider = {"endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest(),
@@ -137,6 +142,9 @@ def build_identity(config, spec_raw, prompt, code_sha256, source_hashes, *,
                 "use_curl": os.environ.get("JUDGE_USE_CURL", "")}
     if api_protocol() != "openai":
         provider["api_protocol"] = api_protocol()
+    img_transport = image_transport_parameters()
+    if img_transport:
+        provider["image_transport"] = img_transport
     action_sha = (hashlib.sha256(Path(config["action_plan"]).read_bytes()).hexdigest()
                   if config.get("action_plan") else None)
     identity = {"schema": "evaluation-run-identity/v1", "effective_config": effective,
