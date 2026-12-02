@@ -329,6 +329,7 @@ def _round_score_statistics(document, verified):
 
 def _evaluate_practical(document, sota_model, base_dir):
     from app.services.release_artifacts import verify_release_artifacts
+    from app.services.score_statistics import FORMAL_RANKING_MIN_COVERAGE
 
     try:
         verified = verify_release_artifacts(document, base_dir or Path.cwd(), sota_model)
@@ -348,6 +349,25 @@ def _evaluate_practical(document, sota_model, base_dir):
     available = bool(final and final.get("score_available", final["score_exact"]))
     full_available = task_ready and all(
         row.get("score_available", row["score_exact"]) for row in verified["checkpoints"])
+
+    def _row_weight_coverage(row: dict) -> float:
+        if row.get("score_exact"):
+            return 1.0
+        combined_track = (row.get("score_tracks") or {}).get("combined") or {}
+        if "weight_coverage" in combined_track and combined_track["weight_coverage"] is not None:
+            return max(0.0, min(1.0, float(combined_track["weight_coverage"])))
+        lo, hi = row.get("score_lower"), row.get("score_upper")
+        if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+            return max(0.0, min(1.0, 1.0 - max(0.0, float(hi) - float(lo))))
+        return 0.0
+
+    final_weight_cov = _row_weight_coverage(final) if final else 0.0
+    final_unknown_ratio = max(0.0, min(1.0, 1.0 - final_weight_cov)) if final else None
+    full_coverage_ok = bool(verified["checkpoints"]) and all(
+        row["score_exact"] or _row_weight_coverage(row) + 1e-9 >= FORMAL_RANKING_MIN_COVERAGE
+        for row in verified["checkpoints"]
+    )
+    formal_ranking = bool(full_available and full_coverage_ok)
     lower, upper = (final["score_lower"], final["score_upper"]) if final else (None, None)
     difficulty = ("NOT_EVALUATED" if lower is None else "MET" if upper < DIFFICULTY_THRESHOLD
                   else "NEEDS_HARDENING" if lower >= DIFFICULTY_THRESHOLD else "UNCERTAIN")
@@ -366,6 +386,9 @@ def _evaluate_practical(document, sota_model, base_dir):
         "judgment_completed": complete and len(cases) == len(processed),
         "capability_unavailable_cases": len(processed) - len(cases),
         "grading_policy": "pass_only_unknown_zero",
+        "formal_ranking_min_coverage": FORMAL_RANKING_MIN_COVERAGE,
+        "candidate_weight_coverage": round(final_weight_cov, 6) if final else None,
+        "candidate_unknown_weight_ratio": round(final_unknown_ratio, 6) if final_unknown_ratio is not None else None,
         "score_status": ("EXACT" if exact else "SCORED_WITH_UNKNOWN" if available
                          else "INTERVAL" if final else "INCOMPLETE"),
         "candidate_score": final["score"] if available else None,
@@ -375,7 +398,12 @@ def _evaluate_practical(document, sota_model, base_dir):
         "candidate_score_scope": final["score_scope"] if final else None,
         "candidate_score_scope_complete": bool(final and final["score_scope_complete"]),
         "scoped_parent_scores": final["scoped_parent_scores"] if final else [],
-        "full_score_exact": full_exact, "formal_ranking": full_available,
+        "full_score_exact": full_exact, "formal_ranking": formal_ranking,
+        "formal_ranking_reason": (
+            None if formal_ranking else
+            "below_formal_coverage_threshold" if (full_available and not full_coverage_ok) else
+            "not_ready_or_score_unavailable"
+        ),
         "admission_status": "accepted" if task_ready else "diagnostic",
         "quality_ready": task_ready, "scope_quality_ready": scope_ready and usable_signal,
         "infrastructure_ready": complete,

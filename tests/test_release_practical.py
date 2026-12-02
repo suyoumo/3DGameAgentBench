@@ -219,7 +219,11 @@ def test_completed_unknown_earns_zero_without_becoming_a_confirmed_failure(tmp_p
     assert report["grading_policy"] == "pass_only_unknown_zero"
     assert (report["candidate_score_lower"], report["candidate_score_upper"]) == (0, 1)
     assert report["score_status"] == "SCORED_WITH_UNKNOWN"
-    assert report["formal_ranking"] is (first == "PASS")
+    # Enhanced Plan B: single-parent UNKNOWN has 0% decisive coverage (< 80% floor),
+    # so formal_ranking is False even when status is READY.
+    assert report["formal_ranking"] is False
+    if first == "PASS":
+        assert report["formal_ranking_reason"] == "below_formal_coverage_threshold"
     assert report["verified_checkpoints"][0]["parents"][0]["verdict"] == "UNKNOWN"
     assert report["final_scores"]["combined"]["failed"] == 0
     if first == "UNKNOWN":
@@ -606,7 +610,10 @@ def test_exact_final_checkpoint_keeps_earlier_unknown_and_its_zero_award(monkeyp
     report = evaluate({"task": "T001", "final_checkpoint": 2})
     assert report["status"] == "READY"
     assert report["candidate_score"] == 1 and report["candidate_score_exact"] is True
-    assert report["full_score_exact"] is False and report["formal_ranking"] is True
+    # Enhanced Plan B: cp1 has 0% decisive coverage (< 80% floor), so full-trajectory
+    # formal_ranking is False even though final cp2 is exact.
+    assert report["full_score_exact"] is False and report["formal_ranking"] is False
+    assert report["formal_ranking_reason"] == "below_formal_coverage_threshold"
     assert report["final_scores"]["combined"]["score"] == 1
     assert report["trajectory_scores"]["combined"]["score"] == .5
     assert report["trajectory_scores"]["combined"]["score_exact"] is False

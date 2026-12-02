@@ -124,7 +124,13 @@ def test_result_identity_uses_only_host_accepted_votes(tmp_path, monkeypatch, ac
     ledger = driver.read(work / "evaluation-record.json")
     assert ledger["all_recorded"]["model_mismatch_calls"] == 1
     assert any(call["status"] == "failed" and call["actual_model"] == "other-model" for call in ledger["calls"])
-    assert release(work, spec_path, slots)["formal_ranking"] is accept_votes
+    rel = release(work, spec_path, slots)
+    assert rel["candidate_score_available"] is accept_votes
+    assert (rel["status"] == "READY") is accept_votes
+    # Fixture intentionally flips C1.a1 on a 1-parent rubric (0% decisive coverage < 80% floor).
+    assert rel["formal_ranking"] is False
+    if accept_votes:
+        assert rel["formal_ranking_reason"] == "below_formal_coverage_threshold"
     if accept_votes:
         assert not acceptance_report.contract_integrity({
             **{key: report[key] for key in ("judge_harness", "reasoning_effort", "evidence_contract_version")},
@@ -144,8 +150,11 @@ def test_independent_original_wire_replies_reach_release_and_resume_without_new_
     report = release(work, spec_path, slots)
     assert report["status"] == "READY", report["failed_reasons"]
     assert report["repeatability"]["flipped_pairs"] == 1
-    assert report["candidate_score"] == 0 and report["formal_ranking"] is True
-    assert report["candidate_score_available"] is True and report["candidate_score_exact"] is False
+    assert report["candidate_score"] == 0 and report["candidate_score_available"] is True
+    # Enhanced Plan B: 1-parent UNKNOWN gives 0% decisive weight coverage (< 80% floor).
+    assert report["formal_ranking"] is False
+    assert report["formal_ranking_reason"] == "below_formal_coverage_threshold"
+    assert report["candidate_score_exact"] is False
     original = {name: driver.files(work / name) for name in ("invocations", "slots")}
     again = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
     assert again == slots and len(calls) == 4
@@ -224,10 +233,11 @@ def test_release_rejects_screenshot_replacement_even_with_refreshed_manifest(tmp
     calls = provider_replies(monkeypatch, spec)
     slots = asyncio.run(driver.judge_checkpoint(work, frozen, asyncio.Semaphore(1)))
     assert len(calls[2]["messages"][-1]["content"][1:]) == (1 if before == "aliased" else 2)
-    assert release(work, spec_path, slots)["formal_ranking"]
+    before_tamper = release(work, spec_path, slots)
+    assert before_tamper["status"] == "READY" and before_tamper["candidate_score_available"] is True
     action.write_bytes(replacement)
     report = release(work, spec_path, slots)
-    assert not report["formal_ranking"]
+    assert report["status"] == "REVIEW_REQUIRED" and not report["formal_ranking"]
     assert any("screenshot differs from judge request attachment" in reason
                for reason in report["failed_reasons"]), report
 
@@ -280,12 +290,15 @@ def test_release_preserves_completed_unknown_with_evidence_alternatives(tmp_path
     assert diagnostic["evidence_contract"]["selected_evidence_route"] is None
     report = release(work, spec_path, slots)
     if outcome == "off_route_disagreement":
-        assert not report["formal_ranking"]
+        assert report["status"] == "REVIEW_REQUIRED" and not report["formal_ranking"]
         assert any("required observation absent" in reason for reason in report["failed_reasons"]), report
     else:
-        assert report["formal_ranking"], report["failed_reasons"]
+        assert report["status"] == "READY", report["failed_reasons"]
         assert report["judgment_completed"] and report["candidate_score_available"]
         assert not report["candidate_score_exact"] and report["candidate_score"] == 0
+        # Enhanced Plan B: 1-parent UNKNOWN gives 0% decisive coverage (< 80% floor).
+        assert report["formal_ranking"] is False
+        assert report["formal_ranking_reason"] == "below_formal_coverage_threshold"
 
 
 def test_invalid_original_reply_leaves_missing_slot_and_still_judges_all_siblings(tmp_path, monkeypatch):

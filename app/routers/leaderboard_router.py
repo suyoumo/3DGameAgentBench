@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import EvalTask, JudgeResult, ModelRun
+from app.services.score_statistics import FORMAL_RANKING_MIN_COVERAGE, scene_ranking_eligibility
 from app.services.scoring import (
     EVIDENCE_NOT_EVALUATED,
     STATUS_COMPLETED,
@@ -178,7 +179,11 @@ def _best_group(items_by_harness: dict[str, set[str]], min_shared: int):
 
 
 @router.get("/leaderboard")
-async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db: AsyncSession = Depends(get_db)):
+async def get_leaderboard(
+    board: Literal["all", "change", "legacy"] = "all",
+    scoring_protocol: Literal["scene_harness", "legacy", "all"] = "scene_harness",
+    db: AsyncSession = Depends(get_db),
+):
     """Per-harness stats, a paired ranking when one is possible, and tier strata.
 
     Runs with ``score IS NULL`` never enter any mean: a run the judge could not measure
@@ -188,8 +193,13 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
     ``board`` scopes every number in the payload to one suite generation:
     ``change`` = suites whose suite.json has a taxonomy block, ``legacy`` = suites
     without one, ``all`` (default) = both. Suites with taxonomy role ``deprecated``
-    are excluded from every board. Board membership is read from suite.json on disk,
-    so a task whose suite directory is gone counts as legacy.
+    are excluded from every board.
+
+    ``scoring_protocol`` physically isolates incompatible scoring contracts (PR #208 §3.3):
+    ``scene_harness`` (default) admits only formal scene_harness runs meeting the unified
+    Enhanced Plan B gate (coverage >= 0.80, interval-disclosed conservative lower bound);
+    ``legacy`` isolates historical legacy/checkpoint runs for read-only inspection;
+    ``all`` is diagnostic-only and emits a mixing warning.
     """
     run_rows = (await db.execute(
         select(ModelRun, EvalTask).join(EvalTask, EvalTask.id == ModelRun.task_id)
@@ -213,11 +223,22 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
     stats: dict[str, dict] = {}
     # harness -> item_key -> [scores]   (a repeat of the same item is averaged, not double-counted)
     matrix: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    bounds_matrix: dict[str, dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
     tier_scores: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     items_seen: set[str] = set()
+    excluded_protocol_runs = 0
+    below_coverage_runs = 0
 
     for run, task in run_rows:
         if not _in_board(task.suite_id, board):
+            continue
+        metrics = run.metrics_json or {}
+        is_scene = bool(metrics.get("scoring_mode") == "scene_harness" or metrics.get("scene_evidence"))
+        if scoring_protocol == "scene_harness" and not is_scene:
+            excluded_protocol_runs += 1
+            continue
+        if scoring_protocol == "legacy" and is_scene:
+            excluded_protocol_runs += 1
             continue
         hid, variant_name, generation_config = _run_variant(run)
         s = stats.setdefault(hid, {
@@ -225,6 +246,10 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             "display_name": variant_name,
             "generation_config": generation_config,
             "scores": [],
+            "score_lowers": [],
+            "score_uppers": [],
+            "unknown_weight_ratios": [],
+            "exact_count": 0,
             "times_ms": [],
             "criteria_passed": 0,
             "criteria_judged": 0,
@@ -235,13 +260,14 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             "unjudged_count": 0,
             "repeat_unverified_count": 0,
             "diagnostic_count": 0,
+            "below_coverage_count": 0,
             "suite_ids": set(),
             "visual_floor": defaultdict(int),
         })
 
         # Visual-floor tier counts: an advisory axis over every run carrying the
         # evidence, whatever its scoring status. Never enters any mean.
-        vf = (run.metrics_json or {}).get("visual_floor")
+        vf = metrics.get("visual_floor")
         if isinstance(vf, dict) and vf.get("tier") in VISUAL_FLOOR_TIERS:
             s["visual_floor"][vf["tier"]] += 1
 
@@ -261,23 +287,26 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             continue
         if run.status == "failed":
             # A model failure (generation errored or timed out), so it belongs in the denominator
-            # as a count — but never in a mean, even on the 3 runs that DO carry a score. Those
-            # timed out mid-generation and the partial artefact happened to pass every criterion;
-            # counting a 2400s timeout as a 1.0 would reward not finishing. Keep this branch
-            # ahead of the score check.
+            # as a count — but never in a mean, even on the 3 runs that DO carry a score.
             s["failed_count"] += 1
             continue
         if run.status != STATUS_COMPLETED or run.score is None:
             continue
-        metrics = run.metrics_json or {}
-        if metrics.get("scoring_mode") == "scene_harness" or metrics.get("scene_evidence"):
+
+        run_lower = run.score
+        run_upper = run.score
+        run_unknown_ratio = 0.0
+        run_exact = True
+        if is_scene:
             scoring = metrics.get("scoring") or {}
-            if not (scoring.get("score_scope") == "original_parent_rubrics"
-                    and scoring.get("evaluation_completed") is True
-                    and scoring.get("score_exact") is True):
-                # Old measured-only scene scores need recomputation before ranking.
-                # Their stored diagnostics remain available for review.
-                s["unjudged_count"] += 1
+            eligible, reject_reason, bounds_info = scene_ranking_eligibility(scoring)
+            if not eligible:
+                if reject_reason == "below_formal_coverage_threshold":
+                    s["below_coverage_count"] += 1
+                    s["diagnostic_count"] += 1
+                    below_coverage_runs += 1
+                else:
+                    s["unjudged_count"] += 1
                 continue
             evidence = metrics.get("scene_evidence") or {}
             if not (scoring.get("repeatability_verified") is True
@@ -290,12 +319,24 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
                     and evidence.get("formal_ranking") is True):
                 s["diagnostic_count"] += 1
                 continue
+            if isinstance(bounds_info.get("score_lower"), (int, float)):
+                run_lower = float(bounds_info["score_lower"])
+            if isinstance(bounds_info.get("score_upper"), (int, float)):
+                run_upper = float(bounds_info["score_upper"])
+            run_unknown_ratio = float(bounds_info.get("unknown_weight_ratio", 0.0))
+            run_exact = bool(bounds_info.get("score_exact", True))
 
         key = _item_key(task)
         items_seen.add(key)
         matrix[hid][key].append(run.score)
+        bounds_matrix[hid][key].append((run_lower, run_upper))
         tier_scores[hid][_tier_of(task.suite_id)].append(run.score)
         s["scores"].append(run.score)
+        s["score_lowers"].append(run_lower)
+        s["score_uppers"].append(run_upper)
+        s["unknown_weight_ratios"].append(run_unknown_ratio)
+        if run_exact:
+            s["exact_count"] += 1
         s["times_ms"].append(run.generation_time_ms or 0)
         if task.suite_id:
             s["suite_ids"].add(task.suite_id)
@@ -313,6 +354,10 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             "display_name": s["display_name"],
             "generation_config": s["generation_config"],
             "avg_score": round(_mean(s["scores"]), 3) if n else None,
+            "score_lower": round(_mean(s["score_lowers"]), 3) if n else None,
+            "score_upper": round(_mean(s["score_uppers"]), 3) if n else None,
+            "unknown_weight_ratio": round(_mean(s["unknown_weight_ratios"]), 3) if n else None,
+            "score_exact": (s["exact_count"] == n) if n else None,
             "task_count": n,
             "suite_count": len(s["suite_ids"]),
             "criteria_passed": s["criteria_passed"],
@@ -327,6 +372,7 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
             "unjudged_count": s["unjudged_count"],
             "repeat_unverified_count": s["repeat_unverified_count"],
             "diagnostic_count": s["diagnostic_count"],
+            "below_coverage_count": s["below_coverage_count"],
             "by_tier": {
                 tier: {"n": len(v), "mean": round(_mean(v), 3)}
                 for tier, v in sorted(tier_scores[hid].items(), key=lambda kv: TIER_ORDER.index(kv[0]))
@@ -344,22 +390,36 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
         name = {h["harness_id"]: h["display_name"] for h in harnesses}
         wins = losses = ties = 0
         ma, mb = [], []
+        la, ua, lb, ub = [], [], [], []
         for key in shared:
             sa, sb = _mean(matrix[a][key]), _mean(matrix[b][key])
             ma.append(sa)
             mb.append(sb)
+            la.append(_mean([pair[0] for pair in bounds_matrix[a][key]]))
+            ua.append(_mean([pair[1] for pair in bounds_matrix[a][key]]))
+            lb.append(_mean([pair[0] for pair in bounds_matrix[b][key]]))
+            ub.append(_mean([pair[1] for pair in bounds_matrix[b][key]]))
             if sa > sb + 1e-9:
                 wins += 1
             elif sb > sa + 1e-9:
                 losses += 1
             else:
                 ties += 1
+        mean_la, mean_ua = (_mean(la), _mean(ua)) if la else (None, None)
+        mean_lb, mean_ub = (_mean(lb), _mean(ub)) if lb else (None, None)
+        intervals_overlap = (
+            bool(mean_la <= mean_ub + 1e-9 and mean_lb <= mean_ua + 1e-9)
+            if (mean_la is not None and mean_lb is not None) else None
+        )
         pairwise.append({
             "a": a, "b": b,
             "a_name": name.get(a, a), "b_name": name.get(b, b),
             "n_shared": len(shared),
             "mean_a": round(_mean(ma), 3) if ma else None,
             "mean_b": round(_mean(mb), 3) if mb else None,
+            "bounds_a": [round(mean_la, 3), round(mean_ua, 3)] if mean_la is not None else None,
+            "bounds_b": [round(mean_lb, 3), round(mean_ub, 3)] if mean_lb is not None else None,
+            "intervals_overlap": intervals_overlap,
             "delta": round(_mean(ma) - _mean(mb), 3) if ma else None,
             "a_wins": wins, "b_wins": losses, "ties": ties,
             "sufficient": len(shared) >= MIN_SHARED,
@@ -446,21 +506,41 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
                           if s.get("id") and _in_board(s["id"], "change")}
     admission_by_suite = {sid: _admission_of(sid) for sid in sorted(scored_suites)}
     admission_counts: dict[str, int] = {}
-    for st_ in admission_by_suite.values():
+    by_admission_status: dict[str, list[str]] = defaultdict(list)
+    for sid, st_ in admission_by_suite.items():
         admission_counts[st_] = admission_counts.get(st_, 0) + 1
-    not_admitted = sorted(sid for sid, st_ in admission_by_suite.items()
-                          if st_ not in ("admitted_longhorizon", "not_evaluated"))
-    if board == "change" and not_admitted:
+        by_admission_status[st_].append(sid)
+
+    if scoring_protocol == "all" and excluded_protocol_runs == 0:
         warnings.append(
-            f"{len(not_admitted)} suite(s) in this board are not admission-clean "
-            f"(pending/blocked/stale): {', '.join(not_admitted[:8])}"
-            + (" …" if len(not_admitted) > 8 else "")
-            + ". Their scores are shown but the suites are not yet leaderboard-eligible "
-              "(A-合格 = admitted_longhorizon)."
+            "Diagnostic mixed-protocol view (scoring_protocol=all): legacy/checkpoint and "
+            "scene_harness runs use different scoring contracts; do not use for formal ranking."
         )
+    if below_coverage_runs:
+        warnings.append(
+            f"{below_coverage_runs} scene_harness run(s) fell below the formal coverage floor "
+            f"({int(FORMAL_RANKING_MIN_COVERAGE * 100)}%) and were excluded from formal ranking."
+        )
+    # §3.4: Surface distinct advisory warnings per non-admitted suite category without hard-blocking.
+    for category, label in (
+        ("blocked", "blocked"),
+        ("stale", "stale"),
+        ("pending", "pending"),
+        ("not_evaluated", "not_evaluated (no probe_longhorizon admission record)"),
+    ):
+        suites_in_cat = sorted(by_admission_status.get(category, []))
+        if suites_in_cat:
+            warnings.append(
+                f"Admission [{label}]: {len(suites_in_cat)} suite(s): "
+                f"{', '.join(suites_in_cat[:8])}"
+                + (" …" if len(suites_in_cat) > 8 else "")
+                + "."
+            )
 
     return {
         "board": board,
+        "scoring_protocol": scoring_protocol,
+        "formal_ranking_min_coverage": FORMAL_RANKING_MIN_COVERAGE,
         "harnesses": harnesses,
         "ranking": ranking,
         "pairwise": pairwise,
@@ -470,12 +550,15 @@ async def get_leaderboard(board: Literal["all", "change", "legacy"] = "all", db:
         "admission": {
             "by_suite": admission_by_suite,
             "counts": admission_counts,
+            "by_status": {k: sorted(v) for k, v in by_admission_status.items()},
         },
         "totals": {
             "items_evaluated": len(items_seen),
             "harnesses": len(harnesses),
             "min_shared_for_ranking": MIN_SHARED,
             "unmeasurable_runs": unmeasurable_total,
+            "excluded_protocol_runs": excluded_protocol_runs,
+            "below_coverage_runs": below_coverage_runs,
         },
     }
 

@@ -61,7 +61,10 @@ def test_production_fused_disagreement_is_completed_unknown_in_practical_release
     assert report["status"] == "READY", report["failed_reasons"]
     assert report["judgment_completed"] is True
     assert report["repeatability"]["flipped_pairs"] == 1
-    assert report["candidate_score"] == 0 and report["formal_ranking"] is True
+    assert report["candidate_score"] == 0 and report["candidate_score_available"] is True
+    # Enhanced Plan B: 1-parent UNKNOWN gives 0% decisive weight coverage (< 80% floor).
+    assert report["formal_ranking"] is False
+    assert report["formal_ranking_reason"] == "below_formal_coverage_threshold"
     assert report["candidate_score_exact"] is False
 
 

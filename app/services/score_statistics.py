@@ -5,6 +5,61 @@ import math
 
 TRACKS = ("public", "hidden", "combined")
 GRADING_POLICY = "pass_only_unknown_zero"
+# Enhanced Plan B unified formal ranking gate (PR #208 §3.2):
+# A run with completed UNKNOWNs may enter formal ranking under the conservative lower-bound
+# contract ONLY when decisive (PASS/FAIL) parent weight covers at least 80% of total weight.
+# Below this floor (or on any incomplete/unmeasurable/blocked evaluation), the result stays
+# diagnostic-only (formal_ranking=False) so high-UNKNOWN noise never corrupts rankings.
+FORMAL_RANKING_MIN_COVERAGE = 0.80
+
+
+def scene_ranking_eligibility(
+    scoring: dict | None,
+    *,
+    min_coverage: float = FORMAL_RANKING_MIN_COVERAGE,
+) -> tuple[bool, str | None, dict]:
+    """Unified Enhanced Plan B eligibility check shared by App leaderboard and Release gates.
+
+    Returns ``(eligible, rejection_reason, bounds_info)``.
+    """
+    scoring = scoring or {}
+    if scoring.get("score_scope") != "original_parent_rubrics":
+        return False, "legacy_or_missing_scope", {}
+    if scoring.get("evaluation_completed") is not True:
+        return False, "evaluation_incomplete", {}
+    exact = scoring.get("score_exact") is True
+    available = scoring.get("score_available") is True or exact
+    lower = scoring.get("score_lower")
+    upper = scoring.get("score_upper")
+    if lower is None and exact:
+        lower = scoring.get("score")
+    if upper is None and exact:
+        upper = scoring.get("score")
+    combined_track = (scoring.get("score_tracks") or {}).get("combined") or {}
+    if "weight_coverage" in combined_track and combined_track["weight_coverage"] is not None:
+        weight_cov = float(combined_track["weight_coverage"])
+    elif isinstance(lower, (int, float)) and isinstance(upper, (int, float)):
+        weight_cov = max(0.0, min(1.0, 1.0 - max(0.0, float(upper) - float(lower))))
+    elif exact:
+        weight_cov = 1.0
+    else:
+        weight_cov = 0.0
+    unknown_ratio = max(0.0, min(1.0, 1.0 - weight_cov))
+    info = {
+        "score_lower": lower,
+        "score_upper": upper,
+        "score_exact": exact,
+        "weight_coverage": round(weight_cov, 6),
+        "unknown_weight_ratio": round(unknown_ratio, 6),
+        "min_coverage": min_coverage,
+    }
+    if exact:
+        return True, None, info
+    if not available:
+        return False, "score_unavailable", info
+    if weight_cov + 1e-9 < min_coverage:
+        return False, "below_formal_coverage_threshold", info
+    return True, None, info
 
 
 def criterion_tracks(criteria, specification=None):
@@ -110,6 +165,9 @@ def score_tracks(parents):
         available = processed and all(row.get("judgments_completed") is True
                                       and row.get("score_eligible", True) is True for row in undecided)
         lower, upper = (earned / total, (earned + unknown) / total) if total else (None, None)
+        weight_cov = (measured / total) if total else 0.0
+        unknown_ratio = (unknown / total) if total else 0.0
+        meets_formal_cov = bool(exact or (available and weight_cov + 1e-9 >= FORMAL_RANKING_MIN_COVERAGE))
         result[name] = {
             "applicable": bool(selected), "score": lower if available else None,
             "score_lower": lower, "score_upper": upper, "score_exact": exact,
@@ -120,6 +178,10 @@ def score_tracks(parents):
             "failed": sum(row["verdict"] == "FAIL" for row in selected), "unknown": len(undecided),
             "judged": len(selected) - len(undecided),
             "coverage": (len(selected) - len(undecided)) / len(selected) if selected else 0,
+            "weight_coverage": weight_cov,
+            "unknown_weight_ratio": unknown_ratio,
+            "formal_coverage_threshold": FORMAL_RANKING_MIN_COVERAGE,
+            "meets_formal_coverage": meets_formal_cov,
             "not_evaluated": [row["criterion_id"] for row in undecided],
             "total_weight": total, "earned_weight": earned, "unknown_weight": unknown,
             "processing_completed": processed, "judgments_completed": judged,

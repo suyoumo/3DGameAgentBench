@@ -228,7 +228,12 @@ def test_formal_dependency_keeps_raw_pass_but_excludes_its_weight(tmp_path, depe
     save_result(tmp_path, run, {"results": rows, "source_sha256": source, **metadata})
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == "READY", report["failed_reasons"]
-    assert report["formal_ranking"] is True and report["candidate_score"] == 0
+    # Enhanced Plan B: 50% decisive weight coverage (< 80% floor) stays diagnostic-only
+    # while still exposing the conservative lower-bound score and exact bounds.
+    assert report["candidate_score"] == 0
+    assert report["candidate_weight_coverage"] == 0.5
+    assert report["formal_ranking"] is False
+    assert report["formal_ranking_reason"] == "below_formal_coverage_threshold"
     assert (report["candidate_score_lower"], report["candidate_score_upper"]) == (0, 0.5)
     checkpoint = report["verified_checkpoints"][0]
     assert checkpoint["candidate"]["statuses"]["C1.a2"] == "PASS"
