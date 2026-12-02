@@ -1204,18 +1204,71 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     )
     HOOK_SYSTEM_ADDENDUM = (
         "\n\n=== OPTIONAL PRECONDITION HOOK (ENABLED FOR LATE-GAME / DEEP PRECONDITIONS ONLY) ===\n"
-        "If and ONLY if normal keyboard/click/steer cannot reach a deep late-game precondition "
-        "(e.g. Night 7, Boss phase, Level 3 convoy, 7-page results board, post-match ceremony), "
-        "you may use ONE audited `precondition_hook` call to invoke the game's OWN existing "
-        "stage/phase/ceremony/results transition function or advance its internal wave/night counter:\n"
-        "  {\"tool\": \"precondition_hook\", \"js\": \"...\", \"reason\": \"why normal play cannot reach it\", \"frames\": 30, \"label\": \"late_state\"}\n"
+        "If a requirement tests a deep late-game / post-match / multi-night / multi-stage state "
+        "(e.g. Night 7, Boss phase, Level 3 convoy, 7-page results board, post-match ceremony) that "
+        "normal opening play cannot reach within a few turns, DO NOT waste 5 turns grepping! "
+        "Check `closure_functions` in Turn-0 preflight, do at most ONE `source` query to inspect "
+        "its signature (e.g. `function startNight|function startCeremony`), and IMMEDIATELY call "
+        "`precondition_hook` by Turn 2-3! The host injects an in-memory closure bridge "
+        "`window.__eval_bridge(code)` directly INSIDE the game's own script scope (without modifying "
+        "the HTML on disk or altering rendering/physics/scoring), so your `js` can directly read/set "
+        "internal stage counters and invoke its OWN existing transition functions:\n"
+        "  {\"tool\": \"precondition_hook\", \"js\": \"G.day = 7; G.fuel = 10; startNight();\", \"reason\": \"advance to Night 7 precondition\", \"frames\": 30, \"label\": \"night7\"}\n"
         "STRICT INTEGRITY RULES (enforced by host & recorded in Ledger):\n"
-        "1. NEVER touch DOM/CSS/canvas/window.__arena_state (automatically rejected!).\n"
-        "2. NEVER fabricate or overwrite the visual/metric outcome being tested — ONLY advance to the "
-        "precondition state, then let the game's OWN rendering & logic run for `frames` frames and "
-        "test it with genuine user inputs (`keys`/`click`/`burst`/`look`).\n"
-        "3. First use `source` (1 query) to find the exact existing game function/variable name."
+        "1. ALWAYS enter active gameplay FIRST (e.g. press Enter / click Start to dismiss the title "
+        "overlay) BEFORE calling `precondition_hook`, otherwise the title overlay stays on top of the "
+        "transitioned state!\n"
+        "2. NEVER touch DOM/CSS/canvas/window.__arena_state (automatically rejected!).\n"
+        "3. NEVER fabricate or overwrite the visual/metric outcome being tested — ONLY call the "
+        "game's OWN existing transition/stage/night/ceremony/results function or set the progression "
+        "counter required to enter the precondition, then let the game's OWN rendering & logic run "
+        "for `frames` frames and verify with genuine user inputs (`keys`/`click`/`burst`/`look`)."
     )
+
+    def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
+        """In-memory only (never touches disk HTML): attach `window.__eval_bridge = (c) => eval(c)`
+        inside the game's main inline <script> (before trailing IIFE `})();` if present, else right
+        before `</script>`). Returns `(modified_html, discovered_transition_functions)`.
+        Does NOT alter rendering, physics, assets, or scoring logic."""
+        fns = re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", html_text)
+        transition_fns = [
+            f for f in dict.fromkeys(fns)
+            if any(
+                kw in f.lower()
+                for kw in (
+                    "cerem", "night", "day", "siege", "stage", "level", "convoy", "test",
+                    "result", "end", "win", "phase", "start", "finish", "skip", "boss",
+                    "wave", "round", "match", "over", "gala", "relay", "storm", "mode", "diary", "page",
+                )
+            )
+        ][:35]
+        bridge_stmt = "\n;try{window.__eval_bridge=function(__c){return eval(__c);};}catch(__e){}\n"
+        closes = list(re.finditer(r"</script\s*>", html_text, re.I))
+        if not closes:
+            return html_text, transition_fns
+        # Pick the largest inline <script>...</script> block (skip external src= scripts)
+        best_span = None
+        for m_open in re.finditer(r"<script([^>]*)>", html_text, re.I):
+            attrs = m_open.group(1) or ""
+            if re.search(r"\bsrc\s*=", attrs, re.I):
+                continue
+            m_close = re.search(r"</script\s*>", html_text[m_open.end():], re.I)
+            if not m_close:
+                continue
+            s_start, s_end = m_open.end(), m_open.end() + m_close.start()
+            if best_span is None or (s_end - s_start) > (best_span[1] - best_span[0]):
+                best_span = (s_start, s_end)
+        if best_span is None:
+            return html_text, transition_fns
+        s_start, s_end = best_span
+        body = html_text[s_start:s_end]
+        # If the script ends with an IIFE closing like `})();` or `}());`, inject INSIDE the closure!
+        m_iife = re.search(r"(\}\s*\)\s*\(\s*\)\s*;?\s*$|\}\s*\(\s*\)\s*\)\s*;?\s*$)", body)
+        if m_iife:
+            ins_at = s_start + m_iife.start()
+        else:
+            ins_at = s_end
+        return html_text[:ins_at] + bridge_stmt + html_text[ins_at:], transition_fns
 
     budget = {**DEFAULT_BUDGET, **(budget or {})}
     max_wall_seconds = budget.get("max_wall_seconds")
@@ -1252,10 +1305,26 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     entry_path = Path(entry).resolve()
     owns_pool = browser_pool is None
     active_pool = LeanBrowserPool(entry_path) if owns_pool else browser_pool
+    closure_functions: list[str] = []
     try:
         async with active_pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
+            if hook_enabled and entry_path.is_file():
+                try:
+                    raw_html = entry_path.read_text(encoding="utf-8", errors="ignore")
+                    patched_html, closure_functions = _inject_closure_bridge_html(raw_html)
+                    target_path_suffix = f"/{entry_path.name}"
+
+                    async def _intercept_entry(route):
+                        if route.request.url.split("?")[0].endswith(target_path_suffix) or route.request.url == url:
+                            await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=patched_html)
+                        else:
+                            await route.continue_()
+
+                    await page.route("**/*", _intercept_entry)
+                except Exception:  # noqa: BLE001 - fall back to unmodified page load
+                    closure_functions = []
             await page.goto(url, wait_until="load", timeout=30000)
             await settle(page)
             await page.evaluate("window.__step(20)")
@@ -1352,6 +1421,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         pass
                 if play_hint:
                     preflight_info["verified_reachability_hint"] = str(play_hint)[:600]
+                if hook_enabled and closure_functions:
+                    preflight_info["closure_functions"] = closure_functions
                 if preflight_info:
                     last_results = [{"preflight": preflight_info}]
 
@@ -2356,11 +2427,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 hook_res = await page.evaluate(
                                     """(code) => {
                                       try {
-                                        const fn = new Function(code);
-                                        const r = fn();
-                                        return {ok: true, result: r === undefined ? null : String(r).slice(0, 160)};
+                                        const r = (typeof window.__eval_bridge === 'function')
+                                          ? window.__eval_bridge(code)
+                                          : (new Function(code))();
+                                        return {ok: true, via_closure: typeof window.__eval_bridge === 'function', result: r === undefined ? null : String(r).slice(0, 160)};
                                       } catch (e) {
-                                        return {ok: false, err: String(e).slice(0, 220)};
+                                        return {ok: false, via_closure: typeof window.__eval_bridge === 'function', err: String(e).slice(0, 220)};
                                       }
                                     }""",
                                     js_code,
