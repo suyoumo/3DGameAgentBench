@@ -170,7 +170,14 @@ def thinking_reserve(budget: int | None) -> int | None:
 # to that lane fail before it produced a token -- measured on the kimi lane, where the request
 # never reached judging. `JUDGE_TEMPERATURE` was documented as the override but the OpenAI branch
 # read it nowhere, so the env var an operator set had no effect.
-FIXED_TEMPERATURE = {"kimi-for-coding": 1.0}
+FIXED_TEMPERATURE = {
+    "kimi-for-coding": 1.0,
+    "k3.1-pro-highspeed": 1.0,
+    "k3.1-pro": 1.0,
+}
+MIN_POSITIVE_TEMPERATURE = {
+    "MiniMax-M3.1-Flash": 0.01,
+}
 
 
 def judge_temperature(model: str) -> float:
@@ -180,11 +187,16 @@ def judge_temperature(model: str) -> float:
         return fixed
     configured = os.environ.get("JUDGE_TEMPERATURE")
     if configured in (None, ""):
-        return 0.0
-    try:
-        return float(configured)
-    except ValueError as error:
-        raise ValueError(f"JUDGE_TEMPERATURE must be a number, got {configured!r}") from error
+        temp = 0.0
+    else:
+        try:
+            temp = float(configured)
+        except ValueError as error:
+            raise ValueError(f"JUDGE_TEMPERATURE must be a number, got {configured!r}") from error
+    floor = MIN_POSITIVE_TEMPERATURE.get(model)
+    if floor is not None and temp <= 0.0:
+        return floor
+    return temp
 
 
 _EFFORT_STEPDOWN = {
@@ -679,7 +691,8 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
 
 def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout: int,
                          image_paths: list[Path], *, direct: terra_judge.DirectJudge | None = None,
-                         effort_override: str | None = None) -> dict:
+                         effort_override: str | None = None,
+                         static_prefix: str | None = None) -> dict:
     work = Path(work)
     if Path(name).name != name:
         raise ValueError("judge invocation name must be a filename")
@@ -693,7 +706,9 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         raise ValueError("Direct judge model and output budget are frozen")
     token_capacity = supports_minimax_token_capacity(model, protocol=protocol, base_url=base_url)
     use_curl = not direct and os.environ.get("JUDGE_USE_CURL") == "1"
-    content = [{"type": "text", "text": prompt}]
+    full_prompt = (static_prefix + prompt) if static_prefix else prompt
+    content = ([{"type": "text", "text": static_prefix}, {"type": "text", "text": prompt}]
+               if static_prefix else [{"type": "text", "text": prompt}])
     images = []
     from app.config import settings as _dj_settings
 
@@ -727,9 +742,12 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         and os.environ.get("ARENA_JUDGE_PROMPT_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}
     )
     if protocol == "anthropic":
-        if prompt_cache_enabled and len(prompt) >= 4096:
+        if prompt_cache_enabled and static_prefix and len(static_prefix) >= 2048:
             system_payload: object = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
-            content[0] = {"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}
+            content[0] = {"type": "text", "text": static_prefix, "cache_control": {"type": "ephemeral"}}
+        elif prompt_cache_enabled and len(full_prompt) >= 4096:
+            system_payload = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+            content[0] = {"type": "text", "text": content[0]["text"], "cache_control": {"type": "ephemeral"}}
         else:
             system_payload = SYSTEM_PROMPT
         payload = {"model": model, "system": system_payload,
@@ -763,7 +781,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                "status": "running", "started_at": started,
                "request_bytes": len(body),
                "request_sha256": hashlib.sha256(body).hexdigest(),
-               "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "images": images}
+               "prompt_sha256": hashlib.sha256(full_prompt.encode()).hexdigest(), "images": images}
     if protocol == "anthropic" or direct:
         process["api_protocol"] = protocol
 
@@ -796,7 +814,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         save_json("process", process)
 
     atomic_write_bytes(invocation / "request.json", body)
-    atomic_write_bytes(invocation / "prompt.txt", prompt.encode())
+    atomic_write_bytes(invocation / "prompt.txt", full_prompt.encode())
     save_json("process", process)
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     if streaming:
@@ -805,7 +823,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     retry_effort: str | None = None
     try:
         document = None
-        if token_capacity and len(prompt) > 950_000:
+        if token_capacity and len(full_prompt) > 950_000:
             _check_minimax_capacity(invocation, payload, body, base_url, api_key, timeout, use_curl, process)
             save_json("process", process)
         if use_curl:
@@ -877,7 +895,13 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
             # effort by one tier once instead of immediately failing the whole attempt as truncated.
             # Never implicitly step down judgment slots: scene_harness enforces identical
             # judge_identity across independent consensus slots, so mixing efforts aborts the run.
-            is_judgment_call = name == "judgment" or name.startswith("judgment-")
+            # Never implicitly step down judgment slots (including lean visual/audit judge calls):
+            # independent consensus slots must share identical judge_identity/reasoning_effort.
+            is_judgment_call = (
+                name == "judgment"
+                or name.startswith("judgment-")
+                or name.startswith("lean-judge-")
+            )
             allow_stepdown = (
                 not is_judgment_call
                 and direct is None
@@ -967,5 +991,5 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
     if retry_effort is not None:
         return invoke_deepseek_json(
             work, prompt, name, model, timeout, image_paths,
-            direct=direct, effort_override=retry_effort,
+            direct=direct, effort_override=retry_effort, static_prefix=static_prefix,
         )

@@ -32,3 +32,12 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "browser: requires real Playwright/Chromium runtime",
+    "live: requires real external LLM API key and network",
+    "slow: long-running integration test (>30s)",
+]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -41,6 +42,7 @@ EVALUATOR_MISMATCH = ("does not attest to a valid evaluator fingerprint",
                       "evaluator files changed since startup")
 STOP = threading.Event()
 REPO = Path(__file__).resolve().parents[1]
+_REAL_SUBPROCESS_RUN = subprocess.run
 
 
 DRIFT_WARNING = "evaluator drift ("
@@ -163,8 +165,36 @@ def run(shard: Path, api: str, log_root: Path, provider: str | None = None,
     timed_out = False
     with log.open("w") as stream:
         try:
-            code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT,
-                                  timeout=shard_timeout()).returncode
+            # Keep subprocess.run compatibility when tests monkeypatch subprocess.run directly,
+            # while isolating the child into its own process group in production so a driver
+            # timeout kills any spawned browser/HTTP descendants cleanly via os.killpg.
+            if subprocess.run is _REAL_SUBPROCESS_RUN and hasattr(os, "killpg"):
+                proc = subprocess.Popen(
+                    argv,
+                    cwd=str(REPO),
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                try:
+                    code = proc.wait(timeout=shard_timeout())
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        proc.wait(timeout=5)
+                    except (ProcessLookupError, subprocess.TimeoutExpired):
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    raise
+            else:
+                code = subprocess.run(argv, cwd=str(REPO), stdout=stream, stderr=subprocess.STDOUT,
+                                      timeout=shard_timeout()).returncode
         except subprocess.TimeoutExpired:
             # A runner that hangs never exits, so the worker it occupies never returns. Five such
             # shards were enough to turn a six-worker lane into a single-threaded one while the

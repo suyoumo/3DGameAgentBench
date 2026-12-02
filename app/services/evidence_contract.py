@@ -13,6 +13,17 @@ CONTRACT_VERSION = "evidence-contract/1"
 PROTOCOL_VERSION = "rubric_cp_v1"
 FUNCTIONAL_PROTOCOL_VERSION = "functional-judge/v1"
 REPOSITORY = Path(__file__).resolve().parents[2]
+def _lean_assertion_files() -> tuple[str, ...]:
+    lean_dir = REPOSITORY / "app/services/lean_assertion"
+    if not lean_dir.is_dir():
+        return ()
+    return tuple(sorted(
+        path.relative_to(REPOSITORY).as_posix()
+        for pattern in ("*.py", "*.js")
+        for path in lean_dir.glob(pattern)
+    ))
+
+
 EVALUATOR_FILES = (
     "app/services/evidence_contract.py",
     "app/services/deepseek_judge.py",
@@ -107,6 +118,8 @@ EVALUATOR_FILES = (
     "app/services/evidence_routing.py",
     "app/services/plan_evaluation.py",
     "app/services/plan_visual_actions.py",
+    # Lean assertion channels directly decide verdicts and must bind to evidence_contract fingerprint.
+    *_lean_assertion_files(),
 )
 EXTERNAL_JUDGE_MODELS = {"zcode-agent-glm-5.3": "glm-5.3"}
 METHOD_MODES = {

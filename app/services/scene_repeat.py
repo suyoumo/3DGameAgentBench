@@ -38,6 +38,13 @@ def _repeat_rows(checks, attempts):
             valid = attempt["first_valid"]
             if type(valid) is not bool:
                 raise ValueError("first_valid must be a boolean")
+            # When isolate_check_failures=True isolates a single malformed check on attempt 1
+            # into UNKNOWN/host_validation_rejected (judgment_completed=False), the slot as a
+            # whole still completed on accepted_attempt=1 with first_valid=True, but this
+            # specific check was NOT valid on the first attempt. Downgrade the per-check
+            # first_attempt flag instead of crashing fusion for all healthy sibling checks.
+            if valid and check is not None and check.get("unknown_reason") == "host_validation_rejected":
+                valid = False
             if valid and (not completed or attempt.get("accepted_attempt") != 1):
                 raise ValueError("a valid first judgment must be the first accepted attempt")
             row["first_attempt"] = {"valid": valid, **({"verdict": status} if valid else {})}

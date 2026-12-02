@@ -77,6 +77,7 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "JUDGE_API_PROTOCOL": "openai",
         "JUDGE_BASE_URL": "https://api.stepfun.com/step_plan/v1",
         "JUDGE_REASONING_EFFORT": "high",
+        "JUDGE_MAX_OUTPUT_TOKENS": "64000",
     },
     "kimi": {
         "harness": "deepseek-api+k3.1-pro-highspeed",

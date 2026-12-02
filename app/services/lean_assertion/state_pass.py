@@ -300,6 +300,7 @@ async def _run_plan(page, url, plan) -> dict:
                 await _press(page, key, int(step.get("hold_frames", 2)))
                 await page.evaluate("window.__step(2)")
             elif "wait" in step and consumed:
+                consumed += 1
                 await page.evaluate(f"window.__step({int(step['wait'])})")
             else:
                 break

@@ -3673,7 +3673,10 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             from app.services import model_call_retry
             import inspect as _inspect
 
-            call_name = f"lean-{uuid.uuid4().hex[:12]}"
+            # Use judgment-prefixed call name for visual/audit lean judge calls so truncation
+            # effort stepdown never silently creates asymmetric reasoning_effort across slots.
+            call_prefix = "lean-judge" if images else "lean"
+            call_name = f"{call_prefix}-{uuid.uuid4().hex[:12]}"
             extra_kwargs: dict = {"data_only": True, "retry_timeouts": False}
             try:
                 sig = _inspect.signature(model_call)

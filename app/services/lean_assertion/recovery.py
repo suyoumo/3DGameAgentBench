@@ -751,6 +751,26 @@ VISUAL_REASONS = frozenset({"needs_visual", "insufficient_evidence", "unplannabl
                             "host_validation_rejected"})
 
 
+def _contract_requires_source(contract: dict) -> bool:
+    """True when EVERY valid route in the contract requires static source/code evidence."""
+    source_kinds = {"source", "code"}
+    common = {
+        str(e.get("kind")).strip().lower()
+        for e in (contract.get("evidence") or [])
+        if isinstance(e, dict) and e.get("kind")
+    }
+    if common & source_kinds:
+        return True
+    routes = contract.get("evidence_any_of") or []
+    return bool(routes) and all(
+        bool(
+            {str(e.get("kind")).strip().lower() for e in (r or []) if isinstance(e, dict) and e.get("kind")}
+            & source_kinds
+        )
+        for r in routes
+    )
+
+
 def _visual_contract_atom_ids(specification) -> set[str]:
     """Atom IDs whose frozen contract asks for visual evidence without unsolvable geometry/audio."""
     visual_kinds = {"image", "video", "hud"}
@@ -759,6 +779,11 @@ def _visual_contract_atom_ids(specification) -> set[str]:
     for parent in (specification or {}).get("detailed_rubrics", {}).get("rubrics", []):
         for atom in parent.get("atoms") or []:
             contract = atom.get("contract") or {}
+            # Skip atoms whose every valid route requires static source/code evidence: the visual
+            # recovery agent cannot verify source claims and would otherwise waste 14 browser turns
+            # + dual VLM calls only to discard PASS as `unverified_source_half`.
+            if _contract_requires_source(contract):
+                continue
             common = {e.get("kind") for e in (contract.get("evidence") or []) if isinstance(e, dict)}
             if common & unsupported_kinds:
                 continue
@@ -1120,12 +1145,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 repeats=independent_repeats,
                 arbitration_repeats=arbitration_repeats,
             )
-            common_kinds = {
-                str(e.get("kind")).strip().lower()
-                for e in (contract.get("evidence") or [])
-                if isinstance(e, dict) and e.get("kind")
-            }
-            requires_source = bool(common_kinds & {"source", "code"})
+            requires_source = _contract_requires_source(contract)
             if dual["agreed"] and dual["status"] in {"PASS", "FAIL"}:
                 if _contract_requires_state(contract):
                     if not outcome.get("mechanized"):
@@ -1553,9 +1573,12 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 arbitration_repeats=arbitration_repeats,
             )
             if dual["agreed"] and dual["status"] in {"PASS", "FAIL"}:
-                final_status = dual["status"]
-                final_reasoning = dual["reasoning"][:1000]
-                final_reason = None
+                if dual["status"] == "PASS" and _contract_requires_source(atom.get("contract") or {}):
+                    final_reason = "unverified_source_half"
+                else:
+                    final_status = dual["status"]
+                    final_reasoning = dual["reasoning"][:1000]
+                    final_reason = None
             else:
                 final_reason = dual.get("unknown_reason") or "repeat_disagreement"
         report = {"atom_id": atom_id, "case_id": case_id, "status": final_status,

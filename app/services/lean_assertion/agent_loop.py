@@ -507,20 +507,59 @@ __all__ = ["Entry", "Ledger", "check_citations", "render_observation", "AGENT_SY
 # --------------------------------------------------------------------------------------------
 PREDICATE_JS = r"""
 ((expr) => {
-  const S = window.__arena_state;
-  if (!S || typeof S !== 'object') return {ok: false, err: 'the artifact exports no state'};
+  const rawS = window.__arena_state;
+  if (!rawS || typeof rawS !== 'object') return {ok: false, err: 'the artifact exports no state'};
+  // Clone exported state so a predicate can never mutate live game state (e.g. accidental
+  // assignment `S.phase = 'battle'`), and wrap recursively in a read-only Proxy to catch
+  // undefined nested property accesses (e.g. `S.player.hp` when the game exports `health`).
+  let cloned;
+  try {
+    cloned = typeof structuredClone === 'function' ? structuredClone(rawS) : JSON.parse(JSON.stringify(rawS));
+  } catch (e) {
+    try { cloned = JSON.parse(JSON.stringify(rawS)); }
+    catch (e2) { cloned = rawS; }
+  }
+  const missingPaths = new Set();
+  const wrap = (obj, prefix) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    return new Proxy(obj, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'symbol') return Reflect.get(target, prop, receiver);
+        const val = Reflect.get(target, prop, receiver);
+        const path = prefix ? (prefix + '.' + String(prop)) : String(prop);
+        if (val === undefined && !(prop in target)) {
+          missingPaths.add(path);
+          return undefined;
+        }
+        return (val && typeof val === 'object') ? wrap(val, path) : val;
+      },
+      set() {
+        throw new TypeError('predicate cannot mutate exported state');
+      },
+      defineProperty() {
+        throw new TypeError('predicate cannot mutate exported state');
+      },
+      deleteProperty() {
+        throw new TypeError('predicate cannot mutate exported state');
+      }
+    });
+  };
   let f;
-  try { f = new Function('S', 'return (' + expr + '\n);'); }
+  try { f = new Function('S', '"use strict"; return (' + expr + '\n);'); }
   catch (e) { return {ok: false, err: 'syntax: ' + String(e).slice(0, 200)}; }
   let v;
-  try { v = f(S); } catch (e) { return {ok: false, err: 'runtime: ' + String(e).slice(0, 200)}; }
-  // Boolean-ness is decided by JS, not by a `=== true` test: `S.phase = 'battle'` is a legitimate
-  // predicate, and the shared eval_expr.js shape reports it as false.
+  try { v = f(wrap(cloned, '')); }
+  catch (e) {
+    return {ok: false, err: 'runtime: ' + String(e).slice(0, 200),
+            missing_paths: [...missingPaths].slice(0, 10)};
+  }
+  // Boolean-ness is decided by JS, not by a `=== true` test: `S.phase === 'battle'` or
+  // `S.activeTargets.length` is a legitimate predicate, while assignment is blocked above.
   const type = v === null ? 'null' : typeof v;
   let raw;
   try { raw = (type === 'object') ? JSON.stringify(v).slice(0, 300) : String(v); }
   catch (e) { raw = 'unserialisable'; }
-  return {ok: true, truthy: !!v, type, raw};
+  return {ok: true, truthy: !!v, type, raw, missing_paths: [...missingPaths].slice(0, 10)};
 })
 """
 
@@ -577,6 +616,9 @@ def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr
         return "UNKNOWN", "predicate_returned_undefined"
     if absent:
         return "UNKNOWN", "state_field_missing: " + ", ".join(absent)
+    missing_paths = evaluation.get("missing_paths") or []
+    if not evaluation.get("truthy") and missing_paths:
+        return "UNKNOWN", "nested_state_field_missing: " + ", ".join(str(p) for p in missing_paths[:5])
     if not fields and not re.search(r"\bS\b", expr):
         return "UNKNOWN", "predicate_does_not_read_the_exported_state"
     if evaluation.get("truthy"):
@@ -1270,9 +1312,17 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             now = await _evaluate_predicate(page, expr)
                             needs_trigger = trigger_is_required(atom)
                             vacuity = await vacuity_probe(expr) if needs_trigger else None
+                            # Count only real, host-recorded input actions in the ledger (never a
+                            # failed/rejected transcript entry or an empty-key no-op).
                             input_performed = any(
-                                (t.get("action") or {}).get("tool") in {"keys", "hold", "burst", "click"}
-                                for t in transcript
+                                entry.kind == "action"
+                                and isinstance(entry.value, dict)
+                                and (
+                                    (bool(entry.value.get("keys")) and int(entry.value.get("frames") or 0) > 0)
+                                    or bool(entry.value.get("holding"))
+                                    or bool(entry.value.get("click"))
+                                )
+                                for entry in ledger.entries
                             )
                             goal_ok = None
                             if goal_state.get("expr"):
