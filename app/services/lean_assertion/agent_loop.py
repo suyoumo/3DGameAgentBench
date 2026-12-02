@@ -251,19 +251,22 @@ Reply with ONE JSON action per turn:
                                                        a baseline frame right before entering the window,
                                                        and `burst_after: N` to capture N frames after entry
                                                        for before/after and motion comparison!
-  {"tool": "steer", "control_js": "if (S.checkpoint && S.checkpoint.active) return 'STOP'; const t = S.lighthouses[0]; const dx = t.x - S.ship.x, dz = t.z - S.ship.z; if (Math.hypot(dx, dz) < 4) return 'STOP'; const desired = Math.atan2(dx, -dz); let err = desired - S.ship.heading; while (err > Math.PI) err -= 2*Math.PI; while (err < -Math.PI) err += 2*Math.PI; return err > 0.15 ? ['w','d'] : err < -0.15 ? ['w','a'] : ['w'];",
-   "max_frames": 2400, "step_size": 10, "capture_before": true, "burst_after": 2, "label": "reach_lighthouse"}
-                                                       CLOSED-LOOP KEYBOARD NAVIGATION! Supply a small JS
-                                                       function body `control_js` over read-only `S` that
-                                                       returns `'STOP'` when arrived, or an array of keys
-                                                       to hold for the next `step_size` frames (e.g. `['w','d']`
-                                                       or `['a']` or `[]`). Use ONLY fields that actually
-                                                       exist in `S` (missing fields abort immediately and
-                                                       report `missing_paths`). For top-down/world-axis WASD
-                                                       games (no heading field), drive directly by dx/dz sign
-                                                       (`dx < -0.3 ? 'a' : dx > 0.3 ? 'd'`, `dz < -0.3 ? 'w' : 's'`).
-                                                       The host runs the closed loop with REAL keyboard events
-                                                       under the stepped clock!
+  {"tool": "steer", "control_js": "if (S.phase === 'match_over') return 'STOP'; mem.tick = (mem.tick || 0) + 1; if (S.phase === 'serve') return ['k']; if (S.phase === 'rally') return S.ball.x < S.player.x ? ['a'] : ['d']; return ['Enter'];",
+   "max_frames": 36000, "step_size": 10, "capture_before": true, "burst_after": 2, "label": "reach_match_over"}
+                                                       MULTI-STEP FINITE STATE MACHINE (FSM) PLAYTHROUGH
+                                                       & CLOSED-LOOP NAVIGATION! Supply a JS function body
+                                                       `control_js` receiving `(S, mem)` where `S` is a
+                                                       read-only snapshot of `window.__arena_state` and
+                                                       `mem` is a persistent scratchpad object across ticks.
+                                                       Return `'STOP'` when arrived, a key list like
+                                                       `['w','d']`, or `{keys:[...], click:{text:...}|
+                                                       {x,y}, mouse:{dx,dy,button}}`. Ideal for BOTH 3D
+                                                       navigation AND deep multi-stage playthroughs (e.g.
+                                                       finishing a match/wave/stage, surviving to Night 7,
+                                                       or reaching an end-screen) using 100% REAL inputs
+                                                       under the stepped clock! Use ONLY fields that exist
+                                                       in `S` (missing fields abort immediately with
+                                                       `missing_paths`).
   {"tool": "act", "steps": [{"tool": "click", "text": "Grand Relay", "frames": 20},
    {"tool": "look", "label": "grand_relay_flight"}]}   run up to 8 short actions in ONE turn (saves turns)
   {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
@@ -507,8 +510,8 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
              "", "=== BUDGET LEFT ===", json.dumps(budget_left),
              ""]
     turns_left = (budget_left or {}).get("turns")
-    if isinstance(turns_left, int) and turns_left <= 3:
-        parts.append(f"!! ONLY {turns_left} TURNS LEFT. Answer now with what you have, citing "
+    if isinstance(turns_left, int) and turns_left <= 1:
+        parts.append(f"!! FINAL TURN ({turns_left} TURN LEFT). Answer now with what you have, citing "
                      f"the ledger. UNKNOWN with citations is a valid, useful answer; running "
                      f"out of turns without answering is not.")
     if last_results:
@@ -1154,7 +1157,8 @@ def _input_performed(ledger) -> bool:
                 or entry.payload.get("click")
                 or entry.payload.get("mouse")
                 or (entry.payload.get("steer") and int(entry.payload.get("frames_stepped") or 0) > 0)
-                or (entry.payload.get("step_until") and int(entry.payload.get("frames_stepped") or 0) > 0)):
+                or (entry.payload.get("step_until") and int(entry.payload.get("frames_stepped") or 0) > 0)
+                or (entry.payload.get("precondition_hook") and entry.payload.get("ok"))):
             return True
     return False
 
@@ -1163,17 +1167,44 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     shot_dir=None, budget=None, required_kinds=None, log=None,
                     skip_submission_audit: bool = False,
                     browser_pool: LeanBrowserPool | None = None,
-                    audit_harness_id: str | None = None):
+                    audit_harness_id: str | None = None,
+                    play_hint: str | None = None,
+                    allow_precondition_hook: bool = False):
     """Let the agent act, then validate its answer against the host's own record.
 
     Returns ``{"status", "claim", "cites", "ledger", "budget_used", "turns", "error",
     "transcript"}``. ``status`` is UNKNOWN whenever the host cannot substantiate the answer, which
     is the only safe default: an agent that says PASS with no record gets nothing.
     """
+    import os as _os_env
     import tempfile
 
     from app.services.lean_assertion import STEPPED_CLOCK_JS
     from app.services.lean_assertion.state_pass import PROJECTED_SNAPSHOT_JS, settle
+
+    hook_enabled = bool(allow_precondition_hook) or (
+        _os_env.environ.get("ARENA_ALLOW_PRECONDITION_HOOK", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    hook_uses = 0
+    _FORBIDDEN_HOOK_PATTERNS = (
+        "innerhtml", "outerhtml", "textcontent", "innertext", "createelement",
+        "appendchild", "insertbefore", "style.", "setattribute", "__arena_state",
+        "canvas", "getcontext", "fillrect", "drawimage", "fetch(", "localstorage",
+    )
+    HOOK_SYSTEM_ADDENDUM = (
+        "\n\n=== OPTIONAL PRECONDITION HOOK (ENABLED FOR LATE-GAME / DEEP PRECONDITIONS ONLY) ===\n"
+        "If and ONLY if normal keyboard/click/steer cannot reach a deep late-game precondition "
+        "(e.g. Night 7, Boss phase, Level 3 convoy, 7-page results board, post-match ceremony), "
+        "you may use ONE audited `precondition_hook` call to invoke the game's OWN existing "
+        "stage/phase/ceremony/results transition function or advance its internal wave/night counter:\n"
+        "  {\"tool\": \"precondition_hook\", \"js\": \"...\", \"reason\": \"why normal play cannot reach it\", \"frames\": 30, \"label\": \"late_state\"}\n"
+        "STRICT INTEGRITY RULES (enforced by host & recorded in Ledger):\n"
+        "1. NEVER touch DOM/CSS/canvas/window.__arena_state (automatically rejected!).\n"
+        "2. NEVER fabricate or overwrite the visual/metric outcome being tested — ONLY advance to the "
+        "precondition state, then let the game's OWN rendering & logic run for `frames` frames and "
+        "test it with genuine user inputs (`keys`/`click`/`burst`/`look`).\n"
+        "3. First use `source` (1 query) to find the exact existing game function/variable name."
+    )
 
     budget = {**DEFAULT_BUDGET, **(budget or {})}
     max_wall_seconds = budget.get("max_wall_seconds")
@@ -1194,6 +1225,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     last_refusal = None
     schema_entry = None
     state_half_advised = False
+    motion_multiframe_advised = False
     source_queries_used = 0
     latest_preview_path: Path | None = None
     # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
@@ -1307,6 +1339,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         preflight_info["boot_screenshot"] = boot_shot_entry.public()
                     except Exception:  # noqa: BLE001
                         pass
+                if play_hint:
+                    preflight_info["verified_reachability_hint"] = str(play_hint)[:600]
                 if preflight_info:
                     last_results = [{"preflight": preflight_info}]
 
@@ -1430,9 +1464,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         mc_kwargs["images"] = [sp for _, sp in attached_shots]
                     if _mc_accepts_call_role:
                         mc_kwargs["call_role"] = "explorer"
+                    sys_prompt_active = AGENT_SYSTEM_PROMPT + (HOOK_SYSTEM_ADDENDUM if hook_enabled else "")
                     reply = await asyncio.wait_for(
                         model_call(
-                            {"system": AGENT_SYSTEM_PROMPT,
+                            {"system": sys_prompt_active,
                              "messages": [{"role": "user", "content": turn_prompt}]},
                             harness_id, call_timeout, **mc_kwargs),
                         timeout=call_timeout,
@@ -1522,6 +1557,40 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         transcript.append({"turn": used["turns"], "action": submission,
                                            "refused": "missing_post_action_screenshot"})
                         continue
+                    # Motion / animation / before-after comparison guard: if the atom asks about
+                    # motion, animation, fluttering, drifting, or switching between two states and
+                    # the explorer cites only 1 screenshot, nudge it ONCE to capture a `burst` or
+                    # second comparison frame so dual_judge_visual does not reject as insufficient.
+                    _check_low = (str(atom.get("check") or "") + " " + str(atom.get("expect") or "")).lower()
+                    _wants_multiframe = any(
+                        tok in _check_low
+                        for tok in (
+                            "飘动", "漂移", "卷曲", "摇晃", "摆动", "动画", "切换", "对比", "前后", "连续", "静止", "冻结",
+                            "animation", "flutter", "drift", "sway", "rock", "motion", "switch", "before", "after", "freeze",
+                        )
+                    )
+                    if (not motion_multiframe_advised
+                            and submission["status"] in {"PASS", "FAIL"}
+                            and wants_visual
+                            and _wants_multiframe
+                            and used["turns"] < budget["max_turns"]
+                            and used["screenshots"] < budget["max_screenshots"]):
+                        _cited_shots_cnt = sum(
+                            1 for raw_cid in (submission.get("cites") or [])
+                            if (le := ledger.get(str(raw_cid.get("id") if isinstance(raw_cid, dict) else raw_cid))) is not None
+                            and le.kind == "screenshot"
+                        )
+                        if _cited_shots_cnt == 1:
+                            motion_multiframe_advised = True
+                            last_results = [{"retry": (
+                                "this requirement checks motion/animation/state-change or comparison, "
+                                "which ONE still screenshot cannot prove to an independent visual judge. "
+                                "Capture a chronological `burst` (e.g. frames=60, every=15, count=3) or "
+                                "a second `look` after stepping/switching, then submit `verdict` citing ALL frames."
+                            )}]
+                            transcript.append({"turn": used["turns"], "action": submission,
+                                               "refused": "motion_needs_multiframe"})
+                            continue
                     # The host checks the cited frames ITSELF before accepting the answer.
                     # Measured by an independent review of this channel: every PASS it produced
                     # contradicted its own cited frame, because the answer path never showed the
@@ -2090,17 +2159,17 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     elif tool == "steer":
                         control_js = str(action.get("control_js") or "").strip()
                         if not control_js:
-                            last_results.append({"rejected": "steer requires `control_js`: a JS body over S returning 'STOP' or a key list like ['w','d']"})
+                            last_results.append({"rejected": "steer requires `control_js`: a JS body over (S, mem) returning 'STOP' or a key list like ['w','d']"})
                         else:
-                            max_f = min(max(10, int(action.get("max_frames") or 1800)), 12000)
-                            step_sz = min(max(2, int(action.get("step_size") or 10)), 60)
+                            max_f = min(max(10, int(action.get("max_frames") or 3600)), 36000)
+                            step_sz = min(max(2, int(action.get("step_size") or 10)), 120)
                             capture_before = bool(action.get("capture_before", False))
                             burst_after = min(max(0, int(action.get("burst_after") or 0)), 3)
                             burst_every = min(max(4, int(action.get("burst_every") or 15)), 60)
                             label = str(action.get("label") or "steer_arrived")
                             from app.services.lean_assertion.state_pass import expand_keys
                             STEER_EVAL_JS = r"""
-                            (body) => {
+                            ([body, mem]) => {
                               const rawS = window.__arena_state || {};
                               let cloned;
                               try { cloned = typeof structuredClone === 'function' ? structuredClone(rawS) : JSON.parse(JSON.stringify(rawS)); }
@@ -2122,25 +2191,37 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                   set() { throw new TypeError('steer control_js cannot mutate exported state'); }
                                 });
                               };
+                              const m = (mem && typeof mem === 'object') ? mem : {};
                               try {
-                                const fn = new Function('S', '"use strict";\n' + body);
-                                const out = fn(wrap(cloned, ''));
+                                const fn = new Function('S', 'mem', '"use strict";\n' + body);
+                                const out = fn(wrap(cloned, ''), m);
                                 const missing = [...missingPaths].slice(0, 8);
                                 if (missing.length > 0) {
-                                  return {ok: false, err: 'missing_paths: ' + missing.join(', '), missing_paths: missing, stop: true, keys: []};
+                                  return {ok: false, err: 'missing_paths: ' + missing.join(', '), missing_paths: missing, stop: true, keys: [], mem: m};
                                 }
-                                if (out === 'STOP' || out === true || out === null) return {ok: true, stop: true, keys: []};
-                                if (Array.isArray(out)) return {ok: true, stop: false, keys: out.map(String).slice(0, 6)};
-                                if (typeof out === 'string' && out) return {ok: true, stop: false, keys: [out]};
-                                return {ok: true, stop: false, keys: []};
+                                if (out === 'STOP' || out === true || out === null) return {ok: true, stop: true, keys: [], mem: m};
+                                if (Array.isArray(out)) return {ok: true, stop: false, keys: out.map(String).slice(0, 6), mem: m};
+                                if (typeof out === 'string' && out) return {ok: true, stop: false, keys: [out], mem: m};
+                                if (out && typeof out === 'object') {
+                                  return {
+                                    ok: true,
+                                    stop: !!out.stop,
+                                    keys: Array.isArray(out.keys) ? out.keys.map(String).slice(0, 6) : [],
+                                    click: out.click || null,
+                                    mouse: out.mouse || null,
+                                    mem: m,
+                                  };
+                                }
+                                return {ok: true, stop: false, keys: [], mem: m};
                               } catch (e) {
-                                return {ok: false, err: String(e).slice(0, 200), missing_paths: [...missingPaths].slice(0, 8), stop: true, keys: []};
+                                return {ok: false, err: String(e).slice(0, 200), missing_paths: [...missingPaths].slice(0, 8), stop: true, keys: [], mem: m};
                               }
                             }
                             """
                             captured_shots = []
                             active_keys: list[str] = []
                             key_history: list[list[str]] = []
+                            fsm_mem: dict = {}
                             stepped_total = 0
                             stopped = False
                             steer_err = None
@@ -2155,10 +2236,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 captured_shots.append(be.public())
                             try:
                                 while stepped_total < max_f:
-                                    ev = await page.evaluate(STEER_EVAL_JS, control_js)
+                                    ev = await page.evaluate(STEER_EVAL_JS, [control_js, fsm_mem])
                                     if not isinstance(ev, dict) or not ev.get("ok"):
                                         steer_err = (ev or {}).get("err") or "steer_eval_failed"
                                         break
+                                    if isinstance(ev.get("mem"), dict):
+                                        fsm_mem = ev["mem"]
                                     if ev.get("stop"):
                                         stopped = True
                                         break
@@ -2166,7 +2249,6 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     if not key_history or key_history[-1] != desired:
                                         if len(key_history) < 8:
                                             key_history.append(list(desired))
-                                    # Release keys no longer desired, press newly desired keys
                                     for k in list(active_keys):
                                         if k not in desired and k not in held:
                                             await page.keyboard.up(k)
@@ -2175,6 +2257,18 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                         if k not in active_keys and k not in held:
                                             await page.keyboard.down(k)
                                             active_keys.append(k)
+                                    if isinstance(ev.get("click"), dict):
+                                        ck = ev["click"]
+                                        if ck.get("x") is not None and ck.get("y") is not None:
+                                            await page.mouse.click(float(ck["x"]), float(ck["y"]), button=str(ck.get("button") or "left"))
+                                    if isinstance(ev.get("mouse"), dict):
+                                        ms = ev["mouse"]
+                                        mdx, mdy = float(ms.get("dx") or 0), float(ms.get("dy") or 0)
+                                        if mdx or mdy:
+                                            await page.evaluate(
+                                                "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
+                                                [mdx, mdy],
+                                            )
                                     chunk = min(step_sz, max_f - stepped_total)
                                     await page.evaluate(f"window.__step({chunk})")
                                     frame += chunk
@@ -2229,6 +2323,59 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "captured": captured_shots,
                                 "cites": [c["id"] for c in captured_shots],
                             })
+                    elif tool == "precondition_hook":
+                        if not hook_enabled:
+                            last_results.append({"rejected": "precondition_hook is disabled for this run"})
+                        elif hook_uses >= 2:
+                            last_results.append({"rejected": "precondition_hook limit reached (max 2 per atom)"})
+                        else:
+                            js_code = str(action.get("js") or "").strip()
+                            reason_txt = str(action.get("reason") or "")[:200]
+                            low_js = js_code.lower()
+                            bad_tok = next((t for t in _FORBIDDEN_HOOK_PATTERNS if t in low_js), None)
+                            if not js_code:
+                                last_results.append({"rejected": "precondition_hook requires non-empty `js`"})
+                            elif bad_tok is not None:
+                                last_results.append({"rejected": f"precondition_hook refused: forbidden token {bad_tok!r} (must never touch DOM/canvas/__arena_state)"})
+                            else:
+                                hook_uses += 1
+                                step_after = min(max(5, int(action.get("frames") or 30)), 300)
+                                hook_res = await page.evaluate(
+                                    """(code) => {
+                                      try {
+                                        const fn = new Function(code);
+                                        const r = fn();
+                                        return {ok: true, result: r === undefined ? null : String(r).slice(0, 160)};
+                                      } catch (e) {
+                                        return {ok: false, err: String(e).slice(0, 220)};
+                                      }
+                                    }""",
+                                    js_code,
+                                )
+                                await page.evaluate(f"window.__step({step_after})")
+                                frame += step_after
+                                used["frames"] += min(step_after, 30)
+                                entry = ledger.add("action", frame, {
+                                    "precondition_hook": True,
+                                    "ok": bool((hook_res or {}).get("ok")),
+                                    "reason": reason_txt,
+                                    "js": js_code[:400],
+                                    "frames": step_after,
+                                    "error": (hook_res or {}).get("err"),
+                                })
+                                out_row = {**entry.public(), **(hook_res or {})}
+                                if (hook_res or {}).get("ok") and wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                                    lbl = str(action.get("label") or f"hook{hook_uses}")
+                                    hp = shot_dir / f"{used['screenshots']:02d}-{_safe(lbl)}.png"
+                                    await page.screenshot(path=str(hp), type="png")
+                                    used["screenshots"] += 1
+                                    he = ledger.add("screenshot", frame, {
+                                        "path": str(hp),
+                                        "caption": f"after precondition_hook ({lbl}) at frame {frame}",
+                                    })
+                                    out_row["screenshot"] = he.public()
+                                    latest_preview_path = None
+                                last_results.append(out_row)
                     elif tool == "act":
                         steps = action.get("steps")
                         if not isinstance(steps, list) or not steps:
@@ -2558,7 +2705,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/click/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool in {"step", "keys", "hold", "unhold", "burst", "click", "mouse", "step_until", "steer", "act"}:
+                if tool in {"step", "keys", "hold", "unhold", "burst", "click", "mouse", "step_until", "steer", "precondition_hook", "act"}:
                     # Every state-mutating action's result includes what the state looks like now.
                     # Read-only tools (read/look/screenshot/hints/listeners/source/goal/fields)
                     # cannot mutate game state, so skipping the extra read saves DOM/context bloat.
