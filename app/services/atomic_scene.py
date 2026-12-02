@@ -2024,6 +2024,8 @@ def parent_row(criterion, parts):
             # either field gets the answer it got before the extraction.
             "decided_by_required_failure": (
                 any(p.get("score_status", p["status"]) == "FAIL" for p in required_cases)
+                and not adapter_blocked
+                and not any(p.get("score_status", p["status"]) == "BLOCKED_ADAPTER" for p in parts)
                 and not any(p["atom_id"] is None for p in parts)
                 and not any(p.get("unknown_reason") in _UNJUDGED_GAP_REASONS for p in parts)),
             "unresolved_requirement_count": sum(p["atom_id"] is None for p in parts),

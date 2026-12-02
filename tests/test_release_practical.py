@@ -357,7 +357,12 @@ def test_prerequisite_quarantine_propagates_without_touching_independent_fail(tm
     report = evaluate(data, base_dir=tmp_path)
     assert report["status"] == "READY" and report["result_status"] == "COMPLETED"
     assert report["usable_signal"] is True and report["candidate_score"] == 0
-    assert report["formal_ranking"] is True
+    if root_cause == "flip":
+        # Unarbitrated 2-slot repeat flip withholds formal_ranking until arbitrated (Plan 1).
+        assert report["formal_ranking"] is False
+        assert report["formal_ranking_reason"] == "repeatability_unverified"
+    else:
+        assert report["formal_ranking"] is True
     checkpoint = report["verified_checkpoints"][0]
     excluded = {(row["atom_id"], row["case_id"]): row for row in checkpoint["score_exclusions"]}
     for case in ("case-1", "case-2"):

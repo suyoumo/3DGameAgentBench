@@ -275,7 +275,7 @@ def test_failed_and_skipped_parents_are_listed_and_contribute_nothing():
     assert {key.split("/attempt-")[0] for key in merged["judgment_archive_sha256"]} == {"parents/001", "parents/004"}
     assert merged["plan_sha256"] == canonical_hash({"C5#R01": sha("C5#R01 plan"), "C5#R07": sha("C5#R07 plan")})
     assert merged["runtime_sha256"] == canonical_hash({"C5#R01": sha("C5#R01 runtime"), "C5#R07": sha("C5#R07 runtime")})
-    assert merged["base_judge_prompt_sha256"] == canonical_hash({cid: sha("atomic judge prompt") for cid in ("C5#R01", "C5#R07")})
+    assert merged["base_judge_prompt_sha256"] == sha("atomic judge prompt")
     assert merged["judgment_attempts"] == 8 and merged["independent_judgments"] == 2
     assert merged["reviewed_at"] == "2026-11-25T14:06:00.000000+00:00"
 

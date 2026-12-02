@@ -190,11 +190,13 @@ def anthropic_stream_envelope(raw):
         data_lines.clear()
         if payload_bytes.strip() == b"[DONE]":
             return
+        _require(not saw_stop, "unexpected event after Anthropic message_stop")
         event = json.loads(payload_bytes)
         _require(isinstance(event, dict) and event.get("type") != "error" and not event.get("error"),
                  "invalid Anthropic stream event")
         etype = event.get("type")
         if etype == "message_start":
+            _require(not saw_start, "duplicate Anthropic message_start")
             msg = event.get("message")
             _require(isinstance(msg, dict), "invalid Anthropic message_start")
             saw_start = True
@@ -295,7 +297,9 @@ def _verify_capacity_check(path, process, payload, request):
         "capacity input differs from generation")
     _require(len(request) <= MINIMAX_MAX_BODY_BYTES and all(
         len(base64.b64decode(block["source"]["data"], validate=True)) <= MINIMAX_MAX_IMAGE_BYTES
-        for block in payload["messages"][0]["content"][1:]), "capacity transport bytes exceed limits")
+        for block in payload["messages"][0]["content"]
+        if isinstance(block, dict) and block.get("type") == "image"
+    ), "capacity transport bytes exceed limits")
     _require(record.get("context_tokens") == MINIMAX_CONTEXT_TOKENS
              and record.get("output_reserve_tokens") == max(MINIMAX_OUTPUT_RESERVE, payload["max_tokens"]),
              "capacity output reserve mismatch")

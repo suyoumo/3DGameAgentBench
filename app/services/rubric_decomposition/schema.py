@@ -24,7 +24,7 @@ class HumanRubric(Strict):
     @classmethod
     def _reject_bool_weight(cls, value):
         if isinstance(value, bool):
-            raise ValueError("weight must be numeric, not bool")
+            raise ValueError("weight must be numeric, not boolean")
         return value
 
 
@@ -222,7 +222,7 @@ class RubricBreakdown(Strict):
     @classmethod
     def _reject_bool_weight(cls, value):
         if isinstance(value, bool):
-            raise ValueError("weight must be numeric, not bool")
+            raise ValueError("weight must be numeric, not boolean")
         return value
 
     @model_validator(mode="after")

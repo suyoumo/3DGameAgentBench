@@ -3264,6 +3264,9 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             judge_prompt += SHARED_TRIGGER_SCOPE_RULES
         if atomic_mode and policy_settings(evaluation_policy)["judging_clauses"] == "parent_anchored":
             judge_prompt += PARENT_ANCHORED_JUDGING_RULES
+    # Hash the policy-scoped static prompt template BEFORE appending per-run review/recovery/clock data,
+    # so runs under the same protocol & template share one base_judge_prompt_sha256 on the leaderboard.
+    base_judge_prompt_sha256 = hashlib.sha256(judge_prompt.encode()).hexdigest()
     blocked_cases = []
     if atomic_mode and rubric_specification.get("assurance_mode") == "advisory_audit":
         if (work / "blocked-adapter.json").is_file():
@@ -3628,7 +3631,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                     judgment_attempts=judgment_number,
                     repeatability_verified=_repeatability_verified(repeat_summary),
                     repeat_summary=repeat_summary, repeat_slots=slots,
-                    base_judge_prompt_sha256=hashlib.sha256(judge_prompt.encode()).hexdigest(),
+                    base_judge_prompt_sha256=base_judge_prompt_sha256,
                     score_use="diagnostic", formal_ranking=False)
     metadata["judgment_archive_sha256"] = {
         p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -3897,9 +3900,14 @@ def _slots_disagree(accepted, *, checked_slots=None) -> bool:
         out = {}
         for parent in slot_results or []:
             for diag in (parent.get("diagnostics") or []) if isinstance(parent, dict) else []:
-                if (isinstance(diag, dict) and diag.get("atom_id") is not None
-                        and diag.get("unknown_reason") == "host_validation_rejected"):
+                if not isinstance(diag, dict) or diag.get("atom_id") is None:
+                    continue
+                if diag.get("unknown_reason") == "host_validation_rejected":
                     out[(diag.get("scenario_id"), diag.get("atom_id"), diag.get("case_id"))] = "HOST_REJECTED"
+                for seg in diag.get("segments") or []:
+                    if (isinstance(seg, dict) and seg.get("scenario_id")
+                            and seg.get("unknown_reason") == "host_validation_rejected"):
+                        out[(seg["scenario_id"], diag.get("atom_id"), diag.get("case_id"))] = "HOST_REJECTED"
         return out
 
     iso0 = isolated_map(checked_slots[0]) if checked_slots and len(checked_slots) >= 2 else {}

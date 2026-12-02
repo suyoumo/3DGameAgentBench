@@ -376,7 +376,15 @@ async def get_leaderboard(
             continue
         metrics = run.metrics_json or {}
         is_scene = bool(metrics.get("scoring_mode") == "scene_harness" or metrics.get("scene_evidence"))
-        if scoring_protocol == "scene_harness" and not is_scene:
+        # Pre-judging generation failures/cancellations have no scoring_mode yet; keep them eligible
+        # for re-attachment to their model's scored cohort under scoring_protocol="scene_harness".
+        is_unstamped_gen_failure = (
+            run.status in {"failed", "cancelled"}
+            and not is_scene
+            and not metrics.get("scoring_mode")
+            and not metrics.get("scoring")
+        )
+        if scoring_protocol == "scene_harness" and not is_scene and not is_unstamped_gen_failure:
             excluded_protocol_runs += 1
             continue
         if scoring_protocol == "legacy" and is_scene:
@@ -384,22 +392,7 @@ async def get_leaderboard(
             continue
         hid, variant_name, generation_config = _run_variant(run)
         gen_key = _gen_variant_key(run.model, generation_config)
-        has_eval_identity = (hid != run.model and hid != gen_key and (
-            metrics.get("evaluator_sha256") or metrics.get("evaluator_code_sha256")
-            or (metrics.get("scoring") or {}).get("evaluator_sha256")
-            or (metrics.get("scene_evidence") or {}).get("evaluator_sha256")
-            or (metrics.get("scene_evidence") or {}).get("evaluator_code_sha256")
-            or metrics.get("evaluation_policy") or (metrics.get("scoring") or {}).get("evaluation_policy")
-            or (metrics.get("scene_evidence") or {}).get("evaluation_policy")
-            or metrics.get("judge_harness") or (metrics.get("scoring") or {}).get("judge_harness")
-            or (metrics.get("scene_evidence") or {}).get("judge_harness")
-            or metrics.get("judge_model") or (metrics.get("scoring") or {}).get("judge_model")
-            or (metrics.get("scene_evidence") or {}).get("judge_model")
-            or metrics.get("base_judge_prompt_sha256") or (metrics.get("scene_evidence") or {}).get("base_judge_prompt_sha256")
-            or metrics.get("reasoning_effort") or (metrics.get("scene_evidence") or {}).get("reasoning_effort")
-            or metrics.get("judge_transport") or (metrics.get("scene_evidence") or {}).get("judge_transport")
-            or metrics.get("grading_policy") or (metrics.get("scoring") or {}).get("grading_policy")
-        ))
+        has_eval_identity = (hid != run.model and hid != gen_key)
         item_key = _item_key(task)
         if run.status in {"failed", "cancelled"} and not has_eval_identity:
             pending_gen_outcomes[gen_key].append((run.status, item_key))
@@ -486,7 +479,14 @@ async def get_leaderboard(
         if run.status != STATUS_COMPLETED or run.score is None:
             continue
 
+        import math as _math
+        if isinstance(run.score, bool) or not isinstance(run.score, (int, float)):
+            s["unjudged_count"] += 1
+            continue
         run_score = float(run.score)
+        if not _math.isfinite(run_score) or not (0.0 <= run_score <= 1.0):
+            s["unjudged_count"] += 1
+            continue
         run_lower = run_score
         run_upper = run_score
         run_unknown_ratio = 0.0
@@ -599,7 +599,10 @@ async def get_leaderboard(
         item_unknowns = [_mean(unknown_ratio_matrix[hid][k]) for k in item_keys]
         all_items_exact = bool(n_items) and all(all(exact_matrix[hid][k]) for k in item_keys)
 
-        failed_n = s["failed_count"]
+        # Deduplicate failed items against completed items so retrying a failed item doesn't double-count.
+        scored_set = set(item_keys)
+        distinct_failed_only = failed_items_by_hid[hid] - scored_set
+        failed_n = len(distinct_failed_only)
         attempted = n_items + failed_n
         completion_rate = round(n_items / attempted, 3) if attempted else None
         avg_score = round(_mean(item_scores), 3) if n_items else None
@@ -705,8 +708,10 @@ async def get_leaderboard(
             mean_h = _mean([_mean(matrix[h][k]) for k in shared])
             lower_h = _mean([_mean([pair[0] for pair in bounds_matrix[h][k]]) for k in shared])
             upper_h = _mean([_mean([pair[1] for pair in bounds_matrix[h][k]]) for k in shared])
-            paired_failed = len(failed_items_by_hid[h] & paired_attempted)
-            paired_completed = len(set(matrix[h]) & paired_attempted)
+            paired_completed_set = set(matrix[h]) & paired_attempted
+            paired_failed_set = (failed_items_by_hid[h] - set(matrix[h])) & paired_attempted
+            paired_failed = len(paired_failed_set)
+            paired_completed = len(paired_completed_set)
             paired_total = paired_completed + paired_failed
             paired_comp = round(paired_completed / paired_total, 3) if paired_total else None
             ranking_rows.append({

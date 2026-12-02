@@ -13,6 +13,16 @@ GRADING_POLICY = "pass_only_unknown_zero"
 FORMAL_RANKING_MIN_COVERAGE = 0.80
 
 
+def _is_finite_unit(value) -> bool:
+    import math
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+        and 0.0 <= float(value) <= 1.0
+    )
+
+
 def scene_ranking_eligibility(
     scoring: dict | None,
     *,
@@ -36,10 +46,22 @@ def scene_ranking_eligibility(
         lower = scoring.get("score")
     if upper is None and exact:
         upper = scoring.get("score")
+    raw_score = scoring.get("score")
+    if raw_score is not None and not _is_finite_unit(raw_score):
+        return False, "invalid_score_bounds", {}
+    if lower is not None and not _is_finite_unit(lower):
+        return False, "invalid_score_bounds", {}
+    if upper is not None and not _is_finite_unit(upper):
+        return False, "invalid_score_bounds", {}
+    if lower is not None and upper is not None and float(lower) > float(upper) + 1e-9:
+        return False, "invalid_score_bounds", {}
     combined_track = (scoring.get("score_tracks") or {}).get("combined") or {}
     if "weight_coverage" in combined_track and combined_track["weight_coverage"] is not None:
-        weight_cov = float(combined_track["weight_coverage"])
-    elif isinstance(lower, (int, float)) and isinstance(upper, (int, float)):
+        raw_cov = combined_track["weight_coverage"]
+        if not _is_finite_unit(raw_cov):
+            return False, "invalid_score_bounds", {}
+        weight_cov = float(raw_cov)
+    elif lower is not None and upper is not None:
         weight_cov = max(0.0, min(1.0, 1.0 - max(0.0, float(upper) - float(lower))))
     elif exact:
         weight_cov = 1.0
@@ -47,8 +69,8 @@ def scene_ranking_eligibility(
         weight_cov = 0.0
     unknown_ratio = max(0.0, min(1.0, 1.0 - weight_cov))
     info = {
-        "score_lower": lower,
-        "score_upper": upper,
+        "score_lower": float(lower) if lower is not None else None,
+        "score_upper": float(upper) if upper is not None else None,
         "score_exact": exact,
         "weight_coverage": round(weight_cov, 6),
         "unknown_weight_ratio": round(unknown_ratio, 6),
@@ -58,7 +80,7 @@ def scene_ranking_eligibility(
         return False, "score_unavailable", info
     if exact:
         bounds_inconsistent = (
-            isinstance(lower, (int, float)) and isinstance(upper, (int, float))
+            lower is not None and upper is not None
             and abs(float(upper) - float(lower)) > 1e-9
         )
         if bounds_inconsistent or weight_cov + 1e-9 < min_coverage:

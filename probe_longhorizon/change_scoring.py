@@ -79,7 +79,20 @@ def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
     unverified_reg = bool(regression_ids) and reg is None
     unverified_absence = False
     if absence_results:
-        decided_abs = [a for a in absence_results if a.get("verdict") in {"PASS", "FAIL"}]
+        # Deduplicate by assertion_id (last wins) so duplicate entries cannot skew rem.
+        deduped_abs: list[dict] = []
+        seen_abs: dict[str, int] = {}
+        for a in absence_results:
+            aid = a.get("assertion_id")
+            if aid is not None:
+                if aid in seen_abs:
+                    deduped_abs[seen_abs[aid]] = a
+                else:
+                    seen_abs[aid] = len(deduped_abs)
+                    deduped_abs.append(a)
+            else:
+                deduped_abs.append(a)
+        decided_abs = [a for a in deduped_abs if a.get("verdict") in {"PASS", "FAIL"}]
         if decided_abs:
             rem = sum(1 for a in decided_abs if a.get("verdict") == "PASS") / len(decided_abs)
         else:

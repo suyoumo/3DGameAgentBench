@@ -196,8 +196,9 @@ def _verify_provider_judgment(directory, files, process_path, process, accepted,
              "raw judge invocation lacks endpoint identity")
     settings = {key: value for key, value in request.items() if key != "messages"}
     system_messages = [
-        m.get("content") for m in (request.get("messages") or [])
-        if isinstance(m, dict) and m.get("role") == "system"
+        {"role": m.get("role"), "content": m.get("content")}
+        for m in (request.get("messages") or [])
+        if isinstance(m, dict) and m.get("role") in {"system", "developer"}
     ]
     if system_messages:
         settings["system_messages"] = system_messages
@@ -249,8 +250,12 @@ def _verify_transformed_wire_images(directory: Path, verified: dict, process: di
                  f"archived screenshot hash mismatch for transformed wire image: {rel_name}")
         try:
             with _PILImage.open(_io.BytesIO(archived_bytes)) as orig_im, _PILImage.open(_io.BytesIO(wire_bytes)) as wire_im:
-                orig_rgb = orig_im.convert("RGB").resize((16, 16), _PILImage.Resampling.BILINEAR)
-                wire_rgb = wire_im.convert("RGB").resize((16, 16), _PILImage.Resampling.BILINEAR)
+                # Compare at the wire image's actual resolution (capped at 128x128) using BOX/LANCZOS
+                # so high-frequency patterns (e.g. checkerboards) cannot alias to identical 16x16 means.
+                cmp_w = max(16, min(128, wire_im.width, orig_im.width))
+                cmp_h = max(16, min(128, wire_im.height, orig_im.height))
+                orig_rgb = orig_im.convert("RGB").resize((cmp_w, cmp_h), _PILImage.Resampling.LANCZOS)
+                wire_rgb = wire_im.convert("RGB").resize((cmp_w, cmp_h), _PILImage.Resampling.LANCZOS)
                 orig_raw = orig_rgb.tobytes()
                 wire_raw = wire_rgb.tobytes()
                 mad = sum(abs(a - b) for a, b in zip(orig_raw, wire_raw)) / len(orig_raw)
@@ -297,14 +302,14 @@ def _repeat_number(repeat, process, verified, checks, planned_indices, read, fil
     """Recover canonical case order from production jobs, not descriptor arrival order."""
     name = process.get("name", "")
     if "case_keys" not in repeat:
-        match = re.fullmatch(r"judgment-(\d{4,})-r([12])-a[1-9]\d*", name)
+        match = re.fullmatch(r"judgment-(\d{4,})-r([1-9]\d*)-a[1-9]\d*", name)
         if match:
             _require(len(checks) == 1 and planned_indices.get(next(iter(checks))) == int(match[1]),
                      "single judge repeat differs from its planned case")
             return int(match[2])
         return None
 
-    match = re.fullmatch(r"judgment-(g\d{4,}-r([12]))-a[1-9]\d*", name)
+    match = re.fullmatch(r"judgment-(g\d{4,}-r([1-9]\d*))-a[1-9]\d*", name)
     if not match:
         return None  # Manually archived batches predate reservations and keep descriptor order.
     number = int(match[2])
@@ -451,9 +456,18 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
     game_hashes = {name.removeprefix("game/"): digest for name, digest in files.items()
                    if name.startswith("game/")}
     if game_hashes:
-        if "interventions.json" not in files and not plan.insertions:
+        has_declared_interventions = bool(plan.insertions)
+        if "interventions.json" in files:
+            interventions_data = read("interventions.json", (dict, list))
+            if isinstance(interventions_data, list):
+                has_declared_interventions = has_declared_interventions or bool(interventions_data)
+            elif isinstance(interventions_data, dict):
+                has_declared_interventions = has_declared_interventions or any(
+                    bool(v) for v in interventions_data.values()
+                )
+        if not has_declared_interventions:
             _require(game_hashes == source_hashes,
-                     "archived game/ differs from source/ without declared plan insertions or interventions.json")
+                     "archived game/ differs from source/ without declared plan insertions or non-empty interventions.json")
     result = read("result.json")
     if isinstance(result.get("game_sha256"), dict) and game_hashes:
         _require(result["game_sha256"] == game_hashes, "result game_sha256 differs from archived game/")
@@ -586,10 +600,12 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             response_key = ("provider_response", process["endpoint_sha256"], process["model"], response_id)
             _require(response_key not in seen_judgments, "reused provider response cannot count as an independent judgment")
             seen_judgments.add(response_key)
-        elif verified.get("api_request", {}).get("stream") is True and process.get("response_sha256"):
-            # Streamed responses lacking a provider id must still have distinct wire digests across slots.
-            wire_key = ("stream_wire", process["endpoint_sha256"], process["model"], process["response_sha256"])
-            _require(wire_key not in seen_judgments, "reused streamed wire response cannot count as an independent judgment")
+        else:
+            # Responses lacking a provider id (streamed or non-streamed) must still carry a distinct
+            # canonical envelope digest across slots so SSE comment padding or wire replay cannot cheat.
+            envelope_digest = canonical_hash(verified["api_response"])
+            wire_key = ("envelope_replay", process["endpoint_sha256"], process["model"], envelope_digest)
+            _require(wire_key not in seen_judgments, "reused provider response cannot count as an independent judgment")
             seen_judgments.add(wire_key)
         # Verify transformed (resized/reencoded) wire images actually match their archived screenshots
         _verify_transformed_wire_images(directory, verified, process)
@@ -680,24 +696,28 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
             consensus[key] = values[0]
             winning_original = originals[0][1]
         elif len(values) >= 3:
-            # 3rd-slot tie-break arbitration: accept strict majority (e.g. [PASS, FAIL, PASS] -> PASS)
+            # 3rd-slot tie-break arbitration: accept strict majority (PASS, FAIL, or UNKNOWN)
             # matching scene_repeat._majority(), while 2-slot splits remain UNKNOWN/repeat_disagreement.
-            decisive_counts: dict[str, int] = {}
+            counts: dict[str, int] = {}
             for v in values:
-                if v in {"PASS", "FAIL"}:
-                    decisive_counts[v] = decisive_counts.get(v, 0) + 1
-            maj = next((v for v, c in decisive_counts.items() if c * 2 > len(values)), None)
+                if v in {"PASS", "FAIL", "UNKNOWN"}:
+                    counts[v] = counts.get(v, 0) + 1
+            maj = next((v for v, c in counts.items() if c * 2 > len(values)), None)
             consensus[key] = maj or "UNKNOWN"
             winning_original = (
                 next(chk for _, chk in originals if chk["status"] == maj)
                 if maj is not None else originals[0][1]
             )
+            arbitrated_majority = maj is not None
         else:
             consensus[key] = "UNKNOWN"
             winning_original = originals[0][1]
+            arbitrated_majority = False
+        if stable:
+            arbitrated_majority = False
         _require(consensus[key] == diagnostics[key]["status"], f"{key}: published verdict differs from repeats")
         diagnostic = diagnostics[key]
-        if consensus[key] == "UNKNOWN" and not stable and diagnostic["evidence_refs"] == []:
+        if consensus[key] == "UNKNOWN" and not stable and not arbitrated_majority and diagnostic["evidence_refs"] == []:
             # Production fusion clears single-vote evidence after a verified disagreement.
             # Every original vote and reference has still passed the checks above.
             _require(diagnostic.get("unknown_reason") == "repeat_disagreement",
@@ -718,8 +738,9 @@ def _verify_run(run, base, spec, selected, routes, model=None, *, seen_judgments
                              "processing_completed": True, "judgment_completed": True,
                              "verdict": consensus[key], "repeats": len(values), "verdicts": values,
                              "prerequisites": [{"atom_id": aid, "case_id": case} for aid, case in prerequisites[key]],
-                             "stable": stable, "unknown_reason": (
-                                 "repeat_disagreement" if not stable else diagnostics[key].get("unknown_reason"))})
+                             "stable": stable, "arbitrated": arbitrated_majority, "unknown_reason": (
+                                 "repeat_disagreement" if (not stable and not arbitrated_majority)
+                                 else diagnostics[key].get("unknown_reason"))})
     for key in dispositions:
         route = routes[key[0]]
         consensus[key] = "UNKNOWN"

@@ -127,6 +127,12 @@ def merge_evidence(specification, parts, *, source_hashes, harness_id, progress_
     # exactly as they make a round-level evaluation partial; failed and skipped parents ran nothing.
     complete = all(part["status"] == "completed" for part in parts)
     spec_sha256 = specification_hash(specification)
+    prompt_hashes = {evidence["base_judge_prompt_sha256"] for _, evidence in done
+                     if isinstance(evidence.get("base_judge_prompt_sha256"), str) and evidence["base_judge_prompt_sha256"]}
+    merged_base_prompt_sha = (
+        next(iter(prompt_hashes)) if len(prompt_hashes) == 1
+        else canonical_hash({entry["criterion_id"]: entry["base_judge_prompt_sha256"] for entry, _ in done})
+    )
     return {
         "directory": DIRECTORY,
         # One per-parent evaluation per call; each parent's own attempt number is in `parents`.
@@ -142,8 +148,7 @@ def merge_evidence(specification, parts, *, source_hashes, harness_id, progress_
         "repeatability_verified": _parent_repeatability_verified(repeat_summary),
         "repeat_summary": repeat_summary,
         "repeat_slots": slots,
-        "base_judge_prompt_sha256": canonical_hash(
-            {entry["criterion_id"]: entry["base_judge_prompt_sha256"] for entry, _ in done}),
+        "base_judge_prompt_sha256": merged_base_prompt_sha,
         "score_use": shared["score_use"],
         "formal_ranking": shared["formal_ranking"],
         "judgment_archive_sha256": {f"{entry['attempt_directory']}/{name}": digest for entry, evidence in done

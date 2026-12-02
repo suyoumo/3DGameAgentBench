@@ -79,7 +79,7 @@ def repeatability_verified(repeat_summary: dict | None) -> bool:
     return all(
         isinstance(c, dict)
         and c.get("judgments_completed") is True
-        and (c.get("all_state_agreement") is True or c.get("majority") in {"PASS", "FAIL"})
+        and (c.get("all_state_agreement") is True or c.get("majority") in {"PASS", "FAIL", "UNKNOWN"})
         for c in cases
     )
 
@@ -223,6 +223,8 @@ def fusion_repeat_judgments(plan, accepted, criteria, specification, runtime, wo
                 "atom_id": atom_id, "case_id": case_id,
                 "status": fuse_segment_statuses(part["status"] for part in parts),
                 "judgment_completed": all(_is_completed_check(part) for part in parts),
+                **({"unknown_reason": "host_validation_rejected"}
+                   if any(part.get("unknown_reason") == "host_validation_rejected" for part in parts) else {}),
                 "segments": [{"scenario_id": sid, **deepcopy(part)} for sid, part in zip(scenes, parts)]})
         rows = _repeat_rows(raw, attempts)
         summary = summarize_repeats(rows, expected_repeats=expected)

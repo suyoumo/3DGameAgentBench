@@ -274,7 +274,12 @@ def score_run(criteria: list[dict], results: list[dict], *,
                 if (row.get("decided_by_required_failure")
                         and row.get("evidence_type") == evaluator
                         and row.get("passed") is False
-                        and not row.get("unresolved_requirement_count")):
+                        and not row.get("unresolved_requirement_count")
+                        and not any(
+                            part.get("unknown_reason") == "unresolved_specification"
+                            or part.get("score_status", part.get("status")) == "BLOCKED_ADAPTER"
+                            for part in row.get("diagnostics", [])
+                        )):
                     return True
                 if "required_case_count" in row or "completed_case_count" in row:
                     required, completed = row.get("required_case_count"), row.get("completed_case_count")

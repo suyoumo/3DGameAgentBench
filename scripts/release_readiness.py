@@ -367,7 +367,24 @@ def _evaluate_practical(document, sota_model, base_dir):
         row["score_exact"] or _row_weight_coverage(row) + 1e-9 >= FORMAL_RANKING_MIN_COVERAGE
         for row in verified["checkpoints"]
     )
-    formal_ranking = bool(full_available and full_coverage_ok)
+    def _case_repeatability_ok(case: dict) -> bool:
+        if not case.get("judgment_completed"):
+            return True
+        if case.get("stable") is True:
+            return True
+        verdicts = case.get("verdicts") or []
+        if len(verdicts) >= 3:
+            for v in ("PASS", "FAIL", "UNKNOWN"):
+                if verdicts.count(v) * 2 > len(verdicts):
+                    return True
+        return False
+
+    full_repeatability_ok = bool(verified["checkpoints"]) and all(
+        _case_repeatability_ok(case)
+        for row in verified["checkpoints"]
+        for case in (row.get("candidate") or {}).get("cases", [])
+    )
+    formal_ranking = bool(full_available and full_coverage_ok and full_repeatability_ok)
     lower, upper = (final["score_lower"], final["score_upper"]) if final else (None, None)
     difficulty = ("NOT_EVALUATED" if lower is None else "MET" if upper < DIFFICULTY_THRESHOLD
                   else "NEEDS_HARDENING" if lower >= DIFFICULTY_THRESHOLD else "UNCERTAIN")
@@ -402,6 +419,7 @@ def _evaluate_practical(document, sota_model, base_dir):
         "formal_ranking_reason": (
             None if formal_ranking else
             "below_formal_coverage_threshold" if (full_available and not full_coverage_ok) else
+            "repeatability_unverified" if (full_available and full_coverage_ok and not full_repeatability_ok) else
             "not_ready_or_score_unavailable"
         ),
         "admission_status": "accepted" if task_ready else "diagnostic",

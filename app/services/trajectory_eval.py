@@ -123,12 +123,14 @@ def summarize(rounds, *, final_checkpoint=None, scope=None):
         rows = {}
         if valid:
             for row in run.get("judge_results", []):
-                if row.get("evidence_type") not in {"not_evaluated", "undiscover"}:
+                if row.get("evidence_type") not in {"not_evaluated", "undiscover", "spec_unavailable", "adapter_withheld"}:
                     rows.setdefault(row["criterion_id"], row)
         groups = {"new": item["new_ids"], "reg": item["regression_ids"],
                   "rem": list(item["absence_ids"])}
-        absences = [{"assertion_id": cid, "verdict": "PASS" if rows[cid]["passed"] else "FAIL"}
-                    for cid in groups["rem"] if cid in rows]
+        absences = [
+            {"assertion_id": cid, "verdict": ("PASS" if rows[cid]["passed"] else "FAIL") if cid in rows else "UNVERIFIED"}
+            for cid in groups["rem"]
+        ]
         score = checkpoint_score(list(rows.values()), groups["new"], groups["reg"], absences)
         counts = {key: _count(rows, ids) for key, ids in groups.items()}
         counts.update({f"rem_{level}": _count(rows, [c for c, value in item["absence_ids"].items() if value == level])
@@ -182,9 +184,15 @@ def _judgments_completed(row, verdict):
     def _has(name):
         return name in row or name in fusion
 
+    diagnostics = judge_diagnostics(row)
     unresolved_count = _field("unresolved_requirement_count")
     if (_field("decided_by_required_failure") and verdict == "FAIL"
-            and not unresolved_count):
+            and not unresolved_count
+            and not any(
+                part.get("unknown_reason") == "unresolved_specification"
+                or part.get("score_status", part.get("status")) == "BLOCKED_ADAPTER"
+                for part in diagnostics
+            )):
         # A failed required condition settles the clause; missing siblings cannot restore it.
         return True
     if _has("required_case_count") or _has("completed_case_count"):
@@ -192,7 +200,6 @@ def _judgments_completed(row, verdict):
         if not (type(required) is int and type(completed) is int and required > 0
                 and completed == required):
             return False
-    diagnostics = judge_diagnostics(row)
     if (unresolved_count
             or any(part.get("unknown_reason") == "unresolved_specification" for part in diagnostics)):
         return False

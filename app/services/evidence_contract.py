@@ -425,12 +425,18 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
 def enforce_score_admission(results: list[dict]) -> None:
     """Reject diagnostic/rejected measured verdicts; allow historical rows without contracts."""
     for row in results:
-        contracts = [part.get("evidence_contract") for part in row.get("diagnostics", [])
+        diagnostics = row.get("diagnostics", [])
+        contracts = [part.get("evidence_contract") for part in diagnostics
                      if part.get("evidence_contract") is not None]
         for contract in contracts:
             validate_evidence_contract(contract, expected_protocol=PROTOCOL_VERSION)
         if row.get("evidence_type") != "scene_harness":
             continue
+        passed = row.get("passed")
+        if passed is not None and type(passed) is not bool:
+            raise ValueError(
+                f"{row.get('criterion_id')}: scene_harness passed must be a boolean, got {type(passed).__name__}"
+            )
         for contract in contracts:
             if (contract["observed_verdict"] in {"PASS", "FAIL"}
                     and contract["admission_status"] != "accepted"):
@@ -438,12 +444,21 @@ def enforce_score_admission(results: list[dict]) -> None:
                     f"{row.get('criterion_id')}: non-accepted {contract['observed_verdict']} cannot enter the measured denominator"
                 )
         if contracts:
-            if row.get("passed") is True:
+            uncontracted = [
+                part for part in diagnostics
+                if part.get("evidence_contract") is None
+                and (part.get("atom_id") is not None or part.get("status") in {"PASS", "FAIL", "UNKNOWN", "BLOCKED_ADAPTER"})
+            ]
+            if uncontracted:
+                raise ValueError(
+                    f"{row.get('criterion_id')}: partial evidence_contract coverage in diagnostics is not allowed"
+                )
+            if passed is True:
                 if not all(c["observed_verdict"] == "PASS" and c["admission_status"] == "accepted" for c in contracts):
                     raise ValueError(
                         f"{row.get('criterion_id')}: scene_harness PASS requires all child contracts to be accepted PASS"
                     )
-            elif row.get("passed") is False:
+            elif passed is False:
                 if not any(c["observed_verdict"] == "FAIL" and c["admission_status"] == "accepted" for c in contracts):
                     raise ValueError(
                         f"{row.get('criterion_id')}: scene_harness FAIL requires at least one accepted FAIL child contract"
