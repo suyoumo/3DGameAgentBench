@@ -841,6 +841,14 @@ def visual_candidates(results, *, reasons=VISUAL_REASONS, allow_blocked_adapter:
     return out
 
 
+
+EMPTY_PLAN_REMINDER = (
+    "\n\n=== YOUR PREVIOUS ANSWER NAMED NOTHING TO CHECK ===\n"
+    "A plan whose shot_checks and state_assert_js are both empty decides nothing. Answer again "
+    "with at least one concrete shot_check (what the frame must show) or a state_assert_js "
+    "predicate over the exported fields. If neither is possible, set feasible=false and say why."
+)
+
 async def recover_visual(*, results, specification, criteria, source, entry, task_prompt,
                          model_call, harness_id, timeout=600, shot_root=None,
                          max_atoms=None, reasons=VISUAL_REASONS,
@@ -898,9 +906,27 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                             "reason": plan.get("infeasible_reason")})
             continue
         if not (plan.get("shot_checks") or plan.get("state_assert_js")):
-            reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
-                            "reason": "the plan neither screenshots nor asserts"})
-            continue
+            # The planner sometimes answers with a plan that names nothing to check. Asking once
+            # more costs one call; accepting it wastes the whole run and returns an unexplained
+            # UNKNOWN. Measured: one of two T026 lean attempts died here.
+            try:
+                reply = await model_call(
+                    {"messages": [{"role": "user",
+                                   "content": prompt + EMPTY_PLAN_REMINDER}]},
+                    harness_id, timeout)
+                retried = reply if isinstance(reply, dict) else _json_loads(reply, "visual plan")
+            except Exception as error:  # noqa: BLE001
+                status, detail = _plan_failure(error)
+                reports.append({"atom_id": atom_id, "status": status, "error": detail})
+                continue
+            if retried.get("shot_checks") or retried.get("state_assert_js"):
+                plan = retried
+                reports.append({"atom_id": atom_id, "status": "PLAN_RETRIED",
+                                "reason": "the first plan named nothing to check"})
+            else:
+                reports.append({"atom_id": atom_id, "status": "NO_ASSERTION",
+                                "reason": "the plan neither screenshots nor asserts"})
+                continue
         try:
             record = await run_combined(entry=Path(source) / entry, plan=plan,
                                         shot_dir=shot_root / atom_id.replace("/", "_"),

@@ -580,8 +580,41 @@ def test_the_visual_channel_refuses_a_plan_with_nothing_to_check():
             results=rows, specification=spec, criteria=criteria(spec),
             source=Path("/tmp"), entry="index.html", task_prompt="go",
             model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
-    assert summary["visual_reports"][0]["status"] == "NO_ASSERTION"
+    # The empty answer is asked for once more before the atom is given up on; both calls return
+    # nothing usable here, so the outcome is still NO_ASSERTION.
+    assert [r["status"] for r in summary["visual_reports"]] == ["NO_ASSERTION", "NO_ASSERTION"]
     assert merged == rows
+
+
+def test_an_empty_visual_plan_is_asked_for_once_more():
+    """One retry turns "named nothing to check" into a usable plan instead of a lost atom."""
+    import asyncio
+    from unittest.mock import patch
+
+    spec = specification(cases=["only"], visual=True)
+    rows = judged_rows(spec, ["UNKNOWN", "UNKNOWN"])
+    rows[0]["diagnostics"][0]["unknown_reason"] = "needs_visual"
+    calls = []
+
+    async def model_call(messages, harness_id, timeout, images=None):
+        calls.append(messages["messages"][0]["content"])
+        if len(calls) == 1:
+            return {"feasible": True, "steps": [{"press": "Enter"}]}
+        return {"feasible": True, "steps": [{"press": "Enter"}],
+                "shot_checks": ["the tray is level"]}
+
+    def forbidden(*a, **kw):
+        raise AssertionError("this test only checks the plan, not the driving run")
+
+    with patch("app.services.lean_assertion.combined.run_combined", forbidden):
+        asyncio.run(recovery.recover_visual(
+            results=rows, specification=spec, criteria=criteria(spec),
+            source=Path("/tmp"), entry="index.html", task_prompt="go",
+            model_call=model_call, harness_id="mock", shot_root=tmp_path_for()))
+    # The empty answer is re-asked exactly once; a plan that already carries an assertion is
+    # never re-asked, so the reminder appears in one call only.
+    assert len(calls) >= 2
+    assert sum("NAMED NOTHING TO CHECK" in call for call in calls) == 1
 
 
 def test_a_lean_visual_verdict_publishes_no_fabricated_evidence_refs():
