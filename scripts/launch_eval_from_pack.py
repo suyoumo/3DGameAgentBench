@@ -165,8 +165,18 @@ def _verify_pack_task_hashes(task_id: str, task_dir: Path, hashes: Any) -> None:
 
 def _acquire_output_lock(lock_path: Path):
     """Acquire a non-blocking cross-platform exclusive lock covering prepare -> summary."""
+    if lock_path.parent.is_symlink() or lock_path.is_symlink():
+        raise SystemExit(f"ERROR: refusing to use symlinked lock path {lock_path}")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_fd = lock_path.open("a+", encoding="utf-8")
+    if os.name != "nt" and hasattr(os, "O_NOFOLLOW"):
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+        try:
+            raw_fd = os.open(str(lock_path), flags, 0o600)
+        except OSError as exc:
+            raise SystemExit(f"ERROR: refusing to open unsafe lock file {lock_path}: {exc}") from exc
+        lock_fd = os.fdopen(raw_fd, "r+", encoding="utf-8")
+    else:
+        lock_fd = lock_path.open("a+", encoding="utf-8")
     try:
         if os.name == "nt":
             import msvcrt

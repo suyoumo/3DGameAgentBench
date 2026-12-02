@@ -63,7 +63,10 @@ def test_independent_runs_of_one_atom_are_fused_not_averaged():
     disagree = fuse(["PASS", "FAIL"])
     assert disagree["status"] == "UNKNOWN"
     assert disagree["unknown_reason"] == "repeat_disagreement"
-    # One decisive run beside an undecided one still yields the decisive status, with the gap shown.
+    # One decisive run beside an undecided one in a 2-run repeat lacks strict majority -> UNKNOWN.
     mixed = fuse(["PASS", "UNKNOWN"])
-    assert mixed["status"] == "PASS" and mixed["incomplete_runs"] == 1
+    assert mixed["status"] == "UNKNOWN" and mixed["unknown_reason"] == "repeat_incomplete" and mixed["incomplete_runs"] == 1
+    # Strict majority (2 of 3) still decides while disclosing the incomplete slot.
+    maj = fuse(["PASS", "PASS", "UNKNOWN"])
+    assert maj["status"] == "PASS" and maj["incomplete_runs"] == 1
     assert fuse(["UNKNOWN", "UNKNOWN"])["unknown_reason"] == "no_decisive_run"

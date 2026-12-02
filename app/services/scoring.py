@@ -235,8 +235,11 @@ def score_run(criteria: list[dict], results: list[dict], *,
     if checkpoint_mode and not evidence_types <= {"checkpoint_judge", "undiscover"}:
         raise JudgeUnmeasurable("mixed_evaluators", "Checkpoint evaluation cannot mix evaluator evidence types")
     scene_evidence_kinds = {"scene_harness", "undiscover", "spec_unavailable", "adapter_withheld"}
-    if "scene_harness" in evidence_types and not evidence_types <= scene_evidence_kinds:
-        raise JudgeUnmeasurable("mixed_evaluators", "Scene evaluation cannot mix scene_harness with other evaluator evidence types")
+    if not checkpoint_mode and (evidence_types & scene_evidence_kinds) and not (evidence_types <= scene_evidence_kinds):
+        raise JudgeUnmeasurable(
+            "mixed_evaluators",
+            "Scene evaluation cannot mix scene/withheld evidence types with non-scene evaluator evidence types",
+        )
     scene_mode = bool(results) and evidence_types <= scene_evidence_kinds
     if scene_mode and not checkpoint_mode:
         from app.services.evidence_contract import enforce_score_admission

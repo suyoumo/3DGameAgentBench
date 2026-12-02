@@ -95,6 +95,34 @@ def _run_variant(run: ModelRun) -> tuple[str, str, dict]:
     )
     if isinstance(judge_harness, str) and judge_harness.strip():
         eval_identity["judge_harness"] = judge_harness.strip()
+    judge_model = (
+        metrics.get("judge_model")
+        or scoring.get("judge_model")
+        or scene_ev.get("judge_model")
+    )
+    if isinstance(judge_model, str) and judge_model.strip():
+        eval_identity["judge_model"] = judge_model.strip()
+    prompt_hash = (
+        metrics.get("judge_prompt_hash")
+        or scoring.get("judge_prompt_hash")
+        or scene_ev.get("judge_prompt_hash")
+    )
+    if isinstance(prompt_hash, str) and prompt_hash.strip():
+        eval_identity["judge_prompt_hash"] = prompt_hash.strip()
+    transport = (
+        metrics.get("judge_transport")
+        or scoring.get("judge_transport")
+        or scene_ev.get("judge_transport")
+    )
+    if transport is not None:
+        eval_identity["judge_transport"] = transport
+    grading_policy = (
+        metrics.get("grading_policy")
+        or scoring.get("grading_policy")
+        or scene_ev.get("grading_policy")
+    )
+    if isinstance(grading_policy, str) and grading_policy.strip():
+        eval_identity["grading_policy"] = grading_policy.strip()
 
     if not config and not eval_identity:
         return run.model, run.display_name, {}
@@ -497,8 +525,9 @@ async def get_leaderboard(
     pairwise.sort(key=lambda p: -p["n_shared"])
 
     # ── the one ranking that is actually a comparison ──
+    # Diagnostic mixed-protocol view (`scoring_protocol=all`) must never publish a formal ranking.
     ranking = None
-    group = _best_group(items_by_harness, MIN_SHARED)
+    group = None if scoring_protocol == "all" else _best_group(items_by_harness, MIN_SHARED)
     if group:
         gids, shared = group
         name = {h["harness_id"]: h["display_name"] for h in harnesses}

@@ -540,13 +540,15 @@ async def recover_publication(source, output, *, harness="deepseek-api+step-5-pr
     pending = [r["id"] for r in original["input"]["rubrics"]
                if r["id"] not in {row["criterion_id"] for row in original["detailed_rubrics"]["rubrics"]}]
     provider = provider_identity(harness)
+    model_name = harness.split("+", 1)[1] if "+" in harness else harness
     initial_tokens = provider["parameters"]["max_tokens"]
+    effective_64k = output_budget_for(model_name, 65536)
     if max_output_tokens_ceiling is None:
-        max_output_tokens_ceiling = 65536 if initial_tokens == 32768 else initial_tokens
+        max_output_tokens_ceiling = effective_64k if initial_tokens == 32768 else initial_tokens
     if (type(max_output_tokens_ceiling) is not int or initial_tokens <= 0
             or not (max_output_tokens_ceiling == initial_tokens
-                    or (initial_tokens, max_output_tokens_ceiling) == (32768, 65536))):
-        raise ValueError("output ceiling must retain the initial budget or allow only 32768 -> 65536")
+                    or (initial_tokens == 32768 and max_output_tokens_ceiling in {65536, effective_64k}))):
+        raise ValueError("output ceiling must retain the initial budget or allow only 32768 -> 65536 (or model ceiling)")
     identity = {
         "schema": "dataset-publication-recovery/v1", "source": str(source), "source_sha256": sha(source),
         "original_request_sha256": canonical_hash(original["input"]),

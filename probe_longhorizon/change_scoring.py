@@ -56,18 +56,25 @@ def checkpoint_score(judge_rows: list[dict], new_ids: list[str],
     """
     new = _pass_rate(judge_rows, new_ids)
     reg = _pass_rate(judge_rows, regression_ids)
+    unverified_absence = False
     if absence_results:
         decided_abs = [a for a in absence_results if a.get("verdict") in {"PASS", "FAIL"}]
         if decided_abs:
             rem = sum(1 for a in decided_abs if a.get("verdict") == "PASS") / len(decided_abs)
         else:
             rem = None
+            unverified_absence = True
     else:
         rem = None
 
     parts = [(W_NEW, new), (W_REG, reg), (W_REM, rem)]
     available = [(w, v) for w, v in parts if v is not None]
-    score = None if not available else sum(w * v for w, v in available) / sum(w for w, _ in available)
+    # Do not silently renormalize to 1.0 when a planned absence component was completely unverified
+    # due to runner errors; the checkpoint score stays None (unmeasured) instead of inflating.
+    if not available or unverified_absence:
+        score = None
+    else:
+        score = sum(w * v for w, v in available) / sum(w for w, _ in available)
 
     judged = sum(1 for r in (judge_rows or []) if r.get("evidence_type") != "not_evaluated")
     return {"score": score, "new": new, "reg": reg, "rem": rem,
@@ -81,16 +88,16 @@ def trajectory_score(checkpoints: list[dict]) -> dict:
         score（checkpoint_score 的 score，可为 None）、stalled、full_rewrite。
 
     返回 {trajectory, final, per_checkpoint, stalled, full_rewrites}：
-        trajectory: 各轮 score 的均值（score 为 None 的轮次剔除；全部 None 则为 None）；
+        trajectory: 所有轮均有有效 score 时的均值；任一轮缺分（None）时为 None，避免跳过缺轮虚高；
         final: 最后一轮的 score（终态质量，与轨迹质量分开报）；
         per_checkpoint: 各轮 score 原样列出；
         stalled: 任一轮标了 stalled 即 True；
         full_rewrites: full_rewrite 为 True 的轮数。
     """
     scores = [c.get("score") for c in (checkpoints or [])]
-    scored = [s for s in scores if s is not None]
+    all_scored = bool(scores) and all(s is not None for s in scores)
     return {
-        "trajectory": (sum(scored) / len(scored)) if scored else None,
+        "trajectory": (sum(scores) / len(scores)) if all_scored else None,
         "final": scores[-1] if scores else None,
         "per_checkpoint": scores,
         "stalled": any(c.get("stalled") for c in (checkpoints or [])),

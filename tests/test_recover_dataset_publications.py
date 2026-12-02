@@ -493,19 +493,21 @@ def test_verified_32k_truncation_uses_remaining_attempt_at_64k(tmp_path, monkeyp
 
     result = asyncio.run(recover_publication(
         source, output, max_transport_attempts=2, model_call=controlled_wire(calls, respond)))
-    assert calls == ([("decomposition", 32768), ("decomposition", 65536), ("review", 32768)]
+    # step-5-preview has a measured endpoint ceiling of 64,000 tokens (OUTPUT_TOKEN_CEILINGS).
+    upgraded = deepseek_judge.output_budget_for("step-5-preview", 65536)
+    assert calls == ([("decomposition", 32768), ("decomposition", upgraded), ("review", 32768)]
                      if phase == "decomposition" else
-                     [("decomposition", 32768), ("review", 32768), ("review", 65536)])
+                     [("decomposition", 32768), ("review", 32768), ("review", upgraded)])
     state = read(output / "state.json")
     attempts = state["batches"][0]["rounds"][0]["generation" if phase == "decomposition" else "review"]
-    assert state["identity"]["max_output_tokens_ceiling"] == 65536
+    assert state["identity"]["max_output_tokens_ceiling"] == upgraded
     assert sum(a["budget_consumed"] for a in attempts) == 2
     failed = verify_invocation(output / attempts[0]["directory"] / attempts[0]["invocation"],
                                require_completed=False)["process"]
     assert attempts[1]["output_budget_upgrade_from"] == {
         "directory": attempts[0]["directory"], "response_sha256": failed["response_sha256"]}
     accepted = verify_invocation(output / attempts[1]["directory"] / attempts[1]["invocation"])
-    assert accepted["process"]["max_output_tokens"] == 65536
+    assert accepted["process"]["max_output_tokens"] == upgraded
     assert result["publication"] == "full"
     for section in ("detailed_rubrics", "semantic_review"):
         assert result[section]["rubrics"][:1] == original[section]["rubrics"]
@@ -540,8 +542,9 @@ def test_64k_truncation_stops_without_refilling_attempts_or_finished_resume(tmp_
     monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "32768")
     calls = []
     model = controlled_wire(calls, lambda *_: ("length", '{"rubrics":['))
+    upgraded = deepseek_judge.output_budget_for("step-5-preview", 65536)
     result = asyncio.run(recover_publication(source, output, max_transport_attempts=3, model_call=model))
-    assert calls == [("decomposition", 32768), ("decomposition", 65536)]
+    assert calls == [("decomposition", 32768), ("decomposition", upgraded)]
     assert result["detailed_rubrics"] == original["detailed_rubrics"]
     before = (output / "state.json").read_bytes()
     calls.clear()
@@ -591,8 +594,9 @@ def test_interrupted_truncation_wire_resumes_at_verified_budget_without_replayin
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(recover_publication(source, output, model_call=interrupted))
     result = asyncio.run(recover_publication(source, output, model_call=model, resume=True))
+    upgraded = deepseek_judge.output_budget_for("step-5-preview", 65536)
     assert result["publication"] == "full"
-    assert calls == [("decomposition", 32768), ("decomposition", 65536), ("review", 32768)]
+    assert calls == [("decomposition", 32768), ("decomposition", upgraded), ("review", 32768)]
 
 
 def test_review_scope_feedback_retains_full_context_and_rejects_other_parents(tmp_path):

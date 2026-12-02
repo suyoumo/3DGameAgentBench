@@ -43,7 +43,9 @@ def test_budget_changes_only_max_tokens_and_restores_defaults(monkeypatch, proto
     monkeypatch.setenv("JUDGE_API_PROTOCOL", protocol)
     assert judge.generation_request_parameters(model) == expected
     with judge.output_token_budget(65536):
-        assert judge.generation_request_parameters(model) == {**expected, "max_tokens": 65536}
+        assert judge.generation_request_parameters(model) == {
+            **expected, "max_tokens": judge.output_budget_for(model, 65536),
+        }
     assert judge.generation_request_parameters(model) == expected
     assert "JUDGE_MAX_OUTPUT_TOKENS" not in os.environ
 

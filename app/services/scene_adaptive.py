@@ -772,8 +772,14 @@ def captured_adaptive_actions(scenario, row, work):
             screenshot_end = request["observation"]["event"]["capture"]["screenshot"]["host_end"]["monotonic_ms"]
             # Use the effective timeout frozen in policy.json when present so the same archive
             # validates identically regardless of the verifier's local env var settings.
-            frozen_timeout_s = frozen.get("effective_decision_timeout_s")
-            if isinstance(frozen_timeout_s, int) and not isinstance(frozen_timeout_s, bool) and frozen_timeout_s >= policy.decision_timeout_s:
+            if "effective_decision_timeout_s" in frozen:
+                frozen_timeout_s = frozen["effective_decision_timeout_s"]
+                if (
+                    not isinstance(frozen_timeout_s, int)
+                    or isinstance(frozen_timeout_s, bool)
+                    or frozen_timeout_s < policy.decision_timeout_s
+                ):
+                    _fail("adaptive policy has invalid frozen effective_decision_timeout_s")
                 allowed_timeout_s = frozen_timeout_s
             else:
                 allowed_timeout_s = effective_decision_timeout_s(policy)

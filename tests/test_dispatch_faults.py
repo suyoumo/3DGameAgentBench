@@ -129,10 +129,11 @@ def test_a_skipped_channel_says_it_was_skipped():
 
 @pytest.mark.parametrize("verdicts,expected", [
     (["PASS", "PASS", "PASS"], "PASS"),
+    (["PASS", "PASS", "UNKNOWN"], "PASS"),
     (["FAIL", "FAIL"], "FAIL"),
     (["PASS", "FAIL"], "UNKNOWN"),
     (["UNKNOWN", "UNKNOWN"], "UNKNOWN"),
-    (["PASS", "UNKNOWN"], "PASS"),
+    (["PASS", "UNKNOWN"], "UNKNOWN"),
 ])
 def test_repeated_runs_fuse_without_inventing_agreement(verdicts, expected):
     assert dispatch.fuse(verdicts)["status"] == expected

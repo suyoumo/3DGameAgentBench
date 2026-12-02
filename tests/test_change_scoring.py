@@ -107,9 +107,10 @@ class TestTrajectoryScore:
         assert t["final"] == 0.9
         assert t["per_checkpoint"] == [0.5, 0.7, 0.9]
 
-    def test_none_scores_excluded_from_mean_but_kept_in_list(self):
+    def test_none_scores_invalidate_trajectory_but_keep_per_checkpoint_list(self):
+        # Closure recheck: missing/unmeasured rounds must not be silently dropped from trajectory mean.
         t = trajectory_score([{"score": 0.5}, {"score": None}, {"score": 1.0}])
-        assert t["trajectory"] == pytest.approx(0.75)
+        assert t["trajectory"] is None
         assert t["final"] == 1.0
         assert t["per_checkpoint"] == [0.5, None, 1.0]
 

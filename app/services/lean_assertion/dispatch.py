@@ -363,7 +363,11 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                                             f"{','.join(verdicts)}]")[:2000]
                     new_diags.append(updated)
                     row_changed = True
-                elif part.get("status") in {"PASS", "FAIL"} or key not in last_parts_by_key:
+                elif (
+                    part.get("status") in {"PASS", "FAIL"}
+                    or key not in last_parts_by_key
+                    or fused.get("unknown_reason") == "repeat_incomplete"
+                ):
                     # A run decided it but the runs disagreed (or the last repeat dropped the case):
                     # withdraw the verdict rather than publishing one of them or dropping the case.
                     updated = _deepcopy(part)
@@ -472,8 +476,14 @@ def fuse(verdicts: list[str]) -> dict:
                     "verdicts": verdicts}
         return {"status": "UNKNOWN", "unknown_reason": "repeat_disagreement",
                 "runs": len(verdicts), "verdicts": verdicts}
-    # Every decisive run agrees. Record the ones that were not decisive instead of hiding them.
+    # Require a strict majority of all planned runs before publishing a decisive verdict so an
+    # incomplete split (e.g. 1 PASS + 1 UNKNOWN out of 2 repeats) never publishes as PASS/FAIL.
     status = "PASS" if passes else "FAIL"
+    decisive_count = passes if passes else fails
+    if len(verdicts) >= 2 and decisive_count * 2 <= len(verdicts):
+        return {"status": "UNKNOWN", "unknown_reason": "repeat_incomplete",
+                "runs": len(verdicts), "incomplete_runs": len(verdicts) - len(decided),
+                "verdicts": verdicts}
     if len(decided) == len(verdicts):
         return {"status": status, "unknown_reason": None, "runs": len(verdicts)}
     return {"status": status, "unknown_reason": None, "runs": len(verdicts),

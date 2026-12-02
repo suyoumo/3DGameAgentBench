@@ -95,6 +95,9 @@ jobs:
       - name: Run PR #193-#213 solidity, accuracy, and launcher regression suites
         run: >-
           python -m pytest
+          tests/test_closure_recheck_fixes.py
+          tests/test_recover_dataset_publications.py
+          tests/test_judge_output_budget.py
           tests/test_audit_p0_p1_security_accuracy.py
           tests/test_bridge_degradation.py
           tests/test_hardbench_v5_adapter.py
