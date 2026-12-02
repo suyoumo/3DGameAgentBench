@@ -213,6 +213,12 @@ jobs:
           tests/test_external_judge_models.py
           tests/test_final_only_projection.py
           tests/test_flake_check.py
+          tests/test_curl_body_channel.py
+          tests/test_curl_transport_diagnostics.py
+          tests/test_judge_request_parameters.py
+          tests/test_main_cli.py
+          tests/test_single_image_material.py
+          tests/test_scene_by_parent.py
           -q
       # mining-gate 是纯标准库工具，不依赖项目依赖，但需要独立的工作目录：
       # 它的包名是 gate_tests（不是 tests），否则会和仓库根的 tests/ 撞名。

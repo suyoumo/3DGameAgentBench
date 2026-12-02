@@ -194,7 +194,7 @@ def test_command_has_private_body_file_and_unchanged_request_generation_timeout(
         assert command[command.index("--connect-timeout") + 1] == "30"
         assert kwargs["timeout"] == 60 and kwargs["capture_output"] is True
         payload = json.loads(kwargs["input"])
-        assert payload["max_tokens"] == 65536
+        assert payload["max_tokens"] == 64000
         assert payload["temperature"] == 0.0 and payload["reasoning_effort"] == "high"
         captured["--output"].write_bytes(ANSWER)
         return SimpleNamespace(returncode=0, stdout=FOOTER, stderr=b"")

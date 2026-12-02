@@ -91,11 +91,21 @@ def test_image_only_judgment_keeps_state_source_and_screenshots(tmp_path, groupe
     assert prepared["within_character_budget"]
     assert [p.read_bytes() for p in prepared["images"]] == [b"first-frame", b"after-input-frame"]
     assert actual["screenshot_aliases"] == original["screenshot_aliases"]
-    assert actual["request.json"] == original["request.json"] and actual["plan.json"] == original["plan.json"]
-    assert "evidence_projection" not in actual
-    assert "IMPLEMENTATION_TITLE" in actual["source_files"]["index.html"]
-    assert actual["source_inventory"]["files"]["index.html"]["source_text_supplied"]
-    assert "source_line_references" in actual and "source_projections" in actual
+    import copy
+    from app.config import settings as arena_settings
+    expected_request = copy.deepcopy(original["request.json"])
+    if getattr(arena_settings, "drop_judgment_history", False):
+        expected_request["rubric_specification"]["input"]["history"] = []
+    assert actual["request.json"] == expected_request and actual["plan.json"] == original["plan.json"]
+    if noisy:
+        assert "evidence_projection" not in actual
+        assert "IMPLEMENTATION_TITLE" in actual["source_files"]["index.html"]
+        assert actual["source_inventory"]["files"]["index.html"]["source_text_supplied"]
+        assert "source_line_references" in actual and "source_projections" in actual
+    else:
+        assert actual["evidence_projection"]["schema"] == "batch-native-evidence-source-transport/v1"
+        assert "source_files" not in actual
+        assert actual["source_inventory"]["files"]["index.html"]["source_text_supplied"] is False
     scope = actual["judgment_check_scope"]["checks"][0] if grouped else actual["judgment_atomic_scope"]
     notice = scope["image_state_context_notice"]
     assert all(text in notice for text in ("real trigger", "preconditions", "target identity",

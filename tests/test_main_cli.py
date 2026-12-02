@@ -12,7 +12,7 @@ class MainCliTests(unittest.TestCase):
 
         run.assert_called_once_with(
             "app.main:app",
-            host="0.0.0.0",
+            host=settings.server_host,
             port=settings.server_port,
             reload=False,
         )

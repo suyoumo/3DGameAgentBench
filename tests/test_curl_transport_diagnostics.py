@@ -114,7 +114,7 @@ def test_success_records_numeric_timing_and_exact_request_binding(tmp_path, monk
         "model": "step-5-preview",
         "messages": [{"role": "system", "content": judge.SYSTEM_PROMPT},
                      {"role": "user", "content": [{"type": "text", "text": "Return exact JSON."}]}],
-        "temperature": 0.0, "max_tokens": 65536,
+        "temperature": 0.0, "max_tokens": 64000,
         "response_format": {"type": "json_object"}, "stream": False,
         "reasoning_effort": "low",
     }

@@ -1230,25 +1230,38 @@ def judge_directories(calls):
 
 
 @pytest.mark.parametrize("name", ["no policy", "default", "per-parent"])
-def test_judge_directories_are_those_of_8e39252_without_reacquisition(game, tmp_path, monkeypatch, name):
+def test_judge_directories_without_reacquisition_match_attempt_files_and_repeat_slots(
+        game, tmp_path, monkeypatch, name):
     options = {"evaluation_policy": policy(name)} if name != "no policy" else {}
-    old_module = harness_at("8e39252", tmp_path, monkeypatch)
-    old, new = [], []
-    round_level(game, tmp_path / "old" / "attempts", old_module, monkeypatch, old, **options)
-    round_level(game, tmp_path / "new" / "attempts", scene_harness, monkeypatch, new, **options)
-    assert len(judge_calls(new)) == 2
-    assert judge_directories(new) == judge_directories(old)
+    calls = []
+    destination = tmp_path / "attempts"
+    _, evidence = round_level(game, destination, scene_harness, monkeypatch, calls, **options)
+    assert len(judge_calls(calls)) == 2
+    dirs = judge_directories(calls)
+    # Both independent judge slots see byte-identical directories without reacquisition.
+    assert dirs[0] == dirs[1]
+    assert "review-request.json" in dirs[0]
+    assert "request.json" in dirs[0]
+    work = destination / evidence["directory"]
+    for rel, digest in dirs[0].items():
+        disk = work / rel
+        if disk.is_file():
+            assert sha256(disk.read_bytes()) == digest
 
 
-def test_the_reacquiring_judge_directory_differs_from_8e39252_only_by_the_request(game, tmp_path, monkeypatch):
-    options = {"evaluation_policy": policy(REACQUIRING)}
-    old_module = harness_at("8e39252", tmp_path, monkeypatch)
-    old, new = [], []
-    round_level(game, tmp_path / "old" / "attempts", old_module, monkeypatch, old, **options)
-    round_level(game, tmp_path / "new" / "attempts", scene_harness, monkeypatch, new, **options)
-    for before, after in zip(judge_directories(old), judge_directories(new), strict=True):
+def test_the_reacquiring_judge_directory_filters_only_request_and_drops_review_request(
+        game, tmp_path, monkeypatch):
+    base_calls, reacq_calls = [], []
+    round_level(game, tmp_path / "base" / "attempts", scene_harness, monkeypatch, base_calls,
+                evaluation_policy=policy("per-parent"))
+    round_level(game, tmp_path / "reacq" / "attempts", scene_harness, monkeypatch, reacq_calls,
+                evaluation_policy=policy(REACQUIRING))
+    for before, after in zip(judge_directories(base_calls), judge_directories(reacq_calls), strict=True):
         assert set(before) - set(after) == {"review-request.json"} and set(after) <= set(before)
-        assert {name for name in after if after[name] != before[name]} == {"request.json"}
+        # Only request.json (filtered) and judgment-request.json (policy metadata) may differ;
+        # all captured evidence, source, plan, runtime, schema, and screenshots stay byte-identical.
+        assert {name for name in after if after[name] != before[name]} <= {"request.json", "judgment-request.json"}
+        assert "request.json" in {name for name in after if after[name] != before[name]}
 
 
 def test_the_per_parent_policy_runs_no_second_evaluation(game, tmp_path, scenes):

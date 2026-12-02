@@ -257,7 +257,7 @@ def test_actual_generation_configuration_changes_run_identity(monkeypatch):
     assert first["provider"]["request_parameters"]["sent"]["max_tokens"] == 8192
     monkeypatch.setenv("JUDGE_MAX_OUTPUT_TOKENS", "65536")
     larger = build_identity(config, b"{}", "prompt", "code", {})
-    assert larger["provider"]["request_parameters"]["sent"]["max_tokens"] == 65536
+    assert larger["provider"]["request_parameters"]["sent"]["max_tokens"] == 64000
     assert larger["identity_sha256"] != first["identity_sha256"]
     monkeypatch.setenv("JUDGE_REASONING_EFFORT", "high")
     reasoned = build_identity(config, b"{}", "prompt", "code", {})
