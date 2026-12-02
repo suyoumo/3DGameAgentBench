@@ -204,7 +204,9 @@ class Settings(BaseSettings):
     playwright_viewport_width: int = 1280
     playwright_viewport_height: int = 720
     playwright_gpu: bool = True
+    server_host: str = "127.0.0.1"
     server_port: int = 8400
+    api_token: str | None = None
     preview_host: str = "127.0.0.1"
     preview_port: int = 8401
     preview_origin: str | None = None

@@ -80,7 +80,9 @@ def gate_freshness_status(payload: dict[str, Any] | None, current_suite_sha1: st
     if not payload:
         return GATE_MISSING
     report_sha1 = payload.get("suite_sha1")
-    if report_sha1 and report_sha1 != current_suite_sha1:
+    if not isinstance(report_sha1, str) or not report_sha1.strip():
+        return GATE_STALE
+    if report_sha1 != current_suite_sha1:
         return GATE_STALE
     return GATE_PASS
 

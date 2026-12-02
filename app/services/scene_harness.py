@@ -4628,6 +4628,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                         "rejected_audit": audit_dump})
                     plan_dump, audit_dump = state["plan"], state["audit"]
                     plan = Plan.model_validate(plan_dump)
+                    if state.get("bridge_degradation") is not None:
+                        write_json(work / "bridge-degradation.json", state["bridge_degradation"])
                 elif patch:
                     combined = targeted.combine_audit(targeted.findings_outside(state, scope_ids), plan_dump, audit_dump)
                     carried_ids = {s["id"] for s in state["carried"]}
@@ -4663,7 +4665,11 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
             audit = validate_scene_audit(audit_dump, plan, scope=withhold)
             from app.config import settings as _settings
             allow_uncertain = bool(getattr(_settings, "downgrade_uncertain_bridge", True))
-            candidate_plan_dump = plan.model_dump()
+            candidate_plan_dump = (
+                state["bridge_original_candidate"]
+                if (patch and global_issue and state and state.get("bridge_original_candidate") is not None)
+                else plan.model_dump()
+            )
             plan, audit, degradation = degrade_unsafe_bridge(
                 plan, audit, scope=withhold, allow_uncertain_bridge=allow_uncertain)
             if degradation is not None:
@@ -4687,6 +4693,8 @@ async def _evaluate_advisory_targeted(*, source, entry, criteria, prompt, destin
                                 degraded_plan_dump, degraded_audit_dump,
                                 allow_uncertain_bridge=allow_uncertain,
                             )
+                            state["bridge_degradation"] = degradation
+                            state["bridge_original_candidate"] = candidate_plan_dump
                         except ValueError:
                             state = None
                     else:

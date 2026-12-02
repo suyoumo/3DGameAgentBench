@@ -22,6 +22,12 @@ dependencies = [
 arena = "app.main:cli"
 arena-batch = "arena_authoring.cli:main"
 
+[dependency-groups]
+dev = [
+    "pytest>=9.0",
+    "pytest-asyncio>=1.0",
+]
+
 [tool.uv.sources]
 arena-runtime = { path = "runtime_module", editable = true }
 arena-authoring = { path = "authoring_module", editable = true }

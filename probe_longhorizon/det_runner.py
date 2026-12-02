@@ -36,12 +36,31 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def _safe_no_symlink(root: Path, rel: str) -> Path | None:
+    """Resolve `rel` under `root` while rejecting `..` traversal and any symlink hop."""
+    root_resolved = root.resolve()
+    raw = root_resolved
+    for seg in Path(rel.lstrip("/")).parts:
+        if seg in {"", "."}:
+            continue
+        if seg == "..":
+            return None
+        raw = raw / seg
+        if raw.is_symlink():
+            return None
+    target = raw.resolve()
+    if not target.is_relative_to(root_resolved):
+        return None
+    return target
+
+
 def _make_handler(directory: Path, mounts: dict[str, Path]):
     """构造绑定 directory 的 handler；mounts 里的 URL 前缀（如 /assets/）路由到别的根。
 
     游戏/golden 页面用绝对路径引用 /assets/_shared/three 等 vendored 资源
     （games/serve.py 把 /assets/ 映射到 benchmarks/），单根目录服务会让它们 404。
     """
+    base_dir = directory.resolve()
     resolved_mounts = [(prefix, root.resolve()) for prefix, root in mounts.items()]
 
     class Handler(_QuietHandler):
@@ -50,11 +69,14 @@ def _make_handler(directory: Path, mounts: dict[str, Path]):
             for prefix, root in resolved_mounts:
                 if clean.startswith(prefix):
                     rel = clean[len(prefix):]
-                    target = (root / rel).resolve()
-                    if not target.is_relative_to(root):  # 防 ../ 穿越
-                        return str(root)
+                    target = _safe_no_symlink(root, rel)
+                    if target is None:
+                        return str(root / "__forbidden_symlink__")
                     return str(target)
-            return super().translate_path(path)
+            target = _safe_no_symlink(base_dir, clean)
+            if target is None:
+                return str(base_dir / "__forbidden_symlink__")
+            return str(target)
 
     return functools.partial(Handler, directory=str(directory))
 

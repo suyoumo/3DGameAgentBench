@@ -919,6 +919,10 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                 status, detail = _plan_failure(error)
                 reports.append({"atom_id": atom_id, "status": status, "error": detail})
                 continue
+            if retried.get("feasible") is False:
+                reports.append({"atom_id": atom_id, "status": "NOT_FEASIBLE",
+                                "reason": retried.get("infeasible_reason")})
+                continue
             if retried.get("shot_checks") or retried.get("state_assert_js"):
                 plan = retried
                 reports.append({"atom_id": atom_id, "status": "PLAN_RETRIED",

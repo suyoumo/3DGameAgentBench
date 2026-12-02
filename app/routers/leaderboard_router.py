@@ -412,11 +412,17 @@ async def get_leaderboard(
     harnesses = []
     for hid, s in stats.items():
         n = len(s["scores"])
+        attempted = n + s["failed_count"]
+        completion_rate = round(n / attempted, 3) if attempted else None
+        avg_score = round(_mean(s["scores"]), 3) if n else None
+        adjusted_score = round(_mean(s["scores"]) * (n / attempted), 3) if (n and attempted) else None
         harnesses.append({
             "harness_id": hid,
             "display_name": s["display_name"],
             "generation_config": s["generation_config"],
-            "avg_score": round(_mean(s["scores"]), 3) if n else None,
+            "avg_score": avg_score,
+            "completion_rate": completion_rate,
+            "adjusted_score": adjusted_score,
             "score_lower": round(_mean(s["score_lowers"]), 3) if n else None,
             "score_upper": round(_mean(s["score_uppers"]), 3) if n else None,
             "unknown_weight_ratio": round(_mean(s["unknown_weight_ratios"]), 3) if n else None,
@@ -496,6 +502,8 @@ async def get_leaderboard(
     if group:
         gids, shared = group
         name = {h["harness_id"]: h["display_name"] for h in harnesses}
+        comp_rate_by_hid = {h["harness_id"]: h["completion_rate"] for h in harnesses}
+        failed_by_hid = {h["harness_id"]: h["failed_count"] for h in harnesses}
         ranking = {
             "harness_ids": gids,
             "shared_count": len(shared),
@@ -505,6 +513,12 @@ async def get_leaderboard(
                     "harness_id": h,
                     "display_name": name.get(h, h),
                     "mean": round(_mean([_mean(matrix[h][k]) for k in shared]), 3),
+                    "completion_rate": comp_rate_by_hid.get(h),
+                    "failed_count": failed_by_hid.get(h, 0),
+                    "adjusted_mean": (
+                        round(_mean([_mean(matrix[h][k]) for k in shared]) * comp_rate_by_hid[h], 3)
+                        if comp_rate_by_hid.get(h) is not None else None
+                    ),
                     "n": len(shared),
                 } for h in gids],
                 key=lambda r: -r["mean"],

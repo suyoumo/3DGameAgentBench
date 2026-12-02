@@ -1,12 +1,13 @@
 import asyncio
+import hmac
 import logging
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
@@ -39,10 +40,28 @@ preview_app.add_middleware(
 )
 
 
-def _safe_path(base: Path, *parts: str) -> Path | None:
+def _is_loopback_host(host: str | None) -> bool:
+    return (host or "").strip().lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+def _safe_path(base: Path, *parts: str, forbid_symlinks: bool = False) -> Path | None:
     """Resolve a path and verify it's within base. Returns None if traversal detected."""
-    target = (base / Path(*parts)).resolve()
-    if not target.is_relative_to(base):
+    base_resolved = base.resolve()
+    raw = base_resolved
+    for part in parts:
+        rel = Path(part)
+        if rel.is_absolute():
+            return None
+        for seg in rel.parts:
+            if seg in {"", "."}:
+                continue
+            if seg == "..":
+                return None
+            raw = raw / seg
+            if forbid_symlinks and raw.is_symlink():
+                return None
+    target = raw.resolve()
+    if not target.is_relative_to(base_resolved):
         return None
     return target
 
@@ -135,6 +154,19 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Three.js Arena", version="0.3.0", lifespan=lifespan)
 
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@app.middleware("http")
+async def _api_token_auth_middleware(request: Request, call_next):
+    token = (settings.api_token or "").strip()
+    if token and request.url.path.startswith("/api/") and request.method in _MUTATING_METHODS:
+        auth = request.headers.get("authorization") or ""
+        presented = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.headers.get("x-arena-token") or "").strip()
+        if not presented or not hmac.compare_digest(presented, token):
+            return JSONResponse({"detail": "Unauthorized: missing or invalid API token"}, status_code=401)
+    return await call_next(request)
+
 app.include_router(eval_router.router)
 app.include_router(folder_eval_router.router)
 app.include_router(replay_router.router)
@@ -199,10 +231,38 @@ async def serve_judge_evidence(task_id: str, run_id: str, file_path: str):
     return FileResponse(str(target), media_type=media_types.get(suffix, "application/octet-stream"))
 
 
+_FORBIDDEN_ASSET_PARTS = {"golden", "reference", "references", "hidden", "solutions", "answer", "answers"}
+_FORBIDDEN_ASSET_NAMES = {"suite.json", "blind-projections.json", "package.json", "verdict.json"}
+
+
+def _is_public_benchmark_asset(rel_path: Path) -> bool:
+    """Allow only vendored shared runtime (`_shared/...`) or explicit `assets/` subdirectories.
+
+    Never expose suite specs, rubrics, golden solutions, or reference files through `/assets/`.
+    """
+    parts = [p for p in rel_path.parts if p not in {"", "."}]
+    if not parts or any(p == ".." for p in parts):
+        return False
+    lowered = [p.lower() for p in parts]
+    if lowered[-1] in _FORBIDDEN_ASSET_NAMES:
+        return False
+    if any(p in _FORBIDDEN_ASSET_PARTS for p in lowered):
+        return False
+    if lowered[0] == "_shared":
+        return True
+    # Allow `<suite>/assets/<...>` static media assets (models/textures/audio), never suite root files
+    if len(lowered) >= 3 and lowered[1] == "assets":
+        return True
+    return False
+
+
 async def serve_assets(file_path: str):
-    """Serve benchmark asset files (GLB models, textures, etc.)"""
+    """Serve public benchmark asset files (vendored runtime under `_shared/` and `*/assets/`)."""
     base = (Path(__file__).parent.parent / "benchmarks").resolve()
-    target = _safe_path(base, file_path)
+    rel = Path(file_path)
+    if not _is_public_benchmark_asset(rel):
+        return HTMLResponse("Forbidden", status_code=403)
+    target = _safe_path(base, file_path, forbid_symlinks=True)
     if target is None:
         return HTMLResponse("Forbidden", status_code=403)
     if not target.exists() or not target.is_file():
@@ -281,7 +341,13 @@ app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 
 def cli():
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.server_port, reload=False)
+    host = (settings.server_host or "127.0.0.1").strip()
+    if not _is_loopback_host(host) and not (settings.api_token or "").strip():
+        raise SystemExit(
+            f"Refusing to bind Arena control API to non-loopback host {host!r} without ARENA_API_TOKEN. "
+            "Use 127.0.0.1 (default) or set ARENA_API_TOKEN."
+        )
+    uvicorn.run("app.main:app", host=host, port=settings.server_port, reload=False)
 
 
 if __name__ == "__main__":

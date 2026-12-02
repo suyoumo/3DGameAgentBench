@@ -87,9 +87,9 @@ def test_freshness_sha_mismatch_is_stale():
     assert asch.gate_freshness_status({"suite_sha1": "old"}, "new") == S
 
 
-def test_freshness_no_sha_counts_fresh():
-    # 不带 sha 的旧格式报告：无从判 stale，按 fresh 处理（由 overall 决定成败）
-    assert asch.gate_freshness_status({"overall": "PASS"}, "abc") == P
+def test_freshness_no_sha_is_stale():
+    # PR #218 / audit §5.7: missing suite_sha1 must fail-closed as STALE, never fresh.
+    assert asch.gate_freshness_status({"overall": "PASS"}, "abc") == S
 
 
 # ── 3. human_review CLI 往返 ─────────────────────────────────────────────────

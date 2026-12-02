@@ -369,6 +369,8 @@ def test_dispatch_run_repeated_rejects_host_validation_rejected_winner(monkeypat
 
     monkeypatch.setattr(recovery, "recover", fake_recover)
     plan = lean_dispatch.Plan(task="T001", buckets={"state": ["a1"]})
+    # With 3 repeats (1 host_validation_rejected + 2 valid PASS), strict majority passes
+    # and the winning diagnostic MUST come from the valid runs, never the rejected run 1.
     out, _rep = asyncio.run(lean_dispatch.run_plan(
         plan=plan,
         results=seed_results,
@@ -379,7 +381,7 @@ def test_dispatch_run_repeated_rejects_host_validation_rejected_winner(monkeypat
         task_prompt="demo",
         model_call=None,
         harness_id="deepseek-api+m1",
-        repeats=2,
+        repeats=3,
     ))
     diag = out[0]["diagnostics"][0]
     assert diag["status"] == "PASS"

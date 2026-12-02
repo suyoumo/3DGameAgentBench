@@ -322,6 +322,21 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                 fused = fused_by_key[key]
                 verdicts = verdicts_by_key[key]
                 if fused["status"] in {"PASS", "FAIL"}:
+                    decisive_count = verdicts.count(fused["status"])
+                    if len(verdicts) >= 2 and decisive_count * 2 <= len(verdicts):
+                        # Require a strict majority of planned repeats before publishing a decisive
+                        # verdict (e.g., 1 PASS + 1 UNKNOWN in 2 repeats is incomplete, not PASS).
+                        updated = _deepcopy(part)
+                        updated["status"] = "UNKNOWN"
+                        updated["judgment_completed"] = False
+                        updated["unknown_reason"] = "repeat_incomplete"
+                        updated["evidence_refs"] = []
+                        updated["reasoning"] = (str(updated.get("reasoning") or "") +
+                                                f" [withheld incomplete repeat: "
+                                                f"{','.join(verdicts)}]")[:2000]
+                        new_diags.append(updated)
+                        row_changed = True
+                        continue
                     admissible_parts = [
                         p for p in parts_by_key[key]
                         if p.get("status") == fused["status"] and _is_admissible_decisive(p)
