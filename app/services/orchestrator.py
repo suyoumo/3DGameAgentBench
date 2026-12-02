@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 from app.services.folder_eval import entry_path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import harness_supports_sessions, settings
@@ -487,14 +487,16 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
             async with db_factory() as session:
                 run = await session.get(ModelRun, run_id)
 
-                # Clear old judge results
-                old_results = (await session.execute(
-                    select(JudgeResult).where(JudgeResult.run_id == run_id)
-                )).scalars().all()
-                for r in old_results:
-                    await session.delete(r)
-                run.score = None
-                await session.commit()
+                # Never clear old JudgeResult rows or score before the new judgment succeeds and
+                # passes validation: preserve prior accepted results on auth/quota/crash failures.
+                existing_count = len((await session.execute(
+                    select(JudgeResult.id).where(JudgeResult.run_id == run_id)
+                )).scalars().all())
+                has_prior_accepted = (
+                    existing_count > 0
+                    and run.status == STATUS_COMPLETED
+                    and run.score is not None
+                )
 
                 preview_origin = (
                     settings.preview_origin or f"http://127.0.0.1:{settings.preview_port}"
@@ -530,14 +532,39 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
                     )
 
                 async def _mark_unmeasurable(exc: JudgeUnmeasurable, attempts: int):
-                    """Harness failure ≠ model failure. Score stays NULL and the run leaves the leaderboard."""
+                    """Harness failure ≠ model failure. Preserve prior accepted results on rejudge."""
+                    await session.rollback()
+                    refreshed = await session.get(ModelRun, run_id)
+                    if has_prior_accepted and refreshed is not None:
+                        log.warning(
+                            f"Rejudge for {run_id} failed ({exc.kind}); preserving previous accepted result "
+                            f"(score={refreshed.score}): {exc.detail[:200]}"
+                        )
+                        metrics = dict(refreshed.metrics_json or {})
+                        metrics["last_rejudge_failure"] = {
+                            "status": STATUS_UNMEASURABLE,
+                            "reason": exc.kind,
+                            "detail": exc.detail[:500],
+                            "judge_attempts": attempts,
+                        }
+                        refreshed.metrics_json = metrics
+                        await session.commit()
+                        await emit_event(task_id, {
+                            "phase": "judge_unmeasurable",
+                            "run_id": run_id,
+                            "reason": exc.kind,
+                            "detail": exc.detail[:300],
+                            "preserved_previous_result": True,
+                        })
+                        return
+
                     log.warning(f"Run {run_id} unmeasurable ({exc.kind}): {exc.detail[:200]}")
-                    run.status = STATUS_UNMEASURABLE
-                    run.score = None
-                    run.unmeasurable_reason = exc.kind
-                    run.error = ((run.error or "") +
-                                 f"\n[unmeasurable:{exc.kind}] {exc.detail[:500]}").strip()
-                    metrics = dict(run.metrics_json or {})
+                    refreshed.status = STATUS_UNMEASURABLE
+                    refreshed.score = None
+                    refreshed.unmeasurable_reason = exc.kind
+                    refreshed.error = ((refreshed.error or "") +
+                                       f"\n[unmeasurable:{exc.kind}] {exc.detail[:500]}").strip()
+                    metrics = dict(refreshed.metrics_json or {})
                     metrics["scoring"] = {"status": STATUS_UNMEASURABLE, "reason": exc.kind,
                                           "detail": exc.detail[:500], "judge_attempts": attempts}
                     # The judge agent died, but evidence collection may have succeeded —
@@ -545,7 +572,7 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
                     vf = _read_visual_floor(task_id, run_id, "_retry" if attempts > 1 else "")
                     if vf:
                         metrics["visual_floor"] = vf
-                    run.metrics_json = metrics
+                    refreshed.metrics_json = metrics
                     await session.commit()
                     await emit_event(task_id, {"phase": "judge_unmeasurable", "run_id": run_id,
                                           "reason": exc.kind, "detail": exc.detail[:300]})
@@ -554,6 +581,7 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
                     attempts = 0
                     results = None
                     last_exc: JudgeUnmeasurable | None = None
+                    suffix = ""
                     # Retry only causes a retry can actually fix. Auth / quota / missing binary /
                     # cancellation will fail identically the second time, so they go straight through.
                     for attempt in range(2):
@@ -592,6 +620,8 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
                                 for a in ars]
                         return meta or None
 
+                    # All validation finished: replace old rows and score in ONE atomic transaction.
+                    await session.execute(delete(JudgeResult).where(JudgeResult.run_id == run_id))
                     for r in rows:
                         session.add(JudgeResult(
                             run_id=run_id,
@@ -612,6 +642,7 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
                     run.score = outcome.score
                     run.unmeasurable_reason = None
                     metrics = dict(run.metrics_json or {})
+                    metrics.pop("last_rejudge_failure", None)
                     metrics["scoring"] = {**outcome.as_metrics(), "judge_attempts": attempts}
                     vf = _read_visual_floor(task_id, run_id, suffix)
                     if vf:
@@ -620,16 +651,20 @@ async def _run_legacy_judging(task_id: str, db_factory, criteria: list[dict]):
                     if outcome.duplicates_dropped or outcome.unknown_ids_dropped:
                         log.warning(f"Run {run_id}: dropped {outcome.duplicates_dropped} duplicate and "
                                     f"{outcome.unknown_ids_dropped} unknown criterion rows")
+                    await session.commit()
+                except asyncio.CancelledError:
+                    await session.rollback()
+                    raise
                 except JudgeUnmeasurable as exc:
-                    await _mark_unmeasurable(exc, 1)
+                    await _mark_unmeasurable(exc, max(1, attempts))
                     return
                 except Exception as e:
                     # An unexpected crash here is OUR bug, not a 0.0 the model earned.
                     log.exception(f"Judge failed for run {run_id}")
-                    await _mark_unmeasurable(JudgeUnmeasurable("judge_exception", f"{type(e).__name__}: {e}"), 1)
+                    await _mark_unmeasurable(JudgeUnmeasurable("judge_exception", f"{type(e).__name__}: {e}"),
+                                             max(1, attempts))
                     return
 
-                await session.commit()
                 await emit_event(task_id, {"phase": "judge_done", "run_id": run_id, "score": run.score})
 
     await asyncio.gather(*[_judge_one(*rd) for rd in run_data])
