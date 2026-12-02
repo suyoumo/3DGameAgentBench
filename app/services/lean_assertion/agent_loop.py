@@ -575,7 +575,9 @@ PREDICATE_JS = r"""
         const val = Reflect.get(target, prop, receiver);
         const path = prefix ? (prefix + '.' + String(prop)) : String(prop);
         if (val === undefined && !(prop in target)) {
-          missingPaths.add(path);
+          if (!(Array.isArray(target) && typeof prop === 'string' && /^\d+$/.test(prop))) {
+            missingPaths.add(path);
+          }
           return undefined;
         }
         return (val && typeof val === 'object') ? wrap(val, path) : val;
@@ -600,13 +602,15 @@ PREDICATE_JS = r"""
     return {ok: false, err: 'runtime: ' + String(e).slice(0, 200),
             missing_paths: [...missingPaths].slice(0, 10)};
   }
+  // Snapshot missingPaths BEFORE JSON.stringify(v) so Proxy lookups for .toJSON never pollute it.
+  const recordedMissing = [...missingPaths].slice(0, 10);
   // Boolean-ness is decided by JS, not by a `=== true` test: `S.phase === 'battle'` or
   // `S.activeTargets.length` is a legitimate predicate, while assignment is blocked above.
   const type = v === null ? 'null' : typeof v;
   let raw;
   try { raw = (type === 'object') ? JSON.stringify(v).slice(0, 300) : String(v); }
   catch (e) { raw = 'unserialisable'; }
-  return {ok: true, truthy: !!v, type, raw, missing_paths: [...missingPaths].slice(0, 10)};
+  return {ok: true, truthy: !!v, type, raw, missing_paths: recordedMissing};
 })
 """
 
@@ -674,11 +678,18 @@ def _hybrid_shots_coherent(ledger: Ledger, assert_frame: int, shot_entries: list
     return False
 
 
+def _cite_id(raw_cid) -> str:
+    """Normalize string or dict-shaped (`{'id': 'L2'}`) citation entries to a ledger id string."""
+    if isinstance(raw_cid, dict):
+        return str(raw_cid.get("id") or "")
+    return str(raw_cid or "")
+
+
 def _cited_only_boot_shots(ledger: Ledger, cites: list) -> bool:
     """True when at least one screenshot is cited and EVERY cited screenshot is a Turn-0 boot shot."""
     shots = []
-    for cid in cites or []:
-        e = ledger.get(str(cid))
+    for raw_cid in cites or []:
+        e = ledger.get(_cite_id(raw_cid))
         if e is not None and e.kind == "screenshot":
             shots.append(e)
     if not shots:
@@ -1481,6 +1492,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     break
                 try:
                     action = reply if isinstance(reply, dict) else _loads(reply)
+                    if not isinstance(action, dict):
+                        raise ValueError(f"expected JSON object action, got {type(action).__name__}")
                 except Exception as exc:  # noqa: BLE001 - an unusable reply is a retryable turn, not a loop abort
                     parse_err = f"{type(exc).__name__}: {exc}"[:400]
                     transcript.append({"turn": used["turns"], "action": {"tool": "(unparseable)",
@@ -1778,8 +1791,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                    "predicate_audit": audit})
                                 if audit["ok"]:
                                     cited_shot_entries = [
-                                        le for cid in cites
-                                        if (le := ledger.get(str(cid))) is not None and le.kind == "screenshot"
+                                        le for raw_cid in cites
+                                        if (le := ledger.get(_cite_id(raw_cid))) is not None and le.kind == "screenshot"
                                     ]
                                     if citation_check["ok"]:
                                         # Enforce the SAME frame-coherence and submission-audit gates on
@@ -2622,13 +2635,16 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 captioned["caption"] = f"captured {path.name} at frame {frame} (text-only model_call)"
                             else:
                                 try:
+                                    look_kwargs = {"images": [str(path)]}
+                                    if _mc_accepts_call_role:
+                                        look_kwargs["call_role"] = "explorer"
                                     described = await model_call(
                                         {"system": "Describe only what is visible in this screenshot, "
                                                    "including any key prompts, buttons, or instructions printed "
                                                    "on screen. Return JSON only: {\"caption\": \"one short paragraph, no guesses\"}.",
                                          "messages": [{"role": "user", "content": "What is on screen? Reply with JSON {\"caption\": \"...\"}"}]},
                                         harness_id, min(float(timeout or 60), 60.0),
-                                        images=[str(path)])
+                                        **look_kwargs)
                                     if isinstance(described, dict):
                                         captioned["caption"] = str(described.get("caption") or described)[:800]
                                     else:
@@ -2843,9 +2859,19 @@ async def _audit_predicate(*, model_call, harness_id, timeout, atom, expr, obser
               + "\n\n=== VALUE IT RETURNED, AT THE MOMENT OF THE CLAIM ===\n"
               + json.dumps(observed, ensure_ascii=False)[:400])
     try:
+        import inspect as _inspect_audit
+        audit_kwargs = {}
+        try:
+            _sig = _inspect_audit.signature(model_call)
+            if "call_role" in _sig.parameters or any(
+                p.kind == _inspect_audit.Parameter.VAR_KEYWORD for p in _sig.parameters.values()
+            ):
+                audit_kwargs["call_role"] = "judge"
+        except (TypeError, ValueError):
+            pass
         reply = await model_call({"system": PREDICATE_AUDIT_PROMPT,
                                   "messages": [{"role": "user", "content": prompt}]},
-                                 harness_id, timeout)
+                                 harness_id, timeout, **audit_kwargs)
         verdict = parse_model_json(reply, "predicate audit")
     except Exception as error:  # noqa: BLE001 - an audit that cannot run must not pass a claim
         return {"ok": False, "why": f"the predicate audit could not run: "

@@ -22,9 +22,10 @@ def world_aabb(obj: dict[str, Any]) -> tuple[list[float], list[float]] | None:
     """Compute world-space [min_x, min_y, min_z], [max_x, max_y, max_z] from a probe object row."""
     if not isinstance(obj, dict) or obj.get("visible") is False:
         return None
-    if isinstance(obj.get("world_box"), dict):
-        wb = obj["world_box"]
-        if (isinstance(wb.get("min"), list) and len(wb["min"]) == 3
+    for box_key in ("world_box", "box"):
+        wb = obj.get(box_key)
+        if (isinstance(wb, dict)
+                and isinstance(wb.get("min"), list) and len(wb["min"]) == 3
                 and isinstance(wb.get("max"), list) and len(wb["max"]) == 3):
             return [float(v) for v in wb["min"]], [float(v) for v in wb["max"]]
     pos = obj.get("position")

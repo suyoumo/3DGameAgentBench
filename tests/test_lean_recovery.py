@@ -395,7 +395,11 @@ def test_an_infeasible_arrival_reply_costs_no_browser_run():
     def forbidden(*a, **kw):
         raise AssertionError("no controller means no browser run")
 
-    with patch("app.services.lean_assertion.combined.run_combined", forbidden):
+    async def _fake_probe(*a, **kw):
+        return {"state": {"phase": "title"}, "error": None}
+
+    with patch("app.services.lean_assertion.combined.run_combined", forbidden), \
+         patch("app.services.lean_assertion.recovery.probe_state", _fake_probe):
         merged, summary = asyncio.run(recovery.recover_arrival(
             results=rows, specification=spec, criteria=criteria(spec),
             source=Path("/tmp"), entry="index.html", task_prompt="go",
@@ -575,7 +579,11 @@ def test_the_visual_channel_refuses_a_plan_with_nothing_to_check():
     def forbidden(*a, **kw):
         raise AssertionError("a plan with neither screenshot nor assertion must not drive")
 
-    with patch("app.services.lean_assertion.combined.run_combined", forbidden):
+    async def _fake_probe(*a, **kw):
+        return {"state": {"phase": "title"}, "error": None}
+
+    with patch("app.services.lean_assertion.combined.run_combined", forbidden), \
+         patch("app.services.lean_assertion.recovery.probe_state", _fake_probe):
         merged, summary = asyncio.run(recovery.recover_visual(
             results=rows, specification=spec, criteria=criteria(spec),
             source=Path("/tmp"), entry="index.html", task_prompt="go",

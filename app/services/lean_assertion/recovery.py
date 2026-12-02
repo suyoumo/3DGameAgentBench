@@ -268,13 +268,29 @@ def contract_covered(atom: dict, part: dict) -> str | None:
     """
     contract = (atom or {}).get("contract") or {}
     alternatives = contract.get("evidence_any_of") or []
-    if not alternatives or part.get("evidence_route") is not None:
-        return None
     from app.services.lean_assertion.agent_loop import LEDGER_KIND, _kind
-    required = {LEDGER_KIND.get(_kind(entry), _kind(entry))
-                for entry in (contract.get("evidence") or []) if _kind(entry)}
-    return ("the lean channel cannot evidence this contract's common evidence"
-            + (f" ({', '.join(sorted(required))})" if required else ""))
+    common_required = {LEDGER_KIND.get(_kind(entry), _kind(entry))
+                       for entry in (contract.get("evidence") or []) if _kind(entry)}
+    if alternatives:
+        if part.get("evidence_route") is not None:
+            return None
+        return ("the lean channel cannot evidence this contract's common evidence"
+                + (f" ({', '.join(sorted(common_required))})" if common_required else ""))
+    # Conjunctive multi-modal contract (no evidence_any_of): when a contract requires BOTH
+    # state and visual evidence, PASS must carry both kinds so neither half is silently skipped.
+    if len(common_required) >= 2 and part.get("status") == "PASS":
+        refs = part.get("evidence_refs")
+        if isinstance(refs, list):
+            observed_ref_kinds = {
+                LEDGER_KIND.get(str(r.get("kind") or ""), str(r.get("kind") or ""))
+                for r in refs if isinstance(r, dict) and r.get("kind")
+            }
+            ref_to_ledger = {"state": "read", "image": "screenshot", "source": "source"}
+            mapped_observed = {ref_to_ledger.get(k, k) for k in observed_ref_kinds} | observed_ref_kinds
+            missing = {k for k in common_required if k not in mapped_observed}
+            if missing:
+                return f"the lean channel omitted required evidence ({', '.join(sorted(missing))})"
+    return None
 
 
 def merge(results, decided, *, criteria, specification=None, allow_blocked_adapter: bool = False):
@@ -425,7 +441,16 @@ def merge(results, decided, *, criteria, specification=None, allow_blocked_adapt
             else:
                 merged.append(part)
         try:
-            out.append(parent_row(by_criterion[criterion_id], merged))
+            rebuilt = parent_row(by_criterion[criterion_id], merged)
+            orig_required = row.get("required_case_count")
+            if isinstance(orig_required, int) and orig_required > rebuilt.get("required_case_count", 0):
+                rebuilt["required_case_count"] = orig_required
+                rebuilt["judgments_completed"] = False
+                if rebuilt.get("scene_status") == "PASS":
+                    rebuilt["scene_status"] = "UNKNOWN"
+                    rebuilt["passed"] = False
+                    rebuilt["evidence_type"] = "undiscover"
+            out.append(rebuilt)
         except Exception as error:  # noqa: BLE001 - one parent must not discard the others
             notes.setdefault("parent_merge_failed", {})[criterion_id] = (
                 f"{type(error).__name__}: {error}"[:300])
@@ -509,7 +534,8 @@ async def recover(*, results, specification, criteria, source, entry, task_promp
 # what to press from what it sees.
 # --------------------------------------------------------------------------------------------
 ARRIVAL_REASONS = frozenset({"unmet_completion_precondition", "precondition_unreachable",
-                             "unreachable_target", "unreached_target", "unmet_native_precondition"})
+                             "unreachable_target", "unreached_target", "unmet_native_precondition",
+                             "target_state_not_reached"})
 
 
 def arrival_candidates(results, *, reasons=ARRIVAL_REASONS, allow_blocked_adapter: bool = False):
@@ -527,12 +553,17 @@ def arrival_candidates(results, *, reasons=ARRIVAL_REASONS, allow_blocked_adapte
                 continue
             reason = part.get("unknown_reason") or ""
             reason_head = _reason_head(part)
+            reason_parts = [p.strip() for p in reason_head.split("_and_") if p.strip()]
             blocked_ok = _is_recoverable_blocked_adapter(part, allow_blocked_adapter=allow_blocked_adapter)
-            if reason_head in NOT_A_CHANNEL_GAP or (reason_head not in reasons and not blocked_ok):
+            matches_reason = (reason_head in reasons) or any(p in reasons for p in reason_parts)
+            if reason_head in NOT_A_CHANNEL_GAP or (not matches_reason and not blocked_ok):
                 continue
             route = route_for({"feasible": False, "infeasible_reason": reason})
             if not blocked_ok and (route["channel"] != "arrival" or not route["available"]):
-                continue
+                if any(p in reasons for p in reason_parts):
+                    route = {"channel": "arrival", "available": True, "reason": reason}
+                else:
+                    continue
             if blocked_ok and (route["channel"] != "arrival" or not route["available"]):
                 route = {"channel": "arrival", "available": True, "reason": reason or "blocked_adapter"}
             seen.add((atom_id, case_id))
@@ -996,12 +1027,20 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
                         "dual_judge_slots": dual_slots})
         if verdict["status"] in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
-            refs = [{"scenario_id": "lean_visual", "kind": "image", "record": "combined-log"}]
-            if verdict.get("state_half") is not None:
+            has_shots = bool(verdict.get("shots"))
+            has_state = verdict.get("state_half") is not None
+            refs = []
+            observed_ledger_kinds = set()
+            if has_shots:
+                refs.append({"scenario_id": "lean_visual", "kind": "image", "record": "combined-log"})
+                observed_ledger_kinds.add("screenshot")
+            if has_state:
                 refs.append({"scenario_id": "lean_visual", "kind": "state", "record": "combined-log"})
+                observed_ledger_kinds.add("read")
+            if not refs:
+                continue
             decided[atom_id] = {
-                "evidence_route": route_index_for(
-                    atom, {"read", "screenshot"} if verdict.get("state_half") is not None else {"screenshot"}),
+                "evidence_route": route_index_for(atom, observed_ledger_kinds),
                 "id": f"{atom_id}/visual", "scenario_id": "lean_visual",
                 "criterion_id": criterion_id, "atom_id": atom_id, "case_id": "visual",
                 "case_text": atom.get("check"), "status": verdict["status"],
@@ -1292,6 +1331,8 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 else:
                     if dual["status"] == "PASS" and requires_source:
                         final_reason = "unverified_source_half"
+                    elif dual["status"] == "FAIL" and not _contract_always_requires_visual(contract):
+                        final_reason = "visual_fail_with_non_visual_alternative"
                     else:
                         final_status = dual["status"]
                         final_reasoning = dual["reasoning"][:1000]
@@ -1759,6 +1800,8 @@ class _LedgerView:
                       for entry in (ledger.get("entries") or [])}
 
     def kind_of(self, entry_id):
+        if isinstance(entry_id, dict):
+            entry_id = entry_id.get("id")
         return self.kinds.get(str(entry_id))
 
 

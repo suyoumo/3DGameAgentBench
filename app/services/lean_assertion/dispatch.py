@@ -386,11 +386,34 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                     new_diags.append(part)
             row["diagnostics"] = new_diags
             criterion = by_criterion.get(row.get("criterion_id"))
-            if row_changed and criterion is not None:
-                try:
-                    rebuilt.append(atomic_scene.parent_row(criterion, row["diagnostics"]))
-                except Exception:  # noqa: BLE001 - fall back to updated row if minimal diagnostic lacks fields
+            if row_changed:
+                rebuilt_row = None
+                if criterion is not None:
+                    try:
+                        rebuilt_row = atomic_scene.parent_row(criterion, row["diagnostics"])
+                    except Exception:  # noqa: BLE001 - fall back to conservative status sync
+                        rebuilt_row = None
+                if rebuilt_row is None:
+                    statuses = {p.get("score_status", p.get("status")) for p in row["diagnostics"]}
+                    new_status = (
+                        "FAIL" if "FAIL" in statuses
+                        else "BLOCKED_ADAPTER" if "BLOCKED_ADAPTER" in statuses
+                        else "UNKNOWN" if "UNKNOWN" in statuses
+                        else "PASS" if statuses else "UNKNOWN"
+                    )
+                    row["scene_status"] = "EVALUATION_BLOCKED" if new_status == "BLOCKED_ADAPTER" else new_status
+                    row["passed"] = (new_status == "PASS")
+                    if new_status == "UNKNOWN":
+                        row["evidence_type"] = "undiscover"
+                    elif new_status == "BLOCKED_ADAPTER":
+                        row["evidence_type"] = "adapter_withheld"
+                    row["judgments_completed"] = bool(row["diagnostics"]) and all(
+                        p.get("judgment_completed") is True for p in row["diagnostics"]
+                        if p.get("atom_id") is not None
+                    )
                     rebuilt.append(row)
+                else:
+                    rebuilt.append(rebuilt_row)
             else:
                 rebuilt.append(row)
         return rebuilt, fused_report
@@ -573,16 +596,23 @@ def mark_unreached(results, atom_ids, *, status_reason: str, reason: str) -> lis
     wanted = {str(a) for a in atom_ids}
     touched = 0
     for row in results or []:
+        row_touched = False
         for part in row.get("diagnostics") or []:
             if str(part.get("atom_id")) not in wanted:
                 continue
-            if part.get("status") in {"PASS", "FAIL"}:
-                continue          # never overwrite a real verdict
+            if part.get("status") in {"PASS", "FAIL", "BLOCKED_ADAPTER"}:
+                continue          # never overwrite a real verdict or adapter block
             part["status"] = "UNKNOWN"
             part["judgment_completed"] = False
             part["unknown_reason"] = status_reason
             part["reasoning"] = reason[:1000]
             touched += 1
+            row_touched = True
+        if row_touched and row.get("scene_status") == "PASS":
+            row["scene_status"] = "UNKNOWN"
+            row["passed"] = False
+            row["evidence_type"] = "undiscover"
+            row["judgments_completed"] = False
     return results
 
 
