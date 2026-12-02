@@ -223,6 +223,9 @@ def build_runtime_env(
             env["ARENA_CODEX_USE_USER_CONFIG"] = "true"
     if allow_drift:
         env["ARENA_EVALUATOR_DRIFT"] = "warn"
+    else:
+        # Clear any inherited ARENA_EVALUATOR_DRIFT=warn so strict mode is actually enforced.
+        env["ARENA_EVALUATOR_DRIFT"] = "strict"
     return env
 
 

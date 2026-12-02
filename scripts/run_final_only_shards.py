@@ -340,6 +340,15 @@ def main() -> None:
     label = args.provider or "default"
     (args.spec_root / f"_shard_results_{label}.json").write_text(
         json.dumps(results, ensure_ascii=False, indent=1))
+    # Propagate batch/shard failure so launch_eval_from_pack.py never silently exits 0 when
+    # shards failed, timed out, hit quota/model/evaluator stop, or were skipped.
+    bad_statuses = {"failed", "timeout", "provider_model_error", "evaluator_mismatch", "skipped", None}
+    has_failure = STOP.is_set() or any(
+        (r.get("exit") not in (0, None)) or (r.get("status") in bad_statuses)
+        for r in results
+    )
+    if has_failure:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -349,11 +349,18 @@ async def freeze_specification(item, data, path):
             from scripts.prepare_hardbench_v5 import review_candidate
 
             review_harness = _review_harness(data)
-            key = _review_cache_key(item["rubric_candidate"], item["decomposition_request"],
-                                    item["criteria"], review_harness)
+            key = _review_cache_key(
+                item["rubric_candidate"],
+                item["decomposition_request"],
+                item["criteria"],
+                review_harness,
+                evaluator_sha256=data.get("evaluator_sha256"),
+                judge_api=api_review,
+            )
             cached = _review_from_cache(key)
             if cached is not None:
                 artifact = cached["artifact"]
+                destination.mkdir(parents=True, exist_ok=True)
                 (destination / "cache-hit.json").write_text(
                     json.dumps({"cache_key": key, "harness": cached.get("harness")}), encoding="utf-8")
                 (destination / "detailed_rubrics.json").write_text(
@@ -413,11 +420,57 @@ def _review_harness(data):
     return harness
 
 
-def _review_cache_key(candidate, request, criteria, harness):
+def _review_cache_endpoint_identity(harness: str, judge_api=None) -> dict:
+    """Capture non-secret transport/endpoint parameters that affect the reviewer response."""
+    import os
+
+    ident: dict[str, object] = {}
+    if judge_api is not None:
+        ident["judge_api"] = judge_api
+    # Include provider endpoint/protocol/effort/token-limit settings when configured so switching
+    # gateways, protocols, or reasoning effort never hits a stale review cache entry.
+    for env_key in (
+        "JUDGE_BASE_URL",
+        "JUDGE_API_PROTOCOL",
+        "JUDGE_REASONING_EFFORT",
+        "JUDGE_MAX_OUTPUT_TOKENS",
+        "ARENA_C0D3X_BASE_URL",
+        "ARENA_C0D3X_MODEL",
+        "ARENA_JUDGE_TRANSPORT",
+    ):
+        val = os.environ.get(env_key)
+        if val:
+            ident[env_key] = val
+    return ident
+
+
+def _review_cache_key(
+    candidate,
+    request,
+    criteria,
+    harness,
+    *,
+    evaluator_sha256: str | None = None,
+    judge_api=None,
+):
     import hashlib
-    payload = json.dumps({"candidate": candidate, "request": request, "criteria": criteria,
-                          "harness": harness, "schema": "spec-review-cache/v1"},
-                         sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    from scripts.prepare_hardbench_v5 import REVIEW_RULES, VERSION as PREP_VERSION
+    from app.services.rubric_decomposition.prompt import REVIEW_PROMPT
+
+    if evaluator_sha256 is None:
+        evaluator_sha256 = LOADED_EVALUATOR_SHA256
+    review_prompt_sha256 = hashlib.sha256((REVIEW_PROMPT + REVIEW_RULES).encode("utf-8")).hexdigest()
+    payload = json.dumps({
+        "candidate": candidate,
+        "request": request,
+        "criteria": criteria,
+        "harness": harness,
+        "evaluator_sha256": evaluator_sha256,
+        "review_prompt_sha256": review_prompt_sha256,
+        "prep_version": PREP_VERSION,
+        "endpoint": _review_cache_endpoint_identity(harness, judge_api=judge_api),
+        "schema": "spec-review-cache/v2",
+    }, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

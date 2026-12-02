@@ -211,47 +211,133 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                 out_results, summary = seed, {"error": f"{type(error).__name__}: {error}"[:400]}
             outcomes.append((out_results, summary, _decided(out_results) - before))
             results_after = out_results
-        # Write the fused status back from a winning run's diagnostic (carrying valid
-        # evidence_refs, evaluator_route, and reasoning) instead of overwriting outcomes[-1].
+        # Build a complete (atom_id, case_id) ledger from the initial seed and every repeat
+        # outcome so a missing case in outcomes[-1] never shrinks the denominator.
         fused_report = {"channel": channel, "label": label,
                         "requested": len(plan.buckets.get(channel, [])),
-                        "decided": 0, "repeats": repeats, "fused": {}}
+                        "decided": 0, "repeats": repeats, "fused": {}, "fused_cases": {}}
         verdicts_by_key: dict[tuple[str, str | None], list[str]] = {}
         parts_by_key: dict[tuple[str, str | None], list[dict]] = {}
+        ledger_order: dict[str, list[tuple[str, str | None]]] = {}
+        seed_part_by_key: dict[tuple[str, str | None], dict] = {}
+        row_meta_order: list[dict] = []
+        seen_criteria: set[str] = set()
+
+        def _is_admissible_decisive(part: dict) -> bool:
+            if part.get("status") not in {"PASS", "FAIL"}:
+                return False
+            if part.get("judgment_completed") is False:
+                return False
+            reason = str(part.get("unknown_reason") or "").strip().lower()
+            if reason == "host_validation_rejected" or part.get("host_validation_rejected") is True:
+                return False
+            return True
+
+        def _register_row(row: dict, *, from_seed: bool = False) -> None:
+            cid = str(row.get("criterion_id") or "")
+            if cid not in seen_criteria:
+                seen_criteria.add(cid)
+                row_meta_order.append(_deepcopy(row))
+            order = ledger_order.setdefault(cid, [])
+            for part in row.get("diagnostics") or []:
+                aid = part.get("atom_id")
+                if aid is None:
+                    continue
+                key = (aid, part.get("case_id"))
+                if key not in order:
+                    order.append(key)
+                if from_seed or key not in seed_part_by_key:
+                    seed_part_by_key[key] = _deepcopy(part)
+
+        for row in results or []:
+            _register_row(row, from_seed=True)
         for out_results, _summary, _delta in outcomes:
+            for row in out_results or []:
+                _register_row(row, from_seed=False)
+
+        all_keys: list[tuple[str, str | None]] = [
+            key for keys in ledger_order.values() for key in keys
+        ]
+        for out_results, _summary, _delta in outcomes:
+            seen_in_run: dict[tuple[str, str | None], dict] = {}
             for row in out_results or []:
                 for part in row.get("diagnostics") or []:
                     aid = part.get("atom_id")
-                    if aid and part.get("status") in {"PASS", "FAIL", "UNKNOWN"}:
-                        key = (aid, part.get("case_id"))
-                        verdicts_by_key.setdefault(key, []).append(part["status"])
-                        parts_by_key.setdefault(key, []).append(part)
+                    if aid is not None:
+                        seen_in_run[(aid, part.get("case_id"))] = part
+            for key in all_keys:
+                part = seen_in_run.get(key)
+                if part is None:
+                    missing_part = _deepcopy(seed_part_by_key[key])
+                    missing_part["status"] = "UNKNOWN"
+                    missing_part["judgment_completed"] = False
+                    missing_part["unknown_reason"] = "missing_repeat_case"
+                    missing_part["evidence_refs"] = []
+                    verdicts_by_key.setdefault(key, []).append("UNKNOWN")
+                    parts_by_key.setdefault(key, []).append(missing_part)
+                    continue
+                status = part.get("status")
+                if status in {"PASS", "FAIL"} and not _is_admissible_decisive(part):
+                    verdicts_by_key.setdefault(key, []).append("UNKNOWN")
+                    parts_by_key.setdefault(key, []).append(part)
+                elif status in {"PASS", "FAIL", "UNKNOWN"}:
+                    verdicts_by_key.setdefault(key, []).append(status)
+                    parts_by_key.setdefault(key, []).append(part)
+                else:
+                    verdicts_by_key.setdefault(key, []).append("UNKNOWN")
+                    parts_by_key.setdefault(key, []).append(part)
+
         fused_by_key: dict[tuple[str, str | None], dict] = {}
         for key, verdicts in verdicts_by_key.items():
             fused = fuse(verdicts)
             fused_by_key[key] = fused
-            fused_report["fused"][key[0]] = fused
+            case_label = f"{key[0]}/{key[1]}" if key[1] is not None else str(key[0])
+            fused_report["fused_cases"][case_label] = fused
+            prev = fused_report["fused"].get(key[0])
+            if prev is None or prev.get("status") == "PASS" or fused.get("status") == "FAIL":
+                fused_report["fused"][key[0]] = fused
             if fused["status"] in {"PASS", "FAIL"}:
                 fused_report["decided"] += 1
+
         by_criterion = {c["id"]: c for c in (criteria or []) if isinstance(c, dict) and "id" in c}
-        final = _deepcopy(outcomes[-1][0])
+        last_rows_by_cid = {
+            str(r.get("criterion_id") or ""): r for r in (outcomes[-1][0] or [])
+        }
         rebuilt = []
-        for row in final:
-            row_changed = False
+        for template_row in row_meta_order:
+            cid = str(template_row.get("criterion_id") or "")
+            row = _deepcopy(last_rows_by_cid.get(cid) or template_row)
+            last_parts_by_key = {
+                (p.get("atom_id"), p.get("case_id")): p
+                for p in (row.get("diagnostics") or [])
+                if p.get("atom_id") is not None
+            }
+            row_changed = len(last_parts_by_key) != len(ledger_order.get(cid, []))
             new_diags = []
-            for part in row.get("diagnostics") or []:
-                atom_id = part.get("atom_id")
-                key = (atom_id, part.get("case_id")) if atom_id is not None else None
-                if key is None or key not in fused_by_key:
+            for key in ledger_order.get(cid, []):
+                part = last_parts_by_key.get(key) or _deepcopy(seed_part_by_key[key])
+                if key not in fused_by_key:
                     new_diags.append(part)
                     continue
                 fused = fused_by_key[key]
                 verdicts = verdicts_by_key[key]
                 if fused["status"] in {"PASS", "FAIL"}:
-                    candidates_parts = [p for p in parts_by_key[key] if p.get("status") == fused["status"]]
+                    admissible_parts = [
+                        p for p in parts_by_key[key]
+                        if p.get("status") == fused["status"] and _is_admissible_decisive(p)
+                    ]
+                    if not admissible_parts:
+                        updated = _deepcopy(part)
+                        updated["status"] = "UNKNOWN"
+                        updated["judgment_completed"] = False
+                        updated["unknown_reason"] = "host_validation_rejected"
+                        updated["evidence_refs"] = []
+                        new_diags.append(updated)
+                        row_changed = True
+                        continue
                     winner = next(
-                        (p for p in candidates_parts if p.get("evidence_refs")),
-                        candidates_parts[0] if candidates_parts else part,
+                        (p for p in admissible_parts if p.get("evidence_refs")),
+                        admissible_parts[0],
                     )
                     updated = _deepcopy(winner)
                     updated["status"] = fused["status"]
@@ -262,9 +348,9 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
                                             f"{','.join(verdicts)}]")[:2000]
                     new_diags.append(updated)
                     row_changed = True
-                elif part.get("status") in {"PASS", "FAIL"}:
-                    # A run decided it but the runs disagreed: withdraw the verdict rather than
-                    # publishing one of them.
+                elif part.get("status") in {"PASS", "FAIL"} or key not in last_parts_by_key:
+                    # A run decided it but the runs disagreed (or the last repeat dropped the case):
+                    # withdraw the verdict rather than publishing one of them or dropping the case.
                     updated = _deepcopy(part)
                     updated["status"] = "UNKNOWN"
                     updated["judgment_completed"] = False

@@ -138,7 +138,76 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def discover_pack_tasks(pack_dir: Path) -> dict[str, TaskSpecEntry]:
+def _verify_pack_task_hashes(task_id: str, task_dir: Path, hashes: Any) -> None:
+    """Verify SHA-256 digests declared in package.json for a task before accepting it."""
+    if hashes is None:
+        return
+    if not isinstance(hashes, dict):
+        raise ValueError(f"Rubric pack manifest for {task_id} has invalid hashes field")
+    for rel_path, expected in hashes.items():
+        if not isinstance(rel_path, str) or not isinstance(expected, str):
+            raise ValueError(f"Rubric pack manifest for {task_id} has invalid hash entry: {rel_path!r}")
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"Rubric pack manifest for {task_id} has unsafe relative path: {rel_path!r}")
+        target = (task_dir / rel).resolve()
+        if not target.is_relative_to(task_dir.resolve()):
+            raise ValueError(f"Rubric pack manifest path escapes task dir for {task_id}: {rel_path!r}")
+        if not target.is_file():
+            raise ValueError(f"Rubric pack file missing for {task_id}: {rel_path}")
+        actual = _sha256(target)
+        if actual.lower() != expected.strip().lower():
+            raise ValueError(
+                f"Rubric pack hash mismatch for {task_id}/{rel_path}: "
+                f"expected {expected}, got {actual}"
+            )
+
+
+def _acquire_output_lock(lock_path: Path):
+    """Acquire a non-blocking cross-platform exclusive lock covering prepare -> summary."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = lock_path.open("a+", encoding="utf-8")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock_fd.seek(0)
+            msvcrt.locking(lock_fd.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        lock_fd.close()
+        raise SystemExit(
+            f"ERROR: another launch_eval_from_pack.py instance is already running for "
+            f"{lock_path.parent} ({lock_path})"
+        ) from exc
+    lock_fd.seek(0)
+    lock_fd.truncate()
+    lock_fd.write(f"{os.getpid()}\n")
+    lock_fd.flush()
+    return lock_fd
+
+
+def _release_output_lock(lock_fd) -> None:
+    if lock_fd is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock_fd.seek(0)
+            msvcrt.locking(lock_fd.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        lock_fd.close()
+    except OSError:
+        pass
+
+
+def discover_pack_tasks(pack_dir: Path, *, verify_hashes: bool = True) -> dict[str, TaskSpecEntry]:
     """Index all tasks in a HardBench-v5 pack root (multi-group, single-group, or bare task dir)."""
     pack_dir = pack_dir.resolve()
     if not pack_dir.is_dir():
@@ -161,12 +230,20 @@ def discover_pack_tasks(pack_dir: Path) -> dict[str, TaskSpecEntry]:
         proj = pkg_root / "blind-projections.json"
         projection_file = proj if proj.is_file() else None
         for task_id, meta in (index.get("tasks") or {}).items():
+            norm_id = task_id.upper()
+            if norm_id in entries:
+                raise ValueError(
+                    f"Duplicate task ID {norm_id} found across rubric pack manifests: "
+                    f"{entries[norm_id].package_dir} and {pkg_root}"
+                )
             task_dir = pkg_root / task_id
             spec_json = task_dir / f"{task_id}.json"
             if not spec_json.is_file():
-                continue
-            entries[task_id.upper()] = TaskSpecEntry(
-                task_id=task_id.upper(),
+                raise ValueError(f"Rubric pack task spec missing for {norm_id}: {spec_json}")
+            if verify_hashes and isinstance(meta, dict) and "hashes" in meta:
+                _verify_pack_task_hashes(norm_id, task_dir, meta.get("hashes"))
+            entries[norm_id] = TaskSpecEntry(
+                task_id=norm_id,
                 title=str(meta.get("title") or task_id),
                 rounds=int(meta.get("rounds") or 0),
                 package_dir=pkg_root,
@@ -191,6 +268,10 @@ def discover_pack_tasks(pack_dir: Path) -> dict[str, TaskSpecEntry]:
                 continue
             if doc.get("schema_version") != "rubric-decomposition/v1":
                 continue
+            if stem in entries:
+                raise ValueError(
+                    f"Duplicate standalone task ID {stem} found: {entries[stem].spec_json} and {spec_json}"
+                )
             rounds = len(doc.get("rounds") or [])
             title = str(doc.get("title") or stem)
             proj = spec_json.parent.parent / "blind-projections.json"
@@ -353,6 +434,41 @@ def discover_submissions(
     return results
 
 
+def _compute_prep_identity(
+    spec_entry: TaskSpecEntry,
+    outputs: list[tuple[int, str, dict[Path, Path]]],
+    *,
+    harness: str,
+    resolved_policy: Any,
+    only_parents: list[str] | None,
+    record_video: bool,
+    final_only_submission: bool,
+    evaluator_sha256: str | None,
+) -> dict[str, Any]:
+    """Deterministic identity for prepared shards so stale outputs are never reused silently."""
+    file_hashes: dict[str, str] = {}
+    for _, _, mapping in outputs:
+        for dest, original in sorted(mapping.items(), key=lambda kv: str(kv[0])):
+            file_hashes[Path(dest).as_posix()] = _sha256(Path(original))
+    identity = {
+        "schema": "launcher-shard-prep-identity/v1",
+        "task_id": spec_entry.task_id,
+        "spec_sha256": _sha256(spec_entry.spec_json),
+        "projection_sha256": _sha256(spec_entry.projection_file) if spec_entry.projection_file else None,
+        "harness": harness,
+        "evaluation_policy": resolved_policy,
+        "only_parents": sorted(only_parents) if only_parents else None,
+        "record_video": bool(record_video),
+        "final_only_submission": bool(final_only_submission),
+        "evaluator_sha256": evaluator_sha256,
+        "submission_files_sha256": file_hashes,
+    }
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {"identity_sha256": digest, "fields": identity}
+
+
 def prepare_submission_shards(
     spec_entry: TaskSpecEntry,
     run: DiscoveredRun,
@@ -363,13 +479,13 @@ def prepare_submission_shards(
     evaluation_rounds: int | None = None,
     only_parents: list[str] | None = None,
     record_video: bool = True,
+    rebuild_shards: bool = False,
 ) -> list[Path]:
     """Bind one `(task, submission)` and split its final round into per-parent shards."""
     target_base = workspace_specs_root / run.task_id / run.model_label
     shards_dir = target_base / "parent_shards"
+    identity_path = target_base / "prep_identity.json"
     existing_shards = sorted(p.parent.parent for p in shards_dir.glob("parent_shard_*/prepared/trajectory.json"))
-    if existing_shards:
-        return existing_shards
 
     doc = _read_json(spec_entry.spec_json)
     rows = doc["rounds"]
@@ -380,6 +496,41 @@ def prepare_submission_shards(
     outputs = list(hb.game_files(selected, n_rounds, authoring=authoring, final_round_only=True))
     outputs_by_cp = {cp: entry for cp, entry, _ in outputs}
     final_only_submission = bool(len(outputs) == 1 and n_rounds > 1)
+
+    origin = evaluation_policy.resolve(
+        spec_entry.task_id,
+        package=spec_entry.package_index or {},
+        requested=policy_name,
+        rounds=evaluation_rounds,
+    )
+    resolved_policy = evaluation_policy.bindable(origin)
+    expected_identity = _compute_prep_identity(
+        spec_entry,
+        outputs,
+        harness=harness,
+        resolved_policy=resolved_policy,
+        only_parents=only_parents,
+        record_video=record_video,
+        final_only_submission=final_only_submission,
+        evaluator_sha256=_local_evaluator_sha256(),
+    )
+
+    if existing_shards:
+        recorded_sha: str | None = None
+        if identity_path.is_file():
+            try:
+                recorded_sha = _read_json(identity_path).get("identity_sha256")
+            except (OSError, ValueError):
+                recorded_sha = None
+        if recorded_sha == expected_identity["identity_sha256"] and not rebuild_shards:
+            return existing_shards
+        if not rebuild_shards:
+            raise ValueError(
+                f"Existing shards under {shards_dir} do not match the current preparation identity "
+                f"(recorded={recorded_sha or 'missing'}, expected={expected_identity['identity_sha256']}). "
+                "Use a fresh --output-dir or pass --rebuild-shards to regenerate."
+            )
+        shutil.rmtree(shards_dir)
 
     bound_work = target_base / "_bound"
     if bound_work.exists():
@@ -392,14 +543,6 @@ def prepare_submission_shards(
             path = game_root / dest
             path.parent.mkdir(parents=True, exist_ok=True)
             copy_evaluation_file(original, path)
-
-    origin = evaluation_policy.resolve(
-        spec_entry.task_id,
-        package=spec_entry.package_index or {},
-        requested=policy_name,
-        rounds=evaluation_rounds,
-    )
-    resolved_policy = evaluation_policy.bindable(origin)
 
     bindings: dict[str, Any] = {
         "judge_harness": harness,
@@ -443,6 +586,7 @@ def prepare_submission_shards(
             data = _read_json(tj)
             data["record_video"] = True
             atomic_write_json(tj, data)
+    atomic_write_json(identity_path, expected_identity)
     return generated
 
 
@@ -636,7 +780,45 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Run a 1-turn Codex connectivity probe before launching.")
     p.add_argument("--allow-drift", action="store_true", default=False,
                    help="Explicitly set ARENA_EVALUATOR_DRIFT=warn (default: strict / False).")
+    p.add_argument("--allow-partial-tasks", action="store_true", default=False,
+                   help="Allow proceeding when some requested --tasks have no matched submissions (marks output partial).")
+    p.add_argument("--rebuild-shards", action="store_true", default=False,
+                   help="Rebuild existing prepared shards when inputs/policy/harness identity changed.")
     return p
+
+
+def _derive_provider_tag(explicit_tag: str | None, preset_name: str, harness: str, preset_harness: str) -> str:
+    if explicit_tag:
+        return explicit_tag
+    if harness == preset_harness:
+        return preset_name
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", harness).strip("_")
+    return slug or preset_name
+
+
+def _behavioral_env_snapshot(runtime_env: dict[str, str]) -> dict[str, str]:
+    keys = (
+        "ARENA_EVALUATOR_DRIFT",
+        "ARENA_LEAN_ROUTE_RECOVERY",
+        "ARENA_LEAN_VISUAL_AGENT",
+        "ARENA_LEAN_RECOVER_BLOCKED_ADAPTER",
+        "ARENA_LEAN_VISUAL_ARBITRATION_REPEATS",
+        "ARENA_LEAN_PRESPLIT_DIRECT_VISUAL",
+        "ARENA_LEAN_SHARED_BROWSER_POOL",
+        "ARENA_LEAN_ATOM_CONCURRENCY",
+        "ARENA_PARALLEL_INDEPENDENT_JUDGMENTS",
+        "ARENA_JUDGE_IMAGE_MAX_WIDTH",
+        "ARENA_JUDGE_PROMPT_CACHE",
+        "ARENA_SKIP_REVIEW_FOR_NATIVE_ONLY_PLAN",
+        "ARENA_TRUNCATION_EFFORT_STEPDOWN",
+        "ARENA_MAX_CONCURRENT_BROWSERS",
+        "ARENA_ADAPTIVE_MIN_DECISION_TIMEOUT_S",
+        "JUDGE_API_PROTOCOL",
+        "JUDGE_BASE_URL",
+        "JUDGE_REASONING_EFFORT",
+        "JUDGE_MAX_OUTPUT_TOKENS",
+    )
+    return {k: runtime_env[k] for k in keys if k in runtime_env}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -651,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
         env.update(student_eval.load_env_file(args.env_file))
 
     harness = args.harness or preset["harness"]
-    provider_tag = args.provider_tag or args.preset
+    provider_tag = _derive_provider_tag(args.provider_tag, args.preset, harness, preset["harness"])
 
     available = discover_pack_tasks(args.pack_dir)
     selected_tasks = parse_task_selection(args.tasks, args.task_file, available)
@@ -668,6 +850,17 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False, indent=2), file=sys.stderr)
         return 2
 
+    matched_task_ids = {r.task_id for r in discovered}
+    missing_tasks = [tid for tid in selected_tasks if tid not in matched_task_ids]
+    if missing_tasks and not args.allow_partial_tasks:
+        print(json.dumps({
+            "error": "Missing submissions for requested task(s)",
+            "missing_tasks": missing_tasks,
+            "matched_tasks": sorted(matched_task_ids),
+            "hint": "Supply the missing submissions, narrow --tasks, or pass --allow-partial-tasks.",
+        }, ensure_ascii=False, indent=2), file=sys.stderr)
+        return 2
+
     out_dir = args.output_dir.resolve()
     if out_dir.is_relative_to(args.runs_dir.resolve()) or out_dir.is_relative_to(args.pack_dir.resolve()):
         print("Error: --output-dir must be outside --runs-dir and --pack-dir", file=sys.stderr)
@@ -677,160 +870,172 @@ def main(argv: list[str] | None = None) -> int:
     specs_root.mkdir(parents=True, exist_ok=True)
     runtime_dir.mkdir(parents=True, exist_ok=True)
 
-    all_shards: list[Path] = []
-    manifest_rows: list[dict[str, Any]] = []
-    for run in discovered:
-        spec_entry = available[run.task_id]
-        shards = prepare_submission_shards(
-            spec_entry, run, specs_root,
-            harness=harness,
-            policy_name=args.policy,
-            evaluation_rounds=args.evaluation_rounds,
-            only_parents=only_parents,
-            record_video=not args.no_video,
-        )
-        all_shards.extend(shards)
-        manifest_rows.append({
-            "task_id": run.task_id,
-            "title": spec_entry.title,
-            "model_label": run.model_label,
-            "submission_dir": str(run.submission_dir),
-            "shard_count": len(shards),
-        })
-
-    shard_list_path = out_dir / "shard_list.txt"
-    shard_list_path.write_text("\n".join(str(s) for s in all_shards) + "\n", encoding="utf-8")
-    git_sha = _git_sha()
-    local_eval_sha = _local_evaluator_sha256()
-    plan_doc = {
-        "git_sha": git_sha,
-        "evaluator_sha256": local_eval_sha,
-        "harness": harness,
-        "preset": args.preset,
-        "provider_tag": provider_tag,
-        "allow_drift": bool(args.allow_drift),
-        "tasks_requested": selected_tasks,
-        "submissions_matched": manifest_rows,
-        "total_shards": len(all_shards),
-        "specs_root": str(specs_root),
-        "shard_list": str(shard_list_path),
-    }
-    atomic_write_json(out_dir / "launch_plan.json", plan_doc)
-    print(json.dumps(plan_doc, ensure_ascii=False, indent=2), flush=True)
-
-    if args.prepare_only:
-        return 0
-
-    student_eval.validate_harness_and_env(harness, env)
-    if args.probe_codex:
-        probe_fn = getattr(student_eval, "probe_codex_connectivity", None)
-        if probe_fn is None:
-            ok, msg = True, "probe helper unavailable"
-        else:
-            ok, msg = probe_fn(harness, env)
-        print(json.dumps({"codex_probe": {"ok": ok, "detail": msg}}, ensure_ascii=False), flush=True)
-        if not ok:
-            return 2
+    # Acquire single-instance output lock BEFORE writing shards/plan/preflight and hold until summary flush.
+    lock_fd = _acquire_output_lock(runtime_dir / "runner.lock")
+    prev_sigterm = None
+    if os.name != "nt":
+        prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     arena_proc: subprocess.Popen | None = None
     driver_proc: subprocess.Popen | None = None
     arena_log_fh = None
-    lock_fd = None
-    prev_sigterm = None
-    if os.name != "nt":
-        import fcntl
-        lock_path = runtime_dir / "runner.lock"
-        lock_fd = lock_path.open("w", encoding="utf-8")
-        try:
-            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            lock_fd.close()
-            raise SystemExit(
-                f"ERROR: another launch_eval_from_pack.py instance is already running for {runtime_dir} ({lock_path})"
-            ) from exc
-        lock_fd.write(f"{os.getpid()}\n")
-        lock_fd.flush()
-        prev_sigterm = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-
     attested_eval_sha: str | None = None
+    rc = 0
     try:
-        if args.api:
-            api_url = args.api.rstrip("/")
-            runtime_env = student_eval.build_runtime_env(
-                env, runtime_dir=runtime_dir, server_port=args.port,
-                preview_port=args.port + 100, allow_drift=args.allow_drift,
+        all_shards: list[Path] = []
+        manifest_rows: list[dict[str, Any]] = []
+        for run in discovered:
+            spec_entry = available[run.task_id]
+            shards = prepare_submission_shards(
+                spec_entry, run, specs_root,
+                harness=harness,
+                policy_name=args.policy,
+                evaluation_rounds=args.evaluation_rounds,
+                only_parents=only_parents,
+                record_video=not args.no_video,
+                rebuild_shards=args.rebuild_shards,
             )
-            identity = student_eval.wait_for_arena(api_url, timeout_s=30)
-            attested_eval_sha = identity.get("evaluator_sha256")
-        else:
-            server_port = student_eval.pick_free_port(args.port)
-            preview_port = student_eval.pick_free_port(server_port + 100, avoid={server_port})
-            runtime_env = student_eval.build_runtime_env(
-                env, runtime_dir=runtime_dir, server_port=server_port,
-                preview_port=preview_port, allow_drift=args.allow_drift,
-            )
-            runtime_env.setdefault("ARENA_LEAN_SHARED_BROWSER_POOL", "true")
-            runtime_env.setdefault("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
-            runtime_env.setdefault("ARENA_MAX_CONCURRENT_RUNS", str(max(2, args.workers + 1)))
-            api_url = f"http://127.0.0.1:{server_port}"
-            arena_log_path = runtime_dir / "arena.log"
-            arena_log_fh = arena_log_path.open("a", encoding="utf-8")
-            arena_proc = subprocess.Popen(
-                [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(server_port)],
+            all_shards.extend(shards)
+            manifest_rows.append({
+                "task_id": run.task_id,
+                "title": spec_entry.title,
+                "model_label": run.model_label,
+                "submission_dir": str(run.submission_dir),
+                "shard_count": len(shards),
+            })
+
+        shard_list_path = out_dir / "shard_list.txt"
+        shard_list_path.write_text("\n".join(str(s) for s in all_shards) + "\n", encoding="utf-8")
+        git_sha = _git_sha()
+        local_eval_sha = _local_evaluator_sha256()
+        preview_runtime_env = student_eval.build_runtime_env(
+            env, runtime_dir=runtime_dir, server_port=args.port,
+            preview_port=args.port + 100, allow_drift=args.allow_drift,
+        )
+        preview_runtime_env.setdefault("ARENA_LEAN_SHARED_BROWSER_POOL", "true")
+        preview_runtime_env.setdefault("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
+        plan_doc = {
+            "git_sha": git_sha,
+            "evaluator_sha256": local_eval_sha,
+            "harness": harness,
+            "preset": args.preset,
+            "provider_tag": provider_tag,
+            "allow_drift": bool(args.allow_drift),
+            "effective_drift": preview_runtime_env.get("ARENA_EVALUATOR_DRIFT", "strict"),
+            "partial_scope": bool(missing_tasks),
+            "missing_tasks": missing_tasks,
+            "behavioral_env": _behavioral_env_snapshot(preview_runtime_env),
+            "tasks_requested": selected_tasks,
+            "submissions_matched": manifest_rows,
+            "total_shards": len(all_shards),
+            "specs_root": str(specs_root),
+            "shard_list": str(shard_list_path),
+        }
+        atomic_write_json(out_dir / "launch_plan.json", plan_doc)
+        print(json.dumps(plan_doc, ensure_ascii=False, indent=2), flush=True)
+
+        if args.prepare_only:
+            return 0
+
+        student_eval.validate_harness_and_env(harness, env)
+        if args.probe_codex:
+            probe_fn = getattr(student_eval, "probe_codex_connectivity", None)
+            if probe_fn is None:
+                ok, msg = True, "probe helper unavailable"
+            else:
+                ok, msg = probe_fn(harness, env)
+            print(json.dumps({"codex_probe": {"ok": ok, "detail": msg}}, ensure_ascii=False), flush=True)
+            if not ok:
+                return 2
+
+        try:
+            if args.api:
+                api_url = args.api.rstrip("/")
+                runtime_env = student_eval.build_runtime_env(
+                    env, runtime_dir=runtime_dir, server_port=args.port,
+                    preview_port=args.port + 100, allow_drift=args.allow_drift,
+                )
+                identity = student_eval.wait_for_arena(api_url, timeout_s=30)
+                attested_eval_sha = identity.get("evaluator_sha256")
+            else:
+                server_port = student_eval.pick_free_port(args.port)
+                preview_port = student_eval.pick_free_port(server_port + 100, avoid={server_port})
+                runtime_env = student_eval.build_runtime_env(
+                    env, runtime_dir=runtime_dir, server_port=server_port,
+                    preview_port=preview_port, allow_drift=args.allow_drift,
+                )
+                runtime_env.setdefault("ARENA_LEAN_SHARED_BROWSER_POOL", "true")
+                runtime_env.setdefault("ARENA_TRUNCATION_EFFORT_STEPDOWN", "true")
+                runtime_env.setdefault("ARENA_MAX_CONCURRENT_RUNS", str(max(2, args.workers + 1)))
+                api_url = f"http://127.0.0.1:{server_port}"
+                arena_log_path = runtime_dir / "arena.log"
+                arena_log_fh = arena_log_path.open("a", encoding="utf-8")
+                arena_proc = subprocess.Popen(
+                    [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(server_port)],
+                    cwd=str(REPO),
+                    env=runtime_env,
+                    stdout=arena_log_fh,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=(os.name != "nt"),
+                )
+                identity = student_eval.wait_for_arena(
+                    api_url, timeout_s=90, arena_proc=arena_proc, arena_log_path=arena_log_path,
+                )
+                attested_eval_sha = identity.get("evaluator_sha256")
+                print(json.dumps({"arena_started": api_url, "evaluator_sha256": attested_eval_sha},
+                                 ensure_ascii=False), flush=True)
+
+            driver_cmd = [
+                sys.executable, str(REPO / "scripts/run_final_only_shards.py"),
+                str(specs_root),
+                "--api", api_url,
+                "--workers", str(max(1, args.workers)),
+                "--provider", provider_tag,
+                "--harness", harness,
+                "--shard-list", str(shard_list_path),
+                "--no-heal",
+            ]
+            driver_proc = subprocess.Popen(
+                driver_cmd,
                 cwd=str(REPO),
                 env=runtime_env,
-                stdout=arena_log_fh,
-                stderr=subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),
             )
-            identity = student_eval.wait_for_arena(
-                api_url, timeout_s=90, arena_proc=arena_proc, arena_log_path=arena_log_path,
-            )
-            attested_eval_sha = identity.get("evaluator_sha256")
-            print(json.dumps({"arena_started": api_url, "evaluator_sha256": attested_eval_sha},
-                             ensure_ascii=False), flush=True)
+            rc = driver_proc.wait()
+        finally:
+            student_eval.stop_process_tree(driver_proc)
+            student_eval.stop_process_tree(arena_proc)
+            if arena_log_fh is not None:
+                arena_log_fh.close()
 
-        driver_cmd = [
-            sys.executable, str(REPO / "scripts/run_final_only_shards.py"),
-            str(specs_root),
-            "--api", api_url,
-            "--workers", str(max(1, args.workers)),
-            "--provider", provider_tag,
-            "--harness", harness,
-            "--shard-list", str(shard_list_path),
-            "--no-heal",
-        ]
-        driver_proc = subprocess.Popen(
-            driver_cmd,
-            cwd=str(REPO),
-            env=runtime_env,
-            start_new_session=(os.name != "nt"),
+        summary = summarize_results(
+            specs_root, provider_tag,
+            git_sha=git_sha,
+            evaluator_sha256=local_eval_sha,
+            attested_evaluator_sha256=attested_eval_sha,
+            harness=harness,
         )
-        rc = driver_proc.wait()
+        summary["partial_scope"] = bool(missing_tasks)
+        summary["missing_tasks"] = missing_tasks
+        totals = summary["totals"]
+        summary["complete"] = (
+            not missing_tasks
+            and totals["shards_total"] > 0
+            and totals["completed"] == totals["shards_total"]
+            and totals["failed"] == 0
+            and totals["corrupt"] == 0
+            and totals["pending"] == 0
+        )
+        atomic_write_json(out_dir / "summary.json", summary)
+        (out_dir / "summary.md").write_text(render_summary_markdown(summary), encoding="utf-8")
+        print(render_summary_markdown(summary), flush=True)
+        if rc == 0 and (totals["failed"] > 0 or totals["corrupt"] > 0 or totals["pending"] > 0):
+            rc = 1
+        return rc
     finally:
-        student_eval.stop_process_tree(driver_proc)
-        student_eval.stop_process_tree(arena_proc)
-        if arena_log_fh is not None:
-            arena_log_fh.close()
         if prev_sigterm is not None:
             signal.signal(signal.SIGTERM, prev_sigterm)
-        if lock_fd is not None:
-            try:
-                lock_fd.close()
-            except Exception:
-                pass
-
-    summary = summarize_results(
-        specs_root, provider_tag,
-        git_sha=git_sha,
-        evaluator_sha256=local_eval_sha,
-        attested_evaluator_sha256=attested_eval_sha,
-        harness=harness,
-    )
-    atomic_write_json(out_dir / "summary.json", summary)
-    (out_dir / "summary.md").write_text(render_summary_markdown(summary), encoding="utf-8")
-    print(render_summary_markdown(summary), flush=True)
-    return rc
+        _release_output_lock(lock_fd)
 
 
 if __name__ == "__main__":
