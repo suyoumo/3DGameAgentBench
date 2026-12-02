@@ -251,6 +251,10 @@ class Settings(BaseSettings):
     # Max concurrent atoms inside per-atom lean recovery passes (1=sequential; 2-3 recommended for
     # multi-atom parents, modeled after GameGen-Verifier isolated parallel keypoint workers).
     lean_atom_concurrency: int = 1
+    # Turns per lean atom. Measured on the 19-atom A/B: state agents used 11/14 and f3 10-12/12,
+    # and every claim was "only the opening state was reached". The budget, not the evidence
+    # machinery, was the binding constraint.
+    lean_atom_turns: int = 20
     # Optional max image width (px) for VLM judge transport downscaling (0=no downscale).
     # Measured A/B on a real 12-atom judgment: at 960px, 3 of 12 PASS atoms became UNKNOWN on
     # trajectory/speed comparisons, so downscaling stays off by default and must be validated

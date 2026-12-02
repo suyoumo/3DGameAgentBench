@@ -3720,6 +3720,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         lean_max_atoms = getattr(arena_settings, "lean_max_atoms_per_channel", 12) or None
         lean_wall_seconds = getattr(arena_settings, "lean_atom_wall_seconds", 300) or 300
         lean_concurrency = max(1, int(getattr(arena_settings, "lean_atom_concurrency", 1) or 1))
+        lean_turns = int(getattr(arena_settings, "lean_atom_turns", 0) or 0)
         lean_explorer_harness = (getattr(arena_settings, "lean_explorer_harness", "") or "").strip() or harness_id
         lean_allow_blocked = bool(getattr(arena_settings, "lean_recover_blocked_adapter", True))
         lean_visual_arb = max(0, int(getattr(arena_settings, "lean_visual_arbitration_repeats", 1) or 0))
@@ -3742,6 +3743,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                         shot_root=work / "lean-state-agent",
                         max_atoms=lean_max_atoms, max_wall_seconds=lean_wall_seconds,
+                        turns=lean_turns or 14,
                         concurrency=lean_concurrency, allow_blocked_adapter=lean_allow_blocked,
                         browser_pool=shared_lean_pool, judge_harness_id=harness_id)
                     recovery_summary["state_agent"] = state_agent_summary
@@ -3785,7 +3787,8 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                         source=source, entry=entry, task_prompt=task_prompt,
                         model_call=lean_model_call, harness_id=lean_explorer_harness, timeout=timeout,
                         shot_root=work / "lean-f3", max_atoms=lean_max_atoms,
-                        max_wall_seconds=lean_wall_seconds, concurrency=lean_concurrency,
+                        max_wall_seconds=lean_wall_seconds, turns=lean_turns or 12,
+                        concurrency=lean_concurrency,
                         judge_harness_id=harness_id, independent_repeats=independent_repeats,
                         arbitration_repeats=lean_visual_arb, allow_blocked_adapter=lean_allow_blocked,
                         browser_pool=shared_lean_pool)
