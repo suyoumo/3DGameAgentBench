@@ -365,7 +365,8 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
     if isolated:
         manifest["isolated_checkpoints"] = True
     for key in ("judge_harness", "progress_harness", "decomposition_harness", "judge_timeout",
-                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope", "evaluator_sha256",
+                "task_timeout", "record_video", "checkpoint_concurrency", "evaluation_scope",
+                "final_checkpoint_only_submission", "evaluator_sha256",
                 "evaluation_policy", "evaluation_policy_source"):
         if key in binding:
             manifest[key] = binding[key]
@@ -384,19 +385,27 @@ def prepare_trajectory(decomposition_path, bindings_path, output_dir) -> Path:
         projections, projection_sha256 = load_projections(projection_path, source_ref)
     reports = []
     atom_ids = set()
+    final_only_scope = binding.get("evaluation_scope") == "final_checkpoint"
+    final_cp = len(cps)
     for cp, row in zip(cps, source_rounds):
         item = bound[cp]
-        entry = text(item["entry"], f"cp{cp} entry")
-        scan_entry = entry
-        if isolated:
-            directory = f"cp{cp:02d}"
-            prefix, _, scan_entry = entry.partition("/")
-            cp_root = root / directory
-            if prefix != directory or not scan_entry or cp_root.resolve() != cp_root:
-                raise ValueError(f"cp{cp}: entry must be inside its own {directory}/ directory")
-            entries = set(scan_folder(str(cp_root))["entries"])
-        if scan_entry not in entries:
-            raise ValueError(f"cp{cp}: missing actual game entry: {entry}")
+        raw_entry = item.get("entry")
+        if final_only_scope and cp < final_cp and raw_entry is None:
+            # Trimmed final-round-only submission: prior checkpoints omit game files while
+            # keeping full 1..N prompts/rubrics for final-round history compilation.
+            entry = None
+        else:
+            entry = text(raw_entry, f"cp{cp} entry")
+            scan_entry = entry
+            if isolated:
+                directory = f"cp{cp:02d}"
+                prefix, _, scan_entry = entry.partition("/")
+                cp_root = root / directory
+                if prefix != directory or not scan_entry or cp_root.resolve() != cp_root:
+                    raise ValueError(f"cp{cp}: entry must be inside its own {directory}/ directory")
+                entries = set(scan_folder(str(cp_root))["entries"])
+            if scan_entry not in entries:
+                raise ValueError(f"cp{cp}: missing actual game entry: {entry}")
         prompt_file = (bindings_path.parent / text(item["prompt_file"], f"cp{cp} prompt_file")).resolve()
         prompt_raw = prompt_file.read_bytes()
         prompt = blind(prompt_raw.decode("utf-8-sig"), f"cp{cp} original prompt")

@@ -248,7 +248,7 @@ def _infer_task_id_from_dir(sub_dir: Path, available: dict[str, TaskSpecEntry], 
         return forced_task.upper()
     # 1. Structured metadata inside submission dir
     try:
-        receipt = hb.model_binding(sub_dir)
+        receipt = hb.model_binding(sub_dir, final_round_only=True)
     except Exception:
         receipt = {}
     candidates: list[str] = []
@@ -272,7 +272,7 @@ def _infer_task_id_from_dir(sub_dir: Path, available: dict[str, TaskSpecEntry], 
 
 def _infer_model_label(sub_dir: Path, runs_dir: Path, task_id: str) -> str:
     try:
-        receipt = hb.model_binding(sub_dir)
+        receipt = hb.model_binding(sub_dir, final_round_only=True)
         if isinstance(receipt, dict):
             model = receipt.get("model") or receipt.get("adapter_id")
             if model:
@@ -374,9 +374,11 @@ def prepare_submission_shards(
     rows = doc["rounds"]
     n_rounds = len(rows)
 
-    authoring = hb._authoring_package_binding(run.submission_dir)
+    authoring = hb._authoring_package_binding(run.submission_dir, final_round_only=True)
     selected = authoring[1] if authoring else run.submission_dir
-    outputs = list(hb.game_files(selected, n_rounds, authoring=authoring))
+    outputs = list(hb.game_files(selected, n_rounds, authoring=authoring, final_round_only=True))
+    outputs_by_cp = {cp: entry for cp, entry, _ in outputs}
+    final_only_submission = bool(len(outputs) == 1 and n_rounds > 1)
 
     bound_work = target_base / "_bound"
     if bound_work.exists():
@@ -403,6 +405,7 @@ def prepare_submission_shards(
         "decomposition_harness": harness,
         "progress_harness": harness,
         "evaluation_scope": FINAL_CHECKPOINT_SCOPE,
+        **({"final_checkpoint_only_submission": True} if final_only_submission else {}),
         "record_video": bool(record_video),
         "root": str(game_root),
         "isolated_checkpoints": True,
@@ -411,11 +414,11 @@ def prepare_submission_shards(
         "rounds": [
             {
                 "checkpoint": cp,
-                "entry": entry,
+                "entry": outputs_by_cp.get(cp),
                 "prompt_file": str(spec_entry.task_dir / row["prompt_path"]),
                 "rubric_file": str(spec_entry.task_dir / row["rubric_path"]),
             }
-            for row, (cp, entry, _) in zip(rows, outputs, strict=True)
+            for cp, row in enumerate(rows, 1)
         ],
     }
     if spec_entry.projection_file is not None:

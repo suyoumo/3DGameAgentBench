@@ -259,7 +259,8 @@ def prepare(spec_path):
                 item["rubric_specification"] = validate_checkpoint_specification(item, item["rubric_specification"], spec["decomposition_harness"])
                 item["rubric_specification_sha256"] = specification_hash(item["rubric_specification"])
     source_hashes = trajectory_source_hashes(spec, rounds)
-    prior_rounds = ([r for r in all_rounds if r["checkpoint"] < max(item["checkpoint"] for item in rounds)]
+    prior_rounds = ([r for r in all_rounds
+                     if r["checkpoint"] < max(item["checkpoint"] for item in rounds) and r.get("entry")]
                     if spec.get("isolated_checkpoints") and rounds else [])
     for prior in prior_rounds:
         prior_source, prior_entry = checkpoint_source(spec, prior)
