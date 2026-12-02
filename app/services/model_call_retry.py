@@ -126,6 +126,24 @@ def _process_exit(error, call_name=None):
     return re.match(name + r"(?:-\d+)? exited ", str(getattr(error, "detail", ""))) is not None
 
 
+def _coerce_transport_error(error):
+    """Give a raw transport error the kind the retry policy already understands.
+
+    A transport that raises ``urllib.error.HTTPError`` directly bypassed every retry: the policy
+    only recognises ``JudgeUnmeasurable``, so a 429 from the lean path ended the atom after one
+    turn (measured on r6c: the state agent's only call was HTTP 429 and it reported "ran out of
+    turns"). Mapping the status here keeps the wait budget in one place.
+    """
+    import urllib.error
+
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code == 429:
+            return JudgeUnmeasurable("rate_limit", f"HTTP 429: {error}")
+        if 500 <= int(error.code or 0) < 600:
+            return JudgeUnmeasurable("service", f"HTTP {error.code}: {error}")
+    return error
+
+
 def transient_kind(error):
     """The wait budget a failed call belongs to, or None when waiting cannot help."""
     if isinstance(error, TimeoutError):
@@ -157,6 +175,7 @@ async def call_with_retry(model_call, work, prompt, name, harness, timeout, *, o
         except Exception as error:
             if isinstance(error, TimeoutError) and not retry_timeouts:
                 raise
+            error = _coerce_transport_error(error)
             kind = "timeout" if isinstance(error, TimeoutError) else getattr(error, "kind", type(error).__name__)
             delay = retry_delay(error, retries.get(kind, 0), call_name=name)
             if delay is None:
