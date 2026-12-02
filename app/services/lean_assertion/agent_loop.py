@@ -450,7 +450,7 @@ def _answer_from_ledger(ledger: Ledger, atom: dict | None, required_kinds) -> di
         if entry.kind != observation.kind and entry.kind in {"read", "screenshot"}:
             cites.append(entry.id)
             break
-    return {"status": "UNKNOWN", "cites": cites,
+    return {"status": "UNKNOWN", "cites": cites, "from_ledger_fallback": True,
             "claim": "the agent ran out of turns without answering; this records what it observed"}
 
 def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dict,
@@ -458,12 +458,14 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
     """The per-turn user message: immutable atom prefix first (prefix-cache friendly), volatile state last."""
     routes = required_evidence_routes(atom) if atom else []
     needed = " or ".join(" + ".join(sorted(r)) for r in routes) if routes else "(any observation)"
+    contract = (atom or {}).get("contract") or {}
+    atom_view = {k: atom.get(k) for k in
+                 ("atom_id", "check", "do", "expect", "when", "input_or_trigger", "tolerance")}
+    if not atom_view.get("input_or_trigger") and contract.get("input_or_trigger"):
+        atom_view["input_or_trigger"] = contract.get("input_or_trigger")
     parts = [f"=== EVIDENCE YOU MUST CITE: {needed} ===",
              "=== ATOM (what must be established) ===",
-             json.dumps({k: atom.get(k) for k in
-                         ("atom_id", "check", "do", "expect", "when", "input_or_trigger",
-                          "tolerance")},
-                        ensure_ascii=False),
+             json.dumps(atom_view, ensure_ascii=False),
              "", "=== TARGET STATE ===", target or "(none declared)",
              "", "=== BUDGET LEFT ===", json.dumps(budget_left),
              ""]
@@ -523,6 +525,10 @@ PREDICATE_JS = r"""
   const missingPaths = new Set();
   const wrap = (obj, prefix) => {
     if (!obj || typeof obj !== 'object') return obj;
+    if (ArrayBuffer.isView(obj) || obj instanceof Date || obj instanceof Map
+        || obj instanceof Set || obj instanceof RegExp) {
+      return obj;
+    }
     return new Proxy(obj, {
       get(target, prop, receiver) {
         if (typeof prop === 'symbol') return Reflect.get(target, prop, receiver);
@@ -580,6 +586,66 @@ def predicate_fields(expr: str) -> list[str] | None:
     return projected_fields({"assert_js": expr})
 
 
+_TEXT_ONLY_MODEL_TOKENS = (
+    "deepseek-chat",
+    "deepseek-reasoner",
+    "deepseek-r1",
+    "deepseek-v3",
+    "qwen3-coder",
+    "qwen-coder",
+)
+
+
+def _harness_supports_vision(harness_id: str | None) -> bool:
+    """Conservatively detect text-only explorer harnesses so we never attach PNGs to them."""
+    text = str(harness_id or "").strip().lower()
+    if not text:
+        return True
+    return not any(tok in text for tok in _TEXT_ONLY_MODEL_TOKENS)
+
+
+MAX_HYBRID_FRAME_DRIFT = 60
+
+
+def _hybrid_shots_coherent(ledger: Ledger, assert_frame: int, shot_entries: list) -> bool:
+    """True when at least one cited screenshot is frame-coherent with the asserted state.
+
+    Uses ``lo < le.frame <= hi`` (inclusive upper bound) because ``keys`` / ``hold`` / ``click``
+    stamp their ``action`` ledger entry at the step's END frame — so an assert immediately
+    following an action shares ``assert_frame == action_entry.frame == hi`` and must NOT be
+    paired with a pre-action screenshot at ``lo < hi``.
+    """
+    if not shot_entries:
+        return True
+    for se in shot_entries:
+        s_frame = se.frame
+        if abs(s_frame - assert_frame) > MAX_HYBRID_FRAME_DRIFT:
+            continue
+        lo, hi = (assert_frame, s_frame) if assert_frame <= s_frame else (s_frame, assert_frame)
+        intervening = False
+        for le in ledger.entries:
+            if le.kind == "action" and lo < le.frame <= hi:
+                payload = le.payload if isinstance(le.payload, dict) else {}
+                if any(k in payload for k in ("keys", "holding", "click")):
+                    intervening = True
+                    break
+        if not intervening:
+            return True
+    return False
+
+
+def _cited_only_boot_shots(ledger: Ledger, cites: list) -> bool:
+    """True when at least one screenshot is cited and EVERY cited screenshot is a Turn-0 boot shot."""
+    shots = []
+    for cid in cites or []:
+        e = ledger.get(str(cid))
+        if e is not None and e.kind == "screenshot":
+            shots.append(e)
+    if not shots:
+        return False
+    return all(isinstance(e.payload, dict) and e.payload.get("is_boot") is True for e in shots)
+
+
 def trigger_is_required(atom: dict | None) -> bool:
     """Does this atom name an input/trigger that a PASS must be attributed to?
 
@@ -618,7 +684,7 @@ def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr
     if absent:
         return "UNKNOWN", "state_field_missing: " + ", ".join(absent)
     missing_paths = evaluation.get("missing_paths") or []
-    if not evaluation.get("truthy") and missing_paths:
+    if missing_paths:
         return "UNKNOWN", "nested_state_field_missing: " + ", ".join(str(p) for p in missing_paths[:5])
     if not fields and not re.search(r"\bS\b", expr):
         return "UNKNOWN", "predicate_does_not_read_the_exported_state"
@@ -1055,6 +1121,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     # it every turn, which is the closed loop this channel was missing.
     goal_state = {"expr": target or "", "ever_reached": None}
     error = None
+    explorer_completed = False
+    _mc_accepts_images = False
+    _mc_accepts_call_role = False
+    _explorer_vision_ok = False
+    wants_visual = False
 
     entry_path = Path(entry).resolve()
     owns_pool = browser_pool is None
@@ -1115,14 +1186,30 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         preflight_info["source_key_names"] = boot_listeners
                 except Exception:  # noqa: BLE001
                     pass
-                # For visual atoms, capture a free Turn-0 boot screenshot (0 LLM calls) so the
-                # explorer immediately sees the Ready/initial screen and can either answer on Turn 1
-                # (for static Ready-screen checks) or pick the exact controls to reach dynamic states.
+                # Direct multimodal vision capability check: attach boot/live screenshots ONLY when
+                # BOTH model_call accepts `images` AND the explorer harness supports vision inputs.
+                import inspect as _inspect_mc
+                _mc_accepts_images = False
+                _mc_accepts_call_role = False
+                try:
+                    _mc_sig = _inspect_mc.signature(model_call)
+                    _has_varkw = any(
+                        p.kind == _inspect_mc.Parameter.VAR_KEYWORD for p in _mc_sig.parameters.values()
+                    )
+                    _mc_accepts_images = "images" in _mc_sig.parameters or _has_varkw
+                    _mc_accepts_call_role = "call_role" in _mc_sig.parameters or _has_varkw
+                except (TypeError, ValueError):
+                    _mc_accepts_images = False
+                    _mc_accepts_call_role = False
+                _explorer_vision_ok = _mc_accepts_images and _harness_supports_vision(harness_id)
+                # For visual atoms, capture a free Turn-0 boot screenshot (0 LLM calls) when the
+                # explorer supports direct multimodal input, tagged `is_boot=True` so action-triggered
+                # atoms can never be falsely decided from a 0-input boot screen.
                 routes_preflight = required_evidence_routes(atom) if atom is not None else []
                 wants_visual = any("screenshot" in r for r in routes_preflight) or (
                     bool(required_kinds) and any(k in {"image", "video", "hud", "screenshot"} for k in required_kinds)
                 )
-                if wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                if _explorer_vision_ok and wants_visual and used["screenshots"] < budget["max_screenshots"]:
                     try:
                         boot_shot_path = shot_dir / f"{used['screenshots']:02d}-boot.png"
                         await page.screenshot(path=str(boot_shot_path), type="png")
@@ -1130,6 +1217,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         boot_shot_entry = ledger.add("screenshot", frame, {
                             "path": str(boot_shot_path),
                             "caption": "initial boot frame (attached directly as image)",
+                            "is_boot": True,
                         })
                         preflight_info["boot_screenshot"] = boot_shot_entry.public()
                     except Exception:  # noqa: BLE001
@@ -1206,20 +1294,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     left["goal"] = goal_state["expr"][:200]
                 prompt = render_observation(atom, goal_state["expr"], ledger, left, last_results)
                 # Direct multimodal vision for the explorer: attach the latest 2 frozen screenshots
-                # from the ledger directly to the explorer's turn call (if model_call accepts `images`).
-                # This gives the explorer lossless sight of boot/look/burst frames instead of relying
-                # on lossy secondary text captions or flying blind after `burst`.
-                import inspect as _inspect_mc
-                _mc_accepts_images = False
-                try:
-                    _mc_sig = _inspect_mc.signature(model_call)
-                    _mc_accepts_images = "images" in _mc_sig.parameters or any(
-                        p.kind == _inspect_mc.Parameter.VAR_KEYWORD for p in _mc_sig.parameters.values()
-                    )
-                except (TypeError, ValueError):
-                    _mc_accepts_images = False
+                # from the ledger directly to the explorer's turn call (only when model_call accepts
+                # `images` AND the explorer harness supports vision).
                 attached_shots: list[tuple[str, str]] = []
-                if _mc_accepts_images and wants_visual:
+                if _explorer_vision_ok and wants_visual:
                     for e in reversed(ledger.entries):
                         if e.kind != "screenshot":
                             continue
@@ -1245,7 +1323,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     )
                 try:
                     import asyncio
-                    mc_kwargs = {"images": [sp for _, sp in attached_shots]} if attached_shots else {}
+                    mc_kwargs: dict = {}
+                    if attached_shots:
+                        mc_kwargs["images"] = [sp for _, sp in attached_shots]
+                    if _mc_accepts_call_role:
+                        mc_kwargs["call_role"] = "explorer"
                     reply = await asyncio.wait_for(
                         model_call(
                             {"system": AGENT_SYSTEM_PROMPT,
@@ -1262,12 +1344,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     break
                 try:
                     action = reply if isinstance(reply, dict) else _loads(reply)
-                except Exception as exc:  # noqa: BLE001 - an unusable reply is a turn, not a crash
-                    error = f"{type(exc).__name__}: {exc}"[:400]
+                except Exception as exc:  # noqa: BLE001 - an unusable reply is a retryable turn, not a loop abort
+                    parse_err = f"{type(exc).__name__}: {exc}"[:400]
                     transcript.append({"turn": used["turns"], "action": {"tool": "(unparseable)",
-                                                                        "error": error}})
+                                                                        "error": parse_err}})
                     last_results = [{"rejected": "your last reply was not a JSON action: "
-                                                 + error[:200]}]
+                                                 + parse_err[:200]}]
                     continue
                 transcript.append({"turn": used["turns"], "action": action})
                 if log is not None:
@@ -1337,7 +1419,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     # ledger (never trusting self-reported status; FAIL dominates if multiple).
                     # For hybrid state+image atoms, also enforce frame coherence between the
                     # asserted state and cited screenshot(s) so stale cross-state citations fail closed.
-                    MAX_HYBRID_FRAME_DRIFT = 60
+                    # Enforce hybrid frame coherence against module-level MAX_HYBRID_FRAME_DRIFT.
                     verified_entries = []
                     cited_shot_entries = []
                     for raw_cid in submission.get("cites") or []:
@@ -1357,19 +1439,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             (e for e in verified_entries if e.payload.get("status") == "FAIL"),
                             verified_entries[-1],
                         )
-                        coherent = True
-                        if cited_shot_entries:
-                            def _pair_coherent(a_frame: int, s_frame: int) -> bool:
-                                if abs(s_frame - a_frame) > MAX_HYBRID_FRAME_DRIFT:
-                                    return False
-                                lo, hi = (a_frame, s_frame) if a_frame <= s_frame else (s_frame, a_frame)
-                                for le in ledger.entries:
-                                    if le.kind == "action" and lo < le.frame < hi:
-                                        payload = le.payload if isinstance(le.payload, dict) else {}
-                                        if any(k in payload for k in ("keys", "holding", "click")):
-                                            return False
-                                return True
-                            coherent = any(_pair_coherent(chosen.frame, se.frame) for se in cited_shot_entries)
+                        coherent = _hybrid_shots_coherent(ledger, chosen.frame, cited_shot_entries)
                         if coherent:
                             submission["verdict_basis"] = "host_evaluated_predicate"
                             submission["state_status"] = chosen.payload["status"]
@@ -1386,10 +1456,13 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         else:
                             shot_frames = [se.frame for se in cited_shot_entries]
                             submission["status"] = "UNKNOWN"
+                            submission["hybrid_incoherent"] = True
                             submission["claim"] = (
                                 f"[hybrid_frame_incoherent: assert_verified@{chosen.frame} vs shots@{shot_frames}] "
                                 + str(submission.get("claim") or "")
                             )[:1000]
+                            answer = submission
+                            break
                     if (not mechanized_answer(submission)
                             and _needs_state_half(atom, required_kinds, ledger, submission)):
                         # Ask ONCE for a mechanized state half via `assert`.
@@ -1423,10 +1496,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             if used["turns"] < budget["max_turns"]:
                                 continue
                             answer = {**submission, "status": "UNKNOWN",
+                                      "audit_refused": True,
                                       "claim": f"[answer refused by the host audit: {audit['why']}] "
                                                + submission["claim"]}
                             break
                     answer = submission
+                    explorer_completed = True
                     break
                 last_results = []
                 try:
@@ -1513,13 +1588,63 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 transcript.append({"turn": used["turns"], "action": action,
                                                    "predicate_audit": audit})
                                 if audit["ok"]:
+                                    cited_shot_entries = [
+                                        le for cid in cites
+                                        if (le := ledger.get(str(cid))) is not None and le.kind == "screenshot"
+                                    ]
                                     if citation_check["ok"]:
-                                        answer = {"status": status,
-                                                  "state_status": status,
-                                                  "claim": str(action.get("claim") or "")[:1000],
-                                                  "cites": cites,
-                                                  "verdict_basis": "host_evaluated_predicate",
-                                                  "predicate": record}
+                                        # Enforce the SAME frame-coherence and submission-audit gates on
+                                        # `tool == "assert"` when screenshots are cited (hybrid atoms).
+                                        if cited_shot_entries and not _hybrid_shots_coherent(ledger, frame, cited_shot_entries):
+                                            verified = ledger.add("assert_verified", frame, {
+                                                "predicate": expr[:400],
+                                                "status": status,
+                                                "evaluated": now,
+                                                "audit_ok": True,
+                                            })
+                                            shot_frames = [se.frame for se in cited_shot_entries]
+                                            last_results.append({
+                                                **verified.public(),
+                                                "rejected": (
+                                                    f"assert (frame {frame}) and cited screenshot(s) (frames {shot_frames}) "
+                                                    f"are not frame-coherent (max drift {MAX_HYBRID_FRAME_DRIFT} frames with "
+                                                    f"no intervening mutating action). Capture a fresh screenshot now and "
+                                                    f"submit `answer` citing BOTH {verified.id} and the new screenshot."
+                                                ),
+                                            })
+                                            continue
+                                        candidate_answer = {
+                                            "status": status,
+                                            "state_status": status,
+                                            "claim": str(action.get("claim") or "")[:1000],
+                                            "cites": cites,
+                                            "verdict_basis": "host_evaluated_predicate",
+                                            "predicate": record,
+                                        }
+                                        if cited_shot_entries and not skip_submission_audit:
+                                            sub_timeout = _remaining_call_timeout(timeout, deadline)
+                                            if sub_timeout is None:
+                                                wall_budget_exceeded = True
+                                                break
+                                            sub_audit = await _audit_submission(
+                                                model_call=model_call, harness_id=audit_harness_id or harness_id,
+                                                timeout=sub_timeout, atom=atom, ledger=ledger,
+                                                answer=candidate_answer)
+                                            if not sub_audit["ok"]:
+                                                transcript.append({"turn": used["turns"], "action": candidate_answer,
+                                                                   "refused": "evidence_audit",
+                                                                   "why": sub_audit["why"]})
+                                                last_results.append({"rejected": "your assert submission was not accepted: "
+                                                                                 + sub_audit["why"]})
+                                                if used["turns"] < budget["max_turns"]:
+                                                    continue
+                                                answer = {**candidate_answer, "status": "UNKNOWN",
+                                                          "audit_refused": True,
+                                                          "claim": f"[answer refused by the host audit: {sub_audit['why']}] "
+                                                                   + candidate_answer["claim"]}
+                                                break
+                                        answer = candidate_answer
+                                        explorer_completed = True
                                         break
                                     verified = ledger.add("assert_verified", frame, {
                                         "predicate": expr[:400],
@@ -1692,10 +1817,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             await page.screenshot(path=str(path), type="png")
                             used["screenshots"] += 1
                             captioned = {"caption": None}
-                            if _mc_accepts_images and wants_visual:
+                            if _explorer_vision_ok and wants_visual:
                                 # Direct multimodal explorer sees the PNG itself on the next turn;
                                 # skip the redundant secondary caption VLM call to save latency & tokens.
                                 captioned["caption"] = f"captured {path.name} at frame {frame} (attached directly on next turn)"
+                            elif not _mc_accepts_images:
+                                captioned["caption"] = f"captured {path.name} at frame {frame} (text-only model_call)"
                             else:
                                 try:
                                     described = await model_call(
@@ -1822,8 +1949,16 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     # one of the ~1,058 state-only atoms in the corpus.
     state_only = _is_state_only(atom, required_kinds)
     unmechanized = state_only and answer["status"] in {"PASS", "FAIL"} and not mechanized
+    input_done = _input_performed(ledger)
+    only_boot = _cited_only_boot_shots(ledger, answer["cites"])
+    boot_trigger_blocked = (
+        trigger_is_required(atom)
+        and answer["status"] in {"PASS", "FAIL"}
+        and not mechanized
+        and (only_boot or not input_done)
+    )
     status = answer["status"] if check["ok"] else "UNKNOWN"
-    if unmechanized:
+    if unmechanized or boot_trigger_blocked:
         status = "UNKNOWN"
     why = None if check["ok"] else check["why"]
     if unmechanized:
@@ -1831,11 +1966,26 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         # an evidence problem. It is the shape of the claim that is unusable.
         why = ("state-only atom answered without a host-evaluated predicate: the status was the "
                "model's own reading of the values, which is not checkable after the fact")
+    elif boot_trigger_blocked:
+        why = ("boot_frame_cannot_evidence_triggered_atom: action-triggered atom cannot be decided "
+               "from a pre-input Turn-0 boot screenshot with zero input actions")
+    effective_completed = (
+        explorer_completed
+        and error is None
+        and not wall_budget_exceeded
+        and not answer.get("from_ledger_fallback")
+        and not answer.get("hybrid_incoherent")
+        and not answer.get("audit_refused")
+    )
     used["wall_seconds"] = round(time.monotonic() - started_monotonic, 2)
     return {"status": status,
             "state_status": answer.get("state_status"),
             "claim": answer["claim"], "cites": answer["cites"],
-            "substantiated": check["ok"], "unsubstantiated_because": why,
+            "substantiated": check["ok"] and not answer.get("hybrid_incoherent") and not answer.get("audit_refused"),
+            "explorer_completed": effective_completed,
+            "input_performed": input_done,
+            "cited_only_boot": only_boot,
+            "unsubstantiated_because": why,
             # "mechanized" is the difference between a verdict and an opinion: it is True only
             # when the HOST evaluated a predicate and derived the status from its return value.
             "mechanized": mechanized,

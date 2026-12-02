@@ -78,18 +78,21 @@ def route_for(plan: dict) -> dict:
     head = reason.split(":", 1)[0].strip()
     parts = [part.strip() for part in head.split("_and_") if part.strip()]
     channels = []
+    channel_entries = []
     for part in parts:
-        channel, _ = ROUTES.get(part, (None, None))
-        if channel and channel not in channels:
-            channels.append(channel)
+        ch, ch_need = ROUTES.get(part, (None, None))
+        if ch and ch not in channels:
+            channels.append(ch)
+            channel_entries.append((ch, ch_need))
     if not channels:
         channels = ["unclassified"]
-    channel, need = ROUTES.get(head) or (channels[0], ROUTES.get(channels[0], (None, reason[:120]))[1])
+        channel_entries = [("unclassified", reason[:120])]
+    channel, need = ROUTES.get(head) or channel_entries[0]
     return {"channel": channel, "available": channel in AVAILABLE, "reason": reason,
             "channel_needs": need,
             # Every channel a compound reason names, so a report never hides the second cause.
             "channels": [{"channel": name, "available": name in AVAILABLE,
-                          "needs": ROUTES.get(name, (None, None))[1]} for name in channels]}
+                          "needs": item_need} for name, item_need in channel_entries]}
 
 
 def route_summary(plans: list) -> dict:

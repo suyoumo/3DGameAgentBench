@@ -3644,7 +3644,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
         # T026 real run EVERY infeasible atom was that class.
         from app.services.lean_assertion import recovery as lean_recovery
 
-        async def lean_model_call(messages, lean_harness, lean_timeout, images=None):
+        async def lean_model_call(messages, lean_harness, lean_timeout, images=None, *, call_role=None):
             """Adapt the production worker to the shape the lean channels use.
 
             The channels call ``model_call(messages, harness_id, timeout)`` because their own tests
@@ -3674,9 +3674,10 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
             from app.services import model_call_retry
             import inspect as _inspect
 
-            # Use judgment-prefixed call name for visual/audit lean judge calls so truncation
-            # effort stepdown never silently creates asymmetric reasoning_effort across slots.
-            call_prefix = "lean-judge" if images else "lean"
+            # Use judgment-prefixed call name for visual/audit lean judge calls (never explorer turns)
+            # so truncation effort stepdown stays enabled for explorer turns while formal visual
+            # dual-judge slots never silently get asymmetric reasoning_effort.
+            call_prefix = "lean-judge" if (call_role == "judge" or (call_role is None and images)) else "lean"
             call_name = f"{call_prefix}-{uuid.uuid4().hex[:12]}"
             extra_kwargs: dict = {"data_only": True, "retry_timeouts": False}
             try:
@@ -3823,6 +3824,7 @@ async def _judge_scene_attempt(*, work, source, plan, criteria, rubric_specifica
                 try:
                     if use_visual_agent:
                         visual_kwargs["max_wall_seconds"] = lean_wall_seconds
+                        visual_kwargs["turns"] = lean_turns or 14
                         visual_kwargs["concurrency"] = lean_concurrency
                         visual_kwargs["browser_pool"] = shared_lean_pool
                         results, visual_summary = await lean_recovery.recover_visual_agent(**visual_kwargs)

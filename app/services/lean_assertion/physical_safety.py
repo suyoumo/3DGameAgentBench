@@ -163,7 +163,13 @@ def check_interpenetration(
                 "intersections": [], "pairs_checked": 0,
                 "reasoning": "scene probe unavailable: " + str((measurement or {}).get("error"))[:200]}
     group_a = _select_objects(measurement, group_a_substrings)
-    group_b = _select_objects(measurement, group_b_substrings) if group_b_substrings else group_a
+    if group_b_substrings:
+        group_b = _select_objects(measurement, group_b_substrings)
+    elif group_a_substrings and len(group_a) <= 1:
+        # Single target object: compare against all other visible scene objects rather than itself.
+        group_b = _select_objects(measurement, None)
+    else:
+        group_b = group_a
     if (group_a_substrings and not group_a) or (group_b_substrings and not group_b):
         return {"status": "UNKNOWN", "unknown_reason": "object_not_found",
                 "intersections": [], "pairs_checked": 0,
@@ -199,6 +205,15 @@ def check_interpenetration(
                     **hit,
                 })
 
+    if pairs_checked == 0:
+        return {
+            "status": "UNKNOWN",
+            "unknown_reason": "insufficient_objects",
+            "pairs_checked": 0,
+            "intersection_count": 0,
+            "intersections": [],
+            "reasoning": "no distinct measurable object pairs available to check interpenetration",
+        }
     passed = len(intersections) == 0
     return {
         "status": "PASS" if passed else "FAIL",

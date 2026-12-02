@@ -193,7 +193,12 @@ async def run_plan(*, plan: Plan, specification: dict, results: list[dict], crit
         if repeats <= 1:
             return await attempt(channel, label, runner, **kwargs)
         from copy import deepcopy as _deepcopy
+        import inspect as _inspect_rep
         from app.services import atomic_scene
+
+        cap = limits.get(channel)
+        if cap is not None and "max_atoms" in _inspect_rep.signature(runner).parameters:
+            kwargs = {**kwargs, "max_atoms": cap}
 
         announce(f"{channel}: {label} over {len(plan.buckets.get(channel, []))} atom(s), "
                  f"{repeats} repeat(s)")
@@ -522,23 +527,31 @@ def verify_terminal(results, expected_atom_ids) -> dict:
     to publish when ``ok`` is False, because a publish is what makes the gap permanent.
     """
     expected = [str(a) for a in expected_atom_ids]
-    seen, reasonless = {}, []
+    seen_cases: dict[tuple[str, str], str | None] = {}
+    seen_atoms: set[str] = set()
+    non_terminal_atoms: set[str] = set()
+    reasonless: list[str] = []
     for row in results or []:
         for part in row.get("diagnostics") or []:
             atom_id = part.get("atom_id")
             if atom_id is None:
                 continue
+            atom_str = str(atom_id)
+            case_str = str(part.get("case_id") or part.get("id") or "default")
+            seen_atoms.add(atom_str)
             status = part.get("status")
             if status not in TERMINAL:
-                # BLOCKED_ADAPTER and friends are not a terminal outcome for coverage purposes.
-                seen.setdefault(atom_id, None)
+                # BLOCKED_ADAPTER and friends are not a terminal outcome for coverage purposes;
+                # never let a sibling PASS case mask an unresolved non-terminal case on the same atom.
+                seen_cases[(atom_str, case_str)] = None
+                non_terminal_atoms.add(atom_str)
                 continue
-            seen[atom_id] = status
+            seen_cases[(atom_str, case_str)] = status
             if status == "UNKNOWN" and not str(part.get("unknown_reason") or "").strip():
-                reasonless.append(atom_id)
-    missing = [a for a in expected if a not in seen or seen[a] is None]
-    counts = {}
-    for status in seen.values():
+                reasonless.append(atom_str)
+    missing = [a for a in expected if a not in seen_atoms or a in non_terminal_atoms]
+    counts: dict[str, int] = {}
+    for status in seen_cases.values():
         if status:
             counts[status] = counts.get(status, 0) + 1
     return {"ok": not missing and not reasonless,

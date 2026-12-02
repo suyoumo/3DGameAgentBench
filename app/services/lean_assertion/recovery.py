@@ -406,7 +406,16 @@ def merge(results, decided, *, criteria, specification=None, allow_blocked_adapt
                     contract_data = part.get("contract") or (frozen.get(atom_id) or {}).get("contract")
                     if contract_data:
                         meta["contract"] = deepcopy(contract_data)
-                    replacement = {**wanted_atoms[atom_id], **meta, "criterion_id": criterion_id}
+                    frozen_case_id = part.get("case_id")
+                    frozen_id = part.get("id") or f"{atom_id}/{frozen_case_id or 'unknown'}"
+                    replacement = {
+                        **wanted_atoms[atom_id],
+                        **meta,
+                        "id": frozen_id,
+                        "atom_id": atom_id,
+                        **({"case_id": frozen_case_id} if frozen_case_id is not None else {}),
+                        "criterion_id": criterion_id,
+                    }
                     for key in ("id", "atom_id", "case_id", "status", "judgment_completed"):
                         if key not in replacement:
                             replacement[key] = (f"{atom_id}/{replacement.get('case_id') or 'unknown'}"
@@ -522,8 +531,10 @@ def arrival_candidates(results, *, reasons=ARRIVAL_REASONS, allow_blocked_adapte
             if reason_head in NOT_A_CHANNEL_GAP or (reason_head not in reasons and not blocked_ok):
                 continue
             route = route_for({"feasible": False, "infeasible_reason": reason})
-            if route["channel"] != "arrival" or not route["available"]:
+            if not blocked_ok and (route["channel"] != "arrival" or not route["available"]):
                 continue
+            if blocked_ok and (route["channel"] != "arrival" or not route["available"]):
+                route = {"channel": "arrival", "available": True, "reason": reason or "blocked_adapter"}
             seen.add((atom_id, case_id))
             out.append((row["criterion_id"], atom_id, case_id, part, route))
     return out
@@ -1142,11 +1153,17 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
         contract = atom.get("contract") or {}
         case_check = _with_case_text(atom.get("check") or "", case_id, part.get("case_text"))
         target = (contract.get("expected") or atom.get("expect") or "")[:400]
+        atom_for_case = {
+            "atom_id": atom_id,
+            "check": case_check,
+            "expect": contract.get("expected") or "",
+            "input_or_trigger": contract.get("input_or_trigger") or "",
+            "contract": contract,
+        }
         try:
             outcome = await run_agent(
                 entry=_Path(source) / entry,
-                atom={"atom_id": atom_id, "check": case_check,
-                      "expect": contract.get("expected") or "", "contract": contract},
+                atom=atom_for_case,
                 target=target, model_call=model_call, harness_id=harness_id, timeout=timeout,
                 shot_dir=_case_shot_dir(shot_root, atom_id, case_id),
                 budget={"max_turns": turns, "max_frames": 3000, "max_screenshots": 6,
@@ -1157,13 +1174,24 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
         except Exception as error:  # noqa: BLE001 - one atom must not stop the pass
             return None, {"atom_id": atom_id, "case_id": case_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
+        from app.services.lean_assertion.agent_loop import route_index_for, trigger_is_required
         cites = outcome.get("cites") or []
-        cited_shots = _cited_screenshot_paths(outcome.get("ledger") or {}, cites)
+        ledger_dict = outcome.get("ledger") or {}
+        cited_shots = _cited_screenshot_paths(ledger_dict, cites)
         dual = None
         final_status = "UNKNOWN"
         final_reasoning = outcome["claim"][:1000]
         final_reason = outcome.get("unsubstantiated_because")
-        if outcome["substantiated"] and cited_shots:
+        explorer_ok = outcome.get("explorer_completed", True) and not outcome.get("error")
+        trigger_boot_blocked = (
+            trigger_is_required(atom_for_case)
+            and (outcome.get("cited_only_boot") is True or outcome.get("input_performed") is False)
+        )
+        if trigger_boot_blocked:
+            final_reason = "boot_frame_cannot_evidence_triggered_atom"
+        elif not explorer_ok:
+            final_reason = final_reason or "explorer_did_not_complete"
+        elif outcome["substantiated"] and cited_shots:
             dual = await dual_judge_visual(
                 model_call=model_call,
                 harness_id=judge_harness_id or harness_id,
@@ -1175,9 +1203,34 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 repeats=independent_repeats,
                 arbitration_repeats=arbitration_repeats,
             )
-            requires_source = _contract_requires_source(contract)
+            cited_kinds = {k for cid in cites if (k := _LedgerView(ledger_dict).kind_of(cid))}
+            if "assert_verified" in cited_kinds:
+                cited_kinds.add("read")
+            selected_route_idx = route_index_for(atom_for_case, cited_kinds or {"screenshot"})
+            common_kinds = {
+                str(e.get("kind")).strip().lower()
+                for e in (contract.get("evidence") or [])
+                if isinstance(e, dict) and e.get("kind")
+            }
+            alt_routes = [
+                {str(e.get("kind")).strip().lower() for e in (r or []) if isinstance(e, dict) and e.get("kind")}
+                for r in (contract.get("evidence_any_of") or [])
+            ]
+            if selected_route_idx is not None and 0 <= selected_route_idx < len(alt_routes):
+                selected_kinds = common_kinds | alt_routes[selected_route_idx]
+                requires_state = "state" in selected_kinds
+                requires_source = bool(selected_kinds & {"source", "code"})
+                missing_branch_req = False
+            else:
+                requires_state = _contract_requires_state(contract)
+                requires_source = _contract_requires_source(contract)
+                # If alternatives exist and EVERY branch needs state or source (no pure-visual route),
+                # never allow falling into the pure-visual branch with an unmatched route.
+                missing_branch_req = bool(alt_routes) and all(
+                    bool((common_kinds | alt) & {"state", "source", "code"}) for alt in alt_routes
+                )
             if dual["agreed"] and dual["status"] in {"PASS", "FAIL"}:
-                if _contract_requires_state(contract):
+                if requires_state:
                     if not outcome.get("mechanized"):
                         # Visual FAIL alone falsifies a conjunctive state+image requirement ONLY
                         # when visual is mandatory across every route (never when a non-visual
@@ -1207,6 +1260,13 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                                 final_reason = None
                         else:
                             final_reason = "repeat_disagreement"
+                elif missing_branch_req:
+                    if dual["status"] == "FAIL" and _contract_always_requires_visual(contract):
+                        final_status = "FAIL"
+                        final_reasoning = dual["reasoning"][:1000]
+                        final_reason = None
+                    else:
+                        final_reason = "unmechanized_state_or_source_half"
                 else:
                     if dual["status"] == "PASS" and requires_source:
                         final_reason = "unverified_source_half"
@@ -1493,6 +1553,7 @@ def f3_candidates(specification, results, *, reasons=F3_REASONS, allow_blocked_a
                                       "parent_id": parent["criterion_id"],
                                       "check": atom_text(atom),
                                       "expect": contract.get("expected") or "",
+                                      "input_or_trigger": contract.get("input_or_trigger") or "",
                                       "contract": contract,
                                       "parent_text": (parent.get("original_text") or "")[:600]}
     mergeable_atoms = None if allow_multi_case else _mergeable_atom_ids(
@@ -1581,6 +1642,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
         except Exception as error:  # noqa: BLE001
             return None, {"atom_id": atom_id, "case_id": case_id, "status": "RUN_ERROR",
                           "error": f"{type(error).__name__}: {error}"[:400]}
+        from app.services.lean_assertion.agent_loop import trigger_is_required
         cites = outcome.get("cites") or []
         ledger_dict = outcome.get("ledger") or {}
         ledger = _LedgerView(ledger_dict)
@@ -1590,7 +1652,16 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
         final_status = "UNKNOWN"
         final_reasoning = outcome["claim"][:1000]
         final_reason = outcome.get("unsubstantiated_because")
-        if outcome["substantiated"] and has_shot and cited_shots:
+        explorer_ok = outcome.get("explorer_completed", True) and not outcome.get("error")
+        trigger_boot_blocked = (
+            trigger_is_required(atom_for_case)
+            and (outcome.get("cited_only_boot") is True or outcome.get("input_performed") is False)
+        )
+        if trigger_boot_blocked:
+            final_reason = "boot_frame_cannot_evidence_triggered_atom"
+        elif not explorer_ok:
+            final_reason = final_reason or "explorer_did_not_complete"
+        elif outcome["substantiated"] and has_shot and cited_shots:
             dual = await dual_judge_visual(
                 model_call=model_call,
                 harness_id=judge_harness_id or harness_id,
