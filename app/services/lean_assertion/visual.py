@@ -19,10 +19,11 @@ from __future__ import annotations
 
 VISUAL_PROMPT = """You judge ONE visual requirement of a browser game from ONE screenshot.
 
-Answer only what the requirement asks. Polarity rules:
-- Answer "yes" ONLY when the requirement AS WRITTEN is CLEARLY SATISFIED by the screenshot (for a negative requirement like "no overlapping HUD text", answer "yes" when there is NO overlap, and "no" when overlap IS visible).
-- Answer "no" ONLY when the screenshot clearly shows the required moment/region AND clearly VIOLATES the requirement as written.
-- Answer "unknown" if the screenshot does not show the required region or the required moment, OR if the requirement is conditional ("when X happens, Y appears") and the screenshot does not clearly show that condition X has occurred -- absence of Y before X happens is NOT a failure. Do not guess, and do not infer motion or behaviour that a single frame cannot show.
+Answer only what the requirement asks. Polarity and precondition rules:
+- FIRST verify the visible game mode / screen / phase / precondition (check corner HUD labels like `MODE: CAMPAIGN` vs `MODE: OPERATION`, mission title, clock, or active state). If the requirement applies to a specific mode or precondition (e.g. "in Operation / 行动中" or "in Grand Relay" or "during 18:00-21:00") and the screenshot visibly shows a DIFFERENT mode/precondition (e.g. `MODE: CAMPAIGN` or `Valley Run`), you MUST answer "unknown" — NEVER answer "no" (FAIL) based on a wrong mode or unreached precondition!
+- Answer "yes" ONLY when the required mode/precondition holds AND the requirement AS WRITTEN is CLEARLY SATISFIED by the screenshot (for a negative requirement like "no overlapping HUD text", answer "yes" when there is NO overlap, and "no" when overlap IS visible).
+- Answer "no" ONLY when the screenshot clearly shows the REQUIRED mode/moment/region AND clearly VIOLATES the requirement as written.
+- Answer "unknown" if the screenshot does not show the required mode, region, or moment, OR if the requirement is conditional ("when X happens, Y appears") and the screenshot does not clearly show that condition X has occurred -- absence of Y before X happens is NOT a failure. Do not guess, and do not infer motion or behaviour that a single frame cannot show.
 
 Requirement (verbatim from the rubric): {check}
 Context (the parent rubric it belongs to): {parent_text}
@@ -36,10 +37,11 @@ Reply with JSON only:
 
 VISUAL_SEQUENCE_PROMPT = """You judge ONE visual requirement of a browser game from a CHRONOLOGICAL SEQUENCE of {count} screenshots (ordered earliest to latest).
 
-Answer only what the requirement asks based on what actually happens across these frames. Polarity rules:
-- Answer "yes" ONLY when the requirement AS WRITTEN is CLEARLY SATISFIED across these frames (for a negative requirement like "no clipping", answer "yes" when no clipping occurs and "no" when clipping IS visible).
-- Answer "no" ONLY when the sequence clearly covers the required trigger/moment AND clearly VIOLATES the requirement.
-- Answer "unknown" if the sequence does not cover the required moment, trigger, action, motion, or outcome -- absence of an effect when the trigger never clearly happened is NOT a failure. Do not guess or invent events not visible in the sequence.
+Answer only what the requirement asks based on what actually happens across these frames. Polarity and precondition rules:
+- FIRST verify the visible game mode / mission / precondition in HUD labels. If the frames clearly show a DIFFERENT mode/mission than what the requirement specifies (e.g. Campaign instead of Operation, or Valley Run instead of Grand Relay), you MUST answer "unknown" — NEVER answer "no" (FAIL) from a wrong mode!
+- Answer "yes" ONLY when the required mode/precondition holds AND the requirement AS WRITTEN is CLEARLY SATISFIED across these frames (for a negative requirement like "no clipping", answer "yes" when no clipping occurs and "no" when clipping IS visible).
+- Answer "no" ONLY when the sequence clearly covers the REQUIRED mode/trigger/moment AND clearly VIOLATES the requirement.
+- Answer "unknown" if the sequence does not cover the required mode, moment, trigger, action, motion, or outcome -- absence of an effect when the trigger never clearly happened is NOT a failure. Do not guess or invent events not visible in the sequence.
 
 Requirement (verbatim from the rubric): {check}
 Context (the parent rubric it belongs to): {parent_text}
@@ -88,17 +90,25 @@ Reply with JSON only:
 
 
 def visual_prompt(*, check: str, parent_text: str = "", expect: str = "", image_count: int = 1,
-                  atom_says_present: bool = True) -> str:
+                  atom_says_present: bool = True, action_log: str = "") -> str:
     if not atom_says_present:
         template = VISUAL_SEQUENCE_PRESENCE_PROMPT if image_count > 1 else VISUAL_PRESENCE_PROMPT
     else:
         template = VISUAL_SEQUENCE_PROMPT if image_count > 1 else VISUAL_PROMPT
-    return template.format(
+    base = template.format(
         count=image_count,
         check=check,
         parent_text=(parent_text or "")[:800],
         expect=(expect or "")[:400],
     )
+    if action_log:
+        base += (
+            "\n\nHost-recorded input/clock/state timeline (verified by browser harness, NOT model opinion — "
+            "note that clicking a button does NOT prove the target mode was entered unless the visible HUD or "
+            "host-recorded state confirms it):\n"
+            + action_log[:1000]
+        )
+    return base
 
 
 def _norm_confidence(value) -> str | None:
@@ -138,7 +148,7 @@ def verdict_from_answer(answer: dict, *, atom_says_present: bool = True) -> dict
 async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images: list[str],
                             check: str, parent_text: str = "", expect: str = "",
                             atom_says_present: bool = True, repeats: int = 2,
-                            arbitration_repeats: int = 0) -> dict:
+                            arbitration_repeats: int = 0, action_log: str = "") -> dict:
     """Run ``repeats`` independent VLM judgments concurrently over the same frozen screenshot(s).
 
     Every call sees the exact same prompt and frozen PNGs with no prior verdict or agent opinion.
@@ -165,7 +175,8 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
                 "slots": [], "agreed": False}
     frozen_images = list(images)[:6]
     prompt = visual_prompt(check=check, parent_text=parent_text, expect=expect,
-                           image_count=len(frozen_images), atom_says_present=atom_says_present)
+                           image_count=len(frozen_images), atom_says_present=atom_says_present,
+                           action_log=action_log)
 
     async def _run_slot(slot_index: int) -> dict:
         try:

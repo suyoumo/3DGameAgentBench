@@ -1187,11 +1187,32 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
             trigger_is_required(atom_for_case)
             and (outcome.get("cited_only_boot") is True or outcome.get("input_performed") is False)
         )
+        # Build objective host-recorded action/state timeline for dual_judge_visual, and
+        # never send unreached-precondition screenshots when the explorer itself returned UNKNOWN.
+        _ledger_entries = ledger_dict.get("entries") if isinstance(ledger_dict, dict) else (ledger_dict if isinstance(ledger_dict, list) else [])
+        _action_lines: list[str] = []
+        for _le in _ledger_entries:
+            if not isinstance(_le, dict):
+                continue
+            _k = _le.get("kind")
+            _f = _le.get("frame")
+            _p = _le.get("payload")
+            if _k == "action" and isinstance(_p, dict):
+                _action_lines.append(f"frame {_f}: action {json.dumps(_p, ensure_ascii=False)[:140]}")
+            elif _k == "read" and isinstance(_p, dict):
+                _snap = {rk: rv for rk, rv in _p.items() if rk in {"phase", "mode", "mission", "relayActive", "ringsVisible", "clock", "day", "paused", "ceremonyActive"}}
+                if _snap:
+                    _action_lines.append(f"frame {_f}: state {json.dumps(_snap, ensure_ascii=False)[:160]}")
+            elif _k == "screenshot" and isinstance(_p, dict):
+                _sp = _p.get("path") or ""
+                if _sp in cited_shots:
+                    _action_lines.append(f"frame {_f}: screenshot {_Path(_sp).name}")
+        _action_log = "\n".join(_action_lines[-12:])
         if trigger_boot_blocked:
             final_reason = "boot_frame_cannot_evidence_triggered_atom"
         elif not explorer_ok:
             final_reason = final_reason or "explorer_did_not_complete"
-        elif outcome["substantiated"] and cited_shots:
+        elif outcome["substantiated"] and cited_shots and str(outcome.get("status") or "").upper() != "UNKNOWN":
             dual = await dual_judge_visual(
                 model_call=model_call,
                 harness_id=judge_harness_id or harness_id,
@@ -1202,6 +1223,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 expect=contract.get("expected") or atom.get("expect") or "",
                 repeats=independent_repeats,
                 arbitration_repeats=arbitration_repeats,
+                action_log=_action_log,
             )
             cited_kinds = {k for cid in cites if (k := _LedgerView(ledger_dict).kind_of(cid))}
             if "assert_verified" in cited_kinds:

@@ -233,10 +233,28 @@ Reply with ONE JSON action per turn:
   {"tool": "hold", "keys": ["k"], "frames": 60}        press and KEEP holding, advancing frames
   {"tool": "unhold", "keys": ["k"]}                    release held keys
   {"tool": "unhold"}                                   release everything held
-  {"tool": "click", "x": 640, "y": 360, "frames": 10}  click viewport (x,y) or CSS "selector", then step
+  {"tool": "click", "text": "Operation Ruinfall", "frames": 15}
+                                                       click a visible button/menu item by visible
+                                                       text, CSS "selector", or viewport (x,y), then step
+  {"tool": "mouse", "action": "move"|"down"|"up"|"click"|"drag"|"wheel",
+   "dx": 120, "dy": -20, "button": "right", "frames": 10}
+                                                       aim/rotate 3D camera (dx/dy supports pointer-lock),
+                                                       right-click ADS/scope, drag, or scroll wheel
   {"tool": "step", "frames": 30}
+  {"tool": "step_until", "expr": "S.day && S.day.isStorm === true",
+   "before_expr": "S.day && S.day.hours >= 17.8", "max_frames": 36000, "step_size": 120,
+   "keys": ["t"], "capture_before": true, "burst_after": 3, "burst_every": 20, "label": "storm_window"}
+                                                       fast-forward under the stepped clock until `expr`
+                                                       (or `before_expr` right before a time/event window!)
+                                                       becomes true. Runs in-page (super fast, ~0.5s for
+                                                       20,000 frames). Set `capture_before: true` to snap
+                                                       a baseline frame right before entering the window,
+                                                       and `burst_after: N` to capture N frames after entry
+                                                       for before/after and motion comparison!
+  {"tool": "act", "steps": [{"tool": "click", "text": "Grand Relay", "frames": 20},
+   {"tool": "look", "label": "grand_relay_flight"}]}   run up to 8 short actions in ONE turn (saves turns)
   {"tool": "screenshot", "label": "serve_charged"}     save a frame (you do not see it)
-  {"tool": "look", "label": "serve_charged"}           save a frame AND get a description of it
+  {"tool": "look", "label": "serve_charged"}           save a frame AND freeze it into the ledger for citation
   {"tool": "burst", "frames": 48, "every": 12, "keys": ["Space"], "label": "flip"}
                                                        step frames (optionally holding keys) and
                                                        capture a chronological sequence of up to 6
@@ -246,7 +264,8 @@ Reply with ONE JSON action per turn:
   {"tool": "listeners"}                                which key names the game's code listens for
   {"tool": "source", "pattern": "serve_charge", "context": 4}
                                                        HOST-read lines from the artifact's own
-                                                       bytes (regex; numbered, unedited)
+                                                       bytes (regex; numbered, unedited). Limit to at most
+                                                       2 source queries; spend turns PLAYING the game, not grepping!
   {"tool": "goal", "expr": "S.phase === 'serve' && S.ball.y > 0.5"}
                                                        the PRE-state you are trying to reach;
                                                        the host reports target_reached every
@@ -357,12 +376,17 @@ A false `target_reached` for many turns means you are not doing the right thing,
 requirement fails: measured, an agent pressed Enter, reached the serve phase, pressed K, saw no
 change, and had no way to learn that the ball was never in play. Declaring the pre-state first
 turns that dead end into visible feedback.
-- You have a limited number of turns. Reading the same field repeatedly wastes them. Change one
-  thing per turn, then look.
+- You have a limited number of turns. Reading the same field repeatedly or running >2 `source`
+  queries wastes turns. Use `visible_buttons` from preflight with `click({"text": ...})` to enter
+  the EXACT mode named by the requirement (NEVER press Enter blindly if the requirement specifies
+  a non-default mode!). Use `act` to chain setup + action + `look` in a single turn.
 - SOME ACTIONS NEED TO BE HELD. A charge meter, a power bar, a wind-up, a jump: pressing for 2
   frames and releasing does nothing, and the state will look identical each time. Before concluding
   "that key does nothing", hold it for a few dozen frames and read the meter that should move.
-  `keys` with a large `frames` holds for that long; `hold`latch keeps it down across turns.
+  `keys` with a large `frames` holds for that long; `hold` latch keeps it down across turns.
+- CHORDED / SIMULTANEOUS INPUTS ("while holding K, press A/D"): NEVER release the held key first!
+  Inside `act`, use `hold` -> `look` -> `keys` (the second key) -> `look` -> `unhold` so the held
+  key stays down while the second key is pressed and both states are captured for comparison.
 - A value that moves (a charge from 0 to 0.4 to 1) is proof the key IS the right one, even if the
   phase has not changed yet. Read the meter, not only the phase.
 """
@@ -744,6 +768,43 @@ VISIBLE_HINTS_JS = r"""
 """
 
 
+VISIBLE_BUTTONS_JS = r"""
+(() => {
+  const out = [];
+  const seen = new Set();
+  const candidates = document.querySelectorAll(
+    'button, [role="button"], a, [onclick], [tabindex], .btn, .mode-btn, .mission, .mission-card, .card, .option, [data-mode], [data-mission]'
+  );
+  for (const el of candidates) {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 12 || rect.height < 12 || rect.bottom < 0 || rect.top > window.innerHeight) continue;
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 110) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      text,
+      x: Math.round(rect.left + rect.width / 2),
+      y: Math.round(rect.top + rect.height / 2),
+      id: el.id || undefined,
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+})()
+"""
+
+
+async def _visible_buttons(page):
+    try:
+        return await page.evaluate(VISIBLE_BUTTONS_JS)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 async def _visible_hints(page):
     try:
         return await page.evaluate(VISIBLE_HINTS_JS)
@@ -1077,7 +1138,9 @@ def _input_performed(ledger) -> bool:
             continue
         if ((entry.payload.get("keys") and int(entry.payload.get("frames") or 0) > 0)
                 or entry.payload.get("holding")
-                or entry.payload.get("click")):
+                or entry.payload.get("click")
+                or entry.payload.get("mouse")
+                or (entry.payload.get("step_until") and int(entry.payload.get("frames_stepped") or 0) > 0)):
             return True
     return False
 
@@ -1117,6 +1180,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     last_refusal = None
     schema_entry = None
     state_half_advised = False
+    source_queries_used = 0
+    latest_preview_path: Path | None = None
     # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
     # it every turn, which is the closed loop this channel was missing.
     goal_state = {"expr": target or "", "ever_reached": None}
@@ -1178,6 +1243,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     boot_hints = await _visible_hints(page)
                     if boot_hints:
                         preflight_info["visible_key_hints"] = boot_hints
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    boot_buttons = await _visible_buttons(page)
+                    if boot_buttons:
+                        preflight_info["visible_buttons"] = boot_buttons
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -1307,19 +1378,36 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             if len(attached_shots) >= 2:
                                 break
                     attached_shots.reverse()
+                    # Attach the live post-action preview frame if the explorer acted since its
+                    # last frozen screenshot, so it never flies blind after click/keys/mouse/step.
+                    if latest_preview_path is not None and latest_preview_path.is_file():
+                        preview_str = str(latest_preview_path)
+                        if all(sp != preview_str for _, sp in attached_shots):
+                            if len(attached_shots) >= 2:
+                                attached_shots = [attached_shots[-1], ("LIVE_PREVIEW_UNCITABLE", preview_str)]
+                            else:
+                                attached_shots.append(("LIVE_PREVIEW_UNCITABLE", preview_str))
                 turn_prompt = prompt
                 if attached_shots:
                     labels = ", ".join(f"{lid} ({Path(sp).name})" for lid, sp in attached_shots)
+                    has_preview = any(lid == "LIVE_PREVIEW_UNCITABLE" for lid, _ in attached_shots)
+                    preview_note = (
+                        " NOTE: `LIVE_PREVIEW_UNCITABLE` shows the CURRENT live screen after your last action "
+                        "(it is NOT in the ledger yet!). If it shows the target state you need, call "
+                        "`{\"tool\": \"look\", \"label\": \"...\"}` to freeze it into the ledger before submitting `verdict`."
+                        if has_preview else ""
+                    )
                     turn_prompt = (
                         prompt
                         + f"\n\n=== ATTACHED LIVE SCREENSHOTS (in order): {labels} ===\n"
-                        + "Inspect the attached image(s) directly. If an attached screenshot ALREADY clearly "
+                        + "Inspect the attached image(s) directly. If a LEDGER screenshot (`L...`) ALREADY clearly "
                         + "shows everything the atom asks (e.g. a Ready-screen control list or initial scene), "
                         + "submit `verdict` immediately citing that ledger id — do NOT take duplicate screenshots. "
-                        + "If you need a dynamic state (e.g. toggling a mode, triggering an action/animation, or "
-                        + "updating HUD state), use the EXACT key names from `visible_key_hints` / `source_key_names`, "
-                        + "trigger the action, and capture a fresh `burst` or `look` AFTER the action so the "
-                        + "new frame actually shows the target state before submitting `verdict`."
+                        + "If you need a dynamic state (e.g. selecting a specific mode, triggering an action/animation, "
+                        + "aiming camera, or reaching a time window), use `click(text=...)`, `mouse`, `keys`, `step_until`, "
+                        + "or `act` to reach it, and capture a fresh `look` or `burst` AFTER the action so the "
+                        + "frozen ledger frame actually shows the target state before submitting `verdict`."
+                        + preview_note
                     )
                 try:
                     import asyncio
@@ -1401,6 +1489,24 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                   "actions and cite a clearer frame."}]
                         transcript.append({"turn": used["turns"], "action": submission,
                                            "refused": "unclear_evidence_retry"})
+                        continue
+                    # If the explorer acted (so a live post-action preview exists) and is about to
+                    # give up with UNKNOWN while citing only the initial boot screenshot, nudge it
+                    # once to freeze the live state with `look` (prevents T070-style missed captures).
+                    if (submission["status"] == "UNKNOWN"
+                            and wants_visual
+                            and latest_preview_path is not None
+                            and used["screenshots"] <= 1
+                            and used["screenshots"] < budget["max_screenshots"]
+                            and used["turns"] < budget["max_turns"]):
+                        last_results = [{"retry": (
+                            "you already interacted with the game, yet you have NOT captured any "
+                            "post-action screenshot into the ledger (only the initial boot frame exists). "
+                            "Call `{\"tool\": \"look\", \"label\": \"live_state\"}` now to freeze the "
+                            "current screen (or take further actions) before giving up."
+                        )}]
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "missing_post_action_screenshot"})
                         continue
                     # The host checks the cited frames ITSELF before accepting the answer.
                     # Measured by an independent review of this channel: every PASS it produced
@@ -1737,11 +1843,45 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         last_results.append(entry.public())
                     elif tool == "click":
                         selector = action.get("selector")
+                        text_target = action.get("text")
                         button = str(action.get("button") or "left")
                         if button not in {"left", "right", "middle"}:
                             button = "left"
                         frames = min(int(action.get("frames") or 10), max(0, left["frames"]))
-                        if selector:
+                        if text_target:
+                            t_str = str(text_target).strip()
+                            clicked_pos = await page.evaluate(
+                                """(needle) => {
+                                  const q = needle.toLowerCase();
+                                  const els = [...document.querySelectorAll('button, [role="button"], a, [onclick], .btn, .mode-btn, .mission-card, .card, .option, [data-mode], [data-mission], div, span')];
+                                  let best = null;
+                                  for (const el of els) {
+                                    const st = window.getComputedStyle(el);
+                                    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                                    const r = el.getBoundingClientRect();
+                                    if (r.width < 10 || r.height < 10) continue;
+                                    const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                                    if (!txt || txt.length > 160) continue;
+                                    const low = txt.toLowerCase();
+                                    if (low === q || low.includes(q)) {
+                                      const score = (low === q ? 0 : 100) + txt.length;
+                                      if (!best || score < best.score) {
+                                        best = {score, text: txt, x: r.left + r.width / 2, y: r.top + r.height / 2};
+                                      }
+                                    }
+                                  }
+                                  return best;
+                                }""",
+                                t_str,
+                            )
+                            if clicked_pos and isinstance(clicked_pos, dict):
+                                await page.mouse.click(float(clicked_pos["x"]), float(clicked_pos["y"]), button=button)
+                                click_meta = {"text": clicked_pos.get("text", t_str)[:80], "x": round(float(clicked_pos["x"]), 1), "y": round(float(clicked_pos["y"]), 1), "button": button, "frames": frames}
+                            else:
+                                loc = page.get_by_text(t_str, exact=False).first
+                                await loc.click(button=button, timeout=5000)
+                                click_meta = {"text": t_str[:80], "button": button, "frames": frames}
+                        elif selector:
                             loc = page.locator(str(selector)).first
                             await loc.click(button=button, timeout=5000)
                             click_meta = {"selector": str(selector)[:120], "button": button, "frames": frames}
@@ -1756,6 +1896,356 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             used["frames"] += frames
                         entry = ledger.add("action", frame, {"click": click_meta})
                         last_results.append(entry.public())
+                    elif tool == "mouse":
+                        m_act = str(action.get("action") or "move").lower()
+                        button = str(action.get("button") or "left")
+                        if button not in {"left", "right", "middle"}:
+                            button = "left"
+                        frames = min(int(action.get("frames") or 10), max(0, left["frames"]))
+                        dx = float(action.get("dx") or 0)
+                        dy = float(action.get("dy") or 0)
+                        mx = action.get("x")
+                        my = action.get("y")
+                        if m_act == "move":
+                            if mx is not None and my is not None:
+                                await page.mouse.move(float(mx), float(my))
+                            if dx or dy:
+                                # Dispatch synthetic movementX/movementY mousemove so pointer-lock 3D FPS cameras rotate.
+                                await page.evaluate(
+                                    """([dx, dy]) => {
+                                      const steps = Math.max(1, Math.min(20, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 18)));
+                                      const target = document.pointerLockElement || document.querySelector('canvas') || document;
+                                      for (let i = 0; i < steps; i++) {
+                                        target.dispatchEvent(new MouseEvent('mousemove', {
+                                          bubbles: true, cancelable: true,
+                                          movementX: dx / steps, movementY: dy / steps,
+                                          clientX: 640 + (dx * (i + 1)) / steps,
+                                          clientY: 360 + (dy * (i + 1)) / steps,
+                                        }));
+                                      }
+                                    }""",
+                                    [dx, dy],
+                                )
+                        elif m_act == "down":
+                            if mx is not None and my is not None:
+                                await page.mouse.move(float(mx), float(my))
+                            await page.mouse.down(button=button)
+                        elif m_act == "up":
+                            await page.mouse.up(button=button)
+                        elif m_act == "click":
+                            cx = float(mx if mx is not None else 640)
+                            cy = float(my if my is not None else 360)
+                            await page.mouse.click(cx, cy, button=button)
+                        elif m_act == "drag":
+                            sx = float(mx if mx is not None else 640)
+                            sy = float(my if my is not None else 360)
+                            await page.mouse.move(sx, sy)
+                            await page.mouse.down(button=button)
+                            await page.mouse.move(sx + dx, sy + dy, steps=8)
+                            await page.mouse.up(button=button)
+                        elif m_act == "wheel":
+                            await page.mouse.wheel(dx, dy if dy else float(action.get("deltaY") or -120))
+                        if frames:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                            used["frames"] += frames
+                        entry = ledger.add("action", frame, {"mouse": {"action": m_act, "dx": dx, "dy": dy, "button": button, "frames": frames}})
+                        last_results.append(entry.public())
+                    elif tool == "step_until":
+                        expr = str(action.get("expr") or "").strip()
+                        before_expr = str(action.get("before_expr") or "").strip()
+                        if not expr and not before_expr:
+                            last_results.append({"rejected": "step_until requires a JS `expr` (and/or `before_expr`) predicate over S"})
+                        else:
+                            # Fast in-page stepping loop: runs all chunk steps + predicate checks inside
+                            # Chromium with a single IPC call per phase, so jumping 20,000+ frames to a
+                            # time/event window (e.g. right before 18:00 storm window) takes <1s instead
+                            # of dozens of seconds of Python<->Playwright round-trips.
+                            max_f = min(max(1, int(action.get("max_frames") or 24000)), 60000)
+                            step_sz = min(max(5, int(action.get("step_size") or 120)), 600)
+                            capture_before = bool(action.get("capture_before", bool(before_expr)))
+                            burst_after = min(max(0, int(action.get("burst_after") or 0)), 4)
+                            burst_every = min(max(5, int(action.get("burst_every") or 20)), 120)
+                            from app.services.lean_assertion.state_pass import expand_keys
+                            keys = expand_keys(action.get("keys") or [])[:6]
+                            label = str(action.get("label") or "until_reached")
+                            pressed = []
+                            stepped_total = 0
+                            before_reached = None
+                            reached = False
+                            captured_shots = []
+                            IN_PAGE_UNTIL_JS = r"""
+                            ([expr, maxFrames, stepSize]) => {
+                              let fn;
+                              try { fn = new Function('S', '"use strict"; return (' + expr + '\n);'); }
+                              catch (e) { return {ok: false, err: 'syntax: ' + String(e), stepped: 0, reached: false}; }
+                              let stepped = 0;
+                              while (stepped <= maxFrames) {
+                                let hit = false;
+                                try { hit = !!fn(window.__arena_state || {}); } catch (e) { hit = false; }
+                                if (hit) return {ok: true, reached: true, stepped};
+                                if (stepped >= maxFrames) break;
+                                const chunk = Math.min(stepSize, maxFrames - stepped);
+                                window.__step(chunk);
+                                stepped += chunk;
+                              }
+                              return {ok: true, reached: false, stepped};
+                            }
+                            """
+                            try:
+                                for key in keys:
+                                    if key not in held:
+                                        await page.keyboard.down(key)
+                                        pressed.append(key)
+                                # Phase 1 (optional): jump right BEFORE the window/trigger and snap baseline
+                                if before_expr:
+                                    r1 = await page.evaluate(IN_PAGE_UNTIL_JS, [before_expr, max_f, step_sz])
+                                    st1 = int((r1 or {}).get("stepped") or 0)
+                                    frame += st1
+                                    stepped_total += st1
+                                    before_reached = bool((r1 or {}).get("reached"))
+                                    if before_reached and capture_before and wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                                        bp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-before.png"
+                                        await page.screenshot(path=str(bp), type="png")
+                                        used["screenshots"] += 1
+                                        be = ledger.add("screenshot", frame, {
+                                            "path": str(bp),
+                                            "caption": f"baseline right before window ({before_expr[:80]}) at frame {frame}",
+                                        })
+                                        captured_shots.append(be.public())
+                                # Phase 2: jump to the actual trigger/window predicate
+                                if expr:
+                                    rem = max(1, max_f - stepped_total)
+                                    r2 = await page.evaluate(IN_PAGE_UNTIL_JS, [expr, rem, step_sz if not before_expr else min(step_sz, 30)])
+                                    st2 = int((r2 or {}).get("stepped") or 0)
+                                    frame += st2
+                                    stepped_total += st2
+                                    reached = bool((r2 or {}).get("reached"))
+                                else:
+                                    reached = bool(before_reached)
+                                used["frames"] += min(stepped_total, 200)
+                                if reached and wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                                    path = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}.png"
+                                    await page.screenshot(path=str(path), type="png")
+                                    used["screenshots"] += 1
+                                    shot_e = ledger.add("screenshot", frame, {
+                                        "path": str(path),
+                                        "caption": f"captured {path.name} when step_until({(expr or before_expr)[:80]}) became true at frame {frame}",
+                                    })
+                                    captured_shots.append(shot_e.public())
+                                    latest_preview_path = None
+                                    # Optional post-entry motion burst (e.g. wave sway / mount rocking)
+                                    for bi in range(1, burst_after + 1):
+                                        if used["screenshots"] >= budget["max_screenshots"]:
+                                            break
+                                        await page.evaluate(f"window.__step({burst_every})")
+                                        frame += burst_every
+                                        stepped_total += burst_every
+                                        used["frames"] += min(burst_every, 10)
+                                        mp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-t{bi}.png"
+                                        await page.screenshot(path=str(mp), type="png")
+                                        used["screenshots"] += 1
+                                        me = ledger.add("screenshot", frame, {
+                                            "path": str(mp),
+                                            "caption": f"post-window motion frame {bi}/{burst_after} ({label}) at frame {frame}",
+                                        })
+                                        captured_shots.append(me.public())
+                            finally:
+                                for key in reversed(pressed):
+                                    try:
+                                        await page.keyboard.up(key)
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                            entry = ledger.add("action", frame, {
+                                "step_until": expr[:200] if expr else None,
+                                "before_expr": before_expr[:200] if before_expr else None,
+                                "before_reached": before_reached,
+                                "reached": reached,
+                                "frames_stepped": stepped_total,
+                                "keys": keys,
+                            })
+                            res_row = {
+                                **entry.public(),
+                                "before_reached": before_reached,
+                                "reached": reached,
+                                "frames_stepped": stepped_total,
+                                "captured": captured_shots,
+                                "cites": [c["id"] for c in captured_shots],
+                            }
+                            last_results.append(res_row)
+                    elif tool == "act":
+                        steps = action.get("steps")
+                        if not isinstance(steps, list) or not steps:
+                            last_results.append({"rejected": "act requires a non-empty `steps` list"})
+                        else:
+                            from app.services.lean_assertion.state_pass import expand_keys
+                            step_summaries = []
+                            for sub in steps[:8]:
+                                if not isinstance(sub, dict):
+                                    continue
+                                st = str(sub.get("tool") or "")
+                                if st == "click":
+                                    t_str = str(sub.get("text") or "").strip()
+                                    sel = sub.get("selector")
+                                    btn = str(sub.get("button") or "left")
+                                    if btn not in {"left", "right", "middle"}:
+                                        btn = "left"
+                                    sf = min(int(sub.get("frames") or 10), max(0, budget["max_frames"] - used["frames"]))
+                                    if t_str:
+                                        pos = await page.evaluate(
+                                            """(needle) => {
+                                              const q = needle.toLowerCase();
+                                              let best = null;
+                                              for (const el of document.querySelectorAll('button, [role="button"], a, [onclick], .btn, .mode-btn, .mission-card, .card, .option, div, span')) {
+                                                const st = window.getComputedStyle(el);
+                                                if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                                                const r = el.getBoundingClientRect();
+                                                if (r.width < 10 || r.height < 10) continue;
+                                                const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                                                if (!txt || txt.length > 160) continue;
+                                                const low = txt.toLowerCase();
+                                                if (low === q || low.includes(q)) {
+                                                  const score = (low === q ? 0 : 100) + txt.length;
+                                                  if (!best || score < best.score) best = {score, text: txt, x: r.left + r.width / 2, y: r.top + r.height / 2};
+                                                }
+                                              }
+                                              return best;
+                                            }""",
+                                            t_str,
+                                        )
+                                        if pos and isinstance(pos, dict):
+                                            await page.mouse.click(float(pos["x"]), float(pos["y"]), button=btn)
+                                        else:
+                                            await page.get_by_text(t_str, exact=False).first.click(button=btn, timeout=5000)
+                                    elif sel:
+                                        await page.locator(str(sel)).first.click(button=btn, timeout=5000)
+                                    else:
+                                        await page.mouse.click(float(sub.get("x") or 640), float(sub.get("y") or 360), button=btn)
+                                    if sf:
+                                        await page.evaluate(f"window.__step({sf})")
+                                        frame += sf
+                                        used["frames"] += sf
+                                    e = ledger.add("action", frame, {"click": {"text": t_str or None, "selector": sel, "frames": sf}})
+                                    step_summaries.append(e.public())
+                                elif st == "keys":
+                                    ks = expand_keys(sub.get("keys") or [])[:6]
+                                    sf = min(int(sub.get("frames") or 10), max(0, budget["max_frames"] - used["frames"]))
+                                    for k in ks:
+                                        if k not in held:
+                                            await page.keyboard.down(k)
+                                    if sf:
+                                        await page.evaluate(f"window.__step({sf})")
+                                        frame += sf
+                                        used["frames"] += sf
+                                    for k in reversed(ks):
+                                        if k not in held:
+                                            await page.keyboard.up(k)
+                                    e = ledger.add("action", frame, {"keys": ks, "frames": sf})
+                                    step_summaries.append(e.public())
+                                elif st == "step":
+                                    sf = min(int(sub.get("frames") or 15), max(0, budget["max_frames"] - used["frames"]))
+                                    if sf:
+                                        await page.evaluate(f"window.__step({sf})")
+                                        frame += sf
+                                        used["frames"] += sf
+                                    e = ledger.add("action", frame, {"step": sf})
+                                    step_summaries.append(e.public())
+                                elif st == "mouse":
+                                    dx = float(sub.get("dx") or 0)
+                                    dy = float(sub.get("dy") or 0)
+                                    sf = min(int(sub.get("frames") or 10), max(0, budget["max_frames"] - used["frames"]))
+                                    if dx or dy:
+                                        await page.evaluate(
+                                            """([dx, dy]) => {
+                                              const target = document.pointerLockElement || document.querySelector('canvas') || document;
+                                              target.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, cancelable: true, movementX: dx, movementY: dy}));
+                                            }""",
+                                            [dx, dy],
+                                        )
+                                    if sf:
+                                        await page.evaluate(f"window.__step({sf})")
+                                        frame += sf
+                                        used["frames"] += sf
+                                    e = ledger.add("action", frame, {"mouse": {"dx": dx, "dy": dy, "frames": sf}})
+                                    step_summaries.append(e.public())
+                                elif st in {"look", "screenshot"}:
+                                    if used["screenshots"] < budget["max_screenshots"]:
+                                        lbl = str(sub.get("label") or f"act{used['screenshots']}")
+                                        sp = shot_dir / f"{used['screenshots']:02d}-{_safe(lbl)}.png"
+                                        await page.screenshot(path=str(sp), type="png")
+                                        used["screenshots"] += 1
+                                        e = ledger.add("screenshot", frame, {
+                                            "path": str(sp),
+                                            "caption": f"captured {sp.name} at frame {frame} (attached directly on next turn)",
+                                        })
+                                        step_summaries.append(e.public())
+                                        latest_preview_path = None
+                                elif st == "hold":
+                                    ks = expand_keys(sub.get("keys") or [])[:6]
+                                    for k in ks:
+                                        if k not in held:
+                                            await page.keyboard.down(k)
+                                            held.add(k)
+                                    sf = min(int(sub.get("frames") or 30), max(0, budget["max_frames"] - used["frames"]))
+                                    if sf:
+                                        await page.evaluate(f"window.__step({sf})")
+                                        frame += sf
+                                        used["frames"] += sf
+                                    e = ledger.add("action", frame, {"holding": sorted(held), "stepped": sf})
+                                    step_summaries.append(e.public())
+                                elif st == "unhold":
+                                    ks = expand_keys(sub.get("keys")) if sub.get("keys") else list(held)
+                                    for k in ks:
+                                        if k in held:
+                                            await page.keyboard.up(k)
+                                            held.discard(k)
+                                    e = ledger.add("action", frame, {"holding": sorted(held)})
+                                    step_summaries.append(e.public())
+                                elif st == "step_until":
+                                    sub_expr = str(sub.get("expr") or "").strip()
+                                    if sub_expr:
+                                        max_f = min(max(1, int(sub.get("max_frames") or 3600)), 36000)
+                                        step_sz = min(max(5, int(sub.get("step_size") or 60)), 300)
+                                        ks = expand_keys(sub.get("keys") or [])[:6]
+                                        pressed_sub = []
+                                        sub_reached = False
+                                        sub_stepped = 0
+                                        try:
+                                            for k in ks:
+                                                if k not in held:
+                                                    await page.keyboard.down(k)
+                                                    pressed_sub.append(k)
+                                            while sub_stepped < max_f:
+                                                ev = await _evaluate_predicate(page, sub_expr)
+                                                if ev.get("ok") and ev.get("truthy"):
+                                                    sub_reached = True
+                                                    break
+                                                chunk = min(step_sz, max_f - sub_stepped)
+                                                await page.evaluate(f"window.__step({chunk})")
+                                                frame += chunk
+                                                sub_stepped += chunk
+                                                used["frames"] += min(chunk, 10)
+                                                if deadline is not None and (_budget_time_left(deadline) or 0.0) <= 5.0:
+                                                    break
+                                        finally:
+                                            for k in reversed(pressed_sub):
+                                                try:
+                                                    await page.keyboard.up(k)
+                                                except Exception:  # noqa: BLE001
+                                                    pass
+                                        e = ledger.add("action", frame, {"step_until": sub_expr[:200], "reached": sub_reached, "frames_stepped": sub_stepped, "keys": ks})
+                                        step_summaries.append({**e.public(), "reached": sub_reached, "frames_stepped": sub_stepped})
+                                elif st == "hints":
+                                    hs = await _visible_hints(page)
+                                    e = ledger.add("read", frame, {"visible_key_hints": hs})
+                                    step_summaries.append(e.public())
+                                elif st == "read":
+                                    flds = [str(f) for f in (sub.get("fields") or [])][:20]
+                                    e = await do_read(flds)
+                                    step_summaries.append(e.public())
+                                else:
+                                    step_summaries.append({"rejected_substep": st, "note": f"unsupported act substep {st!r}; use click/keys/hold/unhold/step/step_until/mouse/look/read/hints"})
+                            last_results.append({"act_steps": step_summaries})
                     elif tool == "hints":
                         hints = await _visible_hints(page)
                         entry = ledger.add("read", frame, {"visible_key_hints": hints})
@@ -1804,10 +2294,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         # Host reads the artifact's own bytes. `pattern` is a regex; the host
                         # returns the real numbered lines, so a citation points at text the
                         # artifact ships rather than at what the model believes it ships.
+                        source_queries_used += 1
                         found = read_source(entry_path, str(action.get("pattern") or ""),
                                             context=int(action.get("context") or 3))
                         entry = ledger.add("source", frame, found)
-                        last_results.append(entry.public())
+                        res_obj = entry.public()
+                        if source_queries_used >= 2 and wants_visual:
+                            res_obj = {**res_obj, "warning": "You have already used 2+ source queries. STOP grepping and PLAY the game with click/keys/mouse/step_until/act + look!"}
+                        last_results.append(res_obj)
                     elif tool == "look":
                         if used["screenshots"] >= budget["max_screenshots"]:
                             last_results.append({"rejected": "screenshot budget exhausted"})
@@ -1839,6 +2333,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 except Exception as exc:  # noqa: BLE001
                                     captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]
                             entry = ledger.add("screenshot", frame, {**captioned, "path": str(path)})
+                            latest_preview_path = None
                             last_results.append(entry.public())
                     elif tool == "screenshot":
                         if used["screenshots"] >= budget["max_screenshots"]:
@@ -1907,7 +2402,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                         f"use read/step/keys/click/screenshot/answer"})
                 except Exception as exc:  # noqa: BLE001 - a bad action is a data point
                     last_results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
-                if tool in {"step", "keys", "hold", "unhold", "burst", "click"}:
+                if tool in {"step", "keys", "hold", "unhold", "burst", "click", "mouse", "step_until", "act"}:
                     # Every state-mutating action's result includes what the state looks like now.
                     # Read-only tools (read/look/screenshot/hints/listeners/source/goal/fields)
                     # cannot mutate game state, so skipping the extra read saves DOM/context bloat.
@@ -1917,6 +2412,16 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         last_results.append({"after_action": observed.public()})
                     except Exception as exc:  # noqa: BLE001
                         last_results.append({"after_action_error": f"{type(exc).__name__}: {exc}"[:200]})
+                    # Capture an uncitable live preview frame after interactive mutations so the
+                    # multimodal explorer immediately sees what its action did without flying blind
+                    # or burning screenshot budget (burst already captured fresh frames).
+                    if _mc_accepts_images and wants_visual and tool != "burst":
+                        try:
+                            preview_file = shot_dir / "_live_preview.png"
+                            await page.screenshot(path=str(preview_file), type="png")
+                            latest_preview_path = preview_file
+                        except Exception:  # noqa: BLE001
+                            pass
             await _release_held(page, held)
     finally:
         if owns_pool:
