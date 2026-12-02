@@ -512,3 +512,111 @@ def test_a_state_plus_frame_answer_must_mechanize_the_state_half():
     # A host-evaluated answer needs no further mechanisation.
     assert mechanized_answer({"verdict_basis": "host_evaluated_predicate"}) is True
     assert mechanized_answer({"status": "PASS"}) is False
+
+
+def test_releasing_a_turn_forgets_the_held_keys():
+    """A released key must not stay in `held`, or every later hold of it is a silent no-op.
+
+    Measured on T021: the agent held k in turn 3, the turn end released it, and the turn-10
+    `hold k` skipped `keyboard.down` because `k` was still in the set -- 30 frames stepped with
+    no key down and serve_charge stayed 0, while a direct hold reached 0.47 in 40 frames.
+    """
+    import asyncio
+
+    from app.services.lean_assertion.agent_loop import _release_held
+
+    class FakeKeyboard:
+        def __init__(self):
+            self.released = []
+
+        async def up(self, key):
+            self.released.append(key)
+
+    class FakePage:
+        def __init__(self):
+            self.keyboard = FakeKeyboard()
+
+    page = FakePage()
+    held = {"k", "w"}
+    asyncio.run(_release_held(page, held))
+
+    assert sorted(page.keyboard.released) == ["k", "w"]
+    assert held == set(), "a released key left behind makes the next hold a no-op"
+
+
+def test_a_latched_key_is_repressed_so_the_handler_runs_in_the_new_phase():
+    """Holding a key that is still down must re-press it, or the game never sees the keydown.
+
+    Measured on T021: k was held while phase was 'ready' and ignored; after Enter moved the phase
+    to 'serve', the next `hold k` pressed nothing because `k` was still latched, so serve_charge
+    stayed 0 for 30 frames while a direct hold reached 0.36.
+    """
+    import asyncio
+
+    from app.services.lean_assertion.agent_loop import _press_for_hold
+
+    class FakeKeyboard:
+        def __init__(self):
+            self.events = []
+
+        async def down(self, key):
+            self.events.append(["down", key])
+
+        async def up(self, key):
+            self.events.append(["up", key])
+
+    class FakePage:
+        def __init__(self):
+            self.keyboard = FakeKeyboard()
+
+    page = FakePage()
+    held = {"k"}
+    asyncio.run(_press_for_hold(page, "k", held))
+    assert page.keyboard.events == [["up", "k"], ["down", "k"]]
+    assert held == {"k"}
+
+    page2 = FakePage()
+    held2 = set()
+    asyncio.run(_press_for_hold(page2, "k", held2))
+    assert page2.keyboard.events == [["down", "k"]]
+    assert held2 == {"k"}
+
+
+def test_input_performed_reads_entry_payload_not_a_missing_value_attribute():
+    """`assert` used to crash on `entry.value`; Entry exposes `payload`.
+
+    The AttributeError was swallowed by the generic action handler, so the assert tool -- the only
+    mechanization path in the state channel -- never produced a predicate. Measured on the T021
+    charge run: nine asserts in a row, no audit, no predicate.
+    """
+    from app.services.lean_assertion.agent_loop import Ledger, _input_performed
+
+    ledger = Ledger()
+    assert _input_performed(ledger) is False
+
+    ledger.add("read", 1, {"phase": "ready"})
+    assert _input_performed(ledger) is False
+
+    entry = ledger.add("action", 2, {"keys": ["k"], "frames": 60})
+    assert entry.payload["keys"] == ["k"]
+    assert _input_performed(ledger) is True
+
+    empty = Ledger()
+    empty.add("action", 3, {"holding": []})
+    assert _input_performed(empty) is False
+
+
+def test_the_atoms_documented_trigger_reaches_the_agent():
+    """`input_or_trigger` is the atom's own control scheme and must be in the observation.
+
+    It was only used to decide `trigger_is_required`, never rendered -- measured on T021, where
+    the contract said "press Enter, then hold k" and the agent spent turns guessing Space/K and
+    never started the match.
+    """
+    from app.services.lean_assertion.agent_loop import Ledger, render_observation
+
+    atom = {"atom_id": "a1", "check": "rally is running", "expect": "rally_state == Rally",
+            "input_or_trigger": "press Enter to start, then hold k to charge"}
+    text = render_observation(atom, target="S.rally_state === 'Rally'", ledger=Ledger(),
+                              budget_left={"turns": 5}, last_results=[])
+    assert "press Enter to start" in text

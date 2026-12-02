@@ -461,7 +461,8 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
     parts = [f"=== EVIDENCE YOU MUST CITE: {needed} ===",
              "=== ATOM (what must be established) ===",
              json.dumps({k: atom.get(k) for k in
-                         ("atom_id", "check", "do", "expect", "when", "tolerance")},
+                         ("atom_id", "check", "do", "expect", "when", "input_or_trigger",
+                          "tolerance")},
                         ensure_ascii=False),
              "", "=== TARGET STATE ===", target or "(none declared)",
              "", "=== BUDGET LEFT ===", json.dumps(budget_left),
@@ -744,6 +745,10 @@ def normalise_key(raw: str) -> str:
         return text[5]          # Digit1 -> 1
     return text
 
+# One frame is enough for a release-triggered handler to run: measured on T021, rally_state
+# flips from 'Serve' to 'Rally' exactly one frame after the charge key is released.
+RELEASE_SETTLE_FRAMES = 1
+
 DEFAULT_BUDGET = {"max_turns": 20, "max_frames": 3000, "max_screenshots": 6, "max_wall_seconds": 600}
 
 
@@ -936,6 +941,58 @@ class LeanBrowserPool:
                 server.server_close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+async def _press_for_hold(page, key: str, held: set[str]) -> None:
+    """Press a key for ``hold``, re-pressing one that is latched from an earlier turn.
+
+    A latched key is still down, but the game saw its keydown THEN. When the trigger window opens
+    later (measured on T021: k was held while phase was 'ready', the game ignored it, and after
+    Enter moved the phase to 'serve' the next `hold k` pressed nothing), the handler never runs in
+    the state that matters -- serve_charge stayed 0 for 30 frames. Re-pressing makes the keydown
+    land in the current phase; movement keys are unaffected by the extra up/down pair.
+    """
+    if key in held:
+        await page.keyboard.up(key)
+        await page.keyboard.down(key)
+    else:
+        await page.keyboard.down(key)
+        held.add(key)
+
+
+async def _release_held(page, held: set[str]) -> None:
+    """Release the keys a turn held, then forget them.
+
+    Forgetting is the point, not bookkeeping: ``hold`` presses a key only when it is absent from
+    ``held``, so a stale entry turns every later hold of that key into a silent no-op. Measured
+    on T021: the agent held ``k``, the turn ended and released it, and the second ``hold k``
+    stepped 30 frames with no key down -- serve_charge stayed 0 while the same hold driven
+    directly reached 0.47 in 40 frames.
+    """
+    for key in list(held):
+        try:
+            await page.keyboard.up(key)
+        except Exception:  # noqa: BLE001 - a page that is already gone is fine
+            pass
+    held.clear()
+
+
+def _input_performed(ledger) -> bool:
+    """Whether the agent actually performed a host-recorded input action.
+
+    Reads ``Entry.payload``. The earlier code read ``entry.value`` -- an attribute that does not
+    exist -- so every ``assert`` raised AttributeError, the generic action handler swallowed it,
+    and the state channel's only mechanization path never produced a predicate. Measured on the
+    T021 charge run: nine asserts in a row, no audit, no predicate.
+    """
+    for entry in ledger.entries:
+        if entry.kind != "action" or not isinstance(entry.payload, dict):
+            continue
+        if ((entry.payload.get("keys") and int(entry.payload.get("frames") or 0) > 0)
+                or entry.payload.get("holding")
+                or entry.payload.get("click")):
+            return True
+    return False
 
 
 async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
@@ -1314,16 +1371,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             vacuity = await vacuity_probe(expr) if needs_trigger else None
                             # Count only real, host-recorded input actions in the ledger (never a
                             # failed/rejected transcript entry or an empty-key no-op).
-                            input_performed = any(
-                                entry.kind == "action"
-                                and isinstance(entry.value, dict)
-                                and (
-                                    (bool(entry.value.get("keys")) and int(entry.value.get("frames") or 0) > 0)
-                                    or bool(entry.value.get("holding"))
-                                    or bool(entry.value.get("click"))
-                                )
-                                for entry in ledger.entries
-                            )
+                            input_performed = _input_performed(ledger)
                             goal_ok = None
                             if goal_state.get("expr"):
                                 try:
@@ -1436,17 +1484,20 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         for key in reversed(keys):
                             if key not in held:
                                 await page.keyboard.up(key)
-                        frame += frames
-                        used["frames"] += frames
+                        # A release-triggered transition happens on the NEXT frame: measured on
+                        # T021, rally_state flips from 'Serve' to 'Rally' exactly one frame after
+                        # k is released, and with no settle frame the action's own observation
+                        # still reports 'Serve', so the agent concludes the release did nothing.
+                        await page.evaluate(f"window.__step({RELEASE_SETTLE_FRAMES})")
+                        frame += frames + RELEASE_SETTLE_FRAMES
+                        used["frames"] += frames + RELEASE_SETTLE_FRAMES
                         entry = ledger.add("action", frame, {"keys": keys, "frames": frames})
                         last_results.append(entry.public())
                     elif tool == "hold":
                         from app.services.lean_assertion.state_pass import expand_keys
                         keys = expand_keys(action.get("keys") or [])[:6]
                         for key in keys:
-                            if key not in held:
-                                await page.keyboard.down(key)
-                                held.add(key)
+                            await _press_for_hold(page, key, held)
                         # Holding must ALSO advance the clock, or the key is down while the game
                         # is frozen. Measured on T124: the agent held W, then called hints (which
                         # does not step), then looked -- both frames were the same instant, so the
@@ -1464,10 +1515,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         from app.services.lean_assertion.state_pass import expand_keys
                         keys = (expand_keys(action.get("keys")) if action.get("keys")
                                 else list(held))
-                        for key in keys:
-                            if key in held:
-                                await page.keyboard.up(key)
-                                held.discard(key)
+                        released = [key for key in keys if key in held]
+                        for key in released:
+                            await page.keyboard.up(key)
+                            held.discard(key)
+                        if released:
+                            await page.evaluate(f"window.__step({RELEASE_SETTLE_FRAMES})")
+                            frame += RELEASE_SETTLE_FRAMES
+                            used["frames"] += RELEASE_SETTLE_FRAMES
                         entry = ledger.add("action", frame, {"holding": sorted(held)})
                         last_results.append(entry.public())
                     elif tool == "click":
@@ -1655,11 +1710,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         last_results.append({"after_action": observed.public()})
                     except Exception as exc:  # noqa: BLE001
                         last_results.append({"after_action_error": f"{type(exc).__name__}: {exc}"[:200]})
-            for key in list(held):
-                try:
-                    await page.keyboard.up(key)
-                except Exception:  # noqa: BLE001 - a page that is already gone is fine
-                    pass
+            await _release_held(page, held)
     finally:
         if owns_pool:
             await active_pool.aclose()
