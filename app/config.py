@@ -249,9 +249,18 @@ class Settings(BaseSettings):
     # Max concurrent atoms inside per-atom lean recovery passes (1=sequential; 2-3 recommended for
     # multi-atom parents, modeled after GameGen-Verifier isolated parallel keypoint workers).
     lean_atom_concurrency: int = 1
-    # Optional max image width (px) for VLM judge transport downscaling (0=original bytes untouched).
-    # A2Z-GameSpec-Bench measured 640px saves ~89% visual tokens at r=0.967 correlation.
+    # Optional max image width (px) for VLM judge transport downscaling (0=no downscale).
+    # Measured A/B on a real 12-atom judgment: at 960px, 3 of 12 PASS atoms became UNKNOWN on
+    # trajectory/speed comparisons, so downscaling stays off by default and must be validated
+    # per corpus. A2Z-GameSpec-Bench reports 640px at r=0.967 token correlation, not verdict parity.
     judge_image_max_width: int = 0
+    # Same-resolution JPEG re-encode for PNG frames: a 27-frame 1280x720 judgment drops from
+    # 37.8 MB to ~7.2 MB (q85) / 8.9 MB (q90). Kept opt-in because the A/B is confounded by judge
+    # noise: the SAME q85 input judged twice moved 4 of 12 atoms between PASS and UNKNOWN, so a
+    # single call per arm cannot attribute a verdict change to image quality. Original bytes and
+    # sha256 remain the provenance record.
+    judge_image_jpeg_reencode: bool = False
+    judge_image_jpeg_quality: int = 85
     # Allow native-only lean channels (which run on the unmodified original game copy with no
     # builder insertions or prepare_js) to recover BLOCKED_ADAPTER:evaluator_error cases withheld
     # by advisory audit. Still requires full dual-judge / host-predicate thresholds.

@@ -652,16 +652,30 @@ _TRANSPORT_IMAGE_CACHE_LOCK = _threading.Lock()
 _TRANSPORT_IMAGE_CACHE_MAX = 128
 
 
-def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple[bytes, str, dict]:
-    """Optionally downscale oversized screenshots for VLM transport (A2Z-GameSpec-Bench 640px).
+def _encode_image_for_transport(raw: bytes, path: Path, max_width: int, *,
+                                reencode: bool = False, jpeg_quality: int = 85
+                                ) -> tuple[bytes, str, dict]:
+    """Shrink the VLM wire payload without touching the provenance record.
 
-    Original file bytes and their sha256 remain the canonical provenance record; downscaling only
-    shrinks the wire payload when ``ARENA_JUDGE_IMAGE_MAX_WIDTH`` is explicitly > 0.
+    Two independent knobs, both off by default:
+
+    * ``max_width > 0`` downscales wider captures. Measured A/B on a 27-frame judgment: 960px
+      turned 3 of 12 PASS atoms UNKNOWN on trajectory/speed comparisons, so downscaling is
+      opt-in and must be validated per corpus.
+    * ``reencode`` keeps the resolution and re-encodes PNG frames to JPEG: a 27-frame 1280x720
+      request drops from 37.8 MB to 8.9 MB (q90) / 7.2 MB (q85). Verdict parity is NOT established
+      by a single call per arm: the same q85 input judged twice moved 4 of 12 atoms between PASS
+      and UNKNOWN, which is judge variance, not a transport effect. Treat reencoding as a payload
+      fix that must be validated with the dual-judge protocol before it becomes a default.
+
+    Original bytes and their sha256 stay canonical; the caller records the wire mime, size and
+    sha256, so an audit can tell exactly what the judge saw.
     """
     mime = "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
-    if not max_width or max_width <= 0:
+    downscale = bool(max_width and max_width > 0)
+    if not downscale and not reencode:
         return raw, mime, {}
-    cache_key = (hashlib.sha256(raw).hexdigest(), max_width, mime)
+    cache_key = (hashlib.sha256(raw).hexdigest(), max_width, mime, reencode, jpeg_quality)
     with _TRANSPORT_IMAGE_CACHE_LOCK:
         cached = _TRANSPORT_IMAGE_CACHE.get(cache_key)
     if cached is not None:
@@ -673,23 +687,33 @@ def _encode_image_for_transport(raw: bytes, path: Path, max_width: int) -> tuple
     try:
         with Image.open(io.BytesIO(raw)) as img:
             width, height = img.size
-            if width <= max_width:
+            if downscale and width > max_width:
+                new_height = max(1, int(round(height * (max_width / width))))
+                target = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
+                resized = {"transport_resized": True, "transport_width": max_width,
+                           "transport_height": new_height}
+            else:
+                target = img
+                resized = {"transport_reencoded": True}
+            png_buf = io.BytesIO()
+            target.save(png_buf, format="PNG", optimize=True)
+            jpeg_buf = io.BytesIO()
+            alpha = target.mode in {"RGBA", "LA", "P"}
+            flat = target.convert("RGBA") if alpha else target.convert("RGB")
+            if alpha:
+                background = Image.new("RGB", flat.size, (255, 255, 255))
+                background.paste(flat, mask=flat.split()[-1])
+                flat = background
+            flat.save(jpeg_buf, format="JPEG", quality=jpeg_quality)
+            if len(jpeg_buf.getvalue()) < len(png_buf.getvalue()):
+                wire, wire_mime = jpeg_buf.getvalue(), "image/jpeg"
+            else:
+                wire, wire_mime = png_buf.getvalue(), "image/png"
+            if len(wire) >= len(raw):
                 result = (raw, mime, {})
             else:
-                new_height = max(1, int(round(height * (max_width / width))))
-                resized = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
-                buf = io.BytesIO()
-                if mime == "image/jpeg":
-                    resized.convert("RGB").save(buf, format="JPEG", quality=85)
-                else:
-                    resized.save(buf, format="PNG", optimize=True)
-                wire = buf.getvalue()
-                if len(wire) >= len(raw):
-                    result = (raw, mime, {})
-                else:
-                    result = (wire, mime, {"transport_resized": True, "transport_width": max_width,
-                                           "transport_height": new_height, "transport_bytes": len(wire),
-                                           "original_bytes": len(raw)})
+                result = (wire, wire_mime, {**resized, "transport_bytes": len(wire),
+                                            "original_bytes": len(raw)})
             with _TRANSPORT_IMAGE_CACHE_LOCK:
                 if len(_TRANSPORT_IMAGE_CACHE) >= _TRANSPORT_IMAGE_CACHE_MAX:
                     _TRANSPORT_IMAGE_CACHE.pop(next(iter(_TRANSPORT_IMAGE_CACHE)))
@@ -727,12 +751,18 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
         or getattr(_dj_settings, "judge_image_max_width", 0)
         or 0
     )
+    reencode_flag = (os.environ.get("ARENA_JUDGE_IMAGE_JPEG")
+                     or getattr(_dj_settings, "judge_image_jpeg_reencode", False))
+    reencode = str(reencode_flag).strip().lower() not in {"", "0", "false", "no", "off"}
+    jpeg_quality = int(os.environ.get("ARENA_JUDGE_IMAGE_JPEG_QUALITY")
+                       or getattr(_dj_settings, "judge_image_jpeg_quality", 85) or 85)
     for index, path in enumerate(image_paths):
         path = Path(path).resolve()
         raw = path.read_bytes()
         if token_capacity and len(raw) > MINIMAX_MAX_IMAGE_BYTES:
             raise _CapacityExceeded("An original image exceeds the 10MB provider transport limit")
-        wire, mime, resize_meta = _encode_image_for_transport(raw, path, max_width)
+        wire, mime, resize_meta = _encode_image_for_transport(
+            raw, path, max_width, reencode=reencode, jpeg_quality=jpeg_quality)
         raw_sha = hashlib.sha256(raw).hexdigest()
         wire_sha = hashlib.sha256(wire).hexdigest()
         img_meta = {"index": index, "path": str(path), "name": path.name,

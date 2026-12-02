@@ -68,11 +68,50 @@ def test_encode_image_for_transport_downscales_only_when_enabled(tmp_path):
     assert mime0 == "image/png"
     assert meta0 == {}
 
-    # Enabled (640px): downscaled smaller wire bytes, provenance metadata recorded.
+    # Enabled (640px): downscaled smaller wire bytes, provenance metadata recorded. Photographic
+    # frames re-encode to JPEG because it is an order of magnitude smaller than PNG here.
     wire640, mime640, meta640 = deepseek_judge._encode_image_for_transport(raw, p, 640)
-    assert mime640 == "image/png"
+    assert mime640 == "image/jpeg"
     assert len(wire640) < len(raw)
     assert meta640["transport_resized"] is True
     assert meta640["transport_width"] == 640
     assert meta640["transport_height"] == 360
     assert meta640["original_bytes"] == len(raw)
+
+
+def test_encode_image_for_transport_reencodes_without_resizing(tmp_path):
+    import os
+    from PIL import Image
+
+    # Same-size re-encode: every pixel position survives, only the wire format shrinks.
+    img = Image.frombytes("RGB", (1280, 720), os.urandom(1280 * 720 * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw = buf.getvalue()
+    p = tmp_path / "shot.png"
+    p.write_bytes(raw)
+
+    wire, mime, meta = deepseek_judge._encode_image_for_transport(raw, p, 0, reencode=True)
+    assert mime == "image/jpeg"
+    assert len(wire) < len(raw)
+    assert meta.get("transport_reencoded") is True
+    assert "transport_width" not in meta
+    with Image.open(io.BytesIO(wire)) as decoded:
+        assert decoded.size == (1280, 720)
+
+
+def test_encode_image_for_transport_keeps_png_when_it_is_smaller(tmp_path):
+    from PIL import Image
+
+    # Flat UI-like capture: PNG wins over JPEG, so the wire mime must stay image/png.
+    img = Image.new("RGB", (1280, 720), (12, 12, 12))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw = buf.getvalue()
+    p = tmp_path / "flat.png"
+    p.write_bytes(raw)
+
+    wire, mime, meta = deepseek_judge._encode_image_for_transport(raw, p, 640)
+    assert mime == "image/png"
+    assert len(wire) < len(raw)
+    assert meta["transport_resized"] is True
