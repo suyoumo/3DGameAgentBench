@@ -9,3 +9,7 @@ docs/evaluation-protocol-quality/
 data/arena.db.bak*
 output/
 app/services/deprecated/
+scripts/sota_eval/
+docs/rubric-workflow-v1.[5-9]*
+docs/rubric-workflow-v1.1[01]*
+.planning/

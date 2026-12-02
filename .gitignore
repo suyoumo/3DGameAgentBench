@@ -52,3 +52,6 @@ arena-外审工具包/*
 # Private v5 rubric material and staged game checkpoints.
 /output/hardbench-v5/
 /data/trajectories/hb5-*
+# Keep results/README.md tracked, but never commit new large result dumps.
+/results/*
+!/results/README.md
