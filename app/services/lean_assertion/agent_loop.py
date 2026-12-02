@@ -646,13 +646,34 @@ def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr
 VISIBLE_HINTS_JS = r"""
 (() => {
   const out = [];
+  const seen = new Set();
+  const add = (s) => {
+    const clean = (s || '').replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length > 140 || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  // Capture visible control-legend rows (e.g. `<kbd>Q</kbd> Switch player`) and HUD text.
   for (const el of document.querySelectorAll('body *')) {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+    if (el.children.length === 2) {
+      const a = (el.children[0].textContent || '').replace(/\s+/g, ' ').trim();
+      const b = (el.children[1].textContent || '').replace(/\s+/g, ' ').trim();
+      if (a && b && a.length <= 20 && b.length <= 100 && /^[A-Za-z0-9\/\s+\-]+$/.test(a)) {
+        add(`${a}: ${b}`);
+        continue;
+      }
+    }
     if (el.children.length) continue;
     const txt = (el.textContent || '').trim();
-    if (!txt || txt.length > 60) continue;
-    if (/^(shift\s*)?(k|j|r|space|enter|w|a|s|d)$/i.test(txt) || /press|按/i.test(txt)) out.push(txt);
+    if (!txt || txt.length > 100) continue;
+    if (/^(shift\s*)?([a-z0-9]|space|enter|tab|esc|w\s*a\s*s\s*d)$/i.test(txt)
+        || /press|按|controls?|keys?|mouse|click|move|jump|attack|fire|shoot|interact|switch|camera|pause|reset|start|restart|score|hp|health|stamina|controlled:|phase:|mode:|status:/i.test(txt)) {
+      add(txt);
+    }
   }
-  return [...new Set(out)].slice(0, 20);
+  return out.slice(0, 35);
 })()
 """
 
@@ -1088,6 +1109,31 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         preflight_info["visible_key_hints"] = boot_hints
                 except Exception:  # noqa: BLE001
                     pass
+                try:
+                    boot_listeners = await _game_listeners(page)
+                    if boot_listeners:
+                        preflight_info["source_key_names"] = boot_listeners
+                except Exception:  # noqa: BLE001
+                    pass
+                # For visual atoms, capture a free Turn-0 boot screenshot (0 LLM calls) so the
+                # explorer immediately sees the Ready/initial screen and can either answer on Turn 1
+                # (for static Ready-screen checks) or pick the exact controls to reach dynamic states.
+                routes_preflight = required_evidence_routes(atom) if atom is not None else []
+                wants_visual = any("screenshot" in r for r in routes_preflight) or (
+                    bool(required_kinds) and any(k in {"image", "video", "hud", "screenshot"} for k in required_kinds)
+                )
+                if wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                    try:
+                        boot_shot_path = shot_dir / f"{used['screenshots']:02d}-boot.png"
+                        await page.screenshot(path=str(boot_shot_path), type="png")
+                        used["screenshots"] += 1
+                        boot_shot_entry = ledger.add("screenshot", frame, {
+                            "path": str(boot_shot_path),
+                            "caption": "initial boot frame (attached directly as image)",
+                        })
+                        preflight_info["boot_screenshot"] = boot_shot_entry.public()
+                    except Exception:  # noqa: BLE001
+                        pass
                 if preflight_info:
                     last_results = [{"preflight": preflight_info}]
 
@@ -1159,13 +1205,52 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     left["target_reached"] = arrived
                     left["goal"] = goal_state["expr"][:200]
                 prompt = render_observation(atom, goal_state["expr"], ledger, left, last_results)
+                # Direct multimodal vision for the explorer: attach the latest 2 frozen screenshots
+                # from the ledger directly to the explorer's turn call (if model_call accepts `images`).
+                # This gives the explorer lossless sight of boot/look/burst frames instead of relying
+                # on lossy secondary text captions or flying blind after `burst`.
+                import inspect as _inspect_mc
+                _mc_accepts_images = False
+                try:
+                    _mc_sig = _inspect_mc.signature(model_call)
+                    _mc_accepts_images = "images" in _mc_sig.parameters or any(
+                        p.kind == _inspect_mc.Parameter.VAR_KEYWORD for p in _mc_sig.parameters.values()
+                    )
+                except (TypeError, ValueError):
+                    _mc_accepts_images = False
+                attached_shots: list[tuple[str, str]] = []
+                if _mc_accepts_images and wants_visual:
+                    for e in reversed(ledger.entries):
+                        if e.kind != "screenshot":
+                            continue
+                        sp = e.payload.get("path") if isinstance(e.payload, dict) else (e.payload if isinstance(e.payload, str) else None)
+                        if sp and Path(sp).is_file():
+                            attached_shots.append((e.id, sp))
+                            if len(attached_shots) >= 2:
+                                break
+                    attached_shots.reverse()
+                turn_prompt = prompt
+                if attached_shots:
+                    labels = ", ".join(f"{lid} ({Path(sp).name})" for lid, sp in attached_shots)
+                    turn_prompt = (
+                        prompt
+                        + f"\n\n=== ATTACHED LIVE SCREENSHOTS (in order): {labels} ===\n"
+                        + "Inspect the attached image(s) directly. If an attached screenshot ALREADY clearly "
+                        + "shows everything the atom asks (e.g. a Ready-screen control list or initial scene), "
+                        + "submit `verdict` immediately citing that ledger id — do NOT take duplicate screenshots. "
+                        + "If you need a dynamic state (e.g. toggling a mode, triggering an action/animation, or "
+                        + "updating HUD state), use the EXACT key names from `visible_key_hints` / `source_key_names`, "
+                        + "trigger the action, and capture a fresh `burst` or `look` AFTER the action so the "
+                        + "new frame actually shows the target state before submitting `verdict`."
+                    )
                 try:
                     import asyncio
+                    mc_kwargs = {"images": [sp for _, sp in attached_shots]} if attached_shots else {}
                     reply = await asyncio.wait_for(
                         model_call(
                             {"system": AGENT_SYSTEM_PROMPT,
-                             "messages": [{"role": "user", "content": prompt}]},
-                            harness_id, call_timeout),
+                             "messages": [{"role": "user", "content": turn_prompt}]},
+                            harness_id, call_timeout, **mc_kwargs),
                         timeout=call_timeout,
                     )
                 except asyncio.TimeoutError:
@@ -1607,30 +1692,25 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             await page.screenshot(path=str(path), type="png")
                             used["screenshots"] += 1
                             captioned = {"caption": None}
-                            try:
-                                # The agent has no eyes of its own; the model must be shown the
-                                # frame. Without this the agent was blind to the key legend the
-                                # game prints on screen ("K", "SHIFT K", "SPACE") and guessed keys
-                                # for twenty turns.
-                                described = await model_call(
-                                    {"system": "Describe only what is visible in this screenshot, "
-                                               "including any key prompts, buttons, or instructions printed "
-                                               "on screen. Return JSON only: {\"caption\": \"one short paragraph, no guesses\"}.",
-                                     "messages": [{"role": "user", "content": "What is on screen? Reply with JSON {\"caption\": \"...\"}"}]},
-                                    # A CAPTION is best-effort, so it gets its own short budget.
-                                    # Measured: a vision request against glmflash hung for 3+
-                                    # minutes mid-run while the screenshot itself had already been
-                                    # recorded. The frame is the evidence; the caption only helps
-                                    # the agent read a key legend, and a missing one is recorded
-                                    # as caption_error rather than costing the atom its turns.
-                                    harness_id, min(float(timeout or 60), 60.0),
-                                    images=[str(path)])
-                                if isinstance(described, dict):
-                                    captioned["caption"] = str(described.get("caption") or described)[:800]
-                                else:
-                                    captioned["caption"] = str(described)[:800]
-                            except Exception as exc:  # noqa: BLE001
-                                captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]
+                            if _mc_accepts_images and wants_visual:
+                                # Direct multimodal explorer sees the PNG itself on the next turn;
+                                # skip the redundant secondary caption VLM call to save latency & tokens.
+                                captioned["caption"] = f"captured {path.name} at frame {frame} (attached directly on next turn)"
+                            else:
+                                try:
+                                    described = await model_call(
+                                        {"system": "Describe only what is visible in this screenshot, "
+                                                   "including any key prompts, buttons, or instructions printed "
+                                                   "on screen. Return JSON only: {\"caption\": \"one short paragraph, no guesses\"}.",
+                                         "messages": [{"role": "user", "content": "What is on screen? Reply with JSON {\"caption\": \"...\"}"}]},
+                                        harness_id, min(float(timeout or 60), 60.0),
+                                        images=[str(path)])
+                                    if isinstance(described, dict):
+                                        captioned["caption"] = str(described.get("caption") or described)[:800]
+                                    else:
+                                        captioned["caption"] = str(described)[:800]
+                                except Exception as exc:  # noqa: BLE001
+                                    captioned["caption_error"] = f"{type(exc).__name__}: {exc}"[:200]
                             entry = ledger.add("screenshot", frame, {**captioned, "path": str(path)})
                             last_results.append(entry.public())
                     elif tool == "screenshot":
