@@ -1197,6 +1197,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         _os_env.environ.get("ARENA_ALLOW_PRECONDITION_HOOK", "").strip().lower() in {"1", "true", "yes", "on"}
     )
     hook_uses = 0
+    hook_nudge_sent = False
     _FORBIDDEN_HOOK_PATTERNS = (
         "innerhtml", "outerhtml", "textcontent", "innertext", "createelement",
         "appendchild", "insertbefore", "style.", "setattribute", "__arena_state",
@@ -1640,6 +1641,29 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         )}]
                         transcript.append({"turn": used["turns"], "action": submission,
                                            "refused": "missing_post_action_screenshot"})
+                        continue
+                    # When precondition_hook is enabled and the explorer is about to give up UNKNOWN
+                    # without ever trying the closure bridge while turns remain, nudge it ONCE to
+                    # inspect `closure_functions` and call `precondition_hook` to reach the late-game
+                    # / spatial precondition (never fabricating outcomes).
+                    if (hook_enabled
+                            and hook_uses == 0
+                            and not hook_nudge_sent
+                            and submission["status"] == "UNKNOWN"
+                            and used["turns"] + 1 < budget["max_turns"]):
+                        hook_nudge_sent = True
+                        fn_hint = (", ".join(closure_functions[:12]) if closure_functions else "use `source` once")
+                        last_results = [{"retry": (
+                            "before giving up with UNKNOWN, remember `precondition_hook` IS ENABLED "
+                            "and runs directly inside the game's closure via window.__eval_bridge! "
+                            f"Available transition functions: [{fn_hint}]. "
+                            "Enter gameplay first (dismiss title screen), then call `precondition_hook` "
+                            "to advance to the precondition (e.g. stage/night/ceremony/results or move "
+                            "the player near the target without fabricating the tested outcome) and "
+                            "observe the game's real rendering!"
+                        )}]
+                        transcript.append({"turn": used["turns"], "action": submission,
+                                           "refused": "try_precondition_hook_first"})
                         continue
                     # Motion / animation / before-after comparison guard: if the atom asks about
                     # motion, animation, fluttering, drifting, or switching between two states and
