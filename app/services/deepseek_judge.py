@@ -24,7 +24,8 @@ import urllib.error
 import urllib.request
 from uuid import uuid4
 
-from app.services.judge_provenance import (InvocationResult, anthropic_response_text, atomic_write_bytes, atomic_write_json,
+from app.services.judge_provenance import (InvocationResult, anthropic_response_text, anthropic_stream_envelope,
+                                           atomic_write_bytes, atomic_write_json,
                                            object_sha256, openai_stream_envelope)
 from app.services.judge_request_parameters import generation_parameters
 from app.services.model_json_envelope import parse_model_object
@@ -214,9 +215,18 @@ def stepdown_reasoning_effort(effort: str | None, *, default_when_unset: str | N
     return _EFFORT_STEPDOWN.get(str(effort).strip().lower())
 
 
+def _external_stream_enabled() -> bool:
+    """Opt-in SSE streaming for external judges (keeps long-thinking gateways alive)."""
+    return (
+        os.environ.get("ARENA_JUDGE_STREAM", "").strip().lower() in {"1", "true", "yes", "on"}
+        and os.environ.get("JUDGE_USE_CURL") != "1"
+    )
+
+
 def generation_request_parameters(model: str, *, effort_override: str | None = None) -> dict:
     """The existing provider controls, shared by request construction and run identity."""
     budget = _OUTPUT_TOKEN_BUDGET.get()
+    stream_flag = _external_stream_enabled()
     if api_protocol() == "anthropic":
         if os.environ.get("JUDGE_DISABLE_THINKING") == "1":
             raise ValueError("Anthropic judge requires adaptive thinking; unset JUDGE_DISABLE_THINKING")
@@ -225,11 +235,11 @@ def generation_request_parameters(model: str, *, effort_override: str | None = N
             raise ValueError("Anthropic judge effort must be low, medium, high, xhigh or max")
         requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", 32768))
         return {"max_tokens": output_budget_for(model, requested),
-                "thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, "stream": False}
+                "thinking": {"type": "adaptive"}, "output_config": {"effort": effort}, "stream": stream_flag}
     requested = budget if budget is not None else int(os.environ.get("JUDGE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS))
     parameters = {"temperature": judge_temperature(model),
                   "max_tokens": output_budget_for(model, requested),
-                  "response_format": {"type": "json_object"}, "stream": False}
+                  "response_format": {"type": "json_object"}, "stream": stream_flag}
     if model.startswith("deepseek") or os.environ.get("JUDGE_DISABLE_THINKING") == "1":
         parameters["thinking"] = {"type": "disabled"}
     else:
@@ -736,7 +746,7 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}})
     parameters = (direct.identity["request_parameters"] if direct
                   else generation_request_parameters(model, effort_override=effort_override))
-    streaming = direct is not None and parameters["stream"]
+    streaming = bool(parameters.get("stream")) and not use_curl
     prompt_cache_enabled = (
         protocol == "anthropic"
         and os.environ.get("ARENA_JUDGE_PROMPT_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -842,13 +852,23 @@ def invoke_deepseek_json(work: Path, prompt: str, name: str, model: str, timeout
                         if _safe_headers(response_headers).get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
                             raise ValueError("not an SSE response")
                         wire = _read_openai_stream(response, timeout)
-                        document = openai_stream_envelope(wire)
+                        document = (anthropic_stream_envelope(wire) if protocol == "anthropic"
+                                    else openai_stream_envelope(wire))
                     except (ValueError, http.client.HTTPException) as error:
                         # Do not persist incomplete streams: a credential can span multiple deltas.
                         raise JudgeUnmeasurable("service", "Judge 2xx response is not a complete SSE stream") from error
-                    message = document["choices"][0]["message"]
-                    if any(_redact_key(text, api_key) != text for text in message.values()):
-                        raise JudgeUnmeasurable("auth", "Provider echoed a credential; response not retained")
+                    if protocol == "anthropic":
+                        texts = [
+                            str(blk.get("text") or blk.get("thinking") or "")
+                            for blk in (document.get("content") or [])
+                            if isinstance(blk, dict)
+                        ]
+                        if any(_redact_key(t, api_key) != t for t in texts):
+                            raise JudgeUnmeasurable("auth", "Provider echoed a credential; response not retained")
+                    else:
+                        message = document["choices"][0]["message"]
+                        if any(_redact_key(text, api_key) != text for text in message.values()):
+                            raise JudgeUnmeasurable("auth", "Provider echoed a credential; response not retained")
                 else:
                     wire = response.read()
                 raw_response = retain_response(wire, getattr(response, "status", 200), response_headers)

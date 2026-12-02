@@ -143,7 +143,66 @@ jobs:
           tests/test_lean_route_index.py
           tests/test_atomic_scene.py
           tests/test_scene_final_review_fixes.py
+          tests/test_external_sse_streaming.py
           -k 'not test_browser_samples_real_state_during_hold_without_inventing_frames and not test_the_actor_learns_what_a_segment_is_and_uses_on_screen_bindings'
+          -q
+      - name: Run additional verified offline unit & contract suites (+980 tests)
+        env:
+          JUDGE_USE_CURL: "0"
+        run: >-
+          python -m pytest
+          tests/test_acp_provider.py
+          tests/test_action_response_binding.py
+          tests/test_admission_verdict.py
+          tests/test_advisory_decomposition.py
+          tests/test_advisory_trajectory.py
+          tests/test_anthropic_judge.py
+          tests/test_archive_package_v3.py
+          tests/test_archived_score_tracks.py
+          tests/test_artifact_actor_binding.py
+          tests/test_artifact_judgment_reuse.py
+          tests/test_artifact_missing_overlap_recovery.py
+          tests/test_artifact_prebuilt_provider_preflight.py
+          tests/test_artifact_safe_subplan.py
+          tests/test_artifact_saturated_scope.py
+          tests/test_artifact_stage_retry.py
+          tests/test_assemble_dataset_rubrics.py
+          tests/test_atom_statistics.py
+          tests/test_atomic_failure_evidence.py
+          tests/test_atomic_plugin_api.py
+          tests/test_atomic_plugin_budget.py
+          tests/test_atomic_plugin_failures.py
+          tests/test_atomic_plugin_fresh_evidence.py
+          tests/test_atomic_plugin_policy.py
+          tests/test_atomic_plugin_timeouts.py
+          tests/test_atomic_source_evidence.py
+          tests/test_atomic_start_assembly.py
+          tests/test_authoring_plugin.py
+          tests/test_backfill_archive_v3.py
+          tests/test_batch_sample_thinning.py
+          tests/test_calibration_repair_feedback.py
+          tests/test_capacity_unplannable.py
+          tests/test_change_scoring.py
+          tests/test_change_spec.py
+          tests/test_checkpoint_judge_scoring.py
+          tests/test_checkpoint_replay.py
+          tests/test_claude_legacy_judge.py
+          tests/test_compare_judge_policies.py
+          tests/test_diagnostic_coverage.py
+          tests/test_direct_rubric_authoring.py
+          tests/test_dispatch_faults.py
+          tests/test_driver_model_rejection.py
+          tests/test_driver_preflight.py
+          tests/test_evaluation_clock_metadata.py
+          tests/test_evaluation_copy.py
+          tests/test_evaluation_output_lock.py
+          tests/test_evaluation_quality_report.py
+          tests/test_evaluation_record_report.py
+          tests/test_experiments.py
+          tests/test_explicit_trigger_plan.py
+          tests/test_external_judge_models.py
+          tests/test_final_only_projection.py
+          tests/test_flake_check.py
           -q
       # mining-gate 是纯标准库工具，不依赖项目依赖，但需要独立的工作目录：
       # 它的包名是 gate_tests（不是 tests），否则会和仓库根的 tests/ 撞名。

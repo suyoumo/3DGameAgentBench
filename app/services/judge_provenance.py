@@ -161,6 +161,97 @@ def openai_stream_envelope(raw):
         "finish_reason": finish}]}
 
 
+def anthropic_stream_envelope(raw):
+    """Rebuild an Anthropic Messages envelope from complete SSE events.
+
+    Preserves text and thinking blocks, stop_reason, model, and merged usage so
+    verify_invocation() and anthropic_response_text() treat streamed and non-streamed
+    Anthropic responses identically.
+    """
+    model = stop_reason = None
+    usage: dict = {}
+    blocks: dict[int, dict] = {}
+    data_lines: list[bytes] = []
+    saw_start = saw_stop = False
+
+    def _flush_event():
+        nonlocal model, stop_reason, saw_start, saw_stop
+        if not data_lines:
+            return
+        payload_bytes = b"\n".join(data_lines)
+        data_lines.clear()
+        if payload_bytes.strip() == b"[DONE]":
+            return
+        event = json.loads(payload_bytes)
+        _require(isinstance(event, dict) and event.get("type") != "error" and not event.get("error"),
+                 "invalid Anthropic stream event")
+        etype = event.get("type")
+        if etype == "message_start":
+            msg = event.get("message")
+            _require(isinstance(msg, dict), "invalid Anthropic message_start")
+            saw_start = True
+            msg_model = msg.get("model")
+            if msg_model is not None:
+                _require(isinstance(msg_model, str) and bool(msg_model.strip()), "invalid Anthropic stream model")
+                model = msg_model
+            if isinstance(msg.get("usage"), dict):
+                usage.update(msg["usage"])
+        elif etype == "content_block_start":
+            idx = event.get("index")
+            cb = event.get("content_block")
+            _require(isinstance(idx, int) and idx >= 0 and isinstance(cb, dict), "invalid Anthropic content_block_start")
+            btype = cb.get("type")
+            _require(btype in {"text", "thinking", "redacted_thinking"}, "unexpected Anthropic stream block type")
+            if btype == "text":
+                blocks[idx] = {"type": "text", "text": str(cb.get("text") or "")}
+            elif btype == "thinking":
+                blocks[idx] = {"type": "thinking", "thinking": str(cb.get("thinking") or "")}
+            else:
+                blocks[idx] = dict(cb)
+        elif etype == "content_block_delta":
+            idx = event.get("index")
+            delta = event.get("delta")
+            _require(isinstance(idx, int) and idx in blocks and isinstance(delta, dict),
+                     "invalid Anthropic content_block_delta")
+            dtype = delta.get("type")
+            if dtype == "text_delta":
+                text = delta.get("text", "")
+                _require(isinstance(text, str), "invalid Anthropic stream text delta")
+                blocks[idx]["text"] = blocks[idx].get("text", "") + text
+            elif dtype == "thinking_delta":
+                thinking = delta.get("thinking", "")
+                _require(isinstance(thinking, str), "invalid Anthropic stream thinking delta")
+                blocks[idx]["thinking"] = blocks[idx].get("thinking", "") + thinking
+            elif dtype == "signature_delta" and isinstance(delta.get("signature"), str):
+                blocks[idx]["signature"] = blocks[idx].get("signature", "") + delta["signature"]
+        elif etype == "message_delta":
+            delta = event.get("delta")
+            if isinstance(delta, dict) and delta.get("stop_reason") is not None:
+                stop_reason = delta["stop_reason"]
+            if isinstance(event.get("usage"), dict):
+                usage.update(event["usage"])
+        elif etype == "message_stop":
+            saw_stop = True
+
+    for line in raw.split(b"\n"):
+        line = line.removesuffix(b"\r")
+        if line.startswith(b"data:"):
+            data_lines.append(line[5:].removeprefix(b" "))
+        elif not line:
+            _flush_event()
+    _flush_event()
+    _require(saw_start and saw_stop and model and stop_reason is not None, "incomplete Anthropic provider stream")
+    ordered = [blocks[i] for i in sorted(blocks)]
+    return {
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": ordered,
+        "stop_reason": stop_reason,
+        "usage": usage or None,
+    }
+
+
 def _verify_capacity_check(path, process, payload, request):
     """A capacity receipt proves admission only; its response is never a verdict."""
     from app.services.deepseek_judge import (
@@ -317,7 +408,10 @@ def verify_invocation(path, *, require_completed=True):
         _require(not require_completed, "invocation did not complete")
         return result
     _require(raw is not None, "completed invocation has no wire response")
-    provider = openai_stream_envelope(raw) if payload.get("stream") is True else json.loads(raw)
+    if payload.get("stream") is True:
+        provider = anthropic_stream_envelope(raw) if protocol == "anthropic" else openai_stream_envelope(raw)
+    else:
+        provider = json.loads(raw)
     _require(isinstance(provider, dict), "provider envelope is not an object")
     _require(provider == _read_record(path / "api-response.json"), "API envelope mismatch")
     _require(provider.get("model") == process.get("actual_model") == process.get("model"), "provider model mismatch")
