@@ -261,52 +261,15 @@ def test_adaptive_capture_freezes_effective_decision_timeout(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# R3-049: Legacy rejudge cancellation restores task status & keeps last-known-good
+# Legacy rejudge is removed (archived on archive/legacy-scorers-backup-20261202)
 # ---------------------------------------------------------------------------
 
-def test_legacy_rejudge_cancelled_restores_completed_status_and_preserves_old_results(tmp_path, monkeypatch):
-    async def _run():
-        engine, db_factory = await _make_db(tmp_path)
-        try:
-            monkeypatch.setattr(orchestrator.settings, "sandbox_dir", tmp_path / "sandbox")
-            game_dir = tmp_path / "sandbox" / "t_cancel" / "r_cancel"
-            game_dir.mkdir(parents=True)
-            html = game_dir / "index.html"
-            html.write_text("<html></html>", encoding="utf-8")
+def test_legacy_rejudge_is_rejected_after_legacy_removal():
+    run = ModelRun(
+        id="r_old", task_id="t_old", model="m1", display_name="M1",
+        status="completed", score=1.0,
+        metrics_json={"scoring_mode": "legacy"},
+    )
+    with pytest.raises(ValueError, match="removed"):
+        orchestrator.rejudge_scoring_mode([run], allow_legacy=True)
 
-            async with db_factory() as db:
-                db.add(EvalTask(
-                    id="t_cancel", prompt="p", judge_model="j", judge_harness="h",
-                    status="completed", criteria_json=[{"id": "c1", "description": "d", "weight": 1.0}],
-                ))
-                db.add(ModelRun(
-                    id="r_cancel", task_id="t_cancel", model="m1", display_name="M1",
-                    status="completed", score=1.0, generated_html_path=str(html),
-                    metrics_json={"scoring_mode": "legacy"},
-                ))
-                db.add(JudgeResult(
-                    id="jr1", run_id="r_cancel", criterion_id="c1", passed=True,
-                    evidence_type="agent_judgment",
-                ))
-                await db.commit()
-
-            async def _cancel_judge(*args, **kwargs):
-                raise asyncio.CancelledError()
-
-            monkeypatch.setattr("app.services.deprecated.judge.judge_run", _cancel_judge)
-
-            with pytest.raises(asyncio.CancelledError):
-                await orchestrator._run_legacy_judging(
-                    "t_cancel", db_factory, [{"id": "c1", "description": "d", "weight": 1.0}]
-                )
-
-            async with db_factory() as db:
-                task = await db.get(EvalTask, "t_cancel")
-                run = await db.get(ModelRun, "r_cancel")
-                assert task.status == "completed"
-                assert run.status == "completed"
-                assert run.score == 1.0
-        finally:
-            await engine.dispose()
-
-    asyncio.run(_run())

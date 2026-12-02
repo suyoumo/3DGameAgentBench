@@ -71,10 +71,9 @@
                     </div>
                     <fieldset id="folder-scoring-modes">
                         <legend>评分模式</legend>
-                        <label for="folder-scene-harness"><input id="folder-scene-harness" name="folder-scoring-mode" type="radio" value="scene_harness" checked> scene_harness：冻结场景取证与单次诊断评分（尚未验证重复一致性）</label>
-                        <label for="folder-legacy-mode"><input id="folder-legacy-mode" name="folder-scoring-mode" type="radio" value="legacy"> legacy：已废弃的整局 Judge（仅历史对照）</label>
+                        <label for="folder-scene-harness"><input id="folder-scene-harness" name="folder-scoring-mode" type="radio" value="scene_harness" checked> scene_harness：冻结场景取证与单次诊断评分（唯一有效评分协议）</label>
                     </fieldset>
-                    <p class="section-desc">此表单完成一次有效诊断，格式修复不算独立重复。正式准出需完成独立两判并核验归档；单次结果不进入正式排名。checkpoint_judge 已废弃。</p>
+                    <p class="section-desc">此表单完成一次有效诊断，格式修复不算独立重复。正式准出需完成独立两判并核验归档；单次结果不进入正式排名。</p>
                 </div>
                 <div class="form-group">
                     <label for="folder-progress-harness">进度控制模型（Harness）</label>
@@ -128,8 +127,8 @@
                     <label for="record-video"><input id="record-video" name="record_video" type="checkbox" checked aria-describedby="record-video-help"> 录制 Judge 评测视频</label>
                     <p id="record-video-help" class="section-desc">保存原 Judge 动态评测会话的实际画面（无音频），评测后可在证据中观看。</p>
                 </div>
-                <label><input id="eval-legacy-opt-in" type="checkbox" required> Use the deprecated whole-run judge for historical comparison</label>
-                <button type="submit" id="submit-btn" class="primary">Start Legacy Evaluation</button>
+                <p class="section-desc">旧版整局 Judge（legacy）已移除；新评测请使用上方的文件夹 <code>scene_harness</code> 入口或命令行 <code>launch_eval_from_pack.py</code>。</p>
+                <button type="submit" id="submit-btn" class="primary" disabled>Legacy Evaluation Removed</button>
             </form>
         </section>
 
@@ -222,8 +221,8 @@
             </div>
 
             <div id="suite-run-summary" style="margin:1rem 0;font-size:0.85rem;color:#aaa"></div>
-            <label><input id="suite-legacy-opt-in" type="checkbox"> Use the deprecated whole-run judge for historical comparison</label>
-            <button id="run-suite-btn" class="primary" disabled>Run Legacy Benchmark</button>
+            <p class="section-desc">旧版整局 Suite Judge（legacy）已移除；新评测请使用 <code>scene_harness</code>。</p>
+            <button id="run-suite-btn" class="primary" disabled>Legacy Benchmark Removed</button>
         </section>
 
         <!-- Results -->

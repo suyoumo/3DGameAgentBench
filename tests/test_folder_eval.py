@@ -17,7 +17,6 @@ from app.database import Base, get_db
 from app.main import app, preview_app
 from app.routers import folder_eval_router
 from app.services import orchestrator
-from app.services.deprecated import judge as legacy_judge
 from app.services.folder_eval import entry_path, scan_folder, web_files
 
 
@@ -55,7 +54,6 @@ def client(tmp_path, monkeypatch):
     async def background(task_id, *, allow_legacy=False):
         await orchestrator.run_rejudge(task_id, factory, allow_legacy=allow_legacy)
     monkeypatch.setattr(settings, "sandbox_dir", tmp_path / "sandbox")
-    monkeypatch.setattr(legacy_judge, "judge_run", judge)
     async def no_generation(*args, **kwargs):
         pytest.fail("Folder evaluation must never generate games")
     monkeypatch.setattr(orchestrator, "execute_harness", no_generation)
@@ -162,10 +160,19 @@ def test_scan_prefers_index_and_reports_invalid_root(client, built):
     assert api.post("/api/folder-eval/scan", json={"root": "."}).status_code == 400
 
 
-def test_import_judges_snapshot_with_nested_assets_and_no_generation(client, built):
+def test_import_judges_snapshot_with_nested_assets_and_no_generation(client, built, monkeypatch):
     api, preview, seen = client
+
+    async def evaluate(**kwargs):
+        seen.append(kwargs)
+        return ([{"criterion_id": c["id"], "passed": True, "evidence_type": "scene_harness",
+                  "scene_status": "PASS", "diagnostics": [], "judge_reasoning": "Mocked runtime evidence"}
+                 for c in kwargs["criteria"]],
+                {"directory": "accepted", "attempt": 1})
+
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", evaluate)
     body = payload(built)
-    body["scoring_mode"] = "legacy"
+    body["scoring_mode"] = "scene_harness"
     body["criteria"][0]["assertions"] = [{"id": "assertion-preserved"}]
     response = api.post("/api/folder-eval", json=body)
     assert response.status_code == 200, response.text
@@ -180,7 +187,6 @@ def test_import_judges_snapshot_with_nested_assets_and_no_generation(client, bui
     assert task["record_video"] is True
     assert seen[0]["record_video"] is True
     assert seen[0]["criteria"][0]["assertions"] == [{"id": "assertion-preserved"}]
-    assert seen[0]["html_url"].endswith(quote(built[1], safe="/"))
     prefix = f"/sandbox/{task_id}/{run['id']}/"
     assert preview.get(prefix + quote(built[1], safe="/")).status_code == 200
     asset = "游戏 #1/assets/game.js"
@@ -193,10 +199,19 @@ def test_import_judges_snapshot_with_nested_assets_and_no_generation(client, bui
     assert api.post(f"/api/eval/{task_id}/runs/{run['id']}/continue").status_code == 409
 
 
-def test_video_can_be_disabled_and_is_passed_to_judge(client, built):
+def test_video_can_be_disabled_and_is_passed_to_judge(client, built, monkeypatch):
     api, _, seen = client
+
+    async def evaluate(**kwargs):
+        seen.append(kwargs)
+        return ([{"criterion_id": c["id"], "passed": True, "evidence_type": "scene_harness",
+                  "scene_status": "PASS", "diagnostics": [], "judge_reasoning": "ok"}
+                 for c in kwargs["criteria"]],
+                {"directory": "accepted", "attempt": 1})
+
+    monkeypatch.setattr("app.services.scene_evaluation.evaluate_scenes", evaluate)
     task = api.post("/api/folder-eval", json={**payload(built), "record_video": False,
-                                             "scoring_mode": "legacy"}).json()
+                                             "scoring_mode": "scene_harness"}).json()
     assert task["record_video"] is False
     assert seen[0]["record_video"] is False
     assert api.get(f"/api/eval/{task['id']}").json()["record_video"] is False
@@ -415,14 +430,38 @@ def test_reject_invalid_progress_configuration(client, built, scene_mode, progre
 
 
 def test_replay_evidence_lists_legacy_screenshots_and_rejects_fake_replay(client, built):
+    """Historical legacy DB rows remain read-only inspectable via /replay-evidence."""
+    from app.models import EvalTask, JudgeResult, ModelRun
+
     api, _, _ = client
-    task = api.post("/api/folder-eval", json={**payload(built), "scoring_mode": "legacy"}).json()
-    run_id = task["runs"][0]["id"]
-    shots = settings.sandbox_dir / task["id"] / f"judge_{run_id}" / "screenshots"
+    task_id, run_id = "hist-task-1", "hist-run-1"
+    run_dir = settings.sandbox_dir / task_id / run_id
+    run_dir.mkdir(parents=True)
+    html_file = run_dir / "index.html"
+    html_file.write_text("<html></html>", encoding="utf-8")
+
+    async def seed_historical():
+        async with folder_eval_router.async_session() as db:
+            db.add(EvalTask(
+                id=task_id, prompt="p", judge_model="j", judge_harness="h",
+                status="completed", criteria_json=[{"id": "C1", "description": "d"}],
+            ))
+            db.add(ModelRun(
+                id=run_id, task_id=task_id, model="m", display_name="M",
+                status="completed", score=1.0, generated_html_path=str(html_file),
+                metrics_json={"scoring_mode": "legacy"},
+            ))
+            db.add(JudgeResult(
+                run_id=run_id, criterion_id="C1", passed=True, evidence_type="agent_judgment",
+            ))
+            await db.commit()
+
+    asyncio.run(seed_historical())
+    shots = settings.sandbox_dir / task_id / f"judge_{run_id}" / "screenshots"
     shots.mkdir(parents=True)
     for name in ("initial.png", "boss_transition.png", "victory.png"):
         (shots / name).write_bytes(b"fixture")
-    path = f"/api/eval/{task['id']}/runs/{run_id}"
+    path = f"/api/eval/{task_id}/runs/{run_id}"
     response = api.get(path + "/replay-evidence")
     assert response.status_code == 200, response.text
     data = response.json()
@@ -433,28 +472,6 @@ def test_replay_evidence_lists_legacy_screenshots_and_rejects_fake_replay(client
     assert data["video"]["status"] == "missing"
     assert api.post(path + "/replay").status_code == 409
     assert api.get(f"/api/eval/no-such-task/runs/{run_id}/replay-evidence").status_code == 404
-
-
-def test_judge_environment_preserves_native_path(monkeypatch):
-    from app.services.deprecated.judge import _judge_environment
-    monkeypatch.setenv("PATH", "original-path")
-    assert _judge_environment()["PATH"].split(os.pathsep)[-1] == "original-path"
-
-
-def test_judge_browser_wrapper(tmp_path):
-    from app.services.deprecated.judge import _write_browser_wrapper
-    folder = tmp_path / "judge workspace"
-    folder.mkdir()
-    (folder / "browser_tool.py").write_text("import sys; print(sys.argv[1])", encoding="utf-8")
-    command = _write_browser_wrapper(folder, sys.executable, windows=os.name == "nt")
-    if os.name == "nt":
-        result = subprocess.run(["cmd.exe", "/c", str(folder / "bt.cmd"), "state"],
-                                cwd=folder, capture_output=True, text=True)
-    else:
-        result = subprocess.run([str(folder / command.removeprefix("./")), "state"],
-                                cwd=folder, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "state"
 
 
 def test_folder_frontend_scan_select_submit_and_invalidation():
@@ -576,60 +593,32 @@ def test_folder_eval_without_explicit_mode_fails_closed(client, built, extra):
     api, _, seen = client
     response = api.post("/api/folder-eval", json={**payload(built), **extra})
     assert response.status_code == 400
-    assert "scoring_mode=legacy" in response.json()["detail"]
+    assert "scene_harness" in response.json()["detail"]
     assert not seen
     assert api.get("/api/eval").json() == []
 
 
-def test_legacy_folder_rejudge_requires_fresh_opt_in(client, built):
+def test_legacy_folder_eval_and_generate_routes_return_410(client, built):
     api, _, seen = client
     response = api.post("/api/folder-eval", json={**payload(built), "scoring_mode": "legacy"})
-    assert response.status_code == 200
-    assert response.json()["runs"][0]["metrics"]["scoring_mode"] == "legacy"
-    assert len(seen) == 1
-    task_url = f"/api/eval/{response.json()['id']}"
-    before = api.get(task_url).json()
-    refused = api.post(task_url + "/rejudge")
-    assert refused.status_code == 409 and "scoring_mode=legacy" in refused.json()["detail"]
-    assert api.get(task_url).json() == before
-    assert len(seen) == 1
-    assert api.post(task_url + "/rejudge?scoring_mode=legacy").status_code == 200
-    assert len(seen) == 2
+    assert response.status_code == 410
+    assert "scene_harness" in response.json()["detail"]
+    assert not seen
+
+    for path, source in (
+        ("/api/eval", {"prompt": "Build a game"}),
+        ("/api/suites/run", {"suite_id": "fixture"}),
+    ):
+        body = {**source, "harness_pairs": [{"harness_id": "kimi+kimi-k3", "display_name": "Fixture"}]}
+        assert api.post(path, json=body).status_code == 410
+        assert api.post(path, json={**body, "scoring_mode": "legacy"}).status_code == 410
 
 
-@pytest.mark.parametrize(("path", "source"), [
-    ("/api/eval", {"prompt": "Build a game"}),
-    ("/api/suites/run", {"suite_id": "fixture"}),
-])
-def test_generate_and_judge_routes_require_explicit_legacy(client, monkeypatch, path, source):
-    api, _, _ = client
-    body = {**source, "harness_pairs": [{"harness_id": "kimi+kimi-k3", "display_name": "Fixture"}]}
-    monkeypatch.setattr("app.routers.suite_router.get_suite", lambda _: {
-        "name": "Fixture", "prompts": [{"id": "p1"}],
-    })
-    monkeypatch.setattr("app.routers.suite_router.build_prompt_with_assets", lambda *_: "Build a game")
-    scheduled = []
-
-    async def record(*args, **kwargs):
-        scheduled.append(kwargs["allow_legacy"])
-
-    monkeypatch.setattr("app.routers.suite_router._run_suite_batch", record)
-    monkeypatch.setattr("app.routers.eval_router._run_in_background", record)
-    refused = api.post(path, json=body)
-    assert refused.status_code == 400 and "scoring_mode=legacy" in refused.json()["detail"]
-    assert api.get("/api/eval").json() == [] and not scheduled
-    accepted = api.post(path, json={**body, "scoring_mode": "legacy"})
-    assert accepted.status_code == 200, accepted.text
-    task_id = accepted.json()["id"] if path == "/api/eval" else accepted.json()["task_ids"][0]
-    assert api.get(f"/api/eval/{task_id}").json()["runs"][0]["metrics"]["scoring_mode"] == "legacy"
-    assert scheduled == [True]
-
-
-def test_combined_runner_refuses_without_opt_in_before_opening_database():
+def test_combined_runner_refuses_before_opening_database():
     def unexpected():
         pytest.fail("Must refuse before touching the database")
 
-    with pytest.raises(ValueError, match="scoring_mode=legacy"):
+    with pytest.raises(ValueError, match="scene_harness"):
         asyncio.run(orchestrator.run_evaluation("task", unexpected))
 
 
@@ -648,19 +637,6 @@ import sys
 from scripts import run_archive_tasks
 assert "app.services.deprecated.judge" not in sys.modules
 """], check=True, cwd=Path(__file__).resolve().parents[1])
-
-
-@pytest.mark.parametrize(("script", "args"), [
-    ("run_probe.py", []),
-    ("run_experiment.py", ["--suite", "fixture"]),
-    ("run_change_experiment.py", ["--suite", "fixture"]),
-    ("judge_variance.py", []),
-])
-def test_historical_probe_cli_requires_legacy_opt_in(script, args):
-    result = subprocess.run([sys.executable, f"probe_longhorizon/{script}", *args],
-                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
-    assert result.returncode == 2
-    assert "the following arguments are required: --allow-legacy-judge" in result.stderr
 
 
 def test_explicit_scene_mode_does_not_require_legacy_boolean(client, built, monkeypatch):
@@ -688,7 +664,7 @@ def test_explicit_scene_mode_does_not_require_legacy_boolean(client, built, monk
 ])
 def test_invalid_scoring_mode_and_binding_combinations_fail_closed(client, built, extra):
     api, _, _ = client
-    expected = 410 if extra.get("scoring_mode") == "checkpoint_judge" else 400
+    expected = 410 if extra.get("scoring_mode") in {"checkpoint_judge", "legacy"} else 400
     assert api.post("/api/folder-eval", json={**payload(built), **extra}).status_code == expected
     assert api.get("/api/eval").json() == []
 
@@ -702,7 +678,7 @@ def test_checkpoint_mode_is_rejected_before_rubric_processing(client, built):
     assert api.post("/api/folder-eval", json={
         **payload(built), "scoring_mode": "legacy",
         "checkpoint_bindings": {built[1]: {"job_id": "j", "attempt_id": "a"}},
-    }).status_code == 400
+    }).status_code == 410
     assert api.post("/api/folder-eval", json={
         **payload(built), "scoring_mode": "checkpoint_judge",
         "checkpoint_bindings": {built[1]: {"job_id": "j", "attempt_id": ""}},
@@ -712,9 +688,8 @@ def test_checkpoint_mode_is_rejected_before_rubric_processing(client, built):
 
 def test_resume_checkpoint_route_is_gone(client, built):
     api, _, _ = client
-    task = api.post("/api/folder-eval", json={**payload(built), "scoring_mode": "legacy"}).json()
-    response = api.post(f"/api/eval/{task['id']}/resume-checkpoint-evaluation", json={
-        "run_id": task["runs"][0]["id"],
+    response = api.post("/api/eval/any-task/resume-checkpoint-evaluation", json={
+        "run_id": "any-run",
     })
     assert response.status_code == 410
     assert "只能查看证据" in response.json()["detail"]

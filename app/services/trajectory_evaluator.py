@@ -19,7 +19,6 @@ def evaluator_files():
         "app/routers/folder_eval_router.py",
         "app/routers/trajectory_router.py",
         "app/services/archive_package_v3.py",
-        "app/services/checkpoint_start.py",
         "app/services/executor.py",
         "app/services/orchestrator.py",
         "app/services/plugin_starts.py",

@@ -43,7 +43,7 @@ async def smoke_check(url: str, *, settle_ms: int = SETTLE_MS,
     """
     from playwright.async_api import async_playwright
 
-    from app.services.deprecated.judge import DOM_DIAG_JS, PROBE_INIT_SCRIPT, PROBE_READ_JS
+    from app.services.browser_liveness_js import DOM_DIAG_JS, PROBE_INIT_SCRIPT, PROBE_READ_JS
 
     out: dict = {"alive": False, "reason": "unknown", "http_status": None, "http_ok": None,
                  "frames": None, "draw_calls": None, "errors": [], "console_errors": [],

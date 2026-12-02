@@ -65,9 +65,9 @@ jobs:
           tools/evaluation-optimization/optimization-audit-generalize-v1/test_discovery.py
           tools/evaluation-optimization/optimization-audit-generalize-v1/test_layer_plan_preflight.py
           -q
-      - name: Verify legacy judge opt-in
+      - name: Verify scene_harness-only policy & legacy removal
         run: >-
-          python -m pytest tests/test_folder_eval.py tests/test_folder_trajectory_runner.py tests/test_rejudge_all.py
+          python -m pytest tests/test_legacy_removal.py tests/test_folder_eval.py tests/test_folder_trajectory_runner.py tests/test_rejudge_all.py
           -k 'not folder_frontend_scan_select_submit_and_invalidation'
           -q
       - name: Verify HardBench evaluator identity and result binding
@@ -106,7 +106,6 @@ jobs:
           tests/test_final_round_only_trimmed.py
           tests/test_round6_eval_hardening.py
           tests/test_unified_scoring_contract.py
-          tests/test_legacy_rejudge_atomic.py
           tests/test_round4_audit_and_ci.py
           tests/test_round3_multicase_recovery.py
           tests/test_round3_app_architecture.py
@@ -193,7 +192,6 @@ jobs:
           tests/test_change_spec.py
           tests/test_checkpoint_judge_scoring.py
           tests/test_checkpoint_replay.py
-          tests/test_claude_legacy_judge.py
           tests/test_compare_judge_policies.py
           tests/test_diagnostic_coverage.py
           tests/test_direct_rubric_authoring.py

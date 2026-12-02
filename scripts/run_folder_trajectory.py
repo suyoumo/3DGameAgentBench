@@ -148,14 +148,15 @@ def prepare(spec_path):
     if spec.get("schema_version") == "rubric-decomposition/v1":
         raise ValueError("Rubric-only export; bind game entries and prompts with scripts/prepare_hardbench_v5.py")
     scoring_mode = spec.get("scoring_mode")
-    if scoring_mode == "checkpoint_judge":
-        raise ValueError("checkpoint_judge is deprecated; use rubric_cp_v1 with scene_harness")
-    if scoring_mode not in {None, "legacy", "scene_harness"}:
-        raise ValueError("scoring_mode must be legacy or scene_harness")
-    if rubric_mode and scoring_mode not in {None, "scene_harness"}:
-        raise ValueError("rubric_cp_v1 requires scene_harness")
+    if scoring_mode in {"checkpoint_judge", "legacy"}:
+        raise ValueError(
+            f"{scoring_mode} has been removed (archived on branch archive/legacy-scorers-backup-20261202); "
+            "use scoring_mode=scene_harness"
+        )
+    if scoring_mode not in {None, "scene_harness"}:
+        raise ValueError("scoring_mode must be scene_harness")
     if not rubric_mode and scoring_mode is None:
-        raise ValueError("Set scoring_mode=scene_harness, or explicitly select deprecated scoring_mode=legacy")
+        raise ValueError("Set scoring_mode=scene_harness (deprecated legacy mode has been removed)")
     if spec.get("checkpoint_bindings") and not rubric_mode:
         raise ValueError("checkpoint_bindings require rubric_cp_v1 with scene_harness")
     if rubric_mode:
@@ -268,8 +269,8 @@ def prepare(spec_path):
             raise ValueError(f"Missing entry: {prior['entry']}")
     prepared = {**spec, "rounds": rounds, "input_hashes": inputs, "source_hashes": source_hashes,
             "runner_sha256": digest(Path(__file__)),
-            "judge_sha256": digest(REPOSITORY / "app/services/deprecated/judge.py") if scoring_mode == "legacy" else None,
-            "browser_sha256": digest(REPOSITORY / "app/services/browser_tool.py") if scoring_mode == "legacy" else None}
+            "judge_sha256": None,
+            "browser_sha256": None}
     if prior_rounds:
         prepared["readonly_baseline_entries"] = {f"cp{r['checkpoint']:02d}": r["entry"] for r in prior_rounds}
         if spec.get("evaluation_scope") == FINAL_CHECKPOINT_SCOPE:

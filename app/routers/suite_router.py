@@ -95,84 +95,10 @@ async def get_suite_admission(suite_id: str):
         raise HTTPException(500, f"verdict.json unreadable: {type(e).__name__}: {e}")
 
 
-@router.post("/run", response_model=SuiteRunResponse)
+@router.post("/run", response_model=SuiteRunResponse, status_code=410)
 async def run_suite(req: SuiteRunConfig, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
-    """Run a benchmark suite: creates one EvalTask per prompt, runs them with configured concurrency."""
-    if req.scoring_mode != "legacy":
-        raise HTTPException(400, LEGACY_OPT_IN)
-    suite = get_suite(req.suite_id)
-    if not suite:
-        raise HTTPException(404, f"Suite '{req.suite_id}' not found")
-
-    # Validate harness IDs
-    for pair in req.harness_pairs:
-        if pair.harness_id not in HARNESS_PRESETS:
-            raise HTTPException(400, f"Unknown harness: {pair.harness_id}")
-        error = validate_generation_parameters(
-            pair.harness_id,
-            max_tokens=pair.max_tokens,
-            temperature=pair.temperature,
-        )
-        if error:
-            raise HTTPException(400, error)
-    if req.judge_harness not in HARNESS_PRESETS:
-        raise HTTPException(400, f"Unknown judge harness: {req.judge_harness}")
-
-    # Filter prompts
-    prompts = suite.get("prompts", [])
-    if req.prompt_ids:
-        prompts = [p for p in prompts if p["id"] in req.prompt_ids]
-    if not prompts:
-        raise HTTPException(400, "No prompts to run")
-
-    # Create one EvalTask per prompt
-    task_ids = []
-    for prompt_entry in prompts:
-        full_prompt = build_prompt_with_assets(suite, prompt_entry)
-
-        task = EvalTask(
-            prompt=full_prompt,
-            judge_model=req.judge_model,
-            judge_harness=req.judge_harness,
-            cli_timeout=req.cli_timeout,
-            judge_timeout=req.judge_timeout,
-            record_video=req.record_video,
-            suite_id=req.suite_id,
-            prompt_id=prompt_entry["id"],
-            display_title=f"[{suite['name']}] {prompt_entry['id']}",
-        )
-
-        db.add(task)
-        await db.flush()
-
-        for index, pair in enumerate(req.harness_pairs):
-            generation_config = pair.model_dump(
-                include={"max_tokens", "temperature", "concurrency"}, exclude_none=True,
-            )
-            generation_config["scheduler_key"] = f"row-{index}"
-            run = ModelRun(
-                task_id=task.id,
-                model=pair.harness_id,
-                display_name=pair.display_name,
-                metrics_json={"generation_config": generation_config, "scoring_mode": req.scoring_mode},
-            )
-            db.add(run)
-
-        await db.commit()
-        task_ids.append(task.id)
-
-    concurrency_limits = {
-        f"row-{index}": pair.concurrency
-        for index, pair in enumerate(req.harness_pairs)
-    }
-    bg.add_task(_run_suite_batch, task_ids, req.auto_approve, concurrency_limits,
-                allow_legacy=req.scoring_mode == "legacy")
-
-    return SuiteRunResponse(
-        suite_id=req.suite_id,
-        task_ids=task_ids,
-        total_prompts=len(prompts),
-    )
+    """Legacy suite generation+whole-run judging has been removed."""
+    raise HTTPException(410, LEGACY_OPT_IN)
 
 
 async def _run_suite_batch(

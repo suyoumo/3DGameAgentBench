@@ -144,14 +144,17 @@ async def create(req: FolderEvalRequest, bg: BackgroundTasks, db: AsyncSession =
             raise HTTPException(400, "An evaluator fingerprint requires a frozen scene specification")
         await _require_evaluator(req.evaluator_sha256)
     if req.scoring_mode is not None:
-        if req.scoring_mode == "checkpoint_judge":
-            raise HTTPException(410, "checkpoint_judge 已废弃；新评测请使用 scene_harness 与冻结原子规格。")
-        if req.scoring_mode not in {"legacy", "scene_harness"}:
+        if req.scoring_mode in {"checkpoint_judge", "legacy"}:
+            raise HTTPException(
+                410,
+                f"{req.scoring_mode} 已移除（历史代码已归档至分支 archive/legacy-scorers-backup-20261202）；"
+                "所有新评测请使用 scoring_mode=scene_harness。",
+            )
+        if req.scoring_mode != "scene_harness":
             raise HTTPException(400, "Unknown scoring mode")
-        scene_mode = req.scoring_mode == "scene_harness"
-        if "scene_harness" in req.model_fields_set and req.scene_harness != scene_mode:
+        if "scene_harness" in req.model_fields_set and not req.scene_harness:
             raise HTTPException(400, "scoring_mode conflicts with scene_harness")
-        req.scene_harness = scene_mode
+        req.scene_harness = True
     if req.decompose_rubrics:
         if req.scoring_mode not in (None, "scene_harness"):
             raise HTTPException(400, "Rubric decomposition requires scoring_mode=scene_harness")

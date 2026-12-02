@@ -57,77 +57,9 @@ def _generation_config(pair, scheduler_key: str) -> dict:
     return config
 
 
-@router.post("", response_model=EvalTaskResponse)
+@router.post("", response_model=EvalTaskResponse, status_code=410)
 async def create_eval(req: CreateEvalRequest, bg: BackgroundTasks, db: AsyncSession = Depends(get_db)):
-    if req.scoring_mode != "legacy":
-        raise HTTPException(400, LEGACY_OPT_IN)
-    # Validate harness IDs
-    invalid = [p.harness_id for p in req.harness_pairs if p.harness_id not in HARNESS_PRESETS]
-    if invalid:
-        raise HTTPException(400, f"Unknown harness IDs: {invalid}. Available: {list(HARNESS_PRESETS.keys())}")
-    if req.judge_harness not in HARNESS_PRESETS:
-        raise HTTPException(400, f"Unknown judge harness: {req.judge_harness}")
-    for pair in req.harness_pairs:
-        error = validate_generation_parameters(
-            pair.harness_id,
-            max_tokens=pair.max_tokens,
-            temperature=pair.temperature,
-        )
-        if error:
-            raise HTTPException(400, error)
-
-    source_contract = None
-    if req.authoring_source:
-        if req.prompt is not None:
-            raise HTTPException(422, "Version-backed evaluations must omit prompt")
-        try:
-            source_contract = await plugin_registry.resolve_handoff(
-                req.authoring_source.plugin_id, req.authoring_source,
-            )
-        except PluginError as error:
-            status_code = 422 if error.code == "unknown_plugin" else 404 if error.code == "not_found" else 409
-            raise HTTPException(status_code, error.code) from error
-    elif not req.prompt:
-        raise HTTPException(422, "prompt is required without an authoring export version")
-
-    task = EvalTask(
-        prompt=source_contract["prompt"] if source_contract else req.prompt,
-        display_title=source_contract["display_title"] if source_contract else None,
-        criteria_json=source_contract["criteria"] if source_contract else None,
-        judge_model=req.judge_model, judge_harness=req.judge_harness,
-        cli_timeout=req.cli_timeout, judge_timeout=req.judge_timeout,
-        record_video=req.record_video,
-    )
-    db.add(task)
-    await db.flush()
-
-    if req.authoring_source and source_contract:
-        db.add(EvalTaskPluginSource(
-            eval_task_id=task.id,
-            plugin_id=req.authoring_source.plugin_id,
-            source_version_id=req.authoring_source.version_id,
-            source_fingerprint_sha256=req.authoring_source.source_fingerprint_sha256,
-            normalized_contract_sha256=contract_hash(source_contract),
-            normalized_contract_json=source_contract,
-        ))
-
-    for index, pair in enumerate(req.harness_pairs):
-        run = ModelRun(
-            task_id=task.id,
-            model=pair.harness_id,
-            display_name=pair.display_name,
-            metrics_json={"generation_config": _generation_config(pair, f"row-{index}"),
-                          "scoring_mode": req.scoring_mode},
-        )
-        db.add(run)
-
-    await db.commit()
-    await db.refresh(task)
-
-    task_id = task.id
-    bg.add_task(_run_in_background, task_id, allow_legacy=req.scoring_mode == "legacy")
-
-    return await _task_to_response(task, db)
+    raise HTTPException(410, LEGACY_OPT_IN)
 
 
 async def _run_in_background(task_id: str, *, allow_legacy: bool = False):

@@ -159,13 +159,15 @@ def test_change_trajectory_requires_explicit_mode(tmp_path, monkeypatch):
     manifest["rounds"] = [{"entry": "cp1/index.html",
                            "introduce": [{"id": "r1", "description": "Player can move"}]}]
     path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="explicitly select deprecated"):
+    with pytest.raises(ValueError, match="scene_harness"):
         runner.prepare(path)
-    for mode in ("scene_harness", "legacy"):
-        path.write_text(json.dumps({**manifest, "scoring_mode": mode}))
-        data = runner.prepare(path)
-        assert runner.submission_payload(SimpleNamespace(id="fixture"), data, data["rounds"][0])["scoring_mode"] == mode
-        assert bool(data["judge_sha256"]) == (mode == "legacy")
+    path.write_text(json.dumps({**manifest, "scoring_mode": "scene_harness"}))
+    data = runner.prepare(path)
+    assert runner.submission_payload(SimpleNamespace(id="fixture"), data, data["rounds"][0])["scoring_mode"] == "scene_harness"
+    assert data["judge_sha256"] is None
+    path.write_text(json.dumps({**manifest, "scoring_mode": "legacy"}))
+    with pytest.raises(ValueError, match="scene_harness|removed|legacy"):
+        runner.prepare(path)
 
 
 def test_checkpoint_runner_freezes_passes_contract_and_resume_does_not_redecompose(tmp_path, monkeypatch):
@@ -1144,7 +1146,7 @@ def test_scene_plugin_binding_is_frozen_submitted_and_scored(tmp_path, monkeypat
 
 def test_folder_runner_rejects_checkpoint_judge(tmp_path):
     path = scene_plugin_manifest(tmp_path, scoring_mode="checkpoint_judge")
-    with pytest.raises(ValueError, match="checkpoint_judge is deprecated"):
+    with pytest.raises(ValueError, match="checkpoint_judge has been removed"):
         runner.prepare(path)
 
 
