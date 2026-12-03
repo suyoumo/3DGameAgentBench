@@ -1267,10 +1267,33 @@ def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
         return html_text, transition_fns
     s_start, s_end = max(finder.spans, key=lambda sp: sp[1] - sp[0])
     body = html_text[s_start:s_end]
-    # Strip trailing whitespace and line/block comments before matching IIFE closings (incl. args).
-    trimmed = re.sub(r"(?:\s|//[^\n]*|/\*[\s\S]*?\*/)+\Z", "", body)
-    m_iife = re.search(r"(\}\s*\)\s*\([^)]*\)\s*;?\s*$|\}\s*\([^)]*\)\s*\)\s*;?\s*$)", trimmed)
-    ins_at = (s_start + m_iife.start()) if m_iife else s_end
+    # Strip trailing whitespace and line/block comments in O(N) without regex backtracking
+    # (the old `(?:\s|//[^\n]*|/\*[\s\S]*?\*/)+\Z` suffered exponential ReDoS on trailing spaces).
+    end_idx = len(body)
+    while end_idx > 0:
+        # 1) Trailing whitespace
+        new_end = len(body[:end_idx].rstrip())
+        if new_end != end_idx:
+            end_idx = new_end
+            continue
+        # 2) Trailing block comment /* ... */
+        if body[:end_idx].endswith("*/"):
+            open_idx = body.rfind("/*", 0, end_idx - 2)
+            if open_idx != -1:
+                end_idx = open_idx
+                continue
+        # 3) Trailing single-line comment on the final line
+        line_start = body.rfind("\n", 0, end_idx) + 1
+        line_str = body[line_start:end_idx]
+        if line_str.lstrip().startswith("//"):
+            end_idx = line_start
+            continue
+        break
+    # Match IIFE closing on only the final 512 chars so regex work is strictly O(1).
+    tail_start = max(0, end_idx - 512)
+    tail = body[tail_start:end_idx]
+    m_iife = re.search(r"(\}\s*\)\s*\([^)]*\)\s*;?\s*\Z|\}\s*\([^)]*\)\s*\)\s*;?\s*\Z)", tail)
+    ins_at = (s_start + tail_start + m_iife.start()) if m_iife else s_end
     bridge_stmt = "\n;try{window.__eval_bridge=function(__c){return eval(__c);};}catch(__e){}\n"
     return html_text[:ins_at] + bridge_stmt + html_text[ins_at:], transition_fns
 
