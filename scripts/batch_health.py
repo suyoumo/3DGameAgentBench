@@ -43,27 +43,36 @@ def final_report(shard: Path) -> dict | None:
     return None
 
 
-def driver_stats() -> dict[str, dict]:
+def driver_stats(spec_root: Path | None = None) -> dict[str, dict]:
     stats = {}
     pattern = re.compile(r'"provider": "([^"]+)".*?"status": (null|"[a-z_]+"), "seconds": (\d+)')
-    for log in Path("/tmp").glob("drv-*.log"):
-        rows = []
-        for line in log.read_text(errors="replace").splitlines():
-            match = pattern.search(line)
-            if match:
-                rows.append((match.group(2).strip('"'), int(match.group(3))))
-        if not rows:
-            continue
-        label = log.stem[len("drv-"):]
-        recent = rows[-30:]
-        done = [seconds for status, seconds in rows if status == "completed"]
-        stats[label] = {
-            "runs": len(rows),
-            "completed": len(done),
-            "unmeasurable": sum(1 for status, _ in rows if status == "unmeasurable"),
-            "median_seconds": sorted(seconds for _, seconds in rows)[len(rows) // 2],
-            "last_statuses": [status for status, _ in recent][-5:],
-        }
+    search_dirs: list[Path] = []
+    if spec_root is not None and (spec_root / "_supervisor_logs").is_dir():
+        search_dirs.append(spec_root / "_supervisor_logs")
+    desktop_sup = Path.home() / "Desktop" / "3DGameAgentBench_Results" / "supervisor"
+    if desktop_sup.is_dir():
+        search_dirs.append(desktop_sup)
+    if not search_dirs:
+        search_dirs.append(Path("/tmp"))
+    for log_dir in search_dirs:
+        for log in log_dir.glob("drv-*.log"):
+            rows = []
+            for line in log.read_text(errors="replace").splitlines():
+                match = pattern.search(line)
+                if match:
+                    rows.append((match.group(2).strip('"'), int(match.group(3))))
+            if not rows:
+                continue
+            label = log.stem[len("drv-"):]
+            recent = rows[-30:]
+            done = [seconds for status, seconds in rows if status == "completed"]
+            stats[label] = {
+                "runs": len(rows),
+                "completed": len(done),
+                "unmeasurable": sum(1 for status, _ in rows if status == "unmeasurable"),
+                "median_seconds": sorted(seconds for _, seconds in rows)[len(rows) // 2],
+                "last_statuses": [status for status, _ in recent][-5:],
+            }
     return stats
 
 
@@ -85,7 +94,7 @@ def main() -> None:
         status[state] += 1
         if state == "unmeasurable":
             failures[failure_class(report) or "unknown"] += 1
-    stats = driver_stats()
+    stats = driver_stats(args.spec_root)
     remaining = status["no_report"]
     rate = sum(s["completed"] for s in stats.values()) / max(args.hours, 0.1)
     eta = f"{remaining / rate:.1f}h" if rate else "unknown"

@@ -271,7 +271,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--harness", default="deepseek-api+MiniMax-M3.1-Flash")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path.home() / "Desktop" / "3DGameAgentBench_Results" / "mutant_calibration.json",
+        help="Output JSON path (default: ~/Desktop/3DGameAgentBench_Results/mutant_calibration.json)",
+    )
     args = parser.parse_args(argv)
 
     samples = discover_pass_samples(args.spec_root.resolve(), limit=args.limit, route_filter=args.route)

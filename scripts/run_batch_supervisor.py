@@ -24,16 +24,17 @@ MODELS = ("claude-opus-5-1m", "claude-opus-55-1m", "gpt6-astra")
 FINAL = {"completed", "failed", "unmeasurable"}
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-CONFIG = Path("/tmp/providers.json")
+DEFAULT_STATE_DIR = Path.home() / "Desktop" / "3DGameAgentBench_Results" / "supervisor"
+CONFIG = DEFAULT_STATE_DIR / "providers.json"
 PROVIDERS = [
     {"name": "mmar", "port": 8424, "workers": 8, "harness": "deepseek-api+MiniMax-M3.1-Flash",
-     "env": "/tmp/env_minimax.sh"},
+     "env": str(DEFAULT_STATE_DIR / "env_minimax.sh")},
     {"name": "stepr", "port": 8426, "workers": 4, "harness": "deepseek-api+step-5-preview",
-     "env": "/tmp/env_step.sh", "max_atoms": 4},
+     "env": str(DEFAULT_STATE_DIR / "env_step.sh"), "max_atoms": 4},
     {"name": "kimir1", "port": 8425, "workers": 3, "harness": "deepseek-api+k3.1-pro-highspeed",
-     "env": "/tmp/env_kimi1.sh"},
+     "env": str(DEFAULT_STATE_DIR / "env_kimi1.sh")},
     {"name": "kimir2", "port": 8428, "workers": 3, "harness": "deepseek-api+k3.1-pro-highspeed",
-     "env": "/tmp/env_kimi2.sh"},
+     "env": str(DEFAULT_STATE_DIR / "env_kimi2.sh")},
 ]
 
 
@@ -41,6 +42,7 @@ def load_providers() -> list[dict]:
     """Re-read the provider list every cycle so capacity can change without a restart."""
     if CONFIG.is_file():
         return json.loads(CONFIG.read_text())["providers"]
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
     CONFIG.write_text(json.dumps({"providers": PROVIDERS}, ensure_ascii=False, indent=1))
     return PROVIDERS
 
@@ -202,8 +204,10 @@ def launch(spec_root: Path, provider: dict, shard_list: Path) -> subprocess.Pope
     env = {**os.environ, **provider_env(provider["env"])}
     env["PYTHONPATH"] = os.pathsep.join(
         [str(REPO), str(REPO / "runtime_module"), str(REPO / "authoring_module")])
+    log_dir = spec_root / "_supervisor_logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
     return subprocess.Popen(command, cwd=str(REPO), env=env,
-                            stdout=open(f"/tmp/drv-{provider['name']}.log", "a"),
+                            stdout=open(log_dir / f"drv-{provider['name']}.log", "a"),
                             stderr=subprocess.STDOUT)
 
 
@@ -249,10 +253,12 @@ def main() -> None:
                   flush=True)
         queues = assign(left, live)
         children = {}
+        log_dir = args.spec_root / "_supervisor_logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
         for provider in live:
-            queue_file = Path(f"/tmp/supervisor_{provider['name']}.txt")
+            queue_file = log_dir / f"supervisor_{provider['name']}.txt"
             queue_file.write_text("\n".join(str(path) for path in queues[provider["name"]]) + "\n")
-            Path(f"/tmp/drv-{provider['name']}.log").write_text("")
+            (log_dir / f"drv-{provider['name']}.log").write_text("")
             children[provider["name"]] = (launch(args.spec_root, provider, queue_file), provider)
         deadline = time.monotonic() + args.cycle_minutes * 60
         while time.monotonic() < deadline and any(process.poll() is None
@@ -261,7 +267,7 @@ def main() -> None:
             for name, (process, _) in list(children.items()):
                 if process.poll() is None:
                     continue
-                text = Path(f"/tmp/drv-{name}.log").read_text(errors="replace").lower()
+                text = (log_dir / f"drv-{name}.log").read_text(errors="replace").lower()
                 if ("provider rejects the harness model name" in text
                         or "provider quota exhausted" in text):
                     disabled[name] = time.monotonic()

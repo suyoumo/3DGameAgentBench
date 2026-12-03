@@ -2593,9 +2593,9 @@ async def main() -> int:
 
     task_dirs = [Path(value) for value in args.task]
     out_root = (
-        Path(args.out).resolve()
+        Path(args.out).expanduser().resolve()
         if args.out
-        else ROOT / "sandbox" / f"archive_run_{time.strftime('%m%d_%H%M%S')}"
+        else (Path.home() / "Desktop" / "3DGameAgentBench_Results" / f"archive_run_{time.strftime('%Y%m%d_%H%M%S')}")
     )
     run_config = {
         "out_root": str(out_root),

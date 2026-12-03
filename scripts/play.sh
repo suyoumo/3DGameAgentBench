@@ -34,7 +34,7 @@ ensure_server() {
     curl -sf -o /dev/null --max-time 2 "$BASE/api/experiments" && { echo "已就绪。"; return 0; }
     sleep 0.5
   done
-  echo "启动失败，看日志 /tmp/arena-uvicorn.log。手动跑：" >&2
+  echo "启动失败，看日志 ${HOME}/Desktop/3DGameAgentBench_Results/logs/arena-uvicorn.log。手动跑：" >&2
   echo "  cd $ROOT && .venv/bin/uvicorn app.main:app --port $PORT" >&2
   return 1
 }

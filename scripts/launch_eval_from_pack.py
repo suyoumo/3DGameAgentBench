@@ -766,6 +766,16 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+DEFAULT_RESULTS_ROOT = Path.home() / "Desktop" / "3DGameAgentBench_Results"
+
+
+def _default_output_dir(prefix: str = "eval") -> Path:
+    """Persistent default output directory on Desktop (never /tmp, which macOS wipes on reboot)."""
+    import datetime as _dt
+    stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    return DEFAULT_RESULTS_ROOT / f"{prefix}_{stamp}"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="One-command launcher to evaluate game submissions against HardBench-v5 rubric packs.",
@@ -782,8 +792,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Optional comma-separated model substring filter (e.g. 'opus5.5,gpt6astra').")
     p.add_argument("--only-parents", default=None,
                    help="Optional comma-separated parent criterion IDs to evaluate (e.g. 'C9#1,H01').")
-    p.add_argument("--output-dir", type=Path, required=True,
-                   help="Working & output directory (kept outside runs-dir and pack-dir). Reusable for --resume.")
+    p.add_argument("--output-dir", type=Path, default=None,
+                   help="Working & output directory (kept outside runs-dir and pack-dir). "
+                        "Defaults to ~/Desktop/3DGameAgentBench_Results/eval_<timestamp>. Reusable for --resume.")
     p.add_argument("--preset", choices=sorted(PROVIDER_PRESETS.keys()), default="codex",
                    help="Judge provider preset (default: codex -> codex+gpt-6.1-terra@xhigh).")
     p.add_argument("--harness", default=None,
@@ -890,10 +901,17 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False, indent=2), file=sys.stderr)
         return 2
 
-    out_dir = args.output_dir.resolve()
+    out_dir = (args.output_dir or _default_output_dir(f"eval_{provider_tag}")).expanduser().resolve()
     if out_dir.is_relative_to(args.runs_dir.resolve()) or out_dir.is_relative_to(args.pack_dir.resolve()):
         print("Error: --output-dir must be outside --runs-dir and --pack-dir", file=sys.stderr)
         return 2
+    _tmp_roots = (Path("/tmp").resolve(), Path("/private/tmp").resolve())
+    if any(out_dir.is_relative_to(tr) for tr in _tmp_roots):
+        print(
+            f"Warning: --output-dir {out_dir} is under /tmp (wiped on reboot); "
+            f"prefer {DEFAULT_RESULTS_ROOT}",
+            file=sys.stderr,
+        )
     specs_root = out_dir / "specs"
     runtime_dir = out_dir / "arena_runtime"
     specs_root.mkdir(parents=True, exist_ok=True)

@@ -16,7 +16,9 @@ PY
 
 kill $(pgrep -f 'uvicorn app.main:app') 2>/dev/null
 sleep 2
-nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8400 > /tmp/arena-uvicorn.log 2>&1 &
+LOG_DIR="${HOME}/Desktop/3DGameAgentBench_Results/logs"
+mkdir -p "$LOG_DIR"
+nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8400 > "$LOG_DIR/arena-uvicorn.log" 2>&1 &
 sleep 3
 curl -s -o /dev/null -w "leaderboard        HTTP %{http_code}\n" "http://127.0.0.1:8400/api/leaderboard"
 curl -s -o /dev/null -w "admission API      HTTP %{http_code}\n" "http://127.0.0.1:8400/api/suites/lane_dodger_3d/admission"

@@ -22,8 +22,9 @@ from app.models import ModelRun, EvalTask  # noqa: E402
 from app.services.orchestrator import rejudge_scoring_mode, run_rejudge  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-BASELINE = Path("/tmp/rejudge_baseline.json")
-OUT = Path("/tmp/rejudge_score_changes.json")
+DEFAULT_RESULTS_DIR = Path.home() / "Desktop" / "3DGameAgentBench_Results" / "rejudge"
+BASELINE = DEFAULT_RESULTS_DIR / "rejudge_baseline.json"
+OUT = DEFAULT_RESULTS_DIR / "rejudge_score_changes.json"
 
 
 async def main() -> int:
@@ -34,6 +35,7 @@ async def main() -> int:
     if args.concurrency < 1:
         ap.error("--concurrency must be at least 1")
 
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
 
     # collect re-judgeable runs
