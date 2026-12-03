@@ -249,4 +249,279 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
             "slots": slots, "agreed": False, "arbitrated": False}
 
 
-__all__ = ["VISUAL_PROMPT", "visual_prompt", "verdict_from_answer", "dual_judge_visual"]
+BATCH_VISUAL_PROMPT = """You independently judge MULTIPLE visual/hybrid requirements of a 3D browser game from a CHRONOLOGICAL SEQUENCE of {count} frozen screenshot(s) (ordered earliest to latest) AND the host-recorded action/state timeline below.
+
+For EACH item in `ITEMS`, judge ONLY from what is visibly shown in the screenshots and objectively recorded in the host timeline:
+- FIRST verify whether the required mode / phase / precondition holds (check corner HUD labels, mission title, clock, or host-recorded state). If the screenshots clearly show a DIFFERENT mode/screen or the precondition was NEVER reached, you MUST answer "unknown" — NEVER answer "no" (FAIL) for an unreached precondition!
+- Answer "yes" ONLY when the required precondition holds AND the requirement as written is CLEARLY SATISFIED.
+- Answer "no" ONLY when the screenshots clearly cover the REQUIRED mode/moment/region AND clearly VIOLATE the requirement as written.
+- Answer "unknown" if the screenshots do not show the required state, moment, or region, or if a dynamic/motion check cannot be verified from these frames.
+
+Parent rubric context:
+{parent_text}
+
+Host-recorded input/clock/state timeline (verified by browser harness, NOT model opinion — clicking a button does NOT prove a mode was entered unless HUD or host state confirms it):
+{action_log}
+
+ITEMS TO JUDGE:
+{items_block}
+
+Reply with ONE JSON object ONLY in this exact schema:
+{{
+  "results": {{
+    "<atom_id>": {{
+      "answer": "yes" | "no" | "unknown",
+      "what_is_visible": "one concise sentence describing only what is on screen",
+      "missing": "what would be needed if unknown (empty string when yes/no)",
+      "confidence": "high" | "medium" | "low"
+    }}
+  }}
+}}"""
+
+
+def order_screenshots_chronologically(entries: list[dict], candidate_paths: list[str], *, limit: int = 6) -> list[str]:
+    """Order screenshot paths strictly by their earliest ledger index so sequence judges
+    always observe frames from earliest to latest (never reversed by citation order)."""
+    order_map: dict[str, int] = {}
+    for idx, entry in enumerate(entries or []):
+        if not isinstance(entry, dict) or entry.get("kind") != "screenshot":
+            continue
+        payload = entry.get("payload")
+        sp = payload.get("path") if isinstance(payload, dict) else (payload if isinstance(payload, str) else None)
+        if sp and sp not in order_map:
+            order_map[sp] = idx
+    deduped: list[str] = []
+    for sp in candidate_paths or []:
+        if sp and sp not in deduped:
+            deduped.append(sp)
+    deduped.sort(key=lambda sp: order_map.get(sp, 10**9))
+    return deduped[-max(1, int(limit)):]
+
+
+async def dual_judge_visual_batch(
+    *,
+    model_call,
+    harness_id: str,
+    timeout: int,
+    images: list[str],
+    items: list[dict],
+    parent_text: str = "",
+    action_log: str = "",
+    repeats: int = 2,
+    arbitration_repeats: int = 1,
+    explorer_unknown: bool = False,
+) -> dict[str, dict]:
+    """Run independent batched dual visual judgments over shared chronological screenshots.
+
+    Each item in ``items`` must contain ``atom_id`` and ``check`` (and optional ``expect``, ``when``).
+    Applies the same consensus, confidence, and 3rd-slot tie-break arbitration rules as
+    ``dual_judge_visual``, while sending only ONE batched VLM call per independent slot.
+    When ``explorer_unknown=True`` (the shared explorer could not verify every precondition),
+    any ``FAIL`` verdict is downgraded fail-closed to ``UNKNOWN`` while clear unanimous ``PASS``
+    verdicts remain admissible.
+    """
+    import asyncio
+    from collections import Counter
+    from app.services.lean_assertion import parse_model_json
+
+    if repeats < 1:
+        raise ValueError("repeats must be >= 1")
+    if arbitration_repeats < 0:
+        raise ValueError("arbitration_repeats must be >= 0")
+    if not items:
+        return {}
+    if not images:
+        return {
+            str(it["atom_id"]): {
+                "status": "UNKNOWN",
+                "unknown_reason": "capture_failed",
+                "reasoning": "no frozen screenshot supplied for independent visual judgment",
+                "slots": [],
+                "agreed": False,
+                "arbitrated": False,
+            }
+            for it in items
+        }
+
+    frozen_images = list(images)[:6]
+
+    def _build_prompt(subset: list[dict]) -> str:
+        items_block = "\n".join(
+            f"- atom_id={it['atom_id']} | when={str(it.get('when') or '')[:120]} | "
+            f"check={str(it.get('check') or '')[:200]} | expect={str(it.get('expect') or '')[:220]}"
+            for it in subset
+        )
+        return BATCH_VISUAL_PROMPT.format(
+            count=len(frozen_images),
+            parent_text=(parent_text or "")[:700],
+            action_log=(action_log or "(none)")[:1400],
+            items_block=items_block,
+        )
+
+    async def _run_slot(slot_index: int, subset: list[dict]) -> dict[str, dict]:
+        prompt = _build_prompt(subset)
+        try:
+            reply = await model_call(
+                {"messages": [{"role": "user", "content": prompt}]},
+                harness_id,
+                timeout,
+                images=frozen_images,
+            )
+            parsed = reply if isinstance(reply, dict) else parse_model_json(reply, "batched visual dual judge")
+            raw_results = parsed.get("results") if isinstance(parsed, dict) else None
+            if not isinstance(raw_results, dict):
+                raw_results = {}
+            out: dict[str, dict] = {}
+            for it in subset:
+                aid = str(it["atom_id"])
+                row = raw_results.get(aid)
+                verdict = verdict_from_answer(row if isinstance(row, dict) else {}, atom_says_present=True)
+                out[aid] = {
+                    "slot": slot_index,
+                    "status": verdict["status"],
+                    "unknown_reason": verdict.get("unknown_reason"),
+                    "reasoning": verdict.get("reasoning", "")[:400],
+                    "answer": row.get("answer") if isinstance(row, dict) else None,
+                    "confidence": verdict.get("visual_confidence"),
+                }
+            return out
+        except Exception as error:  # noqa: BLE001 - fail closed when slot errors
+            return {
+                str(it["atom_id"]): {
+                    "slot": slot_index,
+                    "status": "UNKNOWN",
+                    "unknown_reason": "vlm_error",
+                    "reasoning": f"{type(error).__name__}: {error}"[:300],
+                    "answer": None,
+                    "confidence": None,
+                }
+                for it in subset
+            }
+
+    primary_maps = list(await asyncio.gather(*(_run_slot(i, items) for i in range(1, repeats + 1))))
+
+    need_tie: list[dict] = []
+    if repeats == 2 and arbitration_repeats >= 1:
+        for it in items:
+            aid = str(it["atom_id"])
+            s1, s2 = primary_maps[0][aid], primary_maps[1][aid]
+            has_err = any(s.get("unknown_reason") in {"vlm_error", "invalid_visual_answer"} for s in (s1, s2))
+            if has_err:
+                continue
+            statuses = [s1["status"], s2["status"]]
+            decisive_set = {s for s in statuses if s in {"PASS", "FAIL"}}
+            if set(statuses) == {"PASS", "FAIL"} or (len(decisive_set) == 1 and "UNKNOWN" in statuses):
+                need_tie.append(it)
+
+    tie_map = await _run_slot(3, need_tie) if need_tie else {}
+
+    final: dict[str, dict] = {}
+    for it in items:
+        aid = str(it["atom_id"])
+        slots = [m[aid] for m in primary_maps]
+        primary_statuses = [s["status"] for s in slots]
+        if len(slots) == repeats and len(set(primary_statuses)) == 1 and primary_statuses[0] in {"PASS", "FAIL"}:
+            confs = [_norm_confidence(s.get("confidence")) for s in slots]
+            if all(c == "low" for c in confs):
+                res = {
+                    "status": "UNKNOWN",
+                    "unknown_reason": "low_visual_confidence",
+                    "reasoning": f"all independent visual slots reported low confidence for {primary_statuses[0]}",
+                    "slots": slots,
+                    "agreed": False,
+                    "arbitrated": False,
+                }
+            else:
+                res = {
+                    "status": primary_statuses[0],
+                    "unknown_reason": None,
+                    "reasoning": slots[0]["reasoning"],
+                    "slots": slots,
+                    "agreed": True,
+                    "arbitrated": False,
+                }
+        elif aid in tie_map:
+            had_unknown_primary = "UNKNOWN" in primary_statuses
+            tie_slot = tie_map[aid]
+            slots = slots + [tie_slot]
+            if tie_slot["status"] in {"PASS", "FAIL"}:
+                winner = tie_slot["status"]
+                winners = [s for s in slots if s["status"] == winner]
+                confs = [_norm_confidence(s.get("confidence")) for s in winners]
+                valid_confs = all(c in {"high", "medium"} for c in confs)
+                conf_ok = (all(c == "high" for c in confs) if had_unknown_primary
+                           else (valid_confs and any(c == "high" for c in confs)))
+                if len(winners) >= 2 and conf_ok:
+                    best = next((s for s in winners if _norm_confidence(s.get("confidence")) == "high"), winners[0])
+                    res = {
+                        "status": winner,
+                        "unknown_reason": None,
+                        "reasoning": best["reasoning"],
+                        "slots": slots,
+                        "agreed": True,
+                        "arbitrated": True,
+                    }
+                else:
+                    res = {
+                        "status": "UNKNOWN",
+                        "unknown_reason": "repeat_disagreement",
+                        "reasoning": f"independent visual judgments disagreed after arbitration: {[s['status'] for s in slots]}",
+                        "slots": slots,
+                        "agreed": False,
+                        "arbitrated": True,
+                    }
+            else:
+                res = {
+                    "status": "UNKNOWN",
+                    "unknown_reason": "repeat_disagreement",
+                    "reasoning": f"independent visual judgments disagreed after arbitration: {[s['status'] for s in slots]}",
+                    "slots": slots,
+                    "agreed": False,
+                    "arbitrated": True,
+                }
+        else:
+            decisive = {s for s in primary_statuses if s in {"PASS", "FAIL"}}
+            if len(decisive) > 1 or (decisive and "UNKNOWN" in primary_statuses):
+                res = {
+                    "status": "UNKNOWN",
+                    "unknown_reason": "repeat_disagreement",
+                    "reasoning": f"independent visual judgments disagreed: {primary_statuses}",
+                    "slots": slots,
+                    "agreed": False,
+                    "arbitrated": False,
+                }
+            else:
+                first_reason = next((s.get("unknown_reason") for s in slots if s.get("unknown_reason")), None)
+                res = {
+                    "status": "UNKNOWN",
+                    "unknown_reason": first_reason or "insufficient_visual_evidence",
+                    "reasoning": slots[0]["reasoning"] if slots else "no visual judgment produced",
+                    "slots": slots,
+                    "agreed": False,
+                    "arbitrated": False,
+                }
+
+        # Fail-closed anti-false-FAIL safeguard when the shared explorer reported UNKNOWN.
+        if explorer_unknown and res["status"] == "FAIL":
+            res = {
+                "status": "UNKNOWN",
+                "unknown_reason": "precondition_unverified_downgraded_fail",
+                "reasoning": f"explorer_unknown_guard: {res['reasoning'][:300]}",
+                "slots": res["slots"],
+                "agreed": False,
+                "arbitrated": res.get("arbitrated", False),
+            }
+        final[aid] = res
+
+    return final
+
+
+__all__ = [
+    "VISUAL_PROMPT",
+    "BATCH_VISUAL_PROMPT",
+    "visual_prompt",
+    "verdict_from_answer",
+    "order_screenshots_chronologically",
+    "dual_judge_visual",
+    "dual_judge_visual_batch",
+]
