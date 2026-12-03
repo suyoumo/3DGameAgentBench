@@ -361,15 +361,10 @@ Rules that decide whether your answer is accepted:
 - If you cannot reach the target state, answer UNKNOWN and cite what you DID observe. Do not
   invent a verdict, and do not claim to have seen something you did not.
 - Look before you conclude: one read or one look early saves ten wasted frames.
-- DO NOT GUESS FIELD NAMES. Call `fields` once and read the real vocabulary: measured, an agent
-  asked for player/self/me/pos/px/endline/serveZone and every one of them was absent, while the
-  artifact exports `players`. A read of a name that does not exist now returns
-  `__absent_fields__` naming exactly what was missing.
-- `hints` first if you do not know the controls. Games usually print their own key legend on
-  screen ("K", "SHIFT K", "SPACE"). Guessing keys costs turns; the legend costs one.
-- `listeners` reads the key names out of the game's own source, so you can see the alphabet it
-  responds to even when the screen shows no legend. Measured failure: an agent spent 25 turns
-  trying only Space and Enter because nothing on screen named the letter keys the game wanted.
+- DO NOT GUESS FIELD NAMES OR WASTE TURNS ON REDUNDANT DISCOVERY. Turn-0 preflight ALREADY gives
+  you `initial_fields`, `visible_key_hints`, `visible_buttons`, and `source_key_names` — do NOT
+  re-call `fields`, `hints`, or `listeners` unless you changed screen and genuinely need updated
+  controls. A read of a missing field returns `__absent_fields__` naming exactly what was missing.
 - The keys are whatever THIS game listens for. If a key does nothing, try another; say so in your
   next read rather than pressing it again.
 - HOW TO TELL "nothing happened": compare the values a read returned before and after your action.
@@ -1443,9 +1438,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 if state_exported:
                     schema_entry = ledger.add("read", frame, boot_schema)
                     preflight_info["initial_fields"] = schema_entry.public()
+                boot_hints_cached: list = []
                 try:
                     boot_hints = await _visible_hints(page)
                     if boot_hints:
+                        boot_hints_cached = list(boot_hints)
                         preflight_info["visible_key_hints"] = boot_hints
                 except Exception:  # noqa: BLE001
                     pass
@@ -2751,11 +2748,15 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     elif tool == "hints":
                         hints = await _visible_hints(page)
                         entry = ledger.add("read", frame, {"visible_key_hints": hints})
-                        last_results.append(entry.public())
+                        res_h = entry.public()
+                        if hints == boot_hints_cached:
+                            res_h = {**res_h, "warning": "visible_key_hints are UNCHANGED since preflight/last check. Do NOT call `hints` again — take an action (`act`/`click`/`keys`/`steer`/`precondition_hook`)!"}
+                        boot_hints_cached = hints
+                        last_results.append(res_h)
                     elif tool == "listeners":
                         names = await _game_listeners(page)
                         entry = ledger.add("read", frame, {"source_key_names": names})
-                        last_results.append(entry.public())
+                        last_results.append({**entry.public(), "warning": "source_key_names never change mid-run; do NOT call `listeners` again."})
                     elif tool == "goal":
                         # The agent declares the PRE-state it is trying to reach. The host then
                         # evaluates it every turn and reports `target_reached`, which is the same
@@ -2780,18 +2781,16 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             last_results.append({**entry.public(),
                                                  "target_reached": reached})
                     elif tool == "fields":
-                        # The artifact already exports its state; enumerating the top-level keys
-                        # costs one call and ends name-guessing entirely. Measured on T021: four
-                        # turns were spent asking for player/self/me/pos/px/endline/serveZone,
-                        # every one of which does not exist, while the real field is `players`.
-                        # Served from the first answer: a schema does not change mid-run, and
-                        # measured, an agent called it three times in sixteen turns and each
-                        # repeat cost a full model turn.
+                        # Served from the first answer: a schema does not change mid-run.
+                        already_cached = schema_entry is not None
                         if schema_entry is None:
                             shape = await page.evaluate(FIELD_SHAPE_JS)
                             schema_entry = ledger.add("read", frame, shape or {})
-                        last_results.append({**schema_entry.public(),
-                                             "note": "cached: the schema does not change"})
+                        last_results.append({
+                            **schema_entry.public(),
+                            "note": "cached: the schema does not change",
+                            **({"warning": "STOP calling `fields` — the full schema was ALREADY provided in preflight/previous turn. Take an action (`act`/`keys`/`click`/`steer`/`precondition_hook`) or submit `verdict`!"} if already_cached else {}),
+                        })
                     elif tool == "source":
                         # Host reads the artifact's own bytes. `pattern` is a regex; the host
                         # returns the real numbered lines, so a citation points at text the
