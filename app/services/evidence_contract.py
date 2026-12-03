@@ -308,6 +308,8 @@ def validate_evidence_contract(contract: dict, *, expected_protocol: str | None 
     except (TypeError, ValueError, AttributeError) as error:
         raise ValueError("reviewed_at must be an ISO timestamp") from error
     if admission == "accepted":
+        if contract.get("injected"):
+            raise ValueError("injected/hooked evidence is diagnostic and cannot be accepted")
         if contract["execution_status"] != "completed":
             raise ValueError("only completed evidence can be accepted")
         if verdict in {"PASS", "FAIL"} and not contract["evidence_refs"]:
@@ -363,7 +365,9 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
             execution_status = ("blocked_adapter" if status == "BLOCKED_ADAPTER" else
                                 "partial" if partial_repeat else
                                 "not_executed" if diagnostic.get("judgment_completed") is False else "completed")
+            is_injected = bool(diagnostic.get("injected"))
             admission = ("rejected" if execution_status == "blocked_adapter" else
+                         "diagnostic" if is_injected else
                          "accepted" if execution_status == "completed" else "diagnostic")
             mode = METHOD_MODES[method]
             mode_counts[mode] = mode_counts.get(mode, 0) + 1
@@ -400,6 +404,7 @@ def attach_evidence_contracts(results: list[dict], *, work: Path, harness_id: st
                 "common_evidence": sorted(entry["kind"] for entry in contract.get("evidence", [])),
                 "alternative_evidence": [[entry["kind"] for entry in route] for route in alternatives],
                 "selected_evidence_route": branch,
+                **({"injected": True} if is_injected else {}),
             }
             validate_evidence_contract(diagnostic["evidence_contract"], expected_protocol=PROTOCOL_VERSION)
     return {

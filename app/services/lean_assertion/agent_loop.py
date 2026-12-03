@@ -259,8 +259,8 @@ Reply with ONE JSON action per turn:
                                                        read-only snapshot of `window.__arena_state` and
                                                        `mem` is a persistent scratchpad object across ticks.
                                                        Return `'STOP'` when arrived, a key list like
-                                                       `['w','d']`, or `{keys:[...], click:{text:...}|
-                                                       {x,y}, mouse:{dx,dy,button}}`. Ideal for BOTH 3D
+                                                       `['w','d']`, or `{keys:[...], click:{x,y},
+                                                       mouse:{dx,dy}}`. Ideal for BOTH 3D
                                                        navigation AND deep multi-stage playthroughs (e.g.
                                                        finishing a match/wave/stage, surviving to Night 7,
                                                        or reaching an end-screen) using 100% REAL inputs
@@ -510,10 +510,13 @@ def render_observation(atom: dict, target: str, ledger: Ledger, budget_left: dic
              "", "=== BUDGET LEFT ===", json.dumps(budget_left),
              ""]
     turns_left = (budget_left or {}).get("turns")
-    if isinstance(turns_left, int) and turns_left <= 1:
-        parts.append(f"!! FINAL TURN ({turns_left} TURN LEFT). Answer now with what you have, citing "
-                     f"the ledger. UNKNOWN with citations is a valid, useful answer; running "
-                     f"out of turns without answering is not.")
+    if isinstance(turns_left, int) and turns_left <= 0:
+        parts.append("!! FINAL TURN (0 TURNS LEFT AFTER THIS). Answer now with what you have, citing "
+                     "the ledger. UNKNOWN with citations is a valid, useful answer; running "
+                     "out of turns without answering is not.")
+    elif isinstance(turns_left, int) and turns_left == 1:
+        parts.append("!! 1 TURN LEFT AFTER THIS. Finish any final observation now and answer on this "
+                     "or the next turn, citing the ledger.")
     if last_results:
         parts.append("=== RESULTS OF YOUR LAST ACTIONS ===")
         for row in last_results:
@@ -670,7 +673,9 @@ def _hybrid_shots_coherent(ledger: Ledger, assert_frame: int, shot_entries: list
         for le in ledger.entries:
             if le.kind == "action" and lo < le.frame <= hi:
                 payload = le.payload if isinstance(le.payload, dict) else {}
-                if any(k in payload for k in ("keys", "holding", "click")):
+                if any(k in payload for k in (
+                    "keys", "holding", "click", "mouse", "steer", "step_until", "precondition_hook"
+                )):
                     intervening = True
                     break
         if not intervening:
@@ -1153,25 +1158,139 @@ async def _release_held(page, held: set[str]) -> None:
 
 
 def _input_performed(ledger) -> bool:
-    """Whether the agent actually performed a host-recorded input action.
+    """Whether the agent actually performed a host-recorded native input action.
 
-    Reads ``Entry.payload``. The earlier code read ``entry.value`` -- an attribute that does not
-    exist -- so every ``assert`` raised AttributeError, the generic action handler swallowed it,
-    and the state channel's only mechanization path never produced a predicate. Measured on the
-    T021 charge run: nine asserts in a row, no audit, no predicate.
+    Reads ``Entry.payload``. ``precondition_hook`` is NOT counted as native player input so
+    triggered atoms still require real keyboard/mouse interaction after a precondition jump.
+    Similarly, a zero-input ``steer`` (returning empty key lists with no clicks/mouse) does not
+    count as player input.
     """
     for entry in ledger.entries:
         if entry.kind != "action" or not isinstance(entry.payload, dict):
             continue
-        if ((entry.payload.get("keys") and int(entry.payload.get("frames") or 0) > 0)
-                or entry.payload.get("holding")
-                or entry.payload.get("click")
-                or entry.payload.get("mouse")
-                or (entry.payload.get("steer") and int(entry.payload.get("frames_stepped") or 0) > 0)
-                or (entry.payload.get("step_until") and int(entry.payload.get("frames_stepped") or 0) > 0)
-                or (entry.payload.get("precondition_hook") and entry.payload.get("ok"))):
+        payload = entry.payload
+        steer_has_input = bool(
+            payload.get("steer")
+            and int(payload.get("frames_stepped") or 0) > 0
+            and (
+                any(bool(seq) for seq in (payload.get("key_sequence") or []))
+                or payload.get("click_count", 0) > 0
+                or payload.get("mouse_count", 0) > 0
+            )
+        )
+        if ((payload.get("keys") and int(payload.get("frames") or 0) > 0)
+                or payload.get("holding")
+                or payload.get("click")
+                or payload.get("mouse")
+                or steer_has_input
+                or (payload.get("step_until") and int(payload.get("frames_stepped") or 0) > 0)):
             return True
     return False
+
+
+_JS_SCRIPT_TYPES = frozenset({
+    "", "text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript", "module",
+})
+_STEER_FORBIDDEN_RE = re.compile(
+    r"\b(?:window|document|globalThis|self|top|parent|frames|Function|eval|__arena_state|__eval_bridge|constructor|__proto__|prototype|import)\b"
+)
+_MOTION_ZH_TOKENS = (
+    "飘动", "漂移", "卷曲", "摇晃", "摆动", "动画", "切换", "对比", "连续", "静止", "冻结",
+)
+_MOTION_EN_RE = re.compile(
+    r"\b(?:animation|animated|flutter(?:ing)?|drift(?:ing)?|sway(?:ing)?|rocking|motion|switching|freeze|frozen|compare|comparison)\b",
+    re.I,
+)
+
+
+def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
+    """In-memory only (never touches disk HTML): attach ``window.__eval_bridge`` inside the game's
+    largest inline JS ``<script>`` (skipping shaders, importmaps, JSON data scripts, and external
+    ``src=`` scripts). Uses ``html.parser`` so ``</script>`` inside comments/strings or non-JS
+    script types are never corrupted."""
+    from html.parser import HTMLParser
+
+    fns = re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", html_text)
+    transition_fns = [
+        f for f in dict.fromkeys(fns)
+        if any(
+            kw in f.lower()
+            for kw in (
+                "cerem", "night", "day", "siege", "stage", "level", "convoy", "test",
+                "result", "end", "win", "phase", "start", "finish", "skip", "boss",
+                "wave", "round", "match", "over", "gala", "relay", "storm", "mode", "diary", "page",
+            )
+        )
+    ][:35]
+
+    # Map line/col offsets to string indices so HTMLParser spans map back to html_text cleanly.
+    line_starts = [0]
+    for idx, ch in enumerate(html_text):
+        if ch == "\n":
+            line_starts.append(idx + 1)
+
+    def _offset(line: int, col: int) -> int:
+        return line_starts[line - 1] + col if 1 <= line <= len(line_starts) else len(html_text)
+
+    class _ScriptFinder(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.in_js_script = False
+            self.content_start = -1
+            self.spans: list[tuple[int, int]] = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag.lower() != "script":
+                return
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            if "src" in attr_map:
+                return
+            stype = attr_map.get("type", "").strip().lower().split(";", 1)[0].strip()
+            if stype not in _JS_SCRIPT_TYPES:
+                return
+            raw_tag = self.get_starttag_text() or ""
+            lno, col = self.getpos()
+            self.content_start = _offset(lno, col) + len(raw_tag)
+            self.in_js_script = True
+
+        def handle_endtag(self, tag):
+            if tag.lower() == "script" and self.in_js_script:
+                lno, col = self.getpos()
+                end_pos = _offset(lno, col)
+                if 0 <= self.content_start <= end_pos:
+                    self.spans.append((self.content_start, end_pos))
+                self.in_js_script = False
+                self.content_start = -1
+
+    finder = _ScriptFinder()
+    try:
+        finder.feed(html_text)
+        finder.close()
+    except Exception:  # noqa: BLE001
+        return html_text, transition_fns
+    if not finder.spans:
+        return html_text, transition_fns
+    s_start, s_end = max(finder.spans, key=lambda sp: sp[1] - sp[0])
+    body = html_text[s_start:s_end]
+    # Strip trailing whitespace and line/block comments before matching IIFE closings (incl. args).
+    trimmed = re.sub(r"(?:\s|//[^\n]*|/\*[\s\S]*?\*/)+\Z", "", body)
+    m_iife = re.search(r"(\}\s*\)\s*\([^)]*\)\s*;?\s*$|\}\s*\([^)]*\)\s*\)\s*;?\s*$)", trimmed)
+    ins_at = (s_start + m_iife.start()) if m_iife else s_end
+    bridge_stmt = "\n;try{window.__eval_bridge=function(__c){return eval(__c);};}catch(__e){}\n"
+    return html_text[:ins_at] + bridge_stmt + html_text[ins_at:], transition_fns
+
+
+def _needs_multiframe_evidence(atom: dict) -> bool:
+    check_text = (str((atom or {}).get("check") or "") + " " + str((atom or {}).get("expect") or ""))
+    return any(tok in check_text for tok in _MOTION_ZH_TOKENS) or bool(_MOTION_EN_RE.search(check_text))
+
+
+def _check_steer_control_js(control_js: str) -> str | None:
+    """Reject steer control_js attempting to escape the read-only S/mem sandbox."""
+    m = _STEER_FORBIDDEN_RE.search(control_js or "")
+    if m:
+        return f"steer control_js cannot reference {m.group(0)!r} (use only read-only S and mem)"
+    return None
 
 
 async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
@@ -1226,51 +1345,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         "for `frames` frames and verify with genuine user inputs (`keys`/`click`/`burst`/`look`)."
     )
 
-    def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
-        """In-memory only (never touches disk HTML): attach `window.__eval_bridge = (c) => eval(c)`
-        inside the game's main inline <script> (before trailing IIFE `})();` if present, else right
-        before `</script>`). Returns `(modified_html, discovered_transition_functions)`.
-        Does NOT alter rendering, physics, assets, or scoring logic."""
-        fns = re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", html_text)
-        transition_fns = [
-            f for f in dict.fromkeys(fns)
-            if any(
-                kw in f.lower()
-                for kw in (
-                    "cerem", "night", "day", "siege", "stage", "level", "convoy", "test",
-                    "result", "end", "win", "phase", "start", "finish", "skip", "boss",
-                    "wave", "round", "match", "over", "gala", "relay", "storm", "mode", "diary", "page",
-                )
-            )
-        ][:35]
-        bridge_stmt = "\n;try{window.__eval_bridge=function(__c){return eval(__c);};}catch(__e){}\n"
-        closes = list(re.finditer(r"</script\s*>", html_text, re.I))
-        if not closes:
-            return html_text, transition_fns
-        # Pick the largest inline <script>...</script> block (skip external src= scripts)
-        best_span = None
-        for m_open in re.finditer(r"<script([^>]*)>", html_text, re.I):
-            attrs = m_open.group(1) or ""
-            if re.search(r"\bsrc\s*=", attrs, re.I):
-                continue
-            m_close = re.search(r"</script\s*>", html_text[m_open.end():], re.I)
-            if not m_close:
-                continue
-            s_start, s_end = m_open.end(), m_open.end() + m_close.start()
-            if best_span is None or (s_end - s_start) > (best_span[1] - best_span[0]):
-                best_span = (s_start, s_end)
-        if best_span is None:
-            return html_text, transition_fns
-        s_start, s_end = best_span
-        body = html_text[s_start:s_end]
-        # If the script ends with an IIFE closing like `})();` or `}());`, inject INSIDE the closure!
-        m_iife = re.search(r"(\}\s*\)\s*\(\s*\)\s*;?\s*$|\}\s*\(\s*\)\s*\)\s*;?\s*$)", body)
-        if m_iife:
-            ins_at = s_start + m_iife.start()
-        else:
-            ins_at = s_end
-        return html_text[:ins_at] + bridge_stmt + html_text[ins_at:], transition_fns
-
+    # Closure-bridge injection is defined at module level as `_inject_closure_bridge_html`.
     budget = {**DEFAULT_BUDGET, **(budget or {})}
     max_wall_seconds = budget.get("max_wall_seconds")
     started_monotonic = time.monotonic()
@@ -1313,12 +1388,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
             page = await context.new_page()
             if hook_enabled and entry_path.is_file():
                 try:
+                    from urllib.parse import urlsplit as _urlsplit
                     raw_html = entry_path.read_text(encoding="utf-8", errors="ignore")
                     patched_html, closure_functions = _inject_closure_bridge_html(raw_html)
-                    target_path_suffix = f"/{entry_path.name}"
+                    entry_url_path = _urlsplit(url).path
 
                     async def _intercept_entry(route):
-                        if route.request.url.split("?")[0].endswith(target_path_suffix) or route.request.url == url:
+                        req = route.request
+                        if req.resource_type == "document" and _urlsplit(req.url).path == entry_url_path:
                             await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=patched_html)
                         else:
                             await route.continue_()
@@ -1459,7 +1536,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 try:
                     await probe.goto(url, wait_until="load", timeout=30000)
                     await settle(probe)
-                    await probe.evaluate(f"window.__step({max(frame, 20)})")
+                    # Cap probe stepping so long FSM steers (up to 36,000 frames) never time out
+                    # vacuity_probe into a false UNKNOWN; stepping in bounded chunks also keeps the
+                    # page responsive.
+                    probe_frames = min(max(frame, 20), 600)
+                    await probe.evaluate(f"window.__step({probe_frames})")
                     return await _evaluate_predicate(probe, expr)
                 finally:
                     try:
@@ -1667,28 +1748,20 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         continue
                     # Motion / animation / before-after comparison guard: if the atom asks about
                     # motion, animation, fluttering, drifting, or switching between two states and
-                    # the explorer cites only 1 screenshot, nudge it ONCE to capture a `burst` or
-                    # second comparison frame so dual_judge_visual does not reject as insufficient.
-                    _check_low = (str(atom.get("check") or "") + " " + str(atom.get("expect") or "")).lower()
-                    _wants_multiframe = any(
-                        tok in _check_low
-                        for tok in (
-                            "飘动", "漂移", "卷曲", "摇晃", "摆动", "动画", "切换", "对比", "前后", "连续", "静止", "冻结",
-                            "animation", "flutter", "drift", "sway", "rock", "motion", "switch", "before", "after", "freeze",
-                        )
-                    )
+                    # the explorer cites only 1 unique screenshot, nudge it ONCE when at least 2 turns
+                    # remain (1 capture + 1 submit) so we never strand the explorer on the final turn.
                     if (not motion_multiframe_advised
                             and submission["status"] in {"PASS", "FAIL"}
                             and wants_visual
-                            and _wants_multiframe
-                            and used["turns"] < budget["max_turns"]
+                            and _needs_multiframe_evidence(atom)
+                            and used["turns"] + 1 < budget["max_turns"]
                             and used["screenshots"] < budget["max_screenshots"]):
-                        _cited_shots_cnt = sum(
-                            1 for raw_cid in (submission.get("cites") or [])
-                            if (le := ledger.get(str(raw_cid.get("id") if isinstance(raw_cid, dict) else raw_cid))) is not None
+                        _cited_shot_ids = {
+                            le.id for raw_cid in (submission.get("cites") or [])
+                            if (le := ledger.get(_cite_id(raw_cid))) is not None
                             and le.kind == "screenshot"
-                        )
-                        if _cited_shots_cnt == 1:
+                        }
+                        if len(_cited_shot_ids) == 1:
                             motion_multiframe_advised = True
                             last_results = [{"retry": (
                                 "this requirement checks motion/animation/state-change or comparison, "
@@ -2266,8 +2339,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             last_results.append(res_row)
                     elif tool == "steer":
                         control_js = str(action.get("control_js") or "").strip()
+                        steer_policy_err = _check_steer_control_js(control_js) if control_js else None
                         if not control_js:
                             last_results.append({"rejected": "steer requires `control_js`: a JS body over (S, mem) returning 'STOP' or a key list like ['w','d']"})
+                        elif steer_policy_err:
+                            last_results.append({"rejected": steer_policy_err})
                         else:
                             max_f = min(max(10, int(action.get("max_frames") or 3600)), 36000)
                             step_sz = min(max(2, int(action.get("step_size") or 10)), 120)
@@ -2301,8 +2377,13 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                               };
                               const m = (mem && typeof mem === 'object') ? mem : {};
                               try {
-                                const fn = new Function('S', 'mem', '"use strict";\n' + body);
-                                const out = fn(wrap(cloned, ''), m);
+                                // Shadow page globals so steer control_js can only inspect read-only S and mem.
+                                const fn = new Function(
+                                  'S', 'mem',
+                                  'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function', 'eval',
+                                  '"use strict";\n' + body
+                                );
+                                const out = fn(wrap(cloned, ''), m, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
                                 const missing = [...missingPaths].slice(0, 8);
                                 if (missing.length > 0) {
                                   return {ok: false, err: 'missing_paths: ' + missing.join(', '), missing_paths: missing, stop: true, keys: [], mem: m};
@@ -2331,16 +2412,21 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             key_history: list[list[str]] = []
                             fsm_mem: dict = {}
                             stepped_total = 0
+                            click_count = 0
+                            mouse_count = 0
                             stopped = False
                             steer_err = None
                             if capture_before and wants_visual and used["screenshots"] < budget["max_screenshots"]:
                                 bp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-before.png"
                                 await page.screenshot(path=str(bp), type="png")
                                 used["screenshots"] += 1
-                                be = ledger.add("screenshot", frame, {
+                                be_payload = {
                                     "path": str(bp),
                                     "caption": f"before steer ({label}) at frame {frame}",
-                                })
+                                }
+                                if not _input_performed(ledger):
+                                    be_payload["is_boot"] = True
+                                be = ledger.add("screenshot", frame, be_payload)
                                 captured_shots.append(be.public())
                             try:
                                 while stepped_total < max_f:
@@ -2369,6 +2455,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                         ck = ev["click"]
                                         if ck.get("x") is not None and ck.get("y") is not None:
                                             await page.mouse.click(float(ck["x"]), float(ck["y"]), button=str(ck.get("button") or "left"))
+                                            click_count += 1
                                     if isinstance(ev.get("mouse"), dict):
                                         ms = ev["mouse"]
                                         mdx, mdy = float(ms.get("dx") or 0), float(ms.get("dy") or 0)
@@ -2377,6 +2464,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                 "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
                                                 [mdx, mdy],
                                             )
+                                            mouse_count += 1
                                     chunk = min(step_sz, max_f - stepped_total)
                                     await page.evaluate(f"window.__step({chunk})")
                                     frame += chunk
@@ -2396,6 +2484,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "stopped": stopped,
                                 "frames_stepped": stepped_total,
                                 "key_sequence": key_history,
+                                "click_count": click_count,
+                                "mouse_count": mouse_count,
                                 "error": steer_err,
                             })
                             if wants_visual and used["screenshots"] < budget["max_screenshots"] and (stopped or stepped_total > 0):
@@ -2905,6 +2995,10 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
             "explorer_completed": effective_completed,
             "input_performed": input_done,
             "cited_only_boot": only_boot,
+            "used_hook": hook_uses > 0,
+            "hook_uses": hook_uses,
+            "injected": hook_uses > 0,
+            "play_hint_used": bool(play_hint),
             "unsubstantiated_because": why,
             # "mechanized" is the difference between a verdict and an opinion: it is True only
             # when the HOST evaluated a predicate and derived the status from its return value.

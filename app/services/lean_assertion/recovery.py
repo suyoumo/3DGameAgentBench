@@ -1357,6 +1357,7 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
             refs = [{"scenario_id": "lean_visual_agent", "kind": "image", "record": "combined-log"}]
             if "read" in cited_kinds:
                 refs.append({"scenario_id": "lean_visual_agent", "kind": "state", "record": "combined-log"})
+            used_hook = bool(outcome.get("used_hook") or outcome.get("injected"))
             decided_row = ((atom_id, case_id), {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": part.get("id") or f"{atom_id}/{case_id or 'visual-agent'}",
@@ -1368,11 +1369,13 @@ async def recover_visual_agent(*, results, specification, criteria, source, entr
                 "judgment_completed": True, "unknown_reason": None,
                 "evidence_refs": refs,
                 "evaluator_route": "lean_state_assertion",
+                **({"injected": True} if used_hook else {}),
                 "agent": {"turns": outcome["turns"], "cites": cites,
                           "explorer_harness": harness_id,
                           "judge_harness": judge_harness_id or harness_id,
                           "independent_judgments": independent_repeats,
                           "dual_judge_slots": (dual or {}).get("slots", []),
+                          "used_hook": used_hook,
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or [])},
             })
         return decided_row, report
@@ -1535,6 +1538,7 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
         if outcome["status"] in {"PASS", "FAIL"} and outcome["substantiated"] and mechanized:
             from app.services.lean_assertion.agent_loop import route_index_for
             predicate = outcome.get("predicate") or {}
+            used_hook = bool(outcome.get("used_hook") or outcome.get("injected"))
             decided_row = ((atom_id, case_id), {
                 "evidence_route": route_index_for(atom, {"read"}),
                 "id": part.get("id") or f"{atom_id}/{case_id or 'state-agent'}",
@@ -1548,7 +1552,9 @@ async def recover_state_agent(*, results, specification, criteria, source, entry
                 "evidence_refs": [{"scenario_id": "lean_state_agent", "kind": "state",
                                    "record": "lean-assertion-trace"}],
                 "evaluator_route": "lean_state_assertion",
+                **({"injected": True} if used_hook else {}),
                 "agent": {"turns": outcome["turns"], "cites": outcome["cites"],
+                          "used_hook": used_hook,
                           "ledger": len((outcome.get("ledger") or {}).get("entries") or []),
                           "predicate": predicate},
             })
@@ -1758,6 +1764,7 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
         if final_status in {"PASS", "FAIL"}:
             from app.services.lean_assertion.agent_loop import route_index_for
             cited_kinds = {k for cid in cites if (k := ledger.kind_of(cid))}
+            used_hook = bool(outcome.get("used_hook") or outcome.get("injected"))
             decided_row = ((atom_id, case_id), {
                 "evidence_route": route_index_for(atom, cited_kinds or {"screenshot"}),
                 "id": part.get("id") or f"{atom_id}/{case_id or 'f3'}",
@@ -1770,7 +1777,9 @@ async def recover_f3(*, results, specification, criteria, source, entry, task_pr
                 "evidence_refs": [{"scenario_id": "lean_f3_visual", "kind": "image",
                                    "record": "combined-log"}],
                 "evaluator_route": "lean_state_assertion",
+                **({"injected": True} if used_hook else {}),
                 "f3": {"turns": outcome["turns"], "cites": cites,
+                       "used_hook": used_hook,
                        "explorer_harness": harness_id,
                        "judge_harness": judge_harness_id or harness_id,
                        "independent_judgments": independent_repeats,
