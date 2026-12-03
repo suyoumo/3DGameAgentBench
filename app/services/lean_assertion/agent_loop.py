@@ -1282,11 +1282,12 @@ def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
             if open_idx != -1:
                 end_idx = open_idx
                 continue
-        # 3) Trailing single-line comment on the final line
+        # 3) Trailing single-line comment on the final line (full-line or inline `})(arg); // end`)
         line_start = body.rfind("\n", 0, end_idx) + 1
         line_str = body[line_start:end_idx]
-        if line_str.lstrip().startswith("//"):
-            end_idx = line_start
+        c_idx = line_str.find("//")
+        if c_idx != -1 and "://" not in line_str[max(0, c_idx - 1):c_idx + 2]:
+            end_idx = line_start + c_idx
             continue
         break
     # Match IIFE closing on only the final 512 chars so regex work is strictly O(1).
