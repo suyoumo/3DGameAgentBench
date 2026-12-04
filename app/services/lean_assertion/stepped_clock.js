@@ -113,6 +113,22 @@
                   };
                 }
               }
+              const valDesc = window.AudioParam && AudioParam.prototype
+                ? Object.getOwnPropertyDescriptor(AudioParam.prototype, 'value')
+                : null;
+              if (valDesc && valDesc.get && valDesc.set) {
+                try {
+                  Object.defineProperty(gn.gain, 'value', {
+                    configurable: true,
+                    enumerable: true,
+                    get() { return valDesc.get.call(this); },
+                    set(v) {
+                      try { pushAudio({ev: 'gain_value', gain: Math.round((+v || 0) * 10000) / 10000}); } catch (_) {}
+                      return valDesc.set.call(this, v);
+                    }
+                  });
+                } catch (_) {}
+              }
             }
           } catch (_) {}
           return gn;

@@ -1203,7 +1203,8 @@ _JS_SCRIPT_TYPES = frozenset({
     "", "text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript", "module",
 })
 _STEER_FORBIDDEN_RE = re.compile(
-    r"\b(?:window|document|globalThis|self|top|parent|frames|Function|eval|fetch|XMLHttpRequest|localStorage|sessionStorage|Reflect|__arena_state|__eval_bridge|constructor|__proto__|prototype|import)\b"
+    r"\b(?:window|document|globalThis|Function|eval|fetch|XMLHttpRequest|localStorage|sessionStorage|Reflect|__arena_state|__eval_bridge|constructor|__proto__|prototype|import)\b"
+    r"|(?<!\.)\b(?:self|top|parent|frames)\b"
 )
 _MOTION_ZH_TOKENS = (
     "飘动", "漂移", "卷曲", "摇晃", "摆动", "动画", "切换", "对比", "连续", "静止", "冻结",
@@ -1412,6 +1413,17 @@ def _check_probe_js_readonly(js_code: str) -> str | None:
     s_no_str = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", '""', s)
     s_clean = re.sub(r"/(?:\\.|[^/\\\n])+/[gimsuy]*", "//", s_no_str)
     low = s_clean.lower()
+    # Allow non-mutating sorts on freshly copied arrays (`x.slice().sort(...)` / `[...x].sort(...)`)
+    # and local `let`/`var` loop counters/accumulators (`let i = 0; i++`, `let sum = 0; sum += ...`).
+    low_checked = re.sub(r"\.slice\([^)]*\)\s*\.sort\(", ".slice()._safe_sort(", low)
+    low_checked = re.sub(r"\[\s*\.\.\.[^\]]+\]\s*\.sort\(", "[]. _safe_sort(", low_checked)
+    local_scalars = set(
+        re.findall(r"\b(?:let|var)\s+([a-z_$][\w$]*)\s*=", low)
+    )
+    for vname in local_scalars:
+        ev = re.escape(vname)
+        low_checked = re.sub(rf"\b{ev}\s*(?:\+\+|--)|(?:\+\+|--)\s*{ev}\b", " ", low_checked)
+        low_checked = re.sub(rf"\b{ev}\s*(?:\+=|-=)", " ", low_checked)
     forbidden = (
         "innerhtml", "outerhtml", "appendchild", "removechild", "createelement",
         "setattribute", "localstorage", "sessionstorage", "fetch(", "xmlhttprequest",
@@ -1422,7 +1434,7 @@ def _check_probe_js_readonly(js_code: str) -> str | None:
         "++", "--", "eval(", "new function", "__proto__", ".prototype",
     )
     for tok in forbidden:
-        if tok in low:
+        if tok in low_checked:
             return f"probe_js must be read-only (forbidden token {tok!r})"
     if re.search(r"__arena_state\s*=(?!=)|object\.assign\s*\(\s*(?:window\.)?__arena_state", low):
         return "probe_js cannot mutate window.__arena_state (read-only access is allowed)"

@@ -9,6 +9,7 @@ import pytest
 
 from app.services.lean_assertion.agent_loop import (
     _check_probe_js_readonly,
+    _check_steer_control_js,
     _check_step_until_expr_readonly,
 )
 from app.services.lean_assertion.cartographer import (
@@ -433,6 +434,101 @@ def test_merge_conflict_preserves_conflicting_verdicts_and_runner_in_fingerprint
     assert v["A1"]["reason"] == "cross_scenario_conflict"
     assert len(v["A1"]["conflicting_verdicts"]) == 3
     assert "scripts/run_route_a_cartographer.py" in trajectory_evaluator.evaluator_files()
+
+
+def test_v51_sanitize_and_readonly_refinements():
+    steps = _sanitize_scenario_steps(
+        [
+            {"op": "keys", "keys": ["PgUp", "Esc"], "frames": 5},
+            {"op": "step_until", "expr": "S.__arena_state.phase === 'play' && S.__probe.rect.top > 0"},
+            {"op": "steer", "control_js": "if (S.__arena_state.score > 1) return 'STOP'; return ['w'];"},
+        ]
+    )
+    assert steps[0]["keys"] == ["PageUp", "Escape"]
+    assert steps[1]["expr"] == "S.phase === 'play' && S.__probe.rect.top > 0"
+    assert _check_step_until_expr_readonly(steps[1]["expr"]) is None
+    assert _check_steer_control_js(steps[2]["control_js"]) is None
+    # Bare `top` / `window` still blocked
+    assert _check_steer_control_js("return top.location ? 'STOP' : ['w'];") is not None
+    # Non-mutating slice().sort() and local loop counter allowed; external mutations still blocked
+    assert _check_probe_js_readonly("(() => { let i = 0; i++; return arr.slice().sort((a,b)=>a-b); })()") is None
+    assert _check_probe_js_readonly("items.sort()") is not None
+    assert _check_probe_js_readonly("score++") is not None
+
+
+def test_v51_judge_mech_retry_evidence_complete_tiebreak_and_3of3_fail():
+    atoms_map = {
+        "A_VIS_EMPTY": {"atom_id": "A_VIS_EMPTY", "bucket": "pure_visual", "has_visual": True, "atom": {"check": "HUD visible"}},
+        "A_MECH_RETRY": {"atom_id": "A_MECH_RETRY", "bucket": "state_only", "has_visual": False, "atom": {"check": "score ok"}},
+        "A_EC_TIE": {"atom_id": "A_EC_TIE", "bucket": "state_only", "has_visual": False, "atom": {"check": "timer ok"}},
+        "A_FAIL_3OF3": {"atom_id": "A_FAIL_3OF3", "bucket": "state_only", "has_visual": False, "atom": {"check": "formula ok"}},
+    }
+    pack = {
+        "scenario_id": "S_V51",
+        "description": "v5.1 judge tests",
+        "atom_ids": list(atoms_map.keys()),
+        "events": [{"frame": 20, "op": "inspect", "label": "init", "arena_state": {"score": 1}, "probe": {}}],
+        "shots": [],
+        "errors": [],
+    }
+    call_log: list[str] = []
+
+    async def fake_llm(sys_p, user_p, imgs, effort, timeout, max_tokens, allow_fb):
+        call_log.append(user_p)
+        # Visual atom with no shots must be short-circuited BEFORE calling LLM!
+        assert '"A_VIS_EMPTY"' not in user_p
+        n = len(call_log)
+        if n == 1:
+            return (
+                {
+                    "results": {
+                        "A_MECH_RETRY": {"precondition_verified": True, "answer": "yes", "evidence": "ok", "confidence": "high"},
+                        "A_EC_TIE": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok", "confidence": "high"},
+                        "A_FAIL_3OF3": {"precondition_verified": True, "answer": "no", "evidence": "wrong formula", "confidence": "high"},
+                    }
+                },
+                {},
+            )
+        if n == 2:
+            return (
+                {
+                    "results": {
+                        # A_MECH_RETRY omitted -> triggers single-slot retry!
+                        "A_EC_TIE": {"precondition_verified": False, "evidence_complete": False, "answer": "unknown", "missing": "truncated", "confidence": "medium"},
+                        "A_FAIL_3OF3": {"precondition_verified": True, "answer": "no", "evidence": "wrong formula", "confidence": "medium"},
+                    }
+                },
+                {},
+            )
+        if n == 3:
+            # Mechanical retry of Slot 2 for A_MECH_RETRY only
+            assert '"A_MECH_RETRY"' in user_p and '"A_EC_TIE"' not in user_p
+            return (
+                {
+                    "results": {
+                        "A_MECH_RETRY": {"precondition_verified": True, "answer": "yes", "evidence": "ok retry", "confidence": "high"},
+                    }
+                },
+                {},
+            )
+        # Slot 3 tie-break + 3-of-3 FAIL confirmation
+        assert '"A_EC_TIE"' in user_p and '"A_FAIL_3OF3"' in user_p
+        return (
+            {
+                "results": {
+                    "A_EC_TIE": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "confirmed", "confidence": "medium"},
+                    "A_FAIL_3OF3": {"precondition_verified": True, "answer": "no", "evidence": "confirmed bug", "confidence": "high"},
+                }
+            },
+            {},
+        )
+
+    out = asyncio.run(judge_scenario_atoms(pack, atoms_map, fake_llm))
+    assert out["A_VIS_EMPTY"]["status"] == "UNKNOWN" and out["A_VIS_EMPTY"]["reason"] == "missing_visual_evidence"
+    assert out["A_MECH_RETRY"]["status"] == "PASS"
+    assert out["A_EC_TIE"]["status"] == "PASS" and out["A_EC_TIE"].get("arbitrated") is True
+    assert out["A_FAIL_3OF3"]["status"] == "FAIL" and out["A_FAIL_3OF3"].get("arbitrated") is True
+
 
 
 
