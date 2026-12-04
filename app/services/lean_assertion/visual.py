@@ -431,7 +431,16 @@ async def dual_judge_visual_batch(
         primary_statuses = [s["status"] for s in slots]
         if len(slots) == repeats and len(set(primary_statuses)) == 1 and primary_statuses[0] in {"PASS", "FAIL"}:
             confs = [_norm_confidence(s.get("confidence")) for s in slots]
-            if all(c == "low" for c in confs):
+            if any(s.get("precondition_verified") is False for s in slots):
+                res = {
+                    "status": "UNKNOWN",
+                    "unknown_reason": "precondition_unverified",
+                    "reasoning": f"slot(s) reported precondition_verified=false for {primary_statuses[0]}",
+                    "slots": slots,
+                    "agreed": False,
+                    "arbitrated": False,
+                }
+            elif all(c == "low" for c in confs):
                 res = {
                     "status": "UNKNOWN",
                     "unknown_reason": "low_visual_confidence",
@@ -464,7 +473,7 @@ async def dual_judge_visual_batch(
                     conf_ok = all(c == "high" for c in confs)
                 else:
                     conf_ok = valid_confs and any(c == "high" for c in confs)
-                if len(winners) >= 2 and conf_ok:
+                if len(winners) >= 2 and conf_ok and not any(s.get("precondition_verified") is False for s in slots):
                     best = next((s for s in winners if _norm_confidence(s.get("confidence")) == "high"), winners[0])
                     res = {
                         "status": winner,

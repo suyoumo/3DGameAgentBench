@@ -82,10 +82,12 @@ async def rejudge_existing_task(
         print(f"[SKIP-REJUDGE {model_name} {tid}] Already completed: {existing.get('status_counts')}", flush=True)
         return existing
 
-    packs = []
+    packs: list[tuple[Path, dict]] = []
     for p in sorted(src_sc_dir.glob("*/evidence_pack.json")):
         try:
-            packs.append(json.loads(p.read_text(encoding="utf-8")))
+            pk = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(pk, dict) and isinstance(pk.get("events"), list):
+                packs.append((p.parent / "shots", pk))
         except Exception:
             continue
     if not packs:
@@ -93,7 +95,19 @@ async def rejudge_existing_task(
 
     atoms_map = {it["atom_id"]: it for it in atoms}
     per_sc_verdicts = list(
-        await asyncio.gather(*(judge_scenario_atoms(pk, atoms_map, call_llm, judge_effort=judge_effort) for pk in packs))
+        await asyncio.gather(
+            *(
+                judge_scenario_atoms(
+                    pk,
+                    atoms_map,
+                    call_llm,
+                    judge_effort=judge_effort,
+                    allowed_shot_dir=shots_dir if shots_dir.is_dir() else p_parent_fallback,
+                )
+                for shots_dir, pk in packs
+                for p_parent_fallback in [shots_dir.parent]
+            )
+        )
     )
     merged = merge_scenario_verdicts(per_sc_verdicts)
 
@@ -166,12 +180,29 @@ async def main_async(args: argparse.Namespace) -> int:
     )
 
     all_items = json.loads(Path(args.atoms_file).read_text(encoding="utf-8"))
-    tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
-    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    tasks = list(dict.fromkeys(t.strip() for t in args.tasks.split(",") if t.strip()))
+    models = list(dict.fromkeys(m.strip() for m in args.models.split(",") if m.strip()))
     out_root = Path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     legacy_root = Path(args.skip_legacy_pass_dir) if args.skip_legacy_pass_dir else None
     rejudge_root = Path(args.rejudge_from_dir) if args.rejudge_from_dir else None
+    unknown_by_model: dict[str, set[str]] | None = None
+    if args.only_unknown_matrix:
+        mat = json.loads(Path(args.only_unknown_matrix).read_text(encoding="utf-8"))
+        subtier_filter = {s.strip() for s in args.only_unknown_subtiers.split(",") if s.strip()}
+        tier_filter = {t.strip() for t in args.only_unknown_tiers.split(",") if t.strip()}
+        unknown_by_model = defaultdict(set)
+        for row in mat:
+            aid = row.get("atom_id")
+            if not aid:
+                continue
+            if subtier_filter and row.get("subtier") not in subtier_filter:
+                continue
+            if tier_filter and row.get("tier") not in tier_filter:
+                continue
+            for m_name, st in (row.get("verdicts") or {}).items():
+                if st == "UNKNOWN":
+                    unknown_by_model[m_name].add(aid)
 
     by_task: dict[str, list[dict]] = defaultdict(list)
     for it in all_items:
@@ -179,11 +210,26 @@ async def main_async(args: argparse.Namespace) -> int:
             by_task[it["task_id"]].append(it)
 
     task_sem = asyncio.Semaphore(max(1, int(args.task_concurrency)))
+    failed_jobs: list[tuple[str, str, str]] = []
 
     async def _run_one(m: str, tid: str) -> None:
-        target_atoms = by_task[tid]
-        if legacy_root is not None:
+        orig_atoms = by_task[tid]
+        target_atoms = orig_atoms
+        skipped_ids: list[str] = []
+        if unknown_by_model is not None:
+            unk_set = unknown_by_model.get(m, set())
+            filtered = [it for it in target_atoms if it["atom_id"] in unk_set]
+            if not filtered:
+                print(f"[SKIP {m} {tid}] 0 remaining UNKNOWN atoms in matrix", flush=True)
+                return
+            print(
+                f"[ONLY-UNKNOWN {m} {tid}] Targeting {len(filtered)}/{len(target_atoms)} remaining UNKNOWN atoms",
+                flush=True,
+            )
+            target_atoms = filtered
+        elif legacy_root is not None:
             already_pass = load_legacy_pass_ids(legacy_root, m, tid)
+            skipped_ids = [it["atom_id"] for it in target_atoms if it["atom_id"] in already_pass]
             filtered = [it for it in target_atoms if it["atom_id"] not in already_pass]
             if not filtered:
                 print(f"[SKIP {m} {tid}] All {len(target_atoms)} atoms already PASS in legacy", flush=True)
@@ -221,12 +267,19 @@ async def main_async(args: argparse.Namespace) -> int:
                         judge_effort=judge_effort,
                         scenario_concurrency=args.scenario_concurrency,
                         force=args.force,
+                        original_total_atoms=len(orig_atoms),
+                        skipped_legacy_pass_ids=skipped_ids,
                     )
             except Exception as exc:
-                print(f"[TASK-ERR {m} {tid}] {type(exc).__name__}: {exc}", flush=True)
+                err_msg = f"{type(exc).__name__}: {exc}"
+                failed_jobs.append((m, tid, err_msg))
+                print(f"[TASK-ERR {m} {tid}] {err_msg}", flush=True)
 
     jobs = [(m, tid) for m in models for tid in (tasks or sorted(by_task)) if tid in by_task]
     await asyncio.gather(*(_run_one(m, tid) for m, tid in jobs))
+    if failed_jobs:
+        print(f"[RUN-SUMMARY] {len(failed_jobs)}/{len(jobs)} task(s) failed: {failed_jobs[:10]}", flush=True)
+        return 1
     return 0
 
 
@@ -241,6 +294,9 @@ def main() -> int:
     ap.add_argument("--task-concurrency", type=int, default=3, help="Concurrent tasks to overlap browser & API stages")
     ap.add_argument("--scenario-concurrency", type=int, default=3, help="Concurrent Playwright scenarios per task")
     ap.add_argument("--skip-legacy-pass-dir", default="", help="Optional prior eval dir to skip already-PASS atoms")
+    ap.add_argument("--only-unknown-matrix", default="", help="Optional 5model_merged_matrix.json to run ONLY atoms currently UNKNOWN for each model")
+    ap.add_argument("--only-unknown-subtiers", default="", help="Optional comma-separated subtier filter when using --only-unknown-matrix (e.g. discriminative_pass_vs_fail,hard_fail_no_pass)")
+    ap.add_argument("--only-unknown-tiers", default="", help="Optional comma-separated tier filter when using --only-unknown-matrix (e.g. core_hard)")
     ap.add_argument("--rejudge-from-dir", default="", help="Optional existing Route A dir for zero-browser re-judging")
     ap.add_argument("--force", action="store_true", help="Re-run tasks even if summary.json already exists")
     return asyncio.run(main_async(ap.parse_args()))

@@ -1203,7 +1203,7 @@ _JS_SCRIPT_TYPES = frozenset({
     "", "text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript", "module",
 })
 _STEER_FORBIDDEN_RE = re.compile(
-    r"\b(?:window|document|globalThis|self|top|parent|frames|Function|eval|__arena_state|__eval_bridge|constructor|__proto__|prototype|import)\b"
+    r"\b(?:window|document|globalThis|self|top|parent|frames|Function|eval|fetch|XMLHttpRequest|localStorage|sessionStorage|Reflect|__arena_state|__eval_bridge|constructor|__proto__|prototype|import)\b"
 )
 _MOTION_ZH_TOKENS = (
     "飘动", "漂移", "卷曲", "摇晃", "摆动", "动画", "切换", "对比", "连续", "静止", "冻结",
@@ -1417,6 +1417,9 @@ def _check_probe_js_readonly(js_code: str) -> str | None:
         "setattribute", "localstorage", "sessionstorage", "fetch(", "xmlhttprequest",
         "dispatchevent", ".pop(", ".splice(", ".shift(", ".unshift(", "delete ",
         "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "??=",
+        "reflect.", "defineproperty", "defineproperties", "setprototypeof", "object.assign",
+        ".sort(", ".reverse(", ".fill(", ".copywithin(", ".set(", ".add(", ".clear(",
+        "++", "--", "eval(", "new function", "__proto__", ".prototype",
     )
     for tok in forbidden:
         if tok in low:
@@ -1501,6 +1504,20 @@ def _check_steer_control_js(control_js: str) -> str | None:
     m = _STEER_FORBIDDEN_RE.search(control_js or "")
     if m:
         return f"steer control_js cannot reference {m.group(0)!r} (use only read-only S and mem)"
+    return None
+
+
+def _check_step_until_expr_readonly(expr: str) -> str | None:
+    """Reject step_until condition expressions that reference globals or mutate state."""
+    s = (expr or "").strip()
+    if not s:
+        return "step_until expr must be non-empty"
+    m = _STEER_FORBIDDEN_RE.search(s)
+    if m:
+        return f"step_until expr cannot reference {m.group(0)!r} (use only read-only S)"
+    ro_err = _check_probe_js_readonly(s)
+    if ro_err is not None:
+        return f"step_until expr rejected: {ro_err}"
     return None
 
 

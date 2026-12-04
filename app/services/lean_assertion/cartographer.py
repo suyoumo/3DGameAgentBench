@@ -1,25 +1,25 @@
-"""Task-level Full-Source Cartographer + 100% Genuine-Input Playwright Scenario Runner
-+ Per-Atom Lossless Evidence Pack + Independent High-Effort Dual Judge (Route A).
+"""Task-level Full-Source Cartographer + Playwright Scenario Runner
++ Per-Atom Bounded Evidence Pack + Independent High-Effort Dual Judge (Route A).
 
-Architecture (strictly fail-closed, 100% genuine gameplay inputs — zero state mutation hacks):
+Architecture (strictly fail-closed, read-only probing, provenance-stamped):
   Stage 1 — Full-Source Cartographer:
     1a. Reverse-engineers a compact, strictly read-only `readonly_inspect_js` (validated by
-        `_check_probe_js_readonly`, auto-repaired once if rejected), `boot_steps`,
+        `_check_probe_js_readonly` + runtime state-mutation detection), `boot_steps`,
         `control_paradigm`, and `game_summary`.
     1b. Splits non-code atoms into <=18-atom batches (splitting oversized parents so none are
-        dropped) and plans cohesive, 100% genuine-input Playwright scenarios in parallel,
+        dropped) and plans cohesive Playwright scenarios in parallel,
         followed by a coverage-gap pass for any uncovered atoms.
   Stage 2 — Deterministic Host Scenario Execution:
     Runs a quick boot + inspect_js smoke test on one shared warm `LeanBrowserPool` per
-    `(model, task_id)`, then executes sanitized scenarios concurrently with stall detection
-    and a tamper-proof host ledger (inputs, frames, untruncated `inspect` JSON snapshots,
-    `window.__arena_audio_log` tails, transition probes, and chronological PNG screenshots).
-    Includes targeted 1-shot `inspect_js` and high-ROI trajectory self-repair.
-  Stage 3 — Lossless Diff Evidence Slicing + Independent High-Effort Dual Judge:
+    `(model, task_id)`, then executes sanitized scenarios concurrently with stall detection,
+    read-only `step_until` sandbox validation, and a host ledger (inputs, frames, bounded
+    `inspect` JSON snapshots, `window.__arena_audio_log` tails, transition probes, and
+    SHA256-stamped chronological PNG screenshots).
+  Stage 3 — Bounded Diff Evidence Slicing + Independent High-Effort Dual Judge:
     Compacts oversized arrays while keeping all scalar keys, renders full-baseline + JSON-diff
-    timelines with generous budgets, selects strided screenshots across the full scenario, and
-    runs parallel <=6-atom sub-batches through 2 independent `high`-effort judge slots (+ selective
-    3rd tie-break for PASS only). Both PASS and FAIL strictly enforce `precondition_verified=true`.
+    timelines (explicitly flagging truncation or skipped screenshots), validates screenshot
+    paths/magic/SHA256, and runs parallel <=6-atom sub-batches through 2 independent judge
+    slots (+ selective 3rd tie-break for PASS only) with host-side fail-closed gates.
 """
 from __future__ import annotations
 
@@ -27,7 +27,9 @@ import asyncio
 import base64
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable
+import hashlib
 import json
+import os
 import random
 import re
 import time
@@ -41,10 +43,12 @@ from app.services.lean_assertion.agent_loop import (
     LeanBrowserPool,
     _check_probe_js_readonly,
     _check_steer_control_js,
+    _check_step_until_expr_readonly,
     _inject_closure_bridge_html,
     read_source,
 )
 from app.services.lean_assertion.state_pass import expand_keys, settle
+from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256
 
 LLMCallable = Callable[
     [str, str, list[Path] | None, str, int, int, bool],
@@ -73,7 +77,7 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise ValueError(f"Could not parse JSON object from: {s[:240]!r}")
 
 
-def _call_openai_json_sync(
+def _call_openai_json_once_sync(
     *,
     base_url: str,
     api_key: str,
@@ -82,10 +86,10 @@ def _call_openai_json_sync(
     user_text: str,
     images: list[Path],
     effort: str,
+    temperature: float = 0.0,
     timeout: int = 240,
     max_tokens: int = 16384,
-    allow_effort_fallback: bool = False,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
     content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
     for p in images:
         raw = p.read_bytes()
@@ -93,62 +97,38 @@ def _call_openai_json_sync(
         b64 = base64.b64encode(raw).decode("ascii")
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
 
-    last_err: Exception | None = None
-    cur_effort = effort
-    for attempt in range(4):
-        payload = {
-            "model": model,
-            "temperature": 0.0 if attempt == 0 else 0.15,
-            "max_tokens": max_tokens,
-            "reasoning_effort": cur_effort,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": content},
-            ],
-        }
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base_url.rstrip('/')}/chat/completions",
-            data=body,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            method="POST",
+    payload = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "reasoning_effort": effort,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": content},
+        ],
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/chat/completions",
+        data=body,
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        doc = json.loads(resp.read().decode("utf-8", errors="replace"))
+    choice = doc["choices"][0]
+    msg = choice["message"]
+    finish_reason = choice.get("finish_reason")
+    usage = doc.get("usage") or {}
+    content_str = msg.get("content") or ""
+    if not content_str.strip():
+        raise ValueError(
+            f"Empty model response (finish_reason={finish_reason}, "
+            f"completion_tokens={usage.get('completion_tokens')}, max_tokens={max_tokens})"
         )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                doc = json.loads(resp.read().decode("utf-8", errors="replace"))
-            choice = doc["choices"][0]
-            msg = choice["message"]
-            finish_reason = choice.get("finish_reason")
-            usage = doc.get("usage") or {}
-            content_str = msg.get("content") or ""
-            if not content_str.strip():
-                if allow_effort_fallback and finish_reason == "length" and cur_effort != "xhigh":
-                    cur_effort = "xhigh"
-                raise ValueError(
-                    f"Empty model response (finish_reason={finish_reason}, "
-                    f"completion_tokens={usage.get('completion_tokens')}, max_tokens={max_tokens})"
-                )
-            parsed = _extract_json(content_str)
-            return parsed, usage
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="replace")[:300]
-            last_err = RuntimeError(f"HTTP {e.code}: {err_body}")
-            print(f"[LLM-HTTP-ERR] attempt={attempt+1}/4 HTTP {e.code}: {err_body[:140]}", flush=True)
-            if e.code in {429, 500, 502, 503, 504} and attempt < 3:
-                backoff = min(25.0, (1.8 * (1.8 ** attempt)) + random.uniform(0.3, 1.4))
-                time.sleep(backoff)
-                continue
-            raise last_err
-        except Exception as e:
-            last_err = e
-            print(f"[LLM-ERR] attempt={attempt+1}/4 {type(e).__name__}: {e}", flush=True)
-            if attempt < 3:
-                time.sleep(2.0 * (attempt + 1))
-                continue
-            raise
-    assert last_err is not None
-    raise last_err
+    parsed = _extract_json(content_str)
+    return parsed, usage, finish_reason
 
 
 def make_openai_llm_caller(
@@ -188,21 +168,47 @@ def make_openai_llm_caller(
         allow_effort_fallback: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         async with sem:
-            await _wait_rpm()
-            return await asyncio.to_thread(
-                _call_openai_json_sync,
-                base_url=base_url,
-                api_key=api_key,
-                model=model,
-                system_prompt=system_prompt,
-                user_text=user_text,
-                images=images or [],
-                effort=effort,
-                timeout=timeout,
-                max_tokens=max_tokens,
-                allow_effort_fallback=allow_effort_fallback,
-            )
+            last_err: Exception | None = None
+            cur_effort = effort
+            for attempt in range(4):
+                await _wait_rpm()
+                try:
+                    parsed, usage, _ = await asyncio.to_thread(
+                        _call_openai_json_once_sync,
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_text=user_text,
+                        images=images or [],
+                        effort=cur_effort,
+                        temperature=0.0 if attempt == 0 else 0.15,
+                        timeout=timeout,
+                        max_tokens=max_tokens,
+                    )
+                    return parsed, usage
+                except urllib.error.HTTPError as e:
+                    err_body = e.read().decode("utf-8", errors="replace")[:300]
+                    last_err = RuntimeError(f"HTTP {e.code}: {err_body}")
+                    print(f"[LLM-HTTP-ERR] attempt={attempt+1}/4 HTTP {e.code}: {err_body[:140]}", flush=True)
+                    if e.code in {429, 500, 502, 503, 504} and attempt < 3:
+                        backoff = min(25.0, (1.8 * (1.8 ** attempt)) + random.uniform(0.3, 1.4))
+                        await asyncio.sleep(backoff)
+                        continue
+                    raise last_err
+                except Exception as e:
+                    last_err = e
+                    if allow_effort_fallback and "finish_reason=length" in str(e) and cur_effort != "xhigh":
+                        cur_effort = "xhigh"
+                    print(f"[LLM-ERR] attempt={attempt+1}/4 {type(e).__name__}: {e}", flush=True)
+                    if attempt < 3:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    raise
+            assert last_err is not None
+            raise last_err
 
+    _call._judge_model = model  # type: ignore[attr-defined]
     return _call
 
 
@@ -285,7 +291,7 @@ filtered source code, AND a subset of evaluation atoms (grouped by parent) to co
 
 STRICT INTEGRITY RULES:
 1. NEVER mutate game state. Use ONLY genuine inputs via JSON OBJECT steps (NEVER plain strings!).
-2. Design **3 to 5 concise, high-impact scenarios** covering ALL listed atoms.
+2. Design **1 to 3 concise, high-impact scenarios** covering ALL listed atoms.
    - Keep mutually exclusive modes/endings in separate scenarios.
    - NEVER bundle quick-win ready-screen / HUD / single-action atoms into long multi-stage completion scenarios; isolate fast atoms into short (<15s) scenarios.
    - For gameplay scenarios (not testing title/ready screen), ALWAYS start with `boot_steps` so the game actually leaves the title/ready state!
@@ -307,11 +313,14 @@ EVERY element of `steps` MUST be a JSON object using one of these exact schemas:
 - {"op": "unhold", "keys": ["ShiftLeft", "w"]}
 - {"op": "mouse", "action": "move"|"click"|"down"|"up"|"wheel", "dx": 80, "dy": 0, "button": "left", "frames": 10}  (dx/dy MUST be plain numbers!)
 - {"op": "step", "frames": 120}
-- {"op": "step_until", "expr": "S.__probe && S.__probe.alarm === true", "max_frames": 2400, "step_size": 15, "keys": [], "label": "wait_alarm"}
+- {"op": "step_until", "expr": "S.__probe && S.__probe.alarm === true", "max_frames": 2400, "step_size": 15, "keys": [], "burst_on_hit": true, "label": "wait_alarm"}  (set `burst_on_hit: true` for transient VFX/flash/hitstop/particle/impact atoms to auto-capture pre, exact-hit, and post-hit keyframes!)
 - {"op": "steer", "control_js": "...", "max_frames": 1200, "step_size": 6, "label": "go_target"}
 - {"op": "burst", "keys": ["w"], "frames": 40, "every": 10, "count": 4, "label": "walk_burst"}
-- {"op": "reload", "label": "fresh_session"}
+- {"op": "sample_60hz", "keys": ["Space"], "frames": 90, "every": 2, "label": "jump_arc"}  (high-frequency 30-60Hz read-only telemetry trace returning per-field min/max/first/last/peak_delta + keyframe samples for physics, jump arcs, velocity decay, collision bounds, and cooldown timers)
+- {"op": "reload", "label": "fresh_session"}  (automatically captures `storage_before` / `storage_after` localStorage snapshots)
+- {"op": "replay_compare", "steps": [ ... ], "label": "determinism_check"}  (runs `steps` twice in fresh identical contexts and records exact Run-A vs Run-B diff for seeded determinism atoms)
 - {"op": "blur_focus", "frames": 20, "label": "blur_test"}
+Note: `window.__arena_audio_log` automatically records oscillator/buffer `start` events, `ctx_suspend`/`ctx_resume`, and `GainNode.gain` ramps (`gain_setValueAtTime`, `gain_linearRampToValueAtTime`, etc.) for WebAudio/mute/volume checks.
 
 Reply with ONE valid JSON object ONLY:
 {
@@ -355,8 +364,10 @@ STRICT FAIL-CLOSED RULES:
      previous `INSPECT`; unchanged keys retain their previous values).
    - For visual/HUD/camera/clipping checks, verify the ACTUAL rendered pixels in the attached screenshots — never
      assume visual correctness solely from numeric constants.
-5. Answer `"yes"` (PASS) ONLY when `precondition_verified` is `true` AND the host-recorded screenshots,
-   exact `inspect` state values/deltas, and/or source excerpts CLEARLY AND UNAMBIGUOUSLY satisfy the requirement.
+5. Answer `"yes"` (PASS) ONLY when `precondition_verified` is `true` AND the host-recorded runtime
+   screenshots and/or exact `inspect` state values/deltas CLEARLY AND UNAMBIGUOUSLY satisfy the
+   requirement. Source excerpts may ONLY corroborate runtime evidence (never PASS a runtime/visual
+   claim from source code alone without matching runtime observation!).
 6. Answer `"no"` (FAIL) ONLY when `precondition_verified` is `true` AND the game's actual recorded
    runtime behavior/rendering CLEARLY VIOLATES the requirement as written.
 7. Answer `"unknown"` whenever evidence is incomplete, ambiguous, or the precondition/trigger
@@ -397,7 +408,29 @@ Your job: return ONE valid JSON object `{"steps": [ ... ]}` with a REPAIRED genu
 
 
 def _safe(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "x"))[:60]
+    raw = str(name or "x")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).lstrip(".")
+    if not cleaned or cleaned in {".", ".."}:
+        cleaned = "x"
+    if len(cleaned) > 48 or cleaned != raw:
+        digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:8]
+        return f"{cleaned[:48]}_{digest}"
+    return cleaned
+
+
+def _atomic_write_json(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _norm_conf(v: Any) -> str | None:
@@ -464,9 +497,46 @@ def _json_diff(prev: Any, curr: Any, *, depth: int = 0) -> Any:
     return curr
 
 
-def select_strided_shots(shots: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
-    """Select up to `limit` valid screenshots strided chronologically, always keeping first & last."""
-    valid = [s for s in (shots or []) if s.get("path") and Path(s["path"]).is_file()]
+_IMAGE_MAGIC_PREFIXES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+_MAX_SHOT_BYTES = 10 * 1024 * 1024
+
+
+def _is_valid_shot_file(shot: dict[str, Any], allowed_dir: Path | None = None) -> bool:
+    raw_path = shot.get("path")
+    if not raw_path:
+        return False
+    try:
+        p = Path(str(raw_path))
+        resolved = p.resolve(strict=True)
+        if not resolved.is_file():
+            return False
+        if allowed_dir is not None:
+            base = allowed_dir.resolve(strict=True)
+            resolved.relative_to(base)
+        st = resolved.stat()
+        if st.st_size <= 0 or st.st_size > _MAX_SHOT_BYTES:
+            return False
+        with resolved.open("rb") as fh:
+            head = fh.read(16)
+        if not any(head.startswith(m) for m in _IMAGE_MAGIC_PREFIXES):
+            return False
+        expected_sha = shot.get("sha256")
+        if isinstance(expected_sha, str) and expected_sha:
+            if _file_sha256(resolved) != expected_sha:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def select_strided_shots(
+    shots: list[dict[str, Any]],
+    limit: int = 8,
+    *,
+    allowed_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Select up to `limit` verified image screenshots strided chronologically, keeping first & last."""
+    valid = [s for s in (shots or []) if isinstance(s, dict) and _is_valid_shot_file(s, allowed_dir=allowed_dir)]
     if len(valid) <= limit:
         return valid
     if limit <= 1:
@@ -545,10 +615,31 @@ def format_scenario_timeline_for_judge(
                 prev_state_frame = f
 
             if e.get("audio_log"):
-                parts.append(f"audio={json.dumps(e.get('audio_log'), ensure_ascii=False)[:320]}")
+                parts.append(f"audio={json.dumps(e.get('audio_log'), ensure_ascii=False)[:700]}")
             if e.get("probe_error") and comp_probe is not None:
                 parts.append(f"probe_error={e.get('probe_error')}")
             ev_lines.append(f"[f={f} INSPECT {e.get('label')}] " + " | ".join(parts))
+        elif op == "replay_compare":
+            rc_summary = {
+                "label": e.get("label"),
+                "steps_count": e.get("steps_count"),
+                "identical": e.get("identical"),
+                "diff": _compact_json_obj(e.get("diff"), max_list=6, max_str=120),
+                "run_a_final": _compact_json_obj(e.get("run_a_final"), max_list=6, max_str=120),
+                "run_b_final": _compact_json_obj(e.get("run_b_final"), max_list=6, max_str=120),
+            }
+            ev_lines.append(f"[f={f} REPLAY_COMPARE] {json.dumps(rc_summary, ensure_ascii=False)[:2200]}")
+        elif op == "sample_60hz":
+            s60 = {
+                "label": e.get("label"),
+                "keys": e.get("keys"),
+                "frames": e.get("frames"),
+                "every": e.get("every"),
+                "samples_count": e.get("samples_count"),
+                "numeric_stats": _compact_json_obj(e.get("numeric_stats"), max_list=6, max_str=100),
+                "keyframes": _compact_json_obj(e.get("keyframes"), max_list=8, max_str=100),
+            }
+            ev_lines.append(f"[f={f} SAMPLE_60HZ] {json.dumps(s60, ensure_ascii=False)[:2600]}")
         else:
             extra = {k: v for k, v in e.items() if k not in {"frame", "op", "path"}}
             # Compact any attached transition probes inside step_until / steer
@@ -594,6 +685,10 @@ def _sanitize_scenario_steps(steps: list[Any]) -> list[dict[str, Any]]:
             for k in ("x", "y"):
                 if item.get(k) is not None:
                     item[k] = _safe_float(item.get(k), 640.0 if k == "x" else 360.0)
+        elif op == "replay_compare":
+            sub = _sanitize_scenario_steps(item.get("steps") or [])
+            # Disallow nested replay_compare to prevent recursion
+            item["steps"] = [s for s in sub if s.get("op") != "replay_compare"][:20]
         out.append(item)
     return out
 
@@ -721,26 +816,33 @@ async def execute_scenario(
 
     async def _do_inspect(page: Any, label: str) -> dict[str, Any]:
         raw_state = await page.evaluate("() => window.__arena_state || {}")
-        audio_log = await page.evaluate("() => (window.__arena_audio_log || []).slice(-12)")
+        audio_log = await page.evaluate("() => (window.__arena_audio_log || []).slice(-24)")
         probe_val = None
         probe_error = None
         if valid_inspect:
             pr = await page.evaluate(
                 """(code) => {
+                  const safeStr = (v) => {
+                    try {
+                      const seen = new WeakSet();
+                      return JSON.stringify(v, (k, x) => {
+                        if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x * 10000) / 10000 : String(x);
+                        if (x && typeof x === 'object') { if (seen.has(x)) return '[Circular]'; seen.add(x); }
+                        return x;
+                      });
+                    } catch (_) { return ''; }
+                  };
+                  const beforeState = safeStr(window.__arena_state || {});
                   try {
                     const val = (typeof window.__eval_bridge === 'function')
                       ? window.__eval_bridge('(' + code + ')')
                       : (new Function('return (' + code + ')'))();
-                    const seen = new WeakSet();
-                    const s = JSON.stringify(val, (k, v) => {
-                      if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
-                      if (v && typeof v === 'object') {
-                        if (seen.has(v)) return '[Circular]';
-                        seen.add(v);
-                      }
-                      return v;
-                    });
-                    if (s === undefined) return {ok: true, value: null};
+                    const afterState = safeStr(window.__arena_state || {});
+                    if (beforeState !== afterState) {
+                      return {ok: false, mutated: true, err: 'probe_mutation_detected: window.__arena_state changed during read-only inspect'};
+                    }
+                    const s = safeStr(val);
+                    if (s === undefined || s === '') return {ok: true, value: null};
                     return {ok: true, value: s.length <= 8000 ? JSON.parse(s) : s.slice(0, 8000) + '...(trunc)'};
                   } catch (e) {
                     return {ok: false, err: String(e).slice(0, 240)};
@@ -766,15 +868,18 @@ async def execute_scenario(
         events.append(rec)
         return rec
 
+    screenshots_skipped = 0
+
     async def _do_shot(page: Any, label: str) -> dict[str, Any]:
         nonlocal shot_idx
         shot_idx += 1
         fname = f"{shot_idx:02d}-{_safe(label)}.png"
         sp = shot_dir / fname
         await page.screenshot(path=str(sp), type="png")
-        row = {"frame": frame, "op": "screenshot", "label": label, "file": fname, "path": str(sp)}
+        sha = _file_sha256(sp)
+        row = {"frame": frame, "op": "screenshot", "label": label, "file": fname, "path": str(sp), "sha256": sha}
         shots.append(row)
-        events.append({"frame": frame, "op": "screenshot", "label": label, "file": fname})
+        events.append({"frame": frame, "op": "screenshot", "label": label, "file": fname, "sha256": sha})
         return row
 
     steps = _sanitize_scenario_steps(scenario.get("steps") or [])
@@ -811,6 +916,9 @@ async def execute_scenario(
                 elif op in {"screenshot", "look"}:
                     if shot_idx < 14:
                         await _do_shot(page, lbl)
+                    else:
+                        screenshots_skipped += 1
+                        events.append({"frame": frame, "op": "screenshot_skipped", "label": lbl, "reason": "shot_limit_14"})
 
                 elif op == "click":
                     t_str = str(st.get("text") or "").strip()
@@ -953,11 +1061,16 @@ async def execute_scenario(
 
                 elif op == "step_until":
                     expr = str(st.get("expr") or st.get("condition") or st.get("js") or "").strip()
-                    if not expr:
-                        errors.append(f"step_until({lbl}): missing expr/condition")
+                    expr_err = _check_step_until_expr_readonly(expr)
+                    if expr_err is not None:
+                        errors.append(f"step_until({lbl}) rejected: {expr_err}")
+                        events.append({"frame": frame, "op": "step_until", "label": lbl, "reached": False, "error": expr_err})
                         continue
                     max_f = min(max(10, _safe_int(st.get("max_frames"), 2400)), 18000)
                     step_sz = min(max(1, _safe_int(st.get("step_size"), 15)), 60)
+                    burst_on_hit = bool(st.get("burst_on_hit"))
+                    if burst_on_hit and shot_idx < 14:
+                        await _do_shot(page, f"{lbl}-pre")
                     ks = expand_keys(st.get("keys") or [])[:6]
                     pressed = []
                     for k in ks:
@@ -968,8 +1081,12 @@ async def execute_scenario(
                         r = await page.evaluate(
                             """([expr, inspectCode, maxFrames, stepSize, maxWallMs]) => {
                               let fn;
-                              try { fn = new Function('S', '"use strict"; return (' + expr + '\\n);'); }
-                              catch (e) { return {ok: false, err: String(e), stepped: 0, reached: false}; }
+                              try {
+                                fn = new Function(
+                                  'S', 'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
+                                  '"use strict"; return (' + expr + '\\n);'
+                                );
+                              } catch (e) { return {ok: false, err: String(e), stepped: 0, reached: false}; }
                               const realNow = (typeof window.__arena_real_now === 'function') ? window.__arena_real_now : null;
                               const t0 = realNow ? realNow() : 0;
                               let stepped = 0;
@@ -988,14 +1105,18 @@ async def execute_scenario(
                                 } catch (_) { return ''; }
                               };
                               while (stepped <= maxFrames) {
-                                const S = Object.assign({}, window.__arena_state || {});
+                                let S = {};
+                                try { S = JSON.parse(safeSnap(window.__arena_state || {}) || '{}'); } catch (_) { S = {}; }
                                 if (inspectCode && typeof window.__eval_bridge === 'function') {
-                                  try { S.__probe = window.__eval_bridge('(' + inspectCode + ')'); } catch (_) { S.__probe = {}; }
+                                  try {
+                                    const rawP = window.__eval_bridge('(' + inspectCode + ')');
+                                    S.__probe = JSON.parse(safeSnap(rawP) || '{}');
+                                  } catch (_) { S.__probe = {}; }
                                 } else {
                                   S.__probe = {};
                                 }
                                 let hit = false;
-                                try { hit = !!fn(S); } catch (_) { hit = false; }
+                                try { hit = !!fn(S, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined); } catch (_) { hit = false; }
                                 const curSig = safeSnap(S.__probe && Object.keys(S.__probe).length ? S.__probe : S);
                                 if (hit) {
                                   let endP = null;
@@ -1047,6 +1168,17 @@ async def execute_scenario(
                         su_ev["prev_probe"] = r["prev_probe"]
                     if (r or {}).get("reached") and (r or {}).get("end_probe") is not None:
                         su_ev["end_probe"] = r["end_probe"]
+                    if burst_on_hit and (r or {}).get("reached") and shot_idx < 14:
+                        await _do_shot(page, f"{lbl}-hit")
+                        burst_post_frames = min(max(1, _safe_int(st.get("burst_every"), 3)), 15)
+                        burst_post_cnt = min(max(1, _safe_int(st.get("burst_count"), 2)), 3)
+                        for bi in range(burst_post_cnt):
+                            if shot_idx >= 14:
+                                break
+                            await page.evaluate(f"window.__step({burst_post_frames})")
+                            frame += burst_post_frames
+                            await _do_shot(page, f"{lbl}-post{bi + 1}")
+                        su_ev["burst_on_hit_shots"] = True
                     events.append(su_ev)
 
                 elif op == "steer":
@@ -1204,6 +1336,117 @@ async def execute_scenario(
                         }
                     )
 
+                elif op == "sample_60hz":
+                    ks = expand_keys(st.get("keys") or [])[:6]
+                    total_f = min(max(4, _safe_int(st.get("frames"), 90)), 600)
+                    every = min(max(1, _safe_int(st.get("every"), 2)), 30)
+                    pressed = []
+                    for k in ks:
+                        if k not in held:
+                            await page.keyboard.down(k)
+                            pressed.append(k)
+                    try:
+                        tr = await page.evaluate(
+                            """([inspectCode, totalFrames, everyN, baseFrame]) => {
+                              const flattenNums = (obj, prefix, out, depth) => {
+                                if (depth > 3 || obj === null || obj === undefined) return;
+                                if (typeof obj === 'number' && Number.isFinite(obj)) {
+                                  out[prefix] = Math.round(obj * 10000) / 10000;
+                                  return;
+                                }
+                                if (typeof obj === 'object' && !Array.isArray(obj)) {
+                                  const ks = Object.keys(obj).slice(0, 24);
+                                  for (const k of ks) {
+                                    flattenNums(obj[k], prefix ? (prefix + '.' + k) : k, out, depth + 1);
+                                  }
+                                }
+                              };
+                              const readSnap = () => {
+                                const nums = {};
+                                const st = window.__arena_state || {};
+                                flattenNums(st, 'S', nums, 0);
+                                if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                  try {
+                                    const pr = window.__eval_bridge('(' + inspectCode + ')');
+                                    flattenNums(pr, 'P', nums, 0);
+                                  } catch (_) {}
+                                }
+                                return nums;
+                              };
+                              const stats = {};
+                              const prev = {};
+                              const samples = [];
+                              let done = 0;
+                              const recSample = (f) => {
+                                const cur = readSnap();
+                                samples.push({f, v: cur});
+                                for (const [k, val] of Object.entries(cur)) {
+                                  if (!stats[k]) {
+                                    stats[k] = {first: val, last: val, min: val, max: val, max_step_delta: 0, changes: 0};
+                                  } else {
+                                    const s = stats[k];
+                                    const dv = Math.abs(val - prev[k]);
+                                    if (dv > 1e-6) s.changes++;
+                                    if (dv > s.max_step_delta) s.max_step_delta = Math.round(dv * 10000) / 10000;
+                                    if (val < s.min) s.min = val;
+                                    if (val > s.max) s.max = val;
+                                    s.last = val;
+                                  }
+                                  prev[k] = val;
+                                }
+                              };
+                              recSample(baseFrame);
+                              while (done < totalFrames) {
+                                const c = Math.min(everyN, totalFrames - done);
+                                window.__step(c);
+                                done += c;
+                                recSample(baseFrame + done);
+                              }
+                              // Keep only fields that actually changed (plus top 16 static if none)
+                              const changedStats = {};
+                              const allKeys = Object.keys(stats);
+                              for (const k of allKeys) {
+                                if (stats[k].changes > 0) changedStats[k] = stats[k];
+                              }
+                              const finalStats = Object.keys(changedStats).length ? changedStats : Object.fromEntries(allKeys.slice(0, 16).map(k => [k, stats[k]]));
+                              // Strided keyframes (up to 6) restricted to tracked keys
+                              const trackKeys = Object.keys(finalStats).slice(0, 20);
+                              const kf = [];
+                              const nS = samples.length;
+                              const pick = nS <= 6 ? samples.map((_, i) => i) : [0, Math.round(nS*0.2), Math.round(nS*0.4), Math.round(nS*0.6), Math.round(nS*0.8), nS - 1];
+                              for (const idx of [...new Set(pick)]) {
+                                const row = {f: samples[idx].f};
+                                for (const tk of trackKeys) {
+                                  if (samples[idx].v[tk] !== undefined) row[tk] = samples[idx].v[tk];
+                                }
+                                kf.push(row);
+                              }
+                              return {done, samples_count: nS, numeric_stats: finalStats, keyframes: kf};
+                            }""",
+                            [valid_inspect, total_f, every, frame],
+                        )
+                    finally:
+                        for k in reversed(pressed):
+                            try:
+                                await page.keyboard.up(k)
+                            except Exception:
+                                pass
+                    done_f = int((tr or {}).get("done") or 0)
+                    frame += done_f
+                    events.append(
+                        {
+                            "frame": frame,
+                            "op": "sample_60hz",
+                            "label": lbl,
+                            "keys": ks,
+                            "frames": done_f,
+                            "every": every,
+                            "samples_count": int((tr or {}).get("samples_count") or 0),
+                            "numeric_stats": (tr or {}).get("numeric_stats") or {},
+                            "keyframes": (tr or {}).get("keyframes") or [],
+                        }
+                    )
+
                 elif op == "reload":
                     for k in list(held):
                         try:
@@ -1211,11 +1454,59 @@ async def execute_scenario(
                         except Exception:
                             pass
                     held.clear()
+                    storage_before = await page.evaluate(
+                        "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
+                    )
                     await page.goto(url, wait_until="load", timeout=30000)
                     await settle(page)
                     await page.evaluate("window.__step(20)")
                     frame += 20
-                    events.append({"frame": frame, "op": "reload", "label": lbl})
+                    storage_after = await page.evaluate(
+                        "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
+                    )
+                    events.append(
+                        {
+                            "frame": frame,
+                            "op": "reload",
+                            "label": lbl,
+                            **({"storage_before": storage_before} if storage_before else {}),
+                            **({"storage_after": storage_after} if storage_after else {}),
+                        }
+                    )
+
+                elif op == "replay_compare":
+                    sub_steps = st.get("steps") or []
+                    if not sub_steps:
+                        errors.append(f"replay_compare({lbl}): empty steps")
+                    else:
+                        sub_runs: list[dict[str, Any]] = []
+                        for r_idx in (1, 2):
+                            sub_sc = {"id": f"{sid}_{_safe(lbl)}_r{r_idx}", "description": f"replay {r_idx}", "atom_ids": [], "steps": sub_steps}
+                            sub_pk = await execute_scenario(pool, patched_html, entry_path, inspect_js, sub_sc, out_dir / "_replay_tmp")
+                            last_insp = next((ev for ev in reversed(sub_pk.get("events") or []) if ev.get("op") == "inspect"), None)
+                            sub_runs.append(
+                                {
+                                    "probe": (last_insp or {}).get("probe"),
+                                    "arena_state": (last_insp or {}).get("arena_state"),
+                                    "errors": sub_pk.get("errors") or [],
+                                }
+                            )
+                        a_fin = _compact_json_obj({"probe": sub_runs[0]["probe"], "arena_state": sub_runs[0]["arena_state"]})
+                        b_fin = _compact_json_obj({"probe": sub_runs[1]["probe"], "arena_state": sub_runs[1]["arena_state"]})
+                        rc_diff = _json_diff(a_fin, b_fin)
+                        identical = (rc_diff == {} or rc_diff is None) and not sub_runs[0]["errors"] and not sub_runs[1]["errors"]
+                        events.append(
+                            {
+                                "frame": frame,
+                                "op": "replay_compare",
+                                "label": lbl,
+                                "steps_count": len(sub_steps),
+                                "identical": bool(identical),
+                                "diff": rc_diff,
+                                "run_a_final": a_fin,
+                                "run_b_final": b_fin,
+                            }
+                        )
 
                 elif op == "blur_focus":
                     await page.evaluate("() => { window.dispatchEvent(new Event('blur')); }")
@@ -1244,11 +1535,21 @@ async def execute_scenario(
         "elapsed_s": round(time.monotonic() - t0, 2),
         "events": events,
         "shots": shots,
+        "screenshots_skipped": screenshots_skipped,
         "source_snippets": src_snippets,
         "errors": errors,
+        "evaluator_sha256": LOADED_EVALUATOR_SHA256,
     }
-    (s_dir / "evidence_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(s_dir / "evidence_pack.json", pack)
     return pack
+
+
+def _has_fatal_scenario_error(pack: dict[str, Any]) -> str | None:
+    for err in pack.get("errors") or []:
+        s = str(err or "")
+        if "scenario_exception:" in s or "probe_mutation_detected:" in s:
+            return s[:200]
+    return None
 
 
 async def judge_scenario_atoms(
@@ -1257,12 +1558,27 @@ async def judge_scenario_atoms(
     call_llm: LLMCallable,
     *,
     judge_effort: str = "xhigh",
+    allowed_shot_dir: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run independent high-effort dual judge (+ selective 3rd tie-break for PASS only)
-    in parallel <=6-atom sub-batches using lossless diff-formatted timelines."""
+    in parallel <=6-atom sub-batches using bounded diff-formatted timelines with host fail-closed gates."""
     target_aids = [aid for aid in (pack.get("atom_ids") or []) if aid in atoms_map]
     if not target_aids:
         return {}
+
+    fatal_err = _has_fatal_scenario_error(pack)
+    if fatal_err is not None:
+        return {
+            aid: {
+                "scenario_id": pack.get("scenario_id"),
+                "status": "UNKNOWN",
+                "reason": "scenario_execution_error",
+                "reasoning": f"host fail-closed gate: {fatal_err}",
+                "slots": [],
+                "agreed": False,
+            }
+            for aid in target_aids
+        }
 
     timeline_txt = format_scenario_timeline_for_judge(pack)
 
@@ -1274,7 +1590,7 @@ async def judge_scenario_atoms(
             src_lines.append(f"pattern={sn.get('pattern')}: " + " ; ".join(flat))
     src_txt = "\n".join(src_lines)[:3500]
 
-    selected_shots = select_strided_shots(pack.get("shots") or [], limit=8)
+    selected_shots = select_strided_shots(pack.get("shots") or [], limit=8, allowed_dir=allowed_shot_dir)
     shot_paths = [Path(s["path"]) for s in selected_shots]
     shot_manifest = ", ".join(f"{s['file']}(f={s['frame']}, {s['label']})" for s in selected_shots)
 
@@ -1374,16 +1690,35 @@ async def judge_scenario_atoms(
         tie_map = await _slot(3, need_tie) if need_tie else {}
         sub_results: dict[str, dict[str, Any]] = {}
         for aid in sub_aids:
+            if atoms_map[aid].get("has_visual") and not use_imgs:
+                sub_results[aid] = {
+                    "scenario_id": pack["scenario_id"],
+                    "status": "UNKNOWN",
+                    "reason": "missing_visual_evidence",
+                    "reasoning": "host fail-closed gate: visual atom requires valid screenshots",
+                    "slots": [s1_map[aid], s2_map[aid]],
+                    "agreed": False,
+                }
+                continue
             slots = [s1_map[aid], s2_map[aid]]
             psts = [s["status"] for s in slots]
             if psts[0] == psts[1] and psts[0] in {"PASS", "FAIL"}:
                 confs = [_norm_conf(s.get("confidence")) for s in slots]
                 all_pv = all(s.get("precondition_verified") is True for s in slots)
-                if all(c == "low" for c in confs):
+                all_ev = all(bool(str(s.get("reasoning") or "").strip()) for s in slots)
+                if not all(c in {"high", "medium"} for c in confs):
                     res = {
                         "status": "UNKNOWN",
-                        "reason": "low_confidence",
-                        "reasoning": "all judge slots low confidence",
+                        "reason": "low_or_missing_confidence",
+                        "reasoning": f"invalid/low confidence: {confs}",
+                        "slots": slots,
+                        "agreed": False,
+                    }
+                elif not all_ev:
+                    res = {
+                        "status": "UNKNOWN",
+                        "reason": "missing_judge_evidence",
+                        "reasoning": "decisive verdict requires non-empty evidence",
                         "slots": slots,
                         "agreed": False,
                     }
@@ -1462,7 +1797,7 @@ async def judge_scenario_atoms(
 
 
 def merge_scenario_verdicts(per_sc_verdicts: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
-    """Merge per-scenario atom verdicts without letting a 3rd scenario overwrite a conflict."""
+    """Merge per-scenario atom verdicts; keep conflicts permanently sticky AND preserve all conflicting verdicts."""
     merged: dict[str, dict[str, Any]] = {}
     for vmap in per_sc_verdicts:
         for aid, v in vmap.items():
@@ -1470,12 +1805,25 @@ def merge_scenario_verdicts(per_sc_verdicts: list[dict[str, dict[str, Any]]]) ->
             if prev is None:
                 merged[aid] = v
             elif prev.get("reason") == "cross_scenario_conflict":
-                # Permanent fail-closed sticky conflict
+                # Permanent fail-closed sticky conflict, but keep auditing record of extra decisive votes
+                if v.get("status") in {"PASS", "FAIL"}:
+                    confs = list(prev.get("conflicting_verdicts") or [])
+                    confs.append({"scenario_id": v.get("scenario_id"), "status": v.get("status"), "reasoning": v.get("reasoning")})
+                    merged[aid] = {**prev, "conflicting_verdicts": confs}
                 continue
             elif prev["status"] == "UNKNOWN" and v["status"] in {"PASS", "FAIL"}:
                 merged[aid] = v
             elif prev["status"] in {"PASS", "FAIL"} and v["status"] in {"PASS", "FAIL"} and prev["status"] != v["status"]:
-                merged[aid] = {**v, "status": "UNKNOWN", "reason": "cross_scenario_conflict", "agreed": False}
+                merged[aid] = {
+                    **v,
+                    "status": "UNKNOWN",
+                    "reason": "cross_scenario_conflict",
+                    "agreed": False,
+                    "conflicting_verdicts": [
+                        {"scenario_id": prev.get("scenario_id"), "status": prev.get("status"), "reasoning": prev.get("reasoning")},
+                        {"scenario_id": v.get("scenario_id"), "status": v.get("status"), "reasoning": v.get("reasoning")},
+                    ],
+                }
     return merged
 
 
@@ -1492,28 +1840,54 @@ async def run_task_cartographer(
     judge_effort: str = "xhigh",
     scenario_concurrency: int = 3,
     force: bool = False,
+    original_total_atoms: int | None = None,
+    skipped_legacy_pass_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run full 3-stage Route A evaluation for one `(model_name, tid)`."""
     t0 = time.monotonic()
     entry_str = (atoms[0].get("models") or {}).get(model_name)
     assert entry_str and Path(entry_str).is_file(), f"Missing entry HTML for {model_name} {tid}"
     entry_path = Path(entry_str)
-    task_dir = out_root / model_name / tid
+    source_sha256 = _file_sha256(entry_path)
+    atoms_sha256 = hashlib.sha256(
+        json.dumps(sorted(it["atom_id"] for it in atoms), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    provenance = {
+        "evaluator_sha256": LOADED_EVALUATOR_SHA256,
+        "source_sha256": source_sha256,
+        "atoms_sha256": atoms_sha256,
+        "judge_model": getattr(call_llm, "_judge_model", None),
+        "step1_effort": step1_effort,
+        "cartographer_effort": cartographer_effort,
+        "repair_effort": repair_effort,
+        "judge_effort": judge_effort,
+    }
+    task_dir = out_root / _safe(model_name) / _safe(tid)
     task_dir.mkdir(parents=True, exist_ok=True)
     summary_file = task_dir / "summary.json"
     if summary_file.is_file() and not force:
         existing = json.loads(summary_file.read_text(encoding="utf-8"))
-        print(f"[SKIP {model_name} {tid}] Already completed: {existing.get('status_counts')}", flush=True)
-        return existing
+        ex_prov = existing.get("provenance") or {}
+        if (
+            ex_prov.get("source_sha256") == source_sha256
+            and ex_prov.get("evaluator_sha256") == LOADED_EVALUATOR_SHA256
+            and ex_prov.get("atoms_sha256") == atoms_sha256
+        ):
+            print(f"[SKIP {model_name} {tid}] Already completed (provenance match): {existing.get('status_counts')}", flush=True)
+            return existing
 
     atoms_map = {it["atom_id"]: it for it in atoms}
     clean_src = _prepare_clean_source(entry_path)
 
     plan_file = task_dir / "cartographer_plan.json"
+    plan: dict[str, Any] | None = None
     if plan_file.is_file() and not force:
-        plan = json.loads(plan_file.read_text(encoding="utf-8"))
-        print(f"[CARTOGRAPHER {model_name} {tid}] Loaded cached plan ({len(plan.get('scenarios') or [])} scenarios)", flush=True)
-    else:
+        cand_plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        p_prov = cand_plan.get("provenance") or {}
+        if p_prov.get("source_sha256") == source_sha256 and p_prov.get("atoms_sha256") == atoms_sha256:
+            plan = cand_plan
+            print(f"[CARTOGRAPHER {model_name} {tid}] Loaded cached plan ({len(plan.get('scenarios') or [])} scenarios)", flush=True)
+    if plan is None:
         print(f"[CARTOGRAPHER {model_name} {tid}] Step 1/2: Reverse-engineering inspect_js from {len(clean_src)} chars...", flush=True)
         bp, bp_usage = await call_llm(
             INSPECT_SYSTEM,
@@ -1549,7 +1923,7 @@ async def run_task_cartographer(
             flush=True,
         )
 
-        batches = batch_atoms_by_parent(atoms, max_batch_size=18)
+        batches = batch_atoms_by_parent(atoms, max_batch_size=6)
 
         async def _plan_batch(b_tag: str, b_atoms: list[dict[str, Any]], total_b: int) -> list[dict[str, Any]]:
             b_txt = "\n".join(
@@ -1587,7 +1961,7 @@ async def run_task_cartographer(
         covered_ids = {aid for sc in all_scenarios for aid in (sc.get("atom_ids") or [])}
         uncovered = [it for it in atoms if it["atom_id"] not in covered_ids]
         if uncovered:
-            gap_batches = batch_atoms_by_parent(uncovered, max_batch_size=18)
+            gap_batches = batch_atoms_by_parent(uncovered, max_batch_size=6)
             print(
                 f"[CARTOGRAPHER {model_name} {tid}] Coverage-gap pass for {len(uncovered)} uncovered atoms "
                 f"across {len(gap_batches)} batch(es)...",
@@ -1599,13 +1973,14 @@ async def run_task_cartographer(
             all_scenarios.extend(sc for sub in gap_scs for sc in sub)
 
         plan = {
+            "provenance": provenance,
             "game_summary": g_summary,
             "control_paradigm": control_paradigm,
             "boot_steps": boot_steps,
             "readonly_inspect_js": r_inspect,
             "scenarios": all_scenarios,
         }
-        plan_file.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_json(plan_file, plan)
         print(
             f"[CARTOGRAPHER {model_name} {tid}] Generated {len(all_scenarios)} scenarios across {len(batches)} batches "
             f"in {time.monotonic()-t0:.1f}s",
@@ -1761,7 +2136,18 @@ async def run_task_cartographer(
     )
 
     per_sc_verdicts = list(
-        await asyncio.gather(*(judge_scenario_atoms(pk, atoms_map, call_llm, judge_effort=judge_effort) for pk in packs))
+        await asyncio.gather(
+            *(
+                judge_scenario_atoms(
+                    pk,
+                    atoms_map,
+                    call_llm,
+                    judge_effort=judge_effort,
+                    allowed_shot_dir=task_dir / "scenarios" / _safe(pk.get("scenario_id") or "S00") / "shots",
+                )
+                for pk in packs
+            )
+        )
     )
     merged = merge_scenario_verdicts(per_sc_verdicts)
 
@@ -1778,7 +2164,6 @@ async def run_task_cartographer(
         final_cnt[v["status"]] += 1
         safe_aid = _safe(aid)
         rf = task_dir / "atoms" / safe_aid / "result.json"
-        rf.parent.mkdir(parents=True, exist_ok=True)
         rec = {
             "task_id": tid,
             "model": model_name,
@@ -1787,25 +2172,32 @@ async def run_task_cartographer(
             "bucket": it["bucket"],
             "check": (it["atom"].get("check") or it["atom"].get("text") or "").strip(),
             "route_a_v1": True,
-            "route_a_version": "v4",
+            "route_a_version": "v5",
+            "provenance": provenance,
             **v,
         }
-        rf.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_json(rf, rec)
 
     wall = round(time.monotonic() - t0, 1)
     dec = final_cnt["PASS"] + final_cnt["FAIL"]
+    orig_total = int(original_total_atoms) if original_total_atoms is not None else len(atoms)
+    skipped_ids = list(skipped_legacy_pass_ids or [])
     summary = {
         "task_id": tid,
         "model": model_name,
-        "route_a_version": "v4",
-        "total_atoms": len(atoms),
+        "route_a_version": "v5",
+        "provenance": provenance,
+        "total_atoms": orig_total,
+        "evaluated_atoms": len(atoms),
+        "skipped_legacy_pass_count": len(skipped_ids),
+        "skipped_legacy_pass_ids": skipped_ids,
         "scenarios": len(packs),
         "wall_seconds": wall,
         "status_counts": dict(final_cnt),
         "decided_pct": round(dec / max(1, len(atoms)) * 100, 1),
         "unknown_pct": round(final_cnt["UNKNOWN"] / max(1, len(atoms)) * 100, 1),
     }
-    summary_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(summary_file, summary)
     print(
         f"=== ROUTE-A DONE {model_name} {tid}: {len(atoms)} atoms in {wall}s | "
         f"P={final_cnt['PASS']} F={final_cnt['FAIL']} U={final_cnt['UNKNOWN']} | "

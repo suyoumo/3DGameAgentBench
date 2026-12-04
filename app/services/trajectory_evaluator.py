@@ -30,6 +30,7 @@ def evaluator_files():
         "scripts/hardbench_results.py",
         "scripts/prepare_hardbench_v5.py",
         "scripts/run_folder_trajectory.py",
+        "scripts/run_route_a_cartographer.py",
         "scripts/run_scene_job.py",
     }
     orchestration.update(path.relative_to(REPOSITORY).as_posix()
