@@ -24,6 +24,8 @@
     const gr = crypto.getRandomValues.bind(crypto);
     crypto.getRandomValues = function (a) { P.rnd_crypto++; a.forEach((_, i) => a[i] = Math.floor(rnd() * 4294967296)); return a; };
   }
+  const _realPerfNow = performance.now.bind(performance);
+  window.__arena_real_now = () => _realPerfNow();
   performance.now = function () { P.perf_now_calls++; return P.virt; };
   Date.now = function () { P.date_now_calls++; return 1700000000000 + P.virt; };
   let rafQueue = new Map(), rafId = 0, timers = [], timerId = 0;
@@ -47,5 +49,27 @@
     }
     return out;
   };
+  // Lightweight read-only WebAudio observer (never alters sound playback) so headless
+  // audio checks can verify whether oscillators/buffer sources actually started.
+  try {
+    const aLog = window.__arena_audio_log = [];
+    const pushAudio = (ev) => {
+      if (aLog.length >= 40) aLog.shift();
+      aLog.push({frame: P.steps, virt_ms: Math.round(P.virt), ...ev});
+    };
+    if (window.AudioScheduledSourceNode && AudioScheduledSourceNode.prototype && AudioScheduledSourceNode.prototype.start) {
+      const _origStart = AudioScheduledSourceNode.prototype.start;
+      AudioScheduledSourceNode.prototype.start = function (...args) {
+        try {
+          pushAudio({
+            node: this.constructor ? this.constructor.name : 'AudioSource',
+            type: typeof this.type === 'string' ? this.type : undefined,
+            freq: (this.frequency && typeof this.frequency.value === 'number') ? Math.round(this.frequency.value * 10) / 10 : undefined,
+          });
+        } catch (_) {}
+        return _origStart.apply(this, args);
+      };
+    }
+  } catch (_) {}
 })();
 })();

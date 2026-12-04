@@ -68,8 +68,8 @@ def test_dual_judge_visual_batch_consensus_arbitration_and_unknown_guard(tmp_pat
             }
         # 3rd tie-break call should only be asked for A2
         text = prompt["messages"][0]["content"]
-        assert "atom_id=A2" in text
-        assert "atom_id=A1" not in text
+        assert '"A2"' in text
+        assert '"A1"' not in text
         return {
             "results": {
                 "A2": {"answer": "yes", "what_is_visible": "confirmed", "missing": "", "confidence": "high"},
@@ -145,3 +145,84 @@ def test_dynamic_concurrency_gate_tracks_limits_file(tmp_path: Path):
         return peak
 
     assert asyncio.run(_run()) <= 2
+
+
+def test_stepped_clock_exposes_real_wall_now_and_step_until_checks_it():
+    from app.services.lean_assertion import agent_loop
+
+    clock_js = (Path(agent_loop.__file__).parent / "stepped_clock.js").read_text(encoding="utf-8")
+    assert "window.__arena_real_now" in clock_js
+    assert "_realPerfNow" in clock_js
+
+    src = Path(agent_loop.__file__).read_text(encoding="utf-8")
+    assert "window.__arena_real_now" in src
+    assert "timed_out: true" in src
+    assert "steer_wall_cap" in src
+
+
+def test_closure_vars_and_arrow_transition_functions_extracted():
+    from app.services.lean_assertion.agent_loop import (
+        _extract_closure_vars,
+        _inject_closure_bridge_html,
+    )
+
+    sample_html = (
+        "<html><body><script>(function(){\n"
+        "const G = { phase: 'title', score: 0 };\n"
+        "let playerState = { hp: 100 };\n"
+        "const startMatch = (round) => { G.phase = 'play'; };\n"
+        "function triggerBossWave() {}\n"
+        "})();</script></body></html>"
+    )
+    patched, fns = _inject_closure_bridge_html(sample_html)
+    assert "window.__eval_bridge" in patched
+    assert "startMatch" in fns
+    assert "triggerBossWave" in fns
+    cvars = _extract_closure_vars(sample_html)
+    assert "G" in cvars
+    assert "playerState" in cvars
+
+
+def test_probe_js_readonly_guard_and_read_function_source(tmp_path: Path):
+    from app.services.lean_assertion.agent_loop import (
+        _check_probe_js_readonly,
+        read_function_source,
+        trigger_is_required,
+    )
+
+    assert _check_probe_js_readonly("({x: player.x, count: LOOT.filter(l => !l.taken).length})") is None
+    assert _check_probe_js_readonly("player.x === 0 && score >= 10") is None
+    # Read-only access to window.__arena_state, local const/destructuring/containers, and selectors are allowed
+    assert _check_probe_js_readonly("(() => { const s = window.__arena_state; return {s, px: player.x}; })()") is None
+    assert _check_probe_js_readonly("(() => { const out = {}; const {x} = player; out['x'] = x; return out; })()") is None
+    assert _check_probe_js_readonly("document.querySelector('[aria-pressed=\"true\"]') !== null") is None
+    assert _check_probe_js_readonly("window.__arena_state.score = 999") is not None
+    assert _check_probe_js_readonly("player.x = 5") is not None
+    assert _check_probe_js_readonly("document.body.innerHTML") is not None
+
+    # Passive observation 'do' must not trigger boot_trigger_blocked
+    assert trigger_is_required({"contract": {"input_or_trigger": "观察标题页实际渲染"}}) is False
+    assert trigger_is_required({"contract": {"input_or_trigger": "按 Enter 开始游戏"}}) is True
+
+    # Strict-mode steer must not include forbidden 'eval' parameter name
+    src = Path(__import__("app.services.lean_assertion.agent_loop", fromlist=["agent_loop"]).__file__).read_text(encoding="utf-8")
+    assert "'Function', 'eval'" not in src
+
+    html = tmp_path / "index.html"
+    html.write_text(
+        "<script>\n"
+        "const LOOT = [{name: 'vase', value: 40, weight: 1}];\n"
+        "function calcSpeed(w) {\n"
+        "  return 4 * (1 - 0.15 * w);\n"
+        "}\n"
+        "</script>\n",
+        encoding="utf-8",
+    )
+    fn_res = read_function_source(html, "calcSpeed")
+    assert fn_res["start_line"] == 3
+    assert any("0.15" in ln for ln in fn_res["lines"])
+    const_res = read_function_source(html, "LOOT")
+    assert any("vase" in ln for ln in const_res["lines"])
+
+
+

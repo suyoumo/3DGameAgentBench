@@ -708,7 +708,23 @@ def trigger_is_required(atom: dict | None) -> bool:
     text = str(contract.get("input_or_trigger") or (atom or {}).get("input_or_trigger") or "").strip()
     if not text:
         return False
-    return text.lower() not in {"无", "none", "n/a", "na", "-", "无需输入", "无输入"}
+    low = text.lower()
+    if low in {"无", "none", "n/a", "na", "-", "无需输入", "无输入"}:
+        return False
+    # Pure passive observation instructions ("观察标题页/查看初始界面/observe boot screen") with no
+    # input action words do NOT require a gameplay trigger before a Turn-0 boot screenshot is valid.
+    has_action = bool(re.search(
+        r"(?:按|点击|长按|松开|移动|转向|拖拽|滑动|发射|射击|跳跃|冲刺|拾取|交互|触发|重启|切换|输入|进入|开始|"
+        r"\b(?:press|click|hold|release|move|turn|drag|scroll|shoot|fire|jump|dash|pick|interact|trigger|restart|switch|enter|start|key|mouse)\b)",
+        low,
+    ))
+    is_passive_obs = bool(re.search(
+        r"(?:观察|查看|检查|核对|确认|审视|\b(?:observe|inspect|check|verify|look\s+at|view)\b)",
+        low,
+    ))
+    if is_passive_obs and not has_action:
+        return False
+    return True
 
 
 def assert_status(*, evaluation, absent, vacuity, trigger_required, fields, expr,
@@ -1191,9 +1207,10 @@ _STEER_FORBIDDEN_RE = re.compile(
 )
 _MOTION_ZH_TOKENS = (
     "飘动", "漂移", "卷曲", "摇晃", "摆动", "动画", "切换", "对比", "连续", "静止", "冻结",
+    "侧倾", "倾斜", "水花", "上升", "收缩", "步态", "呼吸", "消失", "破碎", "高涨", "移动", "闪烁", "后坐", "火花",
 )
 _MOTION_EN_RE = re.compile(
-    r"\b(?:animation|animated|flutter(?:ing)?|drift(?:ing)?|sway(?:ing)?|rocking|motion|switching|freeze|frozen|compare|comparison)\b",
+    r"\b(?:animation|animated|flutter(?:ing)?|drift(?:ing)?|sway(?:ing)?|rocking|motion|switching|freeze|frozen|compare|comparison|bank(?:ing)?|tilt(?:ing)?|splash|swell(?:ing)?|breath(?:ing)?|shatter|vanish|flicker|recoil|spark)\b",
     re.I,
 )
 
@@ -1206,6 +1223,7 @@ def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
     from html.parser import HTMLParser
 
     fns = re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", html_text)
+    fns += re.findall(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>", html_text)
     transition_fns = [
         f for f in dict.fromkeys(fns)
         if any(
@@ -1214,9 +1232,11 @@ def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
                 "cerem", "night", "day", "siege", "stage", "level", "convoy", "test",
                 "result", "end", "win", "phase", "start", "finish", "skip", "boss",
                 "wave", "round", "match", "over", "gala", "relay", "storm", "mode", "diary", "page",
+                "spawn", "trigger", "enter", "open", "reset", "advance", "next", "score", "damage",
+                "stamina", "serve", "goal", "catch", "alarm", "victory", "lose", "fail", "complete",
             )
         )
-    ][:35]
+    ][:40]
 
     # Map line/col offsets to string indices so HTMLParser spans map back to html_text cleanly.
     line_starts = [0]
@@ -1299,9 +1319,181 @@ def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
     return html_text[:ins_at] + bridge_stmt + html_text[ins_at:], transition_fns
 
 
+def _extract_game_control_map(html_text: str) -> dict:
+    """Static zero-cost Turn-0 control & closure map so sibling chunks of the same game
+    do not spend 3+ turns re-grepping index.html for key bindings and function signatures."""
+    text = html_text or ""
+    # Key codes / keys referenced in keydown handlers
+    key_codes = list(dict.fromkeys(re.findall(r"['\"](Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Space|Enter|Escape|Shift(?:Left|Right)?|Tab)['\"]", text)))[:24]
+    # Compact function signatures (first line only) for transition/gameplay functions
+    fn_sigs: list[str] = []
+    seen_fn: set[str] = set()
+    kws = (
+        "start", "reset", "init", "enter", "trigger", "alarm", "interact", "pickup", "grab",
+        "score", "win", "lose", "end", "over", "finish", "phase", "stage", "level", "round",
+        "wave", "night", "day", "boss", "mode", "spawn", "update", "move", "jump", "serve",
+        "kick", "pass", "cross", "shoot", "hack", "seal", "exit", "escape", "catch", "collide",
+        "damage", "stamina", "replay", "cerem", "result", "publish",
+    )
+    for m in re.finditer(r"\b(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)\n]{0,70})\)", text):
+        name, params = m.group(1), m.group(2).strip()
+        if name in seen_fn:
+            continue
+        if any(k in name.lower() for k in kws):
+            seen_fn.add(name)
+            fn_sigs.append(f"{name}({params})")
+            if len(fn_sigs) >= 28:
+                break
+    # Top-level const/let object/array declarations with short preview
+    const_previews: list[str] = []
+    seen_c: set[str] = set()
+    for m in re.finditer(r"(?:^|\n)[ \t]{0,4}(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^\n]{1,90})", text):
+        name, rhs = m.group(1), m.group(2).strip()
+        if name in seen_c or len(name) < 1:
+            continue
+        low = name.lower()
+        if name in {"G", "S", "P", "GS", "LOOT", "CAMERAS", "GUARDS", "EXITS"} or any(
+            k in low for k in ("state", "game", "player", "loot", "guard", "cam", "exit", "score", "level", "stage", "wave", "match", "ball", "speed", "weight", "radius", "timer", "alarm", "stamina", "config", "cfg")
+        ):
+            seen_c.add(name)
+            const_previews.append(f"{name} = {rhs[:75]}")
+            if len(const_previews) >= 20:
+                break
+    out: dict = {}
+    if key_codes:
+        out["key_codes"] = key_codes
+    if fn_sigs:
+        out["fn_signatures"] = fn_sigs
+    if const_previews:
+        out["key_declarations"] = const_previews
+    return out
+
+
+def _extract_closure_vars(html_text: str) -> list[str]:
+    """Extract likely game-state closure variable names from inline JS so precondition_hook
+    callers do not guess `G` vs `state` vs `game` blindly (read-only static scan)."""
+    raw_vars = re.findall(
+        r"(?:^|\n)[ \t]{0,4}(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\{|\[|new\s+(?:Map|Set|THREE)|-?\d|false|true|['\"`]|null)",
+        html_text or "",
+    )
+    kws = (
+        "state", "game", "player", "match", "world", "level", "stage", "round", "wave",
+        "score", "hud", "boss", "enem", "entit", "unit", "team", "ball", "car", "ship",
+        "hero", "inv", "loot", "food", "time", "day", "night", "phase", "mode", "cfg",
+        "config", "sim", "run", "exped", "mission", "quest", "camp", "guard", "alarm",
+        "stamina", "hp", "health", "ammo", "fuel", "heat", "wind", "weather", "clock",
+        "camera", "cam", "scene", "board", "grid", "map", "track", "race", "lap",
+    )
+    short_ok = {"G", "S", "P", "GS", "ST", "GM", "UI", "HUD", "AI"}
+    seen: list[str] = []
+    for name in dict.fromkeys(raw_vars):
+        low = name.lower()
+        if name in short_ok or any(k in low for k in kws):
+            seen.append(name)
+            if len(seen) >= 30:
+                break
+    return seen
+
+
 def _needs_multiframe_evidence(atom: dict) -> bool:
     check_text = (str((atom or {}).get("check") or "") + " " + str((atom or {}).get("expect") or ""))
     return any(tok in check_text for tok in _MOTION_ZH_TOKENS) or bool(_MOTION_EN_RE.search(check_text))
+
+
+def _check_probe_js_readonly(js_code: str) -> str | None:
+    """Reject probe_js expressions that attempt to mutate game/DOM state.
+    probe_js is strictly for read-only inspection of internal closure variables,
+    window.__arena_state, 3D scene/collider geometry, or entity lists via window.__eval_bridge."""
+    s = (js_code or "").strip()
+    if not s:
+        return "probe_js requires a non-empty JS expression"
+    # Strip string and regex literals first so selectors like `[aria-pressed="true"]`
+    # or regexes like `/foo*=/` do not trigger false mutation rejections.
+    s_no_str = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", '""', s)
+    s_clean = re.sub(r"/(?:\\.|[^/\\\n])+/[gimsuy]*", "//", s_no_str)
+    low = s_clean.lower()
+    forbidden = (
+        "innerhtml", "outerhtml", "appendchild", "removechild", "createelement",
+        "setattribute", "localstorage", "sessionstorage", "fetch(", "xmlhttprequest",
+        "dispatchevent", ".pop(", ".splice(", ".shift(", ".unshift(", "delete ",
+        "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "??=",
+    )
+    for tok in forbidden:
+        if tok in low:
+            return f"probe_js must be read-only (forbidden token {tok!r})"
+    if re.search(r"__arena_state\s*=(?!=)|object\.assign\s*\(\s*(?:window\.)?__arena_state", low):
+        return "probe_js cannot mutate window.__arena_state (read-only access is allowed)"
+    # Collect local container variables created inside this read-only IIFE (`const out = {}` / `[]`),
+    # so read-only collection loops (`out[k] = ...`) are permitted while external mutations remain blocked.
+    local_containers = set(
+        re.findall(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\{\s*\}|\[\s*\])", s_clean)
+    )
+    # Strip local variable / destructuring declarations (`const x = ...`, `const {a, b} = ...`,
+    # `const [x] = ...`, and comma-separated `const p = a, v = b;`)
+    stripped = re.sub(
+        r"\b(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{[^}]*\}|\[[^\]]*\])\s*=(?![=>])",
+        "",
+        s_clean,
+    )
+    # Also allow subsequent comma-separated declarators inside a `const/let/var` statement
+    # (e.g. `const p = s.mount.position, v = s.mount.velocity;`) when preceded by a comma + simple identifier
+    # and the source actually has a `const`/`let`/`var` declaration.
+    if re.search(r"\b(?:const|let|var)\b", s_clean):
+        stripped = re.sub(
+            r",\s*[A-Za-z_$][\w$]*\s*=(?![=>])",
+            ", ",
+            stripped,
+        )
+    # Allow property/index writes strictly on locally-created empty containers (`out[k] =` or `out.k =`)
+    for cname in local_containers:
+        stripped = re.sub(
+            rf"\b{re.escape(cname)}(?:\s*\[[^\]]+\]|\s*\.[A-Za-z_$][\w$]*)\s*=(?![=>])",
+            "",
+            stripped,
+        )
+    if re.search(r"(?<![=!<>])=(?![=>])", stripped):
+        return "probe_js must be read-only (mutating assignments `=` are forbidden; use precondition_hook for precondition setup)"
+    return None
+
+
+def read_function_source(entry_path, name: str, *, max_lines: int = 80) -> dict:
+    """Host read of a named function/const definition from the artifact's own bytes."""
+    from pathlib import Path as _Path
+
+    target = re.sub(r"[^A-Za-z0-9_$]", "", str(name or "").strip())
+    if not target:
+        return {"error": "read_function requires a valid JS identifier `name`"}
+    path = _Path(entry_path)
+    try:
+        lines = path.read_bytes().decode("utf-8", errors="replace").splitlines()
+    except Exception as error:  # noqa: BLE001
+        return {"error": f"{type(error).__name__}: {error}"[:200]}
+    pat = re.compile(
+        rf"\b(?:async\s+)?function\s+{re.escape(target)}\s*\("
+        rf"|\b(?:const|let|var)\s+{re.escape(target)}\s*="
+    )
+    for idx, line in enumerate(lines):
+        if not pat.search(line):
+            continue
+        # Brace-balance forward up to max_lines
+        out: list[str] = []
+        depth = 0
+        opened = False
+        for j in range(idx, min(len(lines), idx + max_lines)):
+            ln = lines[j]
+            out.append(f"{j + 1}: {ln[:260]}")
+            for ch in ln:
+                if ch == "{":
+                    depth += 1
+                    opened = True
+                elif ch == "}":
+                    depth -= 1
+            if opened and depth <= 0:
+                break
+            if not opened and ";" in ln and j > idx:
+                break
+        return {"file": path.name, "name": target, "start_line": idx + 1, "lines": out}
+    return {"file": path.name, "name": target, "found": False, "note": f"no definition found for {target!r}"}
 
 
 def _check_steer_control_js(control_js: str) -> str | None:
@@ -1335,6 +1527,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         _os_env.environ.get("ARENA_ALLOW_PRECONDITION_HOOK", "").strip().lower() in {"1", "true", "yes", "on"}
     )
     hook_uses = 0
+    hook_attempts = 0
     hook_nudge_sent = False
     _FORBIDDEN_HOOK_PATTERNS = (
         "innerhtml", "outerhtml", "textcontent", "innertext", "createelement",
@@ -1342,26 +1535,38 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
         "canvas", "getcontext", "fillrect", "drawimage", "fetch(", "localstorage",
     )
     HOOK_SYSTEM_ADDENDUM = (
-        "\n\n=== OPTIONAL PRECONDITION HOOK (ENABLED FOR LATE-GAME / DEEP PRECONDITIONS ONLY) ===\n"
-        "If a requirement tests a deep late-game / post-match / multi-night / multi-stage state "
-        "(e.g. Night 7, Boss phase, Level 3 convoy, 7-page results board, post-match ceremony) that "
-        "normal opening play cannot reach within a few turns, DO NOT waste 5 turns grepping! "
-        "Check `closure_functions` in Turn-0 preflight, do at most ONE `source` query to inspect "
-        "its signature (e.g. `function startNight|function startCeremony`), and IMMEDIATELY call "
-        "`precondition_hook` by Turn 2-3! The host injects an in-memory closure bridge "
-        "`window.__eval_bridge(code)` directly INSIDE the game's own script scope (without modifying "
-        "the HTML on disk or altering rendering/physics/scoring), so your `js` can directly read/set "
-        "internal stage counters and invoke its OWN existing transition functions:\n"
+        "\n\n=== OPTIONAL PRECONDITION HOOK (ENABLED FOR HARD-TO-REACH PRECONDITIONS) ===\n"
+        "If a requirement tests a deep late-game / multi-stage / spatial / resource precondition "
+        "(e.g. Night 7, Boss phase, Level 3 convoy, 7-page results board, post-match ceremony, low-food/low-stamina, "
+        "or standing within 1.5m of a specific exhibit/door/NPC) that normal opening play cannot reach within 1-2 turns, "
+        "DO NOT waste turns grepping! Check `closure_vars` and `closure_functions` in Turn-0 preflight, do at most ONE "
+        "narrow `source` query to inspect exact field/signature names, and IMMEDIATELY call `precondition_hook` by Turn 2-3! "
+        "The host injects an in-memory closure bridge `window.__eval_bridge(code)` directly INSIDE the game's own script scope "
+        "(without modifying the HTML on disk or altering rendering/physics/scoring), so your `js` can read/set internal "
+        "precondition state (e.g. stage counters or player position) and invoke its OWN existing transition functions:\n"
         "  {\"tool\": \"precondition_hook\", \"js\": \"G.day = 7; G.fuel = 10; startNight();\", \"reason\": \"advance to Night 7 precondition\", \"frames\": 30, \"label\": \"night7\"}\n"
+        "  {\"tool\": \"precondition_hook\", \"js\": \"player.x = LOOT[0].x - 1.0; player.z = LOOT[0].z;\", \"reason\": \"position player within 1.5m of exhibit 0 before testing E pickup\", \"frames\": 10, \"label\": \"near_loot0\"}\n"
         "STRICT INTEGRITY RULES (enforced by host & recorded in Ledger):\n"
         "1. ALWAYS enter active gameplay FIRST (e.g. press Enter / click Start to dismiss the title "
         "overlay) BEFORE calling `precondition_hook`, otherwise the title overlay stays on top of the "
         "transitioned state!\n"
         "2. NEVER touch DOM/CSS/canvas/window.__arena_state (automatically rejected!).\n"
-        "3. NEVER fabricate or overwrite the visual/metric outcome being tested — ONLY call the "
-        "game's OWN existing transition/stage/night/ceremony/results function or set the progression "
-        "counter required to enter the precondition, then let the game's OWN rendering & logic run "
-        "for `frames` frames and verify with genuine user inputs (`keys`/`click`/`burst`/`look`)."
+        "3. NEVER fabricate or overwrite the visual/metric outcome being tested — ONLY set up the "
+        "precondition (stage/counter/position/transition function), then let the game's OWN rendering & logic run "
+        "and verify with genuine user inputs (`keys`/`click`/`hold`/`steer`/`burst`/`look`/`assert`).\n"
+        "=== READ-ONLY INTERNAL PROBE, AUDIO LOG, RELOAD & FUNCTION SOURCE ===\n"
+        "- `{\"tool\": \"probe_js\", \"expr\": \"({px: player.x, pz: player.z, loot: LOOT.map(l => ({name:l.name, x:l.x, z:l.z, w:l.weight, v:l.value, taken:l.taken}))})\"}` "
+        "reads internal closure variables, `window.__arena_state`, `window.__arena_audio_log` (records WebAudio `AudioScheduledSourceNode.start()` events with `{frame, virt_ms, node, type, freq}`), "
+        "3D positions/colliders/Box3 bounds, or entity arrays WITHOUT mutating state.\n"
+        "- `{\"tool\": \"read_function\", \"name\": \"updateMovement\"}` reads a full named function/const body from index.html into the Ledger (do NOT read the same function twice).\n"
+        "- `{\"tool\": \"act\", \"steps\": [{\"tool\": \"reload\"}, ...]}` cleanly reloads the page at frame+20 for deterministic restart/dual-run checks.\n"
+        "- NOTE: `steer` is a TOP-LEVEL tool call (never place `steer` inside `act.steps`). Keep `source`+`read_function` to <=3 calls total and execute genuine gameplay/hook actions by Turn 3-5!"
+    )
+    NO_SCREENSHOT_ADDENDUM = (
+        "\n\n=== HEADLESS STATE/GEOMETRY/AUDIO MODE (max_screenshots=0) ===\n"
+        "Screenshots are DISABLED for this run. NEVER call `look`, `screenshot`, or `burst` — they will be rejected. "
+        "Use `read`, `probe_js` (including `window.__arena_audio_log` for audio checks), `read_function`, `source`, "
+        "`precondition_hook`, `keys`, `hold`, `click`, `steer` (top-level), `step_until`, `act` (supports `reload`), and `answer`."
     )
 
     # Closure-bridge injection is defined at module level as `_inject_closure_bridge_html`.
@@ -1386,6 +1591,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     state_half_advised = False
     motion_multiframe_advised = False
     source_queries_used = 0
+    read_functions_seen: set[str] = set()
     latest_preview_path: Path | None = None
     # The pre-state the agent is driving toward, set by its own `goal` action. The host evaluates
     # it every turn, which is the closed loop this channel was missing.
@@ -1401,6 +1607,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     owns_pool = browser_pool is None
     active_pool = LeanBrowserPool(entry_path) if owns_pool else browser_pool
     closure_functions: list[str] = []
+    closure_vars: list[str] = []
+    game_control_map: dict = {}
     try:
         async with active_pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
             # The wall budget measures the agent's own work. new_context waits on the process-wide
@@ -1411,23 +1619,28 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                 deadline = time.monotonic() + float(max_wall_seconds)
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
-            if hook_enabled and entry_path.is_file():
+            if entry_path.is_file():
                 try:
-                    from urllib.parse import urlsplit as _urlsplit
                     raw_html = entry_path.read_text(encoding="utf-8", errors="ignore")
-                    patched_html, closure_functions = _inject_closure_bridge_html(raw_html)
-                    entry_url_path = _urlsplit(url).path
+                    game_control_map = _extract_game_control_map(raw_html)
+                    if hook_enabled:
+                        from urllib.parse import urlsplit as _urlsplit
+                        patched_html, closure_functions = _inject_closure_bridge_html(raw_html)
+                        closure_vars = _extract_closure_vars(raw_html)
+                        entry_url_path = _urlsplit(url).path
 
-                    async def _intercept_entry(route):
-                        req = route.request
-                        if req.resource_type == "document" and _urlsplit(req.url).path == entry_url_path:
-                            await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=patched_html)
-                        else:
-                            await route.continue_()
+                        async def _intercept_entry(route):
+                            req = route.request
+                            if req.resource_type == "document" and _urlsplit(req.url).path == entry_url_path:
+                                await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=patched_html)
+                            else:
+                                await route.continue_()
 
-                    await page.route("**/*", _intercept_entry)
+                        await page.route("**/*", _intercept_entry)
                 except Exception:  # noqa: BLE001 - fall back to unmodified page load
                     closure_functions = []
+                    closure_vars = []
+                    game_control_map = {}
             await page.goto(url, wait_until="load", timeout=30000)
             await settle(page)
             await page.evaluate("window.__step(20)")
@@ -1528,6 +1741,37 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     preflight_info["verified_reachability_hint"] = str(play_hint)[:600]
                 if hook_enabled and closure_functions:
                     preflight_info["closure_functions"] = closure_functions
+                if hook_enabled and closure_vars:
+                    preflight_info["closure_vars"] = closure_vars
+                    try:
+                        live_closure_probe = await page.evaluate(
+                            """(names) => {
+                              if (typeof window.__eval_bridge !== 'function') return {};
+                              const out = {};
+                              for (const n of names) {
+                                try {
+                                  const v = window.__eval_bridge('(typeof ' + n + ' !== "undefined" ? ' + n + ' : undefined)');
+                                  if (v === undefined) continue;
+                                  if (v === null || typeof v !== 'object') {
+                                    out[n] = typeof v === 'string' ? v.slice(0, 40) : v;
+                                  } else if (Array.isArray(v)) {
+                                    const sampleKeys = (v[0] && typeof v[0] === 'object') ? Object.keys(v[0]).slice(0, 8) : [];
+                                    out[n] = {type: 'Array', len: v.length, item_keys: sampleKeys};
+                                  } else {
+                                    out[n] = Object.keys(v).slice(0, 14);
+                                  }
+                                } catch (_) {}
+                              }
+                              return out;
+                            }""",
+                            closure_vars[:18],
+                        )
+                        if isinstance(live_closure_probe, dict) and live_closure_probe:
+                            preflight_info["live_closure_summary"] = live_closure_probe
+                    except Exception:  # noqa: BLE001
+                        pass
+                if game_control_map:
+                    preflight_info["game_control_map"] = game_control_map
                 if preflight_info:
                     last_results = [{"preflight": preflight_info}]
 
@@ -1655,7 +1899,11 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         mc_kwargs["images"] = [sp for _, sp in attached_shots]
                     if _mc_accepts_call_role:
                         mc_kwargs["call_role"] = "explorer"
-                    sys_prompt_active = AGENT_SYSTEM_PROMPT + (HOOK_SYSTEM_ADDENDUM if hook_enabled else "")
+                    sys_prompt_active = (
+                        AGENT_SYSTEM_PROMPT
+                        + (HOOK_SYSTEM_ADDENDUM if hook_enabled else "")
+                        + (NO_SCREENSHOT_ADDENDUM if int(budget.get("max_screenshots") or 0) <= 0 else "")
+                    )
                     reply = await asyncio.wait_for(
                         model_call(
                             {"system": sys_prompt_active,
@@ -2248,12 +2496,15 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                         if not expr and not before_expr:
                             last_results.append({"rejected": "step_until requires a JS `expr` (and/or `before_expr`) predicate over S"})
                         else:
-                            # Fast in-page stepping loop: runs all chunk steps + predicate checks inside
-                            # Chromium with a single IPC call per phase, so jumping 20,000+ frames to a
-                            # time/event window (e.g. right before 18:00 storm window) takes <1s instead
-                            # of dozens of seconds of Python<->Playwright round-trips.
+                            # Fast in-page stepping loop: runs chunk steps + predicate checks inside
+                            # Chromium with a single IPC call per phase, while checking real wall-clock
+                            # time (via `window.__arena_real_now`, since `performance.now`/`Date.now`
+                            # are virtualized by stepped_clock.js) every sub-chunk so heavy WebGL games
+                            # can never hang a renderer/GPU process past the wall-clock budget.
                             max_f = min(max(1, int(action.get("max_frames") or 24000)), 60000)
                             step_sz = min(max(5, int(action.get("step_size") or 120)), 600)
+                            rem_budget_s = (_budget_time_left(deadline) - 5.0) if deadline is not None else 25.0
+                            step_wall_ms = int(max(2.0, min(25.0, rem_budget_s)) * 1000)
                             capture_before = bool(action.get("capture_before", bool(before_expr)))
                             burst_after = min(max(0, int(action.get("burst_after") or 0)), 4)
                             burst_every = min(max(5, int(action.get("burst_every") or 20)), 120)
@@ -2264,23 +2515,30 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             stepped_total = 0
                             before_reached = None
                             reached = False
+                            timed_out = False
                             captured_shots = []
                             IN_PAGE_UNTIL_JS = r"""
-                            ([expr, maxFrames, stepSize]) => {
+                            ([expr, maxFrames, stepSize, maxWallMs]) => {
                               let fn;
                               try { fn = new Function('S', '"use strict"; return (' + expr + '\n);'); }
-                              catch (e) { return {ok: false, err: 'syntax: ' + String(e), stepped: 0, reached: false}; }
+                              catch (e) { return {ok: false, err: 'syntax: ' + String(e), stepped: 0, reached: false, timed_out: false}; }
+                              const realNow = (typeof window.__arena_real_now === 'function') ? window.__arena_real_now : null;
+                              const t0 = realNow ? realNow() : 0;
+                              const subStep = Math.min(Math.max(1, stepSize), 20);
                               let stepped = 0;
                               while (stepped <= maxFrames) {
                                 let hit = false;
                                 try { hit = !!fn(window.__arena_state || {}); } catch (e) { hit = false; }
-                                if (hit) return {ok: true, reached: true, stepped};
+                                if (hit) return {ok: true, reached: true, stepped, timed_out: false};
                                 if (stepped >= maxFrames) break;
-                                const chunk = Math.min(stepSize, maxFrames - stepped);
+                                if (realNow && maxWallMs > 0 && (realNow() - t0) >= maxWallMs) {
+                                  return {ok: true, reached: false, stepped, timed_out: true, elapsed_ms: Math.round(realNow() - t0)};
+                                }
+                                const chunk = Math.min(subStep, maxFrames - stepped);
                                 window.__step(chunk);
                                 stepped += chunk;
                               }
-                              return {ok: true, reached: false, stepped};
+                              return {ok: true, reached: false, stepped, timed_out: false};
                             }
                             """
                             try:
@@ -2290,11 +2548,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                         pressed.append(key)
                                 # Phase 1 (optional): jump right BEFORE the window/trigger and snap baseline
                                 if before_expr:
-                                    r1 = await page.evaluate(IN_PAGE_UNTIL_JS, [before_expr, max_f, step_sz])
+                                    r1 = await page.evaluate(IN_PAGE_UNTIL_JS, [before_expr, max_f, step_sz, step_wall_ms])
                                     st1 = int((r1 or {}).get("stepped") or 0)
                                     frame += st1
                                     stepped_total += st1
                                     before_reached = bool((r1 or {}).get("reached"))
+                                    timed_out = timed_out or bool((r1 or {}).get("timed_out"))
                                     if before_reached and capture_before and wants_visual and used["screenshots"] < budget["max_screenshots"]:
                                         bp = shot_dir / f"{used['screenshots']:02d}-{_safe(label)}-before.png"
                                         await page.screenshot(path=str(bp), type="png")
@@ -2305,14 +2564,17 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                         })
                                         captured_shots.append(be.public())
                                 # Phase 2: jump to the actual trigger/window predicate
-                                if expr:
+                                if expr and not timed_out:
                                     rem = max(1, max_f - stepped_total)
-                                    r2 = await page.evaluate(IN_PAGE_UNTIL_JS, [expr, rem, step_sz if not before_expr else min(step_sz, 30)])
+                                    rem_budget2_s = (_budget_time_left(deadline) - 5.0) if deadline is not None else 25.0
+                                    step_wall2_ms = int(max(2.0, min(25.0, rem_budget2_s)) * 1000)
+                                    r2 = await page.evaluate(IN_PAGE_UNTIL_JS, [expr, rem, step_sz if not before_expr else min(step_sz, 30), step_wall2_ms])
                                     st2 = int((r2 or {}).get("stepped") or 0)
                                     frame += st2
                                     stepped_total += st2
                                     reached = bool((r2 or {}).get("reached"))
-                                else:
+                                    timed_out = timed_out or bool((r2 or {}).get("timed_out"))
+                                elif not expr:
                                     reached = bool(before_reached)
                                 used["frames"] += min(stepped_total, 200)
                                 if reached and wants_visual and used["screenshots"] < budget["max_screenshots"]:
@@ -2352,6 +2614,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 "before_expr": before_expr[:200] if before_expr else None,
                                 "before_reached": before_reached,
                                 "reached": reached,
+                                "timed_out": timed_out,
                                 "frames_stepped": stepped_total,
                                 "keys": keys,
                             })
@@ -2359,10 +2622,16 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                 **entry.public(),
                                 "before_reached": before_reached,
                                 "reached": reached,
+                                "timed_out": timed_out,
                                 "frames_stepped": stepped_total,
                                 "captured": captured_shots,
                                 "cites": [c["id"] for c in captured_shots],
                             }
+                            if timed_out and not reached:
+                                res_row["note"] = (
+                                    f"step_until hit its wall-clock cap after {stepped_total} frames (heavy per-frame rendering). "
+                                    "Do NOT retry a huge step_until; use `steer`, active gameplay inputs, or `precondition_hook` if enabled."
+                                )
                             last_results.append(res_row)
                     elif tool == "steer":
                         control_js = str(action.get("control_js") or "").strip()
@@ -2405,12 +2674,14 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                               const m = (mem && typeof mem === 'object') ? mem : {};
                               try {
                                 // Shadow page globals so steer control_js can only inspect read-only S and mem.
+                                // Note: 'eval' is forbidden as a formal parameter name in strict mode
+                                // (and is already statically blocked by _STEER_FORBIDDEN_RE).
                                 const fn = new Function(
                                   'S', 'mem',
-                                  'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function', 'eval',
+                                  'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
                                   '"use strict";\n' + body
                                 );
-                                const out = fn(wrap(cloned, ''), m, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
+                                const out = fn(wrap(cloned, ''), m, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
                                 const missing = [...missingPaths].slice(0, 8);
                                 if (missing.length > 0) {
                                   return {ok: false, err: 'missing_paths: ' + missing.join(', '), missing_paths: missing, stop: true, keys: [], mem: m};
@@ -2455,8 +2726,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     be_payload["is_boot"] = True
                                 be = ledger.add("screenshot", frame, be_payload)
                                 captured_shots.append(be.public())
+                            steer_t0 = time.monotonic()
+                            steer_wall_cap = 35.0
                             try:
                                 while stepped_total < max_f:
+                                    if (time.monotonic() - steer_t0) >= steer_wall_cap:
+                                        break
                                     ev = await page.evaluate(STEER_EVAL_JS, [control_js, fsm_mem])
                                     if not isinstance(ev, dict) or not ev.get("ok"):
                                         steer_err = (ev or {}).get("err") or "steer_eval_failed"
@@ -2551,8 +2826,8 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                     elif tool == "precondition_hook":
                         if not hook_enabled:
                             last_results.append({"rejected": "precondition_hook is disabled for this run"})
-                        elif hook_uses >= 2:
-                            last_results.append({"rejected": "precondition_hook limit reached (max 2 per atom)"})
+                        elif hook_uses >= 2 or hook_attempts >= 4:
+                            last_results.append({"rejected": "precondition_hook limit reached (max 2 successful / 4 attempts per atom)"})
                         else:
                             js_code = str(action.get("js") or "").strip()
                             reason_txt = str(action.get("reason") or "")[:200]
@@ -2563,7 +2838,7 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             elif bad_tok is not None:
                                 last_results.append({"rejected": f"precondition_hook refused: forbidden token {bad_tok!r} (must never touch DOM/canvas/__arena_state)"})
                             else:
-                                hook_uses += 1
+                                hook_attempts += 1
                                 step_after = min(max(5, int(action.get("frames") or 30)), 300)
                                 hook_res = await page.evaluate(
                                     """(code) => {
@@ -2578,19 +2853,31 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     }""",
                                     js_code,
                                 )
+                                hook_ok = bool((hook_res or {}).get("ok"))
+                                if hook_ok:
+                                    hook_uses += 1
                                 await page.evaluate(f"window.__step({step_after})")
                                 frame += step_after
                                 used["frames"] += min(step_after, 30)
                                 entry = ledger.add("action", frame, {
                                     "precondition_hook": True,
-                                    "ok": bool((hook_res or {}).get("ok")),
+                                    "ok": hook_ok,
                                     "reason": reason_txt,
                                     "js": js_code[:400],
                                     "frames": step_after,
                                     "error": (hook_res or {}).get("err"),
                                 })
                                 out_row = {**entry.public(), **(hook_res or {})}
-                                if (hook_res or {}).get("ok") and wants_visual and used["screenshots"] < budget["max_screenshots"]:
+                                if not hook_ok:
+                                    if closure_vars:
+                                        out_row["available_closure_vars"] = closure_vars[:20]
+                                    if closure_functions:
+                                        out_row["available_closure_functions"] = closure_functions[:20]
+                                    out_row["hint"] = (
+                                        "Failed hook did NOT consume a successful hook slot. Use exact names from "
+                                        "available_closure_vars / available_closure_functions or 1 targeted `source` query."
+                                    )
+                                if hook_ok and wants_visual and used["screenshots"] < budget["max_screenshots"]:
                                     lbl = str(action.get("label") or f"hook{hook_uses}")
                                     hp = shot_dir / f"{used['screenshots']:02d}-{_safe(lbl)}.png"
                                     await page.screenshot(path=str(hp), type="png")
@@ -2601,6 +2888,18 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     })
                                     out_row["screenshot"] = he.public()
                                     latest_preview_path = None
+                                    if _needs_multiframe_evidence(atom) and used["screenshots"] < budget["max_screenshots"]:
+                                        await page.evaluate("window.__step(20)")
+                                        frame += 20
+                                        used["frames"] += 10
+                                        hp2 = shot_dir / f"{used['screenshots']:02d}-{_safe(lbl)}-t1.png"
+                                        await page.screenshot(path=str(hp2), type="png")
+                                        used["screenshots"] += 1
+                                        he2 = ledger.add("screenshot", frame, {
+                                            "path": str(hp2),
+                                            "caption": f"post-hook motion follow-up ({lbl}) at frame {frame}",
+                                        })
+                                        out_row["followup_screenshot"] = he2.public()
                                 last_results.append(out_row)
                     elif tool == "act":
                         steps = action.get("steps")
@@ -2734,11 +3033,13 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     sub_expr = str(sub.get("expr") or "").strip()
                                     if sub_expr:
                                         max_f = min(max(1, int(sub.get("max_frames") or 3600)), 36000)
-                                        step_sz = min(max(5, int(sub.get("step_size") or 60)), 300)
+                                        step_sz = min(max(5, int(sub.get("step_size") or 60)), 60)
                                         ks = expand_keys(sub.get("keys") or [])[:6]
                                         pressed_sub = []
                                         sub_reached = False
                                         sub_stepped = 0
+                                        sub_t0 = time.monotonic()
+                                        sub_wall_cap = 20.0
                                         try:
                                             for k in ks:
                                                 if k not in held:
@@ -2749,7 +3050,9 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                                 if ev.get("ok") and ev.get("truthy"):
                                                     sub_reached = True
                                                     break
-                                                chunk = min(step_sz, max_f - sub_stepped)
+                                                if (time.monotonic() - sub_t0) >= sub_wall_cap:
+                                                    break
+                                                chunk = min(step_sz, max_f - sub_stepped, 20)
                                                 await page.evaluate(f"window.__step({chunk})")
                                                 frame += chunk
                                                 sub_stepped += chunk
@@ -2772,8 +3075,123 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                                     flds = [str(f) for f in (sub.get("fields") or [])][:20]
                                     e = await do_read(flds)
                                     step_summaries.append(e.public())
+                                elif st == "probe_js":
+                                    p_js = str(sub.get("expr") or sub.get("js") or "").strip()
+                                    p_err = _check_probe_js_readonly(p_js)
+                                    if p_err is not None:
+                                        step_summaries.append({"rejected_substep": "probe_js", "note": p_err})
+                                    else:
+                                        p_res = await page.evaluate(
+                                            """(code) => {
+                                              try {
+                                                const wrapped = '(' + code + ')';
+                                                const val = (typeof window.__eval_bridge === 'function')
+                                                  ? window.__eval_bridge(wrapped)
+                                                  : (new Function('return ' + wrapped))();
+                                                const seen = new WeakSet();
+                                                const jsonStr = JSON.stringify(val, (k, v) => {
+                                                  if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
+                                                  if (v && typeof v === 'object') {
+                                                    if (seen.has(v)) return '[Circular]';
+                                                    seen.add(v);
+                                                  }
+                                                  return v;
+                                                });
+                                                if (jsonStr === undefined) return {ok: true, value: null};
+                                                if (jsonStr.length <= 4000) return {ok: true, value: JSON.parse(jsonStr)};
+                                                return {ok: true, value: jsonStr.slice(0, 4000) + '...(truncated)'};
+                                              } catch (e) {
+                                                return {ok: false, err: String(e).slice(0, 220)};
+                                              }
+                                            }""",
+                                            p_js,
+                                        )
+                                        e = ledger.add("read", frame, {
+                                            "probe_js": p_js[:220],
+                                            "ok": bool((p_res or {}).get("ok")),
+                                            "value": (p_res or {}).get("value"),
+                                            **({"err": (p_res or {}).get("err")} if (p_res or {}).get("err") else {}),
+                                        })
+                                        step_summaries.append(e.public())
+                                elif st == "precondition_hook":
+                                    if not hook_enabled:
+                                        step_summaries.append({"rejected_substep": "precondition_hook", "note": "precondition_hook is disabled"})
+                                    elif hook_uses >= 3 or hook_attempts >= 6:
+                                        step_summaries.append({"rejected_substep": "precondition_hook", "note": "precondition_hook limit reached"})
+                                    else:
+                                        h_js = str(sub.get("js") or "").strip()
+                                        h_reason = str(sub.get("reason") or "")[:200]
+                                        bad_tok = next((t for t in _FORBIDDEN_HOOK_PATTERNS if t in h_js.lower()), None)
+                                        if not h_js or bad_tok is not None:
+                                            step_summaries.append({"rejected_substep": "precondition_hook", "note": f"invalid/forbidden hook js ({bad_tok})"})
+                                        else:
+                                            hook_attempts += 1
+                                            h_frames = min(max(2, int(sub.get("frames") or 10)), 300)
+                                            h_res = await page.evaluate(
+                                                """(code) => {
+                                                  try {
+                                                    const r = (typeof window.__eval_bridge === 'function')
+                                                      ? window.__eval_bridge(code)
+                                                      : (new Function(code))();
+                                                    return {ok: true, via_closure: typeof window.__eval_bridge === 'function', result: r === undefined ? null : String(r).slice(0, 160)};
+                                                  } catch (e) {
+                                                    return {ok: false, via_closure: typeof window.__eval_bridge === 'function', err: String(e).slice(0, 220)};
+                                                  }
+                                                }""",
+                                                h_js,
+                                            )
+                                            h_ok = bool((h_res or {}).get("ok"))
+                                            if h_ok:
+                                                hook_uses += 1
+                                            await page.evaluate(f"window.__step({h_frames})")
+                                            frame += h_frames
+                                            used["frames"] += min(h_frames, 30)
+                                            e = ledger.add("action", frame, {
+                                                "precondition_hook": True,
+                                                "ok": h_ok,
+                                                "reason": h_reason,
+                                                "js": h_js[:400],
+                                                "frames": h_frames,
+                                                "error": (h_res or {}).get("err"),
+                                            })
+                                            step_summaries.append({**e.public(), **(h_res or {})})
+                                elif st == "read_function":
+                                    fn_n = str(sub.get("name") or "").strip()
+                                    if fn_n in read_functions_seen:
+                                        step_summaries.append({"rejected_substep": "read_function", "note": f"function {fn_n!r} was ALREADY read earlier — ACT now instead of re-reading!"})
+                                    else:
+                                        read_functions_seen.add(fn_n)
+                                        source_queries_used += 1
+                                        found_fn = read_function_source(entry_path, fn_n, max_lines=int(sub.get("max_lines") or 80))
+                                        e = ledger.add("source", frame, found_fn)
+                                        step_summaries.append(e.public())
+                                elif st == "source":
+                                    needs_src = any("source" in r for r in routes_preflight) or (bool(required_kinds) and "code" in required_kinds)
+                                    if not needs_src and source_queries_used >= 3:
+                                        step_summaries.append({"rejected_substep": "source", "note": "source budget exhausted (3/3); execute gameplay/hook/probe_js now"})
+                                    else:
+                                        source_queries_used += 1
+                                        found_s = read_source(entry_path, str(sub.get("pattern") or ""), context=int(sub.get("context") or 3))
+                                        e = ledger.add("source", frame, found_s)
+                                        step_summaries.append(e.public())
+                                elif st == "fields":
+                                    if schema_entry is None:
+                                        shape = await page.evaluate(FIELD_SHAPE_JS)
+                                        schema_entry = ledger.add("read", frame, shape or {})
+                                    step_summaries.append({**schema_entry.public(), "note": "cached schema"})
+                                elif st == "steer":
+                                    step_summaries.append({"rejected_substep": "steer", "note": "`steer` must be a TOP-LEVEL tool call (not inside act.steps)"})
+                                elif st == "reload":
+                                    await page.goto(url, wait_until="load", timeout=30000)
+                                    await settle(page)
+                                    await page.evaluate("window.__step(20)")
+                                    frame += 20
+                                    used["frames"] += 20
+                                    held.clear()
+                                    e = ledger.add("action", frame, {"reload": True})
+                                    step_summaries.append(e.public())
                                 else:
-                                    step_summaries.append({"rejected_substep": st, "note": f"unsupported act substep {st!r}; use click/keys/hold/unhold/step/step_until/mouse/look/read/hints"})
+                                    step_summaries.append({"rejected_substep": st, "note": f"unsupported act substep {st!r}; use click/keys/hold/unhold/step/step_until/mouse/look/read/probe_js/precondition_hook/read_function/source/fields/reload/hints"})
                             last_results.append({"act_steps": step_summaries})
                     elif tool == "hints":
                         hints = await _visible_hints(page)
@@ -2821,18 +3239,95 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
                             "note": "cached: the schema does not change",
                             **({"warning": "STOP calling `fields` — the full schema was ALREADY provided in preflight/previous turn. Take an action (`act`/`keys`/`click`/`steer`/`precondition_hook`) or submit `verdict`!"} if already_cached else {}),
                         })
+                    elif tool == "probe_js":
+                        expr_js = str(action.get("expr") or action.get("js") or "").strip()
+                        probe_err = _check_probe_js_readonly(expr_js)
+                        if probe_err is not None:
+                            last_results.append({"rejected": probe_err})
+                        else:
+                            probe_res = await page.evaluate(
+                                """(code) => {
+                                  try {
+                                    const wrapped = '(' + code + ')';
+                                    const val = (typeof window.__eval_bridge === 'function')
+                                      ? window.__eval_bridge(wrapped)
+                                      : (new Function('return ' + wrapped))();
+                                    const seen = new WeakSet();
+                                    const jsonStr = JSON.stringify(val, (k, v) => {
+                                      if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
+                                      if (v && typeof v === 'object') {
+                                        if (seen.has(v)) return '[Circular]';
+                                        seen.add(v);
+                                      }
+                                      return v;
+                                    });
+                                    if (jsonStr === undefined) return {ok: true, value: null};
+                                    if (jsonStr.length <= 4000) return {ok: true, value: JSON.parse(jsonStr)};
+                                    return {ok: true, value: jsonStr.slice(0, 4000) + '...(truncated)'};
+                                  } catch (e) {
+                                    return {ok: false, err: String(e).slice(0, 220)};
+                                  }
+                                }""",
+                                expr_js,
+                            )
+                            entry = ledger.add("read", frame, {
+                                "probe_js": expr_js[:220],
+                                "ok": bool((probe_res or {}).get("ok")),
+                                "value": (probe_res or {}).get("value"),
+                                **({"err": (probe_res or {}).get("err")} if (probe_res or {}).get("err") else {}),
+                            })
+                            out_p = entry.public()
+                            if not (probe_res or {}).get("ok") and closure_vars:
+                                out_p = {**out_p, "available_closure_vars": closure_vars[:20]}
+                            last_results.append(out_p)
+                    elif tool == "read_function":
+                        fn_name = str(action.get("name") or "").strip()
+                        needs_source_evidence = any("source" in r for r in routes_preflight) or (
+                            bool(required_kinds) and "code" in required_kinds
+                        )
+                        if fn_name in read_functions_seen:
+                            last_results.append({
+                                "rejected": f"function {fn_name!r} was ALREADY read earlier. Do NOT repeat read_function — ACT on the game now!"
+                            })
+                        elif not needs_source_evidence and source_queries_used >= 3:
+                            last_results.append({
+                                "rejected": "source/read_function budget exhausted (3/3). STOP reading source and ACT now using keys/click/hold/steer/precondition_hook + probe_js!"
+                            })
+                        else:
+                            read_functions_seen.add(fn_name)
+                            source_queries_used += 1
+                            found_fn = read_function_source(entry_path, fn_name, max_lines=int(action.get("max_lines") or 80))
+                            entry = ledger.add("source", frame, found_fn)
+                            last_results.append(entry.public())
                     elif tool == "source":
                         # Host reads the artifact's own bytes. `pattern` is a regex; the host
                         # returns the real numbered lines, so a citation points at text the
                         # artifact ships rather than at what the model believes it ships.
-                        source_queries_used += 1
-                        found = read_source(entry_path, str(action.get("pattern") or ""),
-                                            context=int(action.get("context") or 3))
-                        entry = ledger.add("source", frame, found)
-                        res_obj = entry.public()
-                        if source_queries_used >= 2 and wants_visual:
-                            res_obj = {**res_obj, "warning": "You have already used 2+ source queries. STOP grepping and PLAY the game with click/keys/mouse/step_until/act + look!"}
-                        last_results.append(res_obj)
+                        needs_source_evidence = any("source" in r for r in routes_preflight) or (
+                            bool(required_kinds) and "code" in required_kinds
+                        )
+                        if not needs_source_evidence and source_queries_used >= 3:
+                            last_results.append({
+                                "rejected": (
+                                    "source query budget exhausted (3/3 for runtime atom). STOP grepping and ACT now "
+                                    "using keys/click/hold/steer/step_until/precondition_hook + read/assert/look!"
+                                )
+                            })
+                        else:
+                            source_queries_used += 1
+                            found = read_source(entry_path, str(action.get("pattern") or ""),
+                                                context=int(action.get("context") or 3))
+                            entry = ledger.add("source", frame, found)
+                            res_obj = entry.public()
+                            if not needs_source_evidence and source_queries_used >= 2:
+                                res_obj = {
+                                    **res_obj,
+                                    "warning": (
+                                        "You have already used 2+ source queries. STOP grepping and PLAY/TEST the live game "
+                                        "with keys/click/hold/steer/step_until/precondition_hook + assert/look!"
+                                    ),
+                                }
+                            last_results.append(res_obj)
                     elif tool == "look":
                         if used["screenshots"] >= budget["max_screenshots"]:
                             last_results.append({"rejected": "screenshot budget exhausted"})

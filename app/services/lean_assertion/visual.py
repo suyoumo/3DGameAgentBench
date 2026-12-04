@@ -252,7 +252,8 @@ async def dual_judge_visual(*, model_call, harness_id: str, timeout: int, images
 BATCH_VISUAL_PROMPT = """You independently judge MULTIPLE visual/hybrid requirements of a 3D browser game from a CHRONOLOGICAL SEQUENCE of {count} frozen screenshot(s) (ordered earliest to latest) AND the host-recorded action/state timeline below.
 
 For EACH item in `ITEMS`, judge ONLY from what is visibly shown in the screenshots and objectively recorded in the host timeline:
-- FIRST verify whether the required mode / phase / precondition holds (check corner HUD labels, mission title, clock, or host-recorded state). If the screenshots clearly show a DIFFERENT mode/screen or the precondition was NEVER reached, you MUST answer "unknown" — NEVER answer "no" (FAIL) for an unreached precondition!
+- FIRST verify whether the required mode / phase / precondition holds (check corner HUD labels, mission title, clock, or host-recorded state). If the screenshots clearly show a DIFFERENT mode/screen (e.g. DUEL instead of MASTER DUEL, Campaign instead of Operation, Day instead of Night) or the precondition was NEVER reached, you MUST set `"precondition_verified": false` and `"answer": "unknown"` — NEVER answer "no" (FAIL) for a wrong mode or unreached precondition!
+- POLARITY RULE FOR NEGATIVE/ABSENCE REQUIREMENTS: If the requirement says something must NOT exist / was REMOVED / has NO clutter or overlap (e.g. "训练场已移除/不再存在", "no overlapping text"), answer `"yes"` when the forbidden element is ABSENT (requirement satisfied!), and `"no"` ONLY when the forbidden element IS visibly present. Never invert polarity by answering "no" just because you don't see the removed element!
 - Answer "yes" ONLY when the required precondition holds AND the requirement as written is CLEARLY SATISFIED.
 - Answer "no" ONLY when the screenshots clearly cover the REQUIRED mode/moment/region AND clearly VIOLATE the requirement as written.
 - Answer "unknown" if the screenshots do not show the required state, moment, or region, or if a dynamic/motion check cannot be verified from these frames.
@@ -270,6 +271,7 @@ Reply with ONE JSON object ONLY in this exact schema:
 {{
   "results": {{
     "<atom_id>": {{
+      "precondition_verified": true | false,
       "answer": "yes" | "no" | "unknown",
       "what_is_visible": "one concise sentence describing only what is on screen",
       "missing": "what would be needed if unknown (empty string when yes/no)",
@@ -347,14 +349,14 @@ async def dual_judge_visual_batch(
 
     def _build_prompt(subset: list[dict]) -> str:
         items_block = "\n".join(
-            f"- atom_id={it['atom_id']} | when={str(it.get('when') or '')[:120]} | "
+            f"- \"{it['atom_id']}\" | when={str(it.get('when') or '')[:120]} | "
             f"check={str(it.get('check') or '')[:200]} | expect={str(it.get('expect') or '')[:220]}"
             for it in subset
         )
         return BATCH_VISUAL_PROMPT.format(
             count=len(frozen_images),
             parent_text=(parent_text or "")[:700],
-            action_log=(action_log or "(none)")[:1400],
+            action_log=(action_log or "(none)")[:2800],
             items_block=items_block,
         )
 
@@ -374,7 +376,9 @@ async def dual_judge_visual_batch(
             out: dict[str, dict] = {}
             for it in subset:
                 aid = str(it["atom_id"])
-                row = raw_results.get(aid)
+                row = raw_results.get(aid) or raw_results.get(f"atom_id={aid}")
+                if row is None and len(subset) == 1 and len(raw_results) == 1:
+                    row = next(iter(raw_results.values()))
                 verdict = verdict_from_answer(row if isinstance(row, dict) else {}, atom_says_present=True)
                 out[aid] = {
                     "slot": slot_index,
@@ -383,6 +387,11 @@ async def dual_judge_visual_batch(
                     "reasoning": verdict.get("reasoning", "")[:400],
                     "answer": row.get("answer") if isinstance(row, dict) else None,
                     "confidence": verdict.get("visual_confidence"),
+                    "precondition_verified": (
+                        bool(row.get("precondition_verified"))
+                        if isinstance(row, dict) and isinstance(row.get("precondition_verified"), bool)
+                        else None
+                    ),
                 }
             return out
         except Exception as error:  # noqa: BLE001 - fail closed when slot errors
@@ -449,8 +458,12 @@ async def dual_judge_visual_batch(
                 winners = [s for s in slots if s["status"] == winner]
                 confs = [_norm_confidence(s.get("confidence")) for s in winners]
                 valid_confs = all(c in {"high", "medium"} for c in confs)
-                conf_ok = (all(c == "high" for c in confs) if had_unknown_primary
-                           else (valid_confs and any(c == "high" for c in confs)))
+                # Keep 2-vs-1 FAIL strictly high+high (never downgrade precision on FAIL);
+                # allow high+medium only for no-conflict 2-vs-1 PASS.
+                if winner == "FAIL":
+                    conf_ok = all(c == "high" for c in confs)
+                else:
+                    conf_ok = valid_confs and any(c == "high" for c in confs)
                 if len(winners) >= 2 and conf_ok:
                     best = next((s for s in winners if _norm_confidence(s.get("confidence")) == "high"), winners[0])
                     res = {
@@ -502,15 +515,24 @@ async def dual_judge_visual_batch(
                 }
 
         # Fail-closed anti-false-FAIL safeguard when the shared explorer reported UNKNOWN.
+        # Keep FAIL ONLY when every agreeing FAIL judge slot explicitly verified the precondition
+        # (`precondition_verified: true`) with high confidence; otherwise fail-closed to UNKNOWN.
         if explorer_unknown and res["status"] == "FAIL":
-            res = {
-                "status": "UNKNOWN",
-                "unknown_reason": "precondition_unverified_downgraded_fail",
-                "reasoning": f"explorer_unknown_guard: {res['reasoning'][:300]}",
-                "slots": res["slots"],
-                "agreed": False,
-                "arbitrated": res.get("arbitrated", False),
-            }
+            fail_slots = [s for s in (res.get("slots") or []) if s.get("status") == "FAIL"]
+            verified_high_fail = (
+                len(fail_slots) >= 2
+                and all(s.get("precondition_verified") is True for s in fail_slots)
+                and all(_norm_confidence(s.get("confidence")) == "high" for s in fail_slots)
+            )
+            if not verified_high_fail:
+                res = {
+                    "status": "UNKNOWN",
+                    "unknown_reason": "precondition_unverified_downgraded_fail",
+                    "reasoning": f"explorer_unknown_guard: {res['reasoning'][:300]}",
+                    "slots": res["slots"],
+                    "agreed": False,
+                    "arbitrated": res.get("arbitrated", False),
+                }
         final[aid] = res
 
     return final

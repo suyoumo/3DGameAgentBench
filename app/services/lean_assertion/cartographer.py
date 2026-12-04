@@ -1,0 +1,1815 @@
+"""Task-level Full-Source Cartographer + 100% Genuine-Input Playwright Scenario Runner
++ Per-Atom Lossless Evidence Pack + Independent High-Effort Dual Judge (Route A).
+
+Architecture (strictly fail-closed, 100% genuine gameplay inputs — zero state mutation hacks):
+  Stage 1 — Full-Source Cartographer:
+    1a. Reverse-engineers a compact, strictly read-only `readonly_inspect_js` (validated by
+        `_check_probe_js_readonly`, auto-repaired once if rejected), `boot_steps`,
+        `control_paradigm`, and `game_summary`.
+    1b. Splits non-code atoms into <=18-atom batches (splitting oversized parents so none are
+        dropped) and plans cohesive, 100% genuine-input Playwright scenarios in parallel,
+        followed by a coverage-gap pass for any uncovered atoms.
+  Stage 2 — Deterministic Host Scenario Execution:
+    Runs a quick boot + inspect_js smoke test on one shared warm `LeanBrowserPool` per
+    `(model, task_id)`, then executes sanitized scenarios concurrently with stall detection
+    and a tamper-proof host ledger (inputs, frames, untruncated `inspect` JSON snapshots,
+    `window.__arena_audio_log` tails, transition probes, and chronological PNG screenshots).
+    Includes targeted 1-shot `inspect_js` and high-ROI trajectory self-repair.
+  Stage 3 — Lossless Diff Evidence Slicing + Independent High-Effort Dual Judge:
+    Compacts oversized arrays while keeping all scalar keys, renders full-baseline + JSON-diff
+    timelines with generous budgets, selects strided screenshots across the full scenario, and
+    runs parallel <=6-atom sub-batches through 2 independent `high`-effort judge slots (+ selective
+    3rd tie-break for PASS only). Both PASS and FAIL strictly enforce `precondition_verified=true`.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections import Counter, defaultdict, deque
+from collections.abc import Awaitable, Callable
+import json
+import random
+import re
+import time
+from typing import Any
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from app.services.lean_assertion import STEPPED_CLOCK_JS
+from app.services.lean_assertion.agent_loop import (
+    LeanBrowserPool,
+    _check_probe_js_readonly,
+    _check_steer_control_js,
+    _inject_closure_bridge_html,
+    read_source,
+)
+from app.services.lean_assertion.state_pass import expand_keys, settle
+
+LLMCallable = Callable[
+    [str, str, list[Path] | None, str, int, int, bool],
+    Awaitable[tuple[dict[str, Any], dict[str, Any]]],
+]
+
+
+def _extract_json(text: str) -> dict[str, Any]:
+    s = (text or "").strip()
+    if not s:
+        raise ValueError("Empty model response")
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s)
+        s = re.sub(r"\s*```$", "", s)
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", s, re.S)
+    if m:
+        obj = json.loads(m.group(0))
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError(f"Could not parse JSON object from: {s[:240]!r}")
+
+
+def _call_openai_json_sync(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_text: str,
+    images: list[Path],
+    effort: str,
+    timeout: int = 240,
+    max_tokens: int = 16384,
+    allow_effort_fallback: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+    for p in images:
+        raw = p.read_bytes()
+        mime = "image/jpeg" if p.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+        b64 = base64.b64encode(raw).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+
+    last_err: Exception | None = None
+    cur_effort = effort
+    for attempt in range(4):
+        payload = {
+            "model": model,
+            "temperature": 0.0 if attempt == 0 else 0.15,
+            "max_tokens": max_tokens,
+            "reasoning_effort": cur_effort,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ],
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/chat/completions",
+            data=body,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                doc = json.loads(resp.read().decode("utf-8", errors="replace"))
+            choice = doc["choices"][0]
+            msg = choice["message"]
+            finish_reason = choice.get("finish_reason")
+            usage = doc.get("usage") or {}
+            content_str = msg.get("content") or ""
+            if not content_str.strip():
+                if allow_effort_fallback and finish_reason == "length" and cur_effort != "xhigh":
+                    cur_effort = "xhigh"
+                raise ValueError(
+                    f"Empty model response (finish_reason={finish_reason}, "
+                    f"completion_tokens={usage.get('completion_tokens')}, max_tokens={max_tokens})"
+                )
+            parsed = _extract_json(content_str)
+            return parsed, usage
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:300]
+            last_err = RuntimeError(f"HTTP {e.code}: {err_body}")
+            print(f"[LLM-HTTP-ERR] attempt={attempt+1}/4 HTTP {e.code}: {err_body[:140]}", flush=True)
+            if e.code in {429, 500, 502, 503, 504} and attempt < 3:
+                backoff = min(25.0, (1.8 * (1.8 ** attempt)) + random.uniform(0.3, 1.4))
+                time.sleep(backoff)
+                continue
+            raise last_err
+        except Exception as e:
+            last_err = e
+            print(f"[LLM-ERR] attempt={attempt+1}/4 {type(e).__name__}: {e}", flush=True)
+            if attempt < 3:
+                time.sleep(2.0 * (attempt + 1))
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
+
+
+def make_openai_llm_caller(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    api_concurrency: int = 8,
+    max_rpm: float = 0.0,
+) -> LLMCallable:
+    sem = asyncio.Semaphore(max(1, int(api_concurrency)))
+    rpm_lock = asyncio.Lock()
+    req_times: deque[float] = deque()
+    rpm_cap = max(0, int(max_rpm))
+
+    async def _wait_rpm() -> None:
+        if rpm_cap <= 0:
+            return
+        while True:
+            async with rpm_lock:
+                now = time.monotonic()
+                while req_times and (now - req_times[0]) >= 60.0:
+                    req_times.popleft()
+                if len(req_times) < rpm_cap:
+                    req_times.append(now)
+                    return
+                sleep_s = max(0.05, 60.0 - (now - req_times[0]) + 0.05)
+            await asyncio.sleep(min(sleep_s, 2.0))
+
+    async def _call(
+        system_prompt: str,
+        user_text: str,
+        images: list[Path] | None = None,
+        effort: str = "high",
+        timeout: int = 240,
+        max_tokens: int = 16384,
+        allow_effort_fallback: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        async with sem:
+            await _wait_rpm()
+            return await asyncio.to_thread(
+                _call_openai_json_sync,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                system_prompt=system_prompt,
+                user_text=user_text,
+                images=images or [],
+                effort=effort,
+                timeout=timeout,
+                max_tokens=max_tokens,
+                allow_effort_fallback=allow_effort_fallback,
+            )
+
+    return _call
+
+
+def _prepare_clean_source(entry_path: Path, max_chars: int = 45000) -> str:
+    """Extract a compact, high-signal JS blueprint from index.html (~40-45KB):
+    strips CSS, base64, and pure 3D mesh/geometry builder boilerplate while keeping
+    constants, state, controls, physics, collision, scoring, HUD, and arena_state."""
+    raw = entry_path.read_text(encoding="utf-8", errors="ignore")
+    cleaned = re.sub(r"data:[a-zA-Z0-9+/=;,.-]{120,}", "data:<B64>", raw)
+    cleaned = re.sub(r"['\"][A-Za-z0-9+/=]{300,}['\"]", '"<BLOB>"', cleaned)
+    cleaned = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", "", cleaned, flags=re.I)
+    lines = cleaned.splitlines()
+    numbered = [f"{i+1}: {ln.rstrip()}" for i, ln in enumerate(lines) if ln.strip()]
+    joined = "\n".join(numbered)
+    if len(joined) <= max_chars:
+        return joined
+    keep_re = re.compile(
+        r"(__arena_state|addEventListener|keydown|keyup|pointerlock|mouse|click|function\s+|const\s+[A-Z0-9_]+\s*=|"
+        r"\b(state|phase|mode|score|loot|player|guard|camera|exit|alarm|speed|weight|stamina|hp|health|wave|night|day|round|"
+        r"level|stage|timer|clock|reset|start|end|win|lose|over|pause|replay|hud|overlay|btn|button|prompt|audio|oscillator|"
+        r"collide|collision|radius|dist|hypot|grab|pickup|interact|shoot|fire|jump|dash|sail|wind|rally|serve|goal)\b)",
+        re.I,
+    )
+    keep_idx: set[int] = set()
+    for i, ln in enumerate(lines):
+        if keep_re.search(ln):
+            for j in range(max(0, i - 1), min(len(lines), i + 2)):
+                keep_idx.add(j)
+    for j in range(min(80, len(lines))):
+        keep_idx.add(j)
+    for j in range(max(0, len(lines) - 120), len(lines)):
+        keep_idx.add(j)
+    filtered = [f"{i+1}: {lines[i].rstrip()[:220]}" for i in sorted(keep_idx) if lines[i].strip()]
+    out = "\n".join(filtered)
+    if len(out) <= max_chars:
+        return out
+    half = max_chars // 2
+    return out[:half] + "\n...<MIDDLE TRUNCATED>...\n" + out[-half:]
+
+
+def batch_atoms_by_parent(atoms: list[dict[str, Any]], max_batch_size: int = 18) -> list[list[dict[str, Any]]]:
+    """Group atoms by parent_id while splitting oversized parents into <=max_batch_size chunks."""
+    by_parent: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for it in atoms:
+        by_parent[str(it.get("parent_id") or "")].append(it)
+    batches: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    for pid in sorted(by_parent):
+        plist = by_parent[pid]
+        for s_i in range(0, len(plist), max_batch_size):
+            chunk = plist[s_i : s_i + max_batch_size]
+            if cur and len(cur) + len(chunk) > max_batch_size:
+                batches.append(cur)
+                cur = []
+            cur.extend(chunk)
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+INSPECT_SYSTEM = """You are a 3D Browser Game Reverse-Engineer.
+Given the filtered source code of `index.html`, output ONE compact JSON object ONLY:
+{
+  "game_summary": "concise summary of controls (exact keys/buttons), coordinate system, phases/modes, key variables & functions",
+  "control_paradigm": "world_wasd" | "heading_turn" | "mouse_aim" | "lane_switch" | "click_ui" | "other",
+  "boot_steps": [ {"op": "keys", "keys": ["Enter"], "frames": 15} ],
+  "readonly_inspect_js": "(() => { ... return {...}; })()"
+}
+RULES:
+- `boot_steps`: minimal 1-3 genuine-input JSON object steps to leave title/ready screen and enter active gameplay.
+- `readonly_inspect_js`:
+  - Strictly READ-ONLY JS expression executed within the game closure via `window.__eval_bridge`.
+  - NEVER assign to any game variable or DOM. Use separate `const x = ...;` statements.
+  - Guard uncertain variables with `typeof x !== 'undefined'`.
+  - Return a compact JSON object (<2500 chars) with player position/heading/velocity, key entities/items/enemies (compact `{id/name, x, z, hp/taken/active}`), phase/mode, score, timers, and `audio_len: (window.__arena_audio_log||[]).length`."""
+
+SCENARIO_BATCH_SYSTEM = """You are a 3D Browser Game Test Architect.
+You are given a game's `game_summary`, `control_paradigm`, verified `boot_steps`, `readonly_inspect_js`,
+filtered source code, AND a subset of evaluation atoms (grouped by parent) to cover with 100% GENUINE-INPUT Playwright scenarios.
+
+STRICT INTEGRITY RULES:
+1. NEVER mutate game state. Use ONLY genuine inputs via JSON OBJECT steps (NEVER plain strings!).
+2. Design **3 to 5 concise, high-impact scenarios** covering ALL listed atoms.
+   - Keep mutually exclusive modes/endings in separate scenarios.
+   - NEVER bundle quick-win ready-screen / HUD / single-action atoms into long multi-stage completion scenarios; isolate fast atoms into short (<15s) scenarios.
+   - For gameplay scenarios (not testing title/ready screen), ALWAYS start with `boot_steps` so the game actually leaves the title/ready state!
+3. IMPORTANT — `keys` vs `hold`:
+   - `keys` presses keys, steps `frames`, then RELEASES them and steps 2 settle frames BEFORE returning!
+   - To inspect while keys are STILL HELD (e.g. simultaneous opposite keys `a` + `d`, or holding Shift while running), ALWAYS use `hold` -> `inspect` -> `unhold` (NEVER `keys`!).
+4. For `steer`: `control_js` takes `(S, mem)` where `S` has `window.__arena_state` AND `S.__probe` (the result of `readonly_inspect_js`!). NEVER reference `window`, `document`, `globalThis`, or `Function`. Return `'STOP'` when target reached, or key list.
+   - World-axis WASD template: `const p=S.__probe.player; const t=S.__probe.target; if(!p||!t) return 'STOP'; if(Math.hypot(p.x-t.x,p.z-t.z)<1.2) return 'STOP'; const ks=[]; if(p.z>t.z+0.3) ks.push('w'); if(p.z<t.z-0.3) ks.push('s'); if(p.x>t.x+0.3) ks.push('a'); if(p.x<t.x-0.3) ks.push('d'); return ks;`
+   - Heading-relative turn template: compute angle error `da = Math.atan2(t.x-p.x, t.z-p.z) - p.yaw` wrapped to `[-PI, PI]`; return `['a','w']` or `['d','w']` to turn toward target.
+5. Always `inspect` BEFORE and AFTER key actions; for visual/motion/HUD atoms ALWAYS capture `screenshot` BEFORE AND AFTER the action (and `burst` for motion/animation atoms — never rely on a single frame to judge an animation!).
+6. Keep each scenario compact (8–22 steps). Include 1–2 `source_patterns` regexes if atoms check constants/formulas.
+
+EVERY element of `steps` MUST be a JSON object using one of these exact schemas:
+- {"op": "inspect", "label": "before_pickup"}
+- {"op": "screenshot", "label": "hud_before"}
+- {"op": "click", "text": "Start", "frames": 20}  (or {"op": "click", "x": 640, "y": 360, "frames": 15} for canvas focus — NEVER empty text:"")
+- {"op": "keys", "keys": ["Enter"], "frames": 10}
+- {"op": "hold", "keys": ["ShiftLeft", "w"], "frames": 60}
+- {"op": "unhold", "keys": ["ShiftLeft", "w"]}
+- {"op": "mouse", "action": "move"|"click"|"down"|"up"|"wheel", "dx": 80, "dy": 0, "button": "left", "frames": 10}  (dx/dy MUST be plain numbers!)
+- {"op": "step", "frames": 120}
+- {"op": "step_until", "expr": "S.__probe && S.__probe.alarm === true", "max_frames": 2400, "step_size": 15, "keys": [], "label": "wait_alarm"}
+- {"op": "steer", "control_js": "...", "max_frames": 1200, "step_size": 6, "label": "go_target"}
+- {"op": "burst", "keys": ["w"], "frames": 40, "every": 10, "count": 4, "label": "walk_burst"}
+- {"op": "reload", "label": "fresh_session"}
+- {"op": "blur_focus", "frames": 20, "label": "blur_test"}
+
+Reply with ONE valid JSON object ONLY:
+{
+  "scenarios": [
+    {
+      "id": "S_unique_short_id",
+      "description": "What this scenario tests",
+      "atom_ids": ["..."],
+      "source_patterns": ["..."],
+      "steps": [ {"op": "inspect", "label": "boot"}, {"op": "keys", "keys": ["Enter"], "frames": 15} ]
+    }
+  ]
+}"""
+
+DUAL_JUDGE_SYSTEM = """You're an independent, rigorous 3D game evaluation judge.
+You are given a tamper-proof HOST-RECORDED EVIDENCE PACK from a real headless Chromium run using
+100% genuine Playwright user inputs (NO state-mutation hooks were used).
+
+STRICT FAIL-CLOSED RULES:
+1. For EACH atom_id below, FIRST verify whether the host-recorded evidence actually established the
+   atom's required precondition (`precondition_verified: true | false`) and executed the required
+   trigger/action cleanly.
+   - If the required mode/phase/precondition was NOT reached or the required action was NOT executed,
+     you MUST output `"precondition_verified": false` and `"answer": "unknown"` — NEVER output `"no"` (FAIL)!
+2. TEST-BOT LIMITATIONS ARE NOT GAME BUGS:
+   - If the automated test script failed to reach a target, missed a shot due to bad aiming, lost a match,
+     crashed into a wall, timed out in `step_until`, ended a `steer` with `stopped: false` / `stalled: true`,
+     omitted a required before/after screenshot, used `keys` (which releases keys + steps 2 settle frames before
+     returning) when simultaneous key-hold was required, or only captured a single frame of a multi-frame
+     animation/transition, you MUST output `"precondition_verified": false` and `"answer": "unknown"` — NEVER `"no"` (FAIL)!
+   - If scenario execution `errors` or `probe_error` affected the step testing this atom, output `"unknown"`.
+3. POLARITY RULE FOR NEGATIVE/ABSENCE REQUIREMENTS:
+   - If a requirement states something mustn't happen / mustn't exist / was REMOVED (e.g. "范围外按 E 不会拾取",
+     "已撤回字段不再暴露", "no overlapping text", "无残留"), answer `"yes"` (PASS) when the forbidden
+     behavior/element is ABSENT under the required test, and `"no"` (FAIL) ONLY when the forbidden
+     behavior/element ACTUALLY OCCURS!
+4. CHECK THE ENTIRE TIMELINE & ACTUAL PIXELS:
+   - Inspect ALL recorded frames (including later frames in the timeline — do NOT pass an atom if an early frame
+     looks fine but a later frame violates the invariant!).
+   - Note that subsequent `INSPECT` lines may show `probe_diff` / `state_diff` (only keys changed since the
+     previous `INSPECT`; unchanged keys retain their previous values).
+   - For visual/HUD/camera/clipping checks, verify the ACTUAL rendered pixels in the attached screenshots — never
+     assume visual correctness solely from numeric constants.
+5. Answer `"yes"` (PASS) ONLY when `precondition_verified` is `true` AND the host-recorded screenshots,
+   exact `inspect` state values/deltas, and/or source excerpts CLEARLY AND UNAMBIGUOUSLY satisfy the requirement.
+6. Answer `"no"` (FAIL) ONLY when `precondition_verified` is `true` AND the game's actual recorded
+   runtime behavior/rendering CLEARLY VIOLATES the requirement as written.
+7. Answer `"unknown"` whenever evidence is incomplete, ambiguous, or the precondition/trigger
+   was not clearly verified. NEVER guess.
+
+Reply with ONE JSON object ONLY:
+{
+  "results": {
+    "<atom_id>": {
+      "precondition_verified": true | false,
+      "answer": "yes" | "no" | "unknown",
+      "evidence": "one concise sentence citing exact frames, values, or visual details",
+      "missing": "what is missing if unknown (empty string when yes/no)",
+      "confidence": "high" | "medium" | "low"
+    }
+  }
+}"""
+
+TRAJECTORY_REPAIR_SYSTEM = """You are a 3D Browser Game Playwright Trajectory Debugger.
+A genuine-input test scenario ran in Chromium, and one or more steps FAILED to reach their intended
+game state (`steer` ended with `stopped: false`, `step_until` ended with `reached: false`, or an error occurred).
+
+You are given:
+- `game_summary`, `control_paradigm`, `boot_steps`, and `readonly_inspect_js` (populates `S.__probe`)
+- The original scenario (`description`, `atom_ids`, `steps`)
+- The actual host-recorded browser timeline showing where the player/state actually ended up
+
+Your job: return ONE valid JSON object `{"steps": [ ... ]}` with a REPAIRED genuine-input `steps` array
+(8–24 JSON object steps, NEVER plain strings, NEVER mutating game state) that fixes the trajectory:
+- If the game stayed on `ready`/`title`, prepend `boot_steps`.
+- If `steer` got stuck on an obstacle (pedestal/wall/pillar) or stalled, add an intermediate waypoint or offset before the target, or use heading-relative turning (`a`/`d` + `w`) if `control_paradigm` is `heading_turn`.
+- If a key didn't register (e.g. `Shift` vs `ShiftLeft`), use the exact key name the game listens for.
+- For simultaneous multi-key holds during an `inspect`, ALWAYS use `hold` -> `inspect` -> `unhold` (NEVER `keys`).
+- If `step_until` waited passively for a moving entity (e.g. guard capture) and timed out, replace passive waiting with `steer` actively moving toward the target entity's live `(x, z)` coordinates from `S.__probe`.
+- Keep `inspect` before/after key actions and `screenshot`/`burst` BEFORE and AFTER visual actions.
+- NEVER reference `window`, `document`, `globalThis`, or `Function` inside `steer.control_js` — read ONLY from `S` and `mem`.
+- Inside JSON string values (`expr`, `control_js`), use single quotes `'` (never unescaped `"`). All `dx`/`dy`/`x`/`y` must be plain numbers."""
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "x"))[:60]
+
+
+def _norm_conf(v: Any) -> str | None:
+    s = str(v or "").strip().lower()
+    return s if s in {"high", "medium", "low"} else None
+
+
+def _safe_float(v: Any, default: float = 0.0) -> float:
+    if v is None or isinstance(v, bool):
+        return default
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).strip())
+    except Exception:
+        return default
+
+
+def _safe_int(v: Any, default: int = 0) -> int:
+    return int(round(_safe_float(v, float(default))))
+
+
+def _compact_json_obj(obj: Any, *, max_list: int = 10, max_str: int = 180, depth: int = 0) -> Any:
+    """Recursively shrink oversized arrays/strings while preserving ALL dict keys and scalar values."""
+    if depth > 6:
+        return "<depth>"
+    if isinstance(obj, dict):
+        return {str(k): _compact_json_obj(v, max_list=max_list, max_str=max_str, depth=depth + 1) for k, v in obj.items()}
+    if isinstance(obj, list):
+        n = len(obj)
+        if n <= max_list:
+            return [_compact_json_obj(v, max_list=max_list, max_str=max_str, depth=depth + 1) for v in obj]
+        head_n = max(2, max_list - 3)
+        head = [_compact_json_obj(v, max_list=max_list, max_str=max_str, depth=depth + 1) for v in obj[:head_n]]
+        tail = [_compact_json_obj(v, max_list=max_list, max_str=max_str, depth=depth + 1) for v in obj[-2:]]
+        return head + [f"...({n - head_n - 2} more of {n})..."] + tail
+    if isinstance(obj, str) and len(obj) > max_str:
+        return obj[:max_str] + f"...(len={len(obj)})"
+    if isinstance(obj, float):
+        return round(obj, 4)
+    return obj
+
+
+def _json_diff(prev: Any, curr: Any, *, depth: int = 0) -> Any:
+    """Compute a compact structural diff between two JSON-like snapshots."""
+    if prev == curr:
+        return {} if isinstance(curr, dict) else None
+    if isinstance(prev, dict) and isinstance(curr, dict) and depth < 3:
+        diff: dict[str, Any] = {}
+        for k, v in curr.items():
+            if k not in prev:
+                diff[k] = v
+            elif prev[k] != v:
+                if isinstance(prev[k], dict) and isinstance(v, dict):
+                    sub = _json_diff(prev[k], v, depth=depth + 1)
+                    if sub:
+                        diff[k] = sub
+                else:
+                    diff[k] = v
+        for k in prev:
+            if k not in curr:
+                diff[k] = "<removed>"
+        return diff
+    return curr
+
+
+def select_strided_shots(shots: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+    """Select up to `limit` valid screenshots strided chronologically, always keeping first & last."""
+    valid = [s for s in (shots or []) if s.get("path") and Path(s["path"]).is_file()]
+    if len(valid) <= limit:
+        return valid
+    if limit <= 1:
+        return valid[-1:]
+    idxs = sorted({round(i * (len(valid) - 1) / (limit - 1)) for i in range(limit)})
+    return [valid[i] for i in idxs]
+
+
+def format_scenario_timeline_for_judge(
+    pack: dict[str, Any],
+    *,
+    max_chars: int = 48000,
+    max_probe_chars: int = 4500,
+    max_state_chars: int = 2400,
+) -> str:
+    """Format a lossless, diff-compressed timeline so captured probe/arena_state fields
+    and errors are never silently dropped before judging."""
+    ev_lines: list[str] = []
+    prev_probe: Any = None
+    prev_probe_frame: int | None = None
+    prev_state: Any = None
+    prev_state_frame: int | None = None
+
+    for e in pack.get("events") or []:
+        op = e.get("op")
+        f = e.get("frame")
+        if op == "reload":
+            prev_probe = None
+            prev_probe_frame = None
+            prev_state = None
+            prev_state_frame = None
+            ev_lines.append(f"[f={f} RELOAD] {json.dumps({k: v for k, v in e.items() if k not in {'frame', 'op'}}, ensure_ascii=False)}")
+            continue
+
+        if op == "inspect":
+            parts: list[str] = []
+            raw_probe = e.get("probe")
+            comp_probe = _compact_json_obj(raw_probe) if raw_probe is not None else None
+            raw_state = e.get("arena_state")
+            comp_state = _compact_json_obj(raw_state) if isinstance(raw_state, dict) and raw_state else None
+
+            if comp_probe is not None:
+                full_pr = json.dumps(comp_probe, ensure_ascii=False)
+                if prev_probe is None or len(full_pr) <= 1100:
+                    parts.append(f"probe={full_pr[:max_probe_chars]}")
+                else:
+                    pdiff = _json_diff(prev_probe, comp_probe)
+                    if not pdiff:
+                        parts.append(f"probe_diff=(UNCHANGED from f={prev_probe_frame})")
+                    else:
+                        parts.append(
+                            f"probe_diff(vs f={prev_probe_frame})={json.dumps(pdiff, ensure_ascii=False)[:max_probe_chars]}"
+                        )
+                prev_probe = comp_probe
+                prev_probe_frame = f
+            elif e.get("probe_error"):
+                parts.append(f"probe_error={e.get('probe_error')}")
+            else:
+                parts.append("probe=null")
+
+            if comp_state is not None:
+                full_st = json.dumps(comp_state, ensure_ascii=False)
+                # Keep full compacted state on first inspect (or if probe is absent), diff thereafter
+                st_budget = max_state_chars if comp_probe is None else min(max_state_chars, 1800)
+                if prev_state is None or len(full_st) <= 650:
+                    parts.append(f"arena_state={full_st[:st_budget]}")
+                else:
+                    sdiff = _json_diff(prev_state, comp_state)
+                    if not sdiff:
+                        parts.append(f"state_diff=(UNCHANGED from f={prev_state_frame})")
+                    else:
+                        parts.append(
+                            f"state_diff(vs f={prev_state_frame})={json.dumps(sdiff, ensure_ascii=False)[:st_budget]}"
+                        )
+                prev_state = comp_state
+                prev_state_frame = f
+
+            if e.get("audio_log"):
+                parts.append(f"audio={json.dumps(e.get('audio_log'), ensure_ascii=False)[:320]}")
+            if e.get("probe_error") and comp_probe is not None:
+                parts.append(f"probe_error={e.get('probe_error')}")
+            ev_lines.append(f"[f={f} INSPECT {e.get('label')}] " + " | ".join(parts))
+        else:
+            extra = {k: v for k, v in e.items() if k not in {"frame", "op", "path"}}
+            # Compact any attached transition probes inside step_until / steer
+            for pk_key in ("prev_probe", "end_probe"):
+                if pk_key in extra and extra[pk_key] is not None:
+                    extra[pk_key] = _compact_json_obj(extra[pk_key], max_list=6, max_str=120)
+            ev_lines.append(f"[f={f} {str(op).upper()}] {json.dumps(extra, ensure_ascii=False)[:900]}")
+
+    if pack.get("errors"):
+        ev_lines.append("SCENARIO_EXECUTION_ERRORS: " + " ; ".join(str(x)[:200] for x in pack["errors"][:8]))
+
+    joined = "\n".join(ev_lines)
+    if len(joined) <= max_chars:
+        return joined
+    # Preserve head (baseline) AND tail (outcomes) rather than cutting off the end!
+    head_n = int(max_chars * 0.45)
+    tail_n = max_chars - head_n - 60
+    return joined[:head_n] + "\n...<MIDDLE TIMELINE EVENTS OMITTED FOR LENGTH>...\n" + joined[-tail_n:]
+
+
+def _sanitize_scenario_steps(steps: list[Any]) -> list[dict[str, Any]]:
+    """Sanitize LLM-generated step dicts before execution (fix empty clicks, bad numeric fields)."""
+    out: list[dict[str, Any]] = []
+    for st in steps or []:
+        if not isinstance(st, dict):
+            continue
+        item = dict(st)
+        op = str(item.get("op") or item.get("tool") or "").strip().lower()
+        if not op:
+            continue
+        item["op"] = op
+        if op == "click":
+            t_str = str(item.get("text") or "").strip()
+            sel = item.get("selector")
+            if not t_str and not sel and (item.get("x") is None or item.get("y") is None):
+                # Empty click intent = click canvas center to focus / acquire pointer lock
+                item["x"] = 640
+                item["y"] = 360
+        elif op == "mouse":
+            for k in ("dx", "dy"):
+                if k in item:
+                    item[k] = _safe_float(item.get(k), 0.0)
+            for k in ("x", "y"):
+                if item.get(k) is not None:
+                    item[k] = _safe_float(item.get(k), 640.0 if k == "x" else 360.0)
+        out.append(item)
+    return out
+
+
+def _compact_events_for_repair(pack: dict[str, Any]) -> str:
+    return format_scenario_timeline_for_judge(pack, max_chars=9000, max_probe_chars=900, max_state_chars=500)
+
+
+def _scenario_missed_goal_labels(pack: dict[str, Any]) -> set[str]:
+    labels: set[str] = set()
+    for e in pack.get("events") or []:
+        if e.get("op") == "steer" and not e.get("stopped"):
+            labels.add(f"steer:{e.get('label')}")
+        elif e.get("op") == "step_until" and not e.get("reached"):
+            labels.add(f"step_until:{e.get('label')}")
+    for i, err in enumerate((pack.get("errors") or [])[:3]):
+        labels.add(f"err:{str(err)[:60]}")
+    return labels
+
+
+def _scenario_missed_goals(pack: dict[str, Any]) -> list[str]:
+    misses: list[str] = []
+    for e in pack.get("events") or []:
+        if e.get("op") == "steer" and not e.get("stopped"):
+            stalled_s = " (stalled)" if e.get("stalled") else ""
+            misses.append(f"steer({e.get('label')}) stopped=False{stalled_s} after {e.get('stepped')}f")
+        elif e.get("op") == "step_until" and not e.get("reached"):
+            stalled_s = " (stalled)" if e.get("stalled") else ""
+            misses.append(f"step_until({e.get('label')}) reached=False{stalled_s} expr={e.get('expr')}")
+    for err in (pack.get("errors") or [])[:3]:
+        misses.append(f"error: {err}")
+    return misses
+
+
+async def _smoke_check_inspect_and_boot(
+    pool: LeanBrowserPool,
+    patched_html: str,
+    inspect_js: str,
+    boot_steps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Quick (<3s) pre-flight check in Chromium to confirm `readonly_inspect_js` works cleanly
+    and returns a non-null object before executing all scenarios."""
+    from urllib.parse import urlsplit
+
+    inspect_err = _check_probe_js_readonly(inspect_js) if inspect_js else "empty inspect_js"
+    if inspect_err is not None:
+        return {"ok": False, "error": f"inspect_rejected: {inspect_err}", "probe": None}
+
+    try:
+        async with pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            page = await context.new_page()
+            entry_url_path = urlsplit(url).path
+
+            async def _intercept(route: Any) -> None:
+                req = route.request
+                if req.resource_type == "document" and urlsplit(req.url).path == entry_url_path:
+                    await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=patched_html)
+                else:
+                    await route.continue_()
+
+            await page.route("**/*", _intercept)
+            await page.goto(url, wait_until="load", timeout=30000)
+            await settle(page)
+            await page.evaluate("window.__step(20)")
+
+            pr = await page.evaluate(
+                """(code) => {
+                  try {
+                    const val = (typeof window.__eval_bridge === 'function')
+                      ? window.__eval_bridge('(' + code + ')')
+                      : (new Function('return (' + code + ')'))();
+                    if (val === undefined || val === null) return {ok: false, err: 'probe returned null/undefined'};
+                    const seen = new WeakSet();
+                    const s = JSON.stringify(val, (k, v) => {
+                      if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
+                      if (v && typeof v === 'object') {
+                        if (seen.has(v)) return '[Circular]';
+                        seen.add(v);
+                      }
+                      return v;
+                    });
+                    return {ok: true, value: s ? JSON.parse(s.slice(0, 4000)) : null};
+                  } catch (e) {
+                    return {ok: false, err: String(e).slice(0, 240)};
+                  }
+                }""",
+                inspect_js,
+            )
+            if not isinstance(pr, dict) or not pr.get("ok"):
+                return {"ok": False, "error": (pr or {}).get("err") or "probe_failed", "probe": None}
+            return {"ok": True, "error": None, "probe": pr.get("value")}
+    except Exception as exc:
+        return {"ok": False, "error": f"smoke_exception: {type(exc).__name__}: {exc}", "probe": None}
+
+
+async def execute_scenario(
+    pool: LeanBrowserPool,
+    patched_html: str,
+    entry_path: Path,
+    inspect_js: str,
+    scenario: dict[str, Any],
+    out_dir: Path,
+) -> dict[str, Any]:
+    """Execute one real-input Playwright scenario in an isolated BrowserContext."""
+    from urllib.parse import urlsplit
+
+    sid = _safe(scenario.get("id") or "S00")
+    s_dir = out_dir / "scenarios" / sid
+    shot_dir = s_dir / "shots"
+    shot_dir.mkdir(parents=True, exist_ok=True)
+
+    inspect_err = _check_probe_js_readonly(inspect_js) if inspect_js else "empty inspect_js"
+    valid_inspect = inspect_js if inspect_err is None else ""
+
+    events: list[dict[str, Any]] = []
+    shots: list[dict[str, Any]] = []
+    errors: list[str] = []
+    if inspect_err is not None:
+        errors.append(f"inspect_rejected: {inspect_err}")
+    held: set[str] = set()
+    frame = 0
+    shot_idx = 0
+    t0 = time.monotonic()
+
+    async def _do_inspect(page: Any, label: str) -> dict[str, Any]:
+        raw_state = await page.evaluate("() => window.__arena_state || {}")
+        audio_log = await page.evaluate("() => (window.__arena_audio_log || []).slice(-12)")
+        probe_val = None
+        probe_error = None
+        if valid_inspect:
+            pr = await page.evaluate(
+                """(code) => {
+                  try {
+                    const val = (typeof window.__eval_bridge === 'function')
+                      ? window.__eval_bridge('(' + code + ')')
+                      : (new Function('return (' + code + ')'))();
+                    const seen = new WeakSet();
+                    const s = JSON.stringify(val, (k, v) => {
+                      if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
+                      if (v && typeof v === 'object') {
+                        if (seen.has(v)) return '[Circular]';
+                        seen.add(v);
+                      }
+                      return v;
+                    });
+                    if (s === undefined) return {ok: true, value: null};
+                    return {ok: true, value: s.length <= 8000 ? JSON.parse(s) : s.slice(0, 8000) + '...(trunc)'};
+                  } catch (e) {
+                    return {ok: false, err: String(e).slice(0, 240)};
+                  }
+                }""",
+                valid_inspect,
+            )
+            if isinstance(pr, dict) and pr.get("ok"):
+                probe_val = pr.get("value")
+            else:
+                probe_error = (pr or {}).get("err") if isinstance(pr, dict) else "probe_failed"
+                if probe_error:
+                    errors.append(f"inspect({label}): {probe_error}")
+        rec = {
+            "frame": frame,
+            "op": "inspect",
+            "label": label,
+            "arena_state": raw_state,
+            "probe": probe_val,
+            **({"audio_log": audio_log} if audio_log else {}),
+            **({"probe_error": probe_error} if probe_error else {}),
+        }
+        events.append(rec)
+        return rec
+
+    async def _do_shot(page: Any, label: str) -> dict[str, Any]:
+        nonlocal shot_idx
+        shot_idx += 1
+        fname = f"{shot_idx:02d}-{_safe(label)}.png"
+        sp = shot_dir / fname
+        await page.screenshot(path=str(sp), type="png")
+        row = {"frame": frame, "op": "screenshot", "label": label, "file": fname, "path": str(sp)}
+        shots.append(row)
+        events.append({"frame": frame, "op": "screenshot", "label": label, "file": fname})
+        return row
+
+    steps = _sanitize_scenario_steps(scenario.get("steps") or [])
+
+    try:
+        async with pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
+            await context.add_init_script(STEPPED_CLOCK_JS)
+            page = await context.new_page()
+            entry_url_path = urlsplit(url).path
+
+            async def _intercept(route: Any) -> None:
+                req = route.request
+                if req.resource_type == "document" and urlsplit(req.url).path == entry_url_path:
+                    await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=patched_html)
+                else:
+                    await route.continue_()
+
+            await page.route("**/*", _intercept)
+            await page.goto(url, wait_until="load", timeout=30000)
+            await settle(page)
+            await page.evaluate("window.__step(20)")
+            frame = 20
+
+            for step_i, st in enumerate(steps):
+                if (time.monotonic() - t0) > 120.0:
+                    errors.append(f"scenario wall cap (120s) hit at step {step_i}")
+                    break
+                op = st["op"]
+                lbl = str(st.get("label") or f"s{step_i}")
+
+                if op == "inspect":
+                    await _do_inspect(page, lbl)
+
+                elif op in {"screenshot", "look"}:
+                    if shot_idx < 14:
+                        await _do_shot(page, lbl)
+
+                elif op == "click":
+                    t_str = str(st.get("text") or "").strip()
+                    sel = st.get("selector")
+                    frames = min(max(0, _safe_int(st.get("frames"), 15)), 300)
+                    clicked = False
+                    if t_str:
+                        try:
+                            loc = page.get_by_role("button", name=re.compile(re.escape(t_str), re.I)).first
+                            if await loc.is_visible(timeout=800):
+                                await loc.click(timeout=3000)
+                                clicked = True
+                        except Exception:
+                            pass
+                        if not clicked:
+                            clicked = await page.evaluate(
+                                """(needle) => {
+                                  const low = needle.toLowerCase();
+                                  for (const el of document.querySelectorAll('button, [role="button"], a, div, span')) {
+                                    const txt = (el.innerText || el.textContent || '').trim();
+                                    if (txt && txt.length < 80 && txt.toLowerCase().includes(low)) {
+                                      const r = el.getBoundingClientRect();
+                                      if (r.width > 4 && r.height > 4) { el.click(); return true; }
+                                    }
+                                  }
+                                  return false;
+                                }""",
+                                t_str,
+                            )
+                    elif sel:
+                        try:
+                            await page.locator(str(sel)).first.click(timeout=3000)
+                            clicked = True
+                        except Exception as ce:
+                            errors.append(f"click({sel}): {ce}")
+                    elif st.get("x") is not None and st.get("y") is not None:
+                        await page.mouse.click(
+                            _safe_float(st.get("x"), 640.0),
+                            _safe_float(st.get("y"), 360.0),
+                            button=str(st.get("button") or "left"),
+                        )
+                        clicked = True
+                    if frames > 0:
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                    events.append(
+                        {
+                            "frame": frame,
+                            "op": "click",
+                            "text": t_str or sel or f"({st.get('x')},{st.get('y')})",
+                            "clicked": bool(clicked),
+                            "frames": frames,
+                        }
+                    )
+
+                elif op == "keys":
+                    ks = expand_keys(st.get("keys") or [])[:6]
+                    frames = min(max(1, _safe_int(st.get("frames"), 10)), 600)
+                    if ks:
+                        for k in ks:
+                            if k not in held:
+                                await page.keyboard.down(k)
+                        await page.evaluate(f"window.__step({frames})")
+                        for k in reversed(ks):
+                            if k not in held:
+                                await page.keyboard.up(k)
+                        await page.evaluate("window.__step(2)")
+                        frame += frames + 2
+                        events.append(
+                            {
+                                "frame": frame,
+                                "op": "keys",
+                                "keys": ks,
+                                "frames": frames,
+                                "released_after": True,
+                                "settle_frames": 2,
+                            }
+                        )
+
+                elif op == "hold":
+                    ks = expand_keys(st.get("keys") or [])[:6]
+                    frames = min(max(1, _safe_int(st.get("frames"), 30)), 1200)
+                    for k in ks:
+                        if k not in held:
+                            await page.keyboard.down(k)
+                            held.add(k)
+                    await page.evaluate(f"window.__step({frames})")
+                    frame += frames
+                    events.append({"frame": frame, "op": "hold", "keys": ks, "frames": frames, "still_held": sorted(held)})
+
+                elif op == "unhold":
+                    ks = expand_keys(st.get("keys")) if st.get("keys") else list(held)
+                    for k in ks:
+                        if k in held:
+                            await page.keyboard.up(k)
+                            held.discard(k)
+                    frames = min(max(0, _safe_int(st.get("frames"), 2)), 120)
+                    if frames > 0:
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                    events.append({"frame": frame, "op": "unhold", "keys": ks, "frames": frames})
+
+                elif op == "mouse":
+                    m_act = str(st.get("action") or "move").lower()
+                    dx = _safe_float(st.get("dx"), 0.0)
+                    dy = _safe_float(st.get("dy"), 0.0)
+                    btn = str(st.get("button") or "left")
+                    frames = min(max(0, _safe_int(st.get("frames"), 10)), 300)
+                    if m_act == "move":
+                        await page.evaluate(
+                            "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
+                            [dx, dy],
+                        )
+                    elif m_act == "down":
+                        await page.mouse.down(button=btn)
+                    elif m_act == "up":
+                        await page.mouse.up(button=btn)
+                    elif m_act == "click":
+                        if st.get("x") is not None and st.get("y") is not None:
+                            await page.mouse.click(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0), button=btn)
+                        else:
+                            await page.mouse.click(640, 360, button=btn)
+                    elif m_act == "wheel":
+                        await page.mouse.wheel(dx, dy)
+                    if frames > 0:
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                    events.append({"frame": frame, "op": "mouse", "action": m_act, "dx": dx, "dy": dy, "button": btn, "frames": frames})
+
+                elif op == "step":
+                    frames = min(max(1, _safe_int(st.get("frames"), 30)), 3600)
+                    st_t0 = time.monotonic()
+                    done_f = 0
+                    while done_f < frames and (time.monotonic() - st_t0) < 12.0:
+                        c = min(30, frames - done_f)
+                        await page.evaluate(f"window.__step({c})")
+                        done_f += c
+                        frame += c
+                    events.append({"frame": frame, "op": "step", "frames": done_f})
+
+                elif op == "step_until":
+                    expr = str(st.get("expr") or st.get("condition") or st.get("js") or "").strip()
+                    if not expr:
+                        errors.append(f"step_until({lbl}): missing expr/condition")
+                        continue
+                    max_f = min(max(10, _safe_int(st.get("max_frames"), 2400)), 18000)
+                    step_sz = min(max(1, _safe_int(st.get("step_size"), 15)), 60)
+                    ks = expand_keys(st.get("keys") or [])[:6]
+                    pressed = []
+                    for k in ks:
+                        if k not in held:
+                            await page.keyboard.down(k)
+                            pressed.append(k)
+                    try:
+                        r = await page.evaluate(
+                            """([expr, inspectCode, maxFrames, stepSize, maxWallMs]) => {
+                              let fn;
+                              try { fn = new Function('S', '"use strict"; return (' + expr + '\\n);'); }
+                              catch (e) { return {ok: false, err: String(e), stepped: 0, reached: false}; }
+                              const realNow = (typeof window.__arena_real_now === 'function') ? window.__arena_real_now : null;
+                              const t0 = realNow ? realNow() : 0;
+                              let stepped = 0;
+                              let lastSig = null;
+                              let prevProbe = null;
+                              let sameFrames = 0;
+                              const safeSnap = (v) => {
+                                try {
+                                  const seen = new WeakSet();
+                                  const s = JSON.stringify(v, (k, x) => {
+                                    if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x * 1000) / 1000 : String(x);
+                                    if (x && typeof x === 'object') { if (seen.has(x)) return '[C]'; seen.add(x); }
+                                    return x;
+                                  });
+                                  return s ? s.slice(0, 2400) : '';
+                                } catch (_) { return ''; }
+                              };
+                              while (stepped <= maxFrames) {
+                                const S = Object.assign({}, window.__arena_state || {});
+                                if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                  try { S.__probe = window.__eval_bridge('(' + inspectCode + ')'); } catch (_) { S.__probe = {}; }
+                                } else {
+                                  S.__probe = {};
+                                }
+                                let hit = false;
+                                try { hit = !!fn(S); } catch (_) { hit = false; }
+                                const curSig = safeSnap(S.__probe && Object.keys(S.__probe).length ? S.__probe : S);
+                                if (hit) {
+                                  let endP = null;
+                                  try { endP = curSig ? JSON.parse(curSig) : null; } catch (_) {}
+                                  return {ok: true, reached: true, stepped, prev_probe: prevProbe, end_probe: endP};
+                                }
+                                if (curSig && curSig === lastSig) {
+                                  sameFrames += stepSize;
+                                  if (sameFrames >= 240 && stepped >= 240) {
+                                    return {ok: true, reached: false, stepped, stalled: true};
+                                  }
+                                } else {
+                                  sameFrames = 0;
+                                  lastSig = curSig;
+                                  try { prevProbe = curSig ? JSON.parse(curSig) : null; } catch (_) {}
+                                }
+                                if (stepped >= maxFrames) break;
+                                if (realNow && (realNow() - t0) >= maxWallMs) return {ok: true, reached: false, stepped, timed_out: true};
+                                const c = Math.min(stepSize, maxFrames - stepped);
+                                window.__step(c);
+                                stepped += c;
+                              }
+                              return {ok: true, reached: false, stepped};
+                            }""",
+                            [expr, valid_inspect, max_f, step_sz, 12000],
+                        )
+                    finally:
+                        for k in reversed(pressed):
+                            try:
+                                await page.keyboard.up(k)
+                            except Exception:
+                                pass
+                    stepped = int((r or {}).get("stepped") or 0)
+                    frame += stepped
+                    if not (r or {}).get("ok") and (r or {}).get("err"):
+                        errors.append(f"step_until({lbl}): {r['err']}")
+                    su_ev: dict[str, Any] = {
+                        "frame": frame,
+                        "op": "step_until",
+                        "label": lbl,
+                        "expr": expr[:140],
+                        "reached": bool((r or {}).get("reached")),
+                        "stepped": stepped,
+                        "timed_out": bool((r or {}).get("timed_out")),
+                    }
+                    if (r or {}).get("stalled"):
+                        su_ev["stalled"] = True
+                    if (r or {}).get("reached") and (r or {}).get("prev_probe") is not None:
+                        su_ev["prev_probe"] = r["prev_probe"]
+                    if (r or {}).get("reached") and (r or {}).get("end_probe") is not None:
+                        su_ev["end_probe"] = r["end_probe"]
+                    events.append(su_ev)
+
+                elif op == "steer":
+                    ctrl = str(st.get("control_js") or st.get("js") or st.get("code") or "").strip()
+                    perr = _check_steer_control_js(ctrl) if ctrl else "empty control_js"
+                    if perr:
+                        errors.append(f"steer({lbl}) rejected: {perr}")
+                        events.append({"frame": frame, "op": "steer", "label": lbl, "error": perr})
+                        continue
+                    max_f = min(max(10, _safe_int(st.get("max_frames"), 1200)), 12000)
+                    step_sz = min(max(1, _safe_int(st.get("step_size"), 6)), 60)
+                    active_keys: list[str] = []
+                    fsm_mem: dict[str, Any] = {}
+                    stepped = 0
+                    stopped = False
+                    stalled = False
+                    s_err = None
+                    last_sig: str | None = None
+                    same_f = 0
+                    st_t0 = time.monotonic()
+                    try:
+                        while stepped < max_f and (time.monotonic() - st_t0) < 12.0:
+                            ev = await page.evaluate(
+                                """([body, inspectCode, mem]) => {
+                                  const S = Object.assign({}, window.__arena_state || {});
+                                  if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                    try { S.__probe = window.__eval_bridge('(' + inspectCode + ')'); } catch (_) { S.__probe = {}; }
+                                  } else {
+                                    S.__probe = {};
+                                  }
+                                  let sig = '';
+                                  try {
+                                    const p = S.__probe && S.__probe.player ? S.__probe.player : S.__probe;
+                                    sig = JSON.stringify(p || S).slice(0, 600);
+                                  } catch (_) {}
+                                  const m = (mem && typeof mem === 'object') ? mem : {};
+                                  try {
+                                    const fn = new Function(
+                                      'S', 'mem',
+                                      'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
+                                      '"use strict";\\n' + body
+                                    );
+                                    const out = fn(S, m, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
+                                    if (out === 'STOP' || out === true || out === null) return {ok: true, stop: true, keys: [], mem: m, sig};
+                                    if (Array.isArray(out)) return {ok: true, stop: false, keys: out.map(String).slice(0, 6), mem: m, sig};
+                                    if (typeof out === 'string' && out) return {ok: true, stop: false, keys: [out], mem: m, sig};
+                                    if (out && typeof out === 'object') {
+                                      return {ok: true, stop: !!out.stop, keys: Array.isArray(out.keys) ? out.keys.map(String).slice(0, 6) : [], mouse: out.mouse || null, click: out.click || null, mem: m, sig};
+                                    }
+                                    return {ok: true, stop: false, keys: [], mem: m, sig};
+                                  } catch (e) {
+                                    return {ok: false, err: String(e).slice(0, 200), stop: true, keys: [], mem: m, sig};
+                                  }
+                                }""",
+                                [ctrl, valid_inspect, fsm_mem],
+                            )
+                            if not isinstance(ev, dict) or not ev.get("ok"):
+                                s_err = (ev or {}).get("err") or "steer_eval_failed"
+                                errors.append(f"steer({lbl}): {s_err}")
+                                break
+                            if isinstance(ev.get("mem"), dict):
+                                fsm_mem = ev["mem"]
+                            if ev.get("stop"):
+                                stopped = True
+                                break
+                            cur_sig = str(ev.get("sig") or "")
+                            if cur_sig and cur_sig == last_sig:
+                                same_f += step_sz
+                                if same_f >= 180 and stepped >= 180:
+                                    stalled = True
+                                    break
+                            else:
+                                same_f = 0
+                                last_sig = cur_sig
+                            desired = expand_keys(ev.get("keys") or [])[:6]
+                            for k in list(active_keys):
+                                if k not in desired and k not in held:
+                                    await page.keyboard.up(k)
+                                    active_keys.remove(k)
+                            for k in desired:
+                                if k not in active_keys and k not in held:
+                                    await page.keyboard.down(k)
+                                    active_keys.append(k)
+                            if isinstance(ev.get("mouse"), dict):
+                                mdx = _safe_float(ev["mouse"].get("dx"), 0.0)
+                                mdy = _safe_float(ev["mouse"].get("dy"), 0.0)
+                                if mdx or mdy:
+                                    await page.evaluate(
+                                        "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
+                                        [mdx, mdy],
+                                    )
+                            if isinstance(ev.get("click"), dict) and ev["click"].get("x") is not None:
+                                await page.mouse.click(
+                                    _safe_float(ev["click"].get("x"), 640.0),
+                                    _safe_float(ev["click"].get("y"), 360.0),
+                                )
+                            c = min(step_sz, max_f - stepped)
+                            await page.evaluate(f"window.__step({c})")
+                            frame += c
+                            stepped += c
+                    finally:
+                        for k in reversed(active_keys):
+                            if k not in held:
+                                try:
+                                    await page.keyboard.up(k)
+                                except Exception:
+                                    pass
+                    events.append(
+                        {
+                            "frame": frame,
+                            "op": "steer",
+                            "label": lbl,
+                            "stopped": stopped,
+                            "stepped": stepped,
+                            **({"stalled": True} if stalled else {}),
+                            **({"error": s_err} if s_err else {}),
+                        }
+                    )
+
+                elif op == "burst":
+                    ks = expand_keys(st.get("keys") or [])[:6]
+                    total_f = min(max(4, _safe_int(st.get("frames"), 40)), 600)
+                    every = max(1, _safe_int(st.get("every"), 10))
+                    max_cnt = min(max(1, _safe_int(st.get("count"), 4)), 5)
+                    pressed = []
+                    for k in ks:
+                        if k not in held:
+                            await page.keyboard.down(k)
+                            pressed.append(k)
+                    done_f = 0
+                    taken = 0
+                    try:
+                        while taken < max_cnt and done_f < total_f and shot_idx < 14:
+                            c = min(every, total_f - done_f)
+                            await page.evaluate(f"window.__step({c})")
+                            frame += c
+                            done_f += c
+                            taken += 1
+                            await _do_shot(page, f"{lbl}-t{taken}")
+                    finally:
+                        for k in reversed(pressed):
+                            try:
+                                await page.keyboard.up(k)
+                            except Exception:
+                                pass
+                    events.append(
+                        {
+                            "frame": frame,
+                            "op": "burst",
+                            "label": lbl,
+                            "keys": ks,
+                            "frames": done_f,
+                            "requested_frames": total_f,
+                            "shots_taken": taken,
+                        }
+                    )
+
+                elif op == "reload":
+                    for k in list(held):
+                        try:
+                            await page.keyboard.up(k)
+                        except Exception:
+                            pass
+                    held.clear()
+                    await page.goto(url, wait_until="load", timeout=30000)
+                    await settle(page)
+                    await page.evaluate("window.__step(20)")
+                    frame += 20
+                    events.append({"frame": frame, "op": "reload", "label": lbl})
+
+                elif op == "blur_focus":
+                    await page.evaluate("() => { window.dispatchEvent(new Event('blur')); }")
+                    frames = min(max(5, _safe_int(st.get("frames"), 20)), 180)
+                    await page.evaluate(f"window.__step({frames})")
+                    frame += frames
+                    await page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
+                    await page.evaluate("window.__step(5)")
+                    frame += 5
+                    events.append({"frame": frame, "op": "blur_focus", "label": lbl, "frames": frames})
+
+            if not events or events[-1].get("op") != "inspect":
+                await _do_inspect(page, "final")
+    except Exception as exc:
+        errors.append(f"scenario_exception: {type(exc).__name__}: {exc}")
+
+    src_snippets: list[dict[str, Any]] = []
+    for pat in (scenario.get("source_patterns") or [])[:4]:
+        if isinstance(pat, str) and pat.strip():
+            src_snippets.append({"pattern": pat, **read_source(entry_path, pat, context=3, max_matches=4)})
+
+    pack = {
+        "scenario_id": sid,
+        "description": scenario.get("description") or "",
+        "atom_ids": scenario.get("atom_ids") or [],
+        "elapsed_s": round(time.monotonic() - t0, 2),
+        "events": events,
+        "shots": shots,
+        "source_snippets": src_snippets,
+        "errors": errors,
+    }
+    (s_dir / "evidence_pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
+    return pack
+
+
+async def judge_scenario_atoms(
+    pack: dict[str, Any],
+    atoms_map: dict[str, dict[str, Any]],
+    call_llm: LLMCallable,
+    *,
+    judge_effort: str = "xhigh",
+) -> dict[str, dict[str, Any]]:
+    """Run independent high-effort dual judge (+ selective 3rd tie-break for PASS only)
+    in parallel <=6-atom sub-batches using lossless diff-formatted timelines."""
+    target_aids = [aid for aid in (pack.get("atom_ids") or []) if aid in atoms_map]
+    if not target_aids:
+        return {}
+
+    timeline_txt = format_scenario_timeline_for_judge(pack)
+
+    src_lines: list[str] = []
+    for sn in pack.get("source_snippets") or []:
+        hits = sn.get("hits") or []
+        if hits:
+            flat = [" | ".join(h[:5])[:260] for h in hits[:3] if isinstance(h, list)]
+            src_lines.append(f"pattern={sn.get('pattern')}: " + " ; ".join(flat))
+    src_txt = "\n".join(src_lines)[:3500]
+
+    selected_shots = select_strided_shots(pack.get("shots") or [], limit=8)
+    shot_paths = [Path(s["path"]) for s in selected_shots]
+    shot_manifest = ", ".join(f"{s['file']}(f={s['frame']}, {s['label']})" for s in selected_shots)
+
+    async def _judge_subbatch(sub_aids: list[str]) -> dict[str, dict[str, Any]]:
+        need_imgs = any(atoms_map[aid].get("has_visual") for aid in sub_aids)
+        use_imgs = shot_paths if need_imgs else []
+        manifest_line = shot_manifest if use_imgs else "(none attached)"
+
+        def _build_prompt(aids_subset: list[str]) -> str:
+            sub_block = "\n".join(
+                f'- "{aid}" | bucket={atoms_map[aid]["bucket"]} | when={str(atoms_map[aid]["atom"].get("when") or "")[:160]} | '
+                f'do={str(atoms_map[aid]["atom"].get("do") or "")[:160]} | '
+                f'check={str(atoms_map[aid]["atom"].get("check") or atoms_map[aid]["atom"].get("text") or "")[:260]} | '
+                f'expect={str(atoms_map[aid]["atom"].get("expect") or "")[:280]}'
+                for aid in aids_subset
+            )
+            return (
+                f"Scenario: {pack['scenario_id']} — {pack.get('description', '')}\n"
+                f"Attached screenshots ({len(use_imgs)} chronological): {manifest_line}\n\n"
+                f"=== HOST-RECORDED TIMELINE (100% GENUINE PLAYWRIGHT INPUTS) ===\n{timeline_txt}\n\n"
+                + (f"=== HOST-READ SOURCE EXCERPTS ===\n{src_txt}\n\n" if src_txt else "")
+                + f"=== ATOMS TO JUDGE ===\n{sub_block}"
+            )
+
+        async def _slot(slot_idx: int, aids_subset: list[str]) -> dict[str, dict[str, Any]]:
+            try:
+                parsed, _ = await call_llm(
+                    DUAL_JUDGE_SYSTEM,
+                    _build_prompt(aids_subset),
+                    use_imgs,
+                    judge_effort,
+                    240,
+                    24576,
+                    False,
+                )
+                raw = parsed.get("results") if isinstance(parsed, dict) else {}
+                if not isinstance(raw, dict):
+                    raw = {}
+                out: dict[str, dict[str, Any]] = {}
+                for aid in aids_subset:
+                    row = raw.get(aid) or raw.get(f"atom_id={aid}")
+                    if not isinstance(row, dict):
+                        out[aid] = {
+                            "slot": slot_idx,
+                            "status": "UNKNOWN",
+                            "unknown_reason": "invalid_judge_answer",
+                            "reasoning": "missing row",
+                            "confidence": None,
+                            "precondition_verified": None,
+                        }
+                        continue
+                    ans = str(row.get("answer") or "").strip().lower()
+                    conf = _norm_conf(row.get("confidence"))
+                    pv = bool(row.get("precondition_verified")) if isinstance(row.get("precondition_verified"), bool) else None
+                    ev = str(row.get("evidence") or "")[:360]
+                    miss = str(row.get("missing") or "")[:300]
+                    if ans == "yes":
+                        st, ur, rsn = "PASS", None, ev
+                    elif ans == "no":
+                        st, ur, rsn = "FAIL", None, ev
+                    else:
+                        st, ur, rsn = "UNKNOWN", "insufficient_evidence", miss or ev
+                    out[aid] = {
+                        "slot": slot_idx,
+                        "status": st,
+                        "unknown_reason": ur,
+                        "reasoning": rsn,
+                        "confidence": conf,
+                        "precondition_verified": pv,
+                    }
+                return out
+            except Exception as exc:
+                return {
+                    aid: {
+                        "slot": slot_idx,
+                        "status": "UNKNOWN",
+                        "unknown_reason": "judge_error",
+                        "reasoning": f"{type(exc).__name__}: {exc}"[:240],
+                        "confidence": None,
+                        "precondition_verified": None,
+                    }
+                    for aid in aids_subset
+                }
+
+        s1_map, s2_map = await asyncio.gather(_slot(1, sub_aids), _slot(2, sub_aids))
+        need_tie: list[str] = []
+        for aid in sub_aids:
+            s1, s2 = s1_map[aid], s2_map[aid]
+            if any(s.get("unknown_reason") in {"judge_error", "invalid_judge_answer"} for s in (s1, s2)):
+                continue
+            sts = [s1["status"], s2["status"]]
+            # Only tie-break (PASS, UNKNOWN) when NEITHER slot explicitly flagged precondition_verified=False
+            # and NEITHER slot said FAIL (2-vs-1 can never produce FAIL or override precondition_verified=False).
+            if set(sts) == {"PASS", "UNKNOWN"} and not any(s.get("precondition_verified") is False for s in (s1, s2)):
+                need_tie.append(aid)
+
+        tie_map = await _slot(3, need_tie) if need_tie else {}
+        sub_results: dict[str, dict[str, Any]] = {}
+        for aid in sub_aids:
+            slots = [s1_map[aid], s2_map[aid]]
+            psts = [s["status"] for s in slots]
+            if psts[0] == psts[1] and psts[0] in {"PASS", "FAIL"}:
+                confs = [_norm_conf(s.get("confidence")) for s in slots]
+                all_pv = all(s.get("precondition_verified") is True for s in slots)
+                if all(c == "low" for c in confs):
+                    res = {
+                        "status": "UNKNOWN",
+                        "reason": "low_confidence",
+                        "reasoning": "all judge slots low confidence",
+                        "slots": slots,
+                        "agreed": False,
+                    }
+                elif psts[0] == "FAIL" and not (all_pv and all(c == "high" for c in confs)):
+                    res = {
+                        "status": "UNKNOWN",
+                        "reason": "fail_requires_verified_high",
+                        "reasoning": slots[0]["reasoning"],
+                        "slots": slots,
+                        "agreed": False,
+                    }
+                elif psts[0] == "PASS" and not all_pv:
+                    res = {
+                        "status": "UNKNOWN",
+                        "reason": "pass_requires_verified_precondition",
+                        "reasoning": slots[0]["reasoning"],
+                        "slots": slots,
+                        "agreed": False,
+                    }
+                else:
+                    res = {"status": psts[0], "reason": None, "reasoning": slots[0]["reasoning"], "slots": slots, "agreed": True}
+            elif aid in tie_map:
+                t = tie_map[aid]
+                slots = slots + [t]
+                has_blocker = any(s.get("status") == "FAIL" or s.get("precondition_verified") is False for s in slots)
+                if t["status"] == "PASS" and not has_blocker:
+                    ws = [s for s in slots if s["status"] == "PASS"]
+                    confs = [_norm_conf(s.get("confidence")) for s in ws]
+                    ok = (
+                        len(ws) >= 2
+                        and all(s.get("precondition_verified") is True for s in ws)
+                        and all(c in {"high", "medium"} for c in confs)
+                        and any(c == "high" for c in confs)
+                    )
+                    if ok:
+                        best = next((s for s in ws if _norm_conf(s.get("confidence")) == "high"), ws[0])
+                        res = {
+                            "status": "PASS",
+                            "reason": None,
+                            "reasoning": best["reasoning"],
+                            "slots": slots,
+                            "agreed": True,
+                            "arbitrated": True,
+                        }
+                    else:
+                        res = {
+                            "status": "UNKNOWN",
+                            "reason": "repeat_disagreement",
+                            "reasoning": f"tie-break insufficient: {[s['status'] for s in slots]}",
+                            "slots": slots,
+                            "agreed": False,
+                        }
+                else:
+                    res = {
+                        "status": "UNKNOWN",
+                        "reason": "repeat_disagreement",
+                        "reasoning": f"tie-break blocked/unknown: {[s['status'] for s in slots]}",
+                        "slots": slots,
+                        "agreed": False,
+                    }
+            else:
+                if set(psts) == {"PASS", "FAIL"} or (len({s for s in psts if s in {"PASS", "FAIL"}}) == 1 and "UNKNOWN" in psts):
+                    ur = "repeat_disagreement"
+                else:
+                    ur = slots[0].get("unknown_reason") or "insufficient_evidence"
+                res = {"status": "UNKNOWN", "reason": ur, "reasoning": slots[0].get("reasoning") or "", "slots": slots, "agreed": False}
+            sub_results[aid] = {"scenario_id": pack["scenario_id"], **res}
+        return sub_results
+
+    subbatches = [target_aids[start : start + 6] for start in range(0, len(target_aids), 6)]
+    parts = await asyncio.gather(*(_judge_subbatch(sb) for sb in subbatches))
+    results_all: dict[str, dict[str, Any]] = {}
+    for part in parts:
+        results_all.update(part)
+    return results_all
+
+
+def merge_scenario_verdicts(per_sc_verdicts: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """Merge per-scenario atom verdicts without letting a 3rd scenario overwrite a conflict."""
+    merged: dict[str, dict[str, Any]] = {}
+    for vmap in per_sc_verdicts:
+        for aid, v in vmap.items():
+            prev = merged.get(aid)
+            if prev is None:
+                merged[aid] = v
+            elif prev.get("reason") == "cross_scenario_conflict":
+                # Permanent fail-closed sticky conflict
+                continue
+            elif prev["status"] == "UNKNOWN" and v["status"] in {"PASS", "FAIL"}:
+                merged[aid] = v
+            elif prev["status"] in {"PASS", "FAIL"} and v["status"] in {"PASS", "FAIL"} and prev["status"] != v["status"]:
+                merged[aid] = {**v, "status": "UNKNOWN", "reason": "cross_scenario_conflict", "agreed": False}
+    return merged
+
+
+async def run_task_cartographer(
+    model_name: str,
+    tid: str,
+    atoms: list[dict[str, Any]],
+    out_root: Path,
+    call_llm: LLMCallable,
+    *,
+    step1_effort: str = "max",
+    cartographer_effort: str = "xhigh",
+    repair_effort: str = "max",
+    judge_effort: str = "xhigh",
+    scenario_concurrency: int = 3,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Run full 3-stage Route A evaluation for one `(model_name, tid)`."""
+    t0 = time.monotonic()
+    entry_str = (atoms[0].get("models") or {}).get(model_name)
+    assert entry_str and Path(entry_str).is_file(), f"Missing entry HTML for {model_name} {tid}"
+    entry_path = Path(entry_str)
+    task_dir = out_root / model_name / tid
+    task_dir.mkdir(parents=True, exist_ok=True)
+    summary_file = task_dir / "summary.json"
+    if summary_file.is_file() and not force:
+        existing = json.loads(summary_file.read_text(encoding="utf-8"))
+        print(f"[SKIP {model_name} {tid}] Already completed: {existing.get('status_counts')}", flush=True)
+        return existing
+
+    atoms_map = {it["atom_id"]: it for it in atoms}
+    clean_src = _prepare_clean_source(entry_path)
+
+    plan_file = task_dir / "cartographer_plan.json"
+    if plan_file.is_file() and not force:
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        print(f"[CARTOGRAPHER {model_name} {tid}] Loaded cached plan ({len(plan.get('scenarios') or [])} scenarios)", flush=True)
+    else:
+        print(f"[CARTOGRAPHER {model_name} {tid}] Step 1/2: Reverse-engineering inspect_js from {len(clean_src)} chars...", flush=True)
+        bp, bp_usage = await call_llm(
+            INSPECT_SYSTEM,
+            f"Task: {tid} ({atoms[0].get('title', '')})\n\n=== GAME SOURCE ({entry_path.name}) ===\n{clean_src}",
+            None,
+            step1_effort,
+            300,
+            16384,
+            True,
+        )
+        g_summary = str(bp.get("game_summary") or "")
+        control_paradigm = str(bp.get("control_paradigm") or "other")
+        boot_steps = _sanitize_scenario_steps(bp.get("boot_steps") or [])
+        r_inspect = str(bp.get("readonly_inspect_js") or "").strip()
+        r_err = _check_probe_js_readonly(r_inspect) if r_inspect else "empty"
+        if r_err is not None:
+            print(f"[CARTOGRAPHER {model_name} {tid}] Step 1 inspect_js rejected ({r_err}); auto-fixing...", flush=True)
+            fix_bp, _ = await call_llm(
+                "Rewrite `readonly_inspect_js` so it is 100% read-only with NO mutating `=` assignments. Return JSON `{\"readonly_inspect_js\": \"...\"}` only.",
+                f"Rejected error: {r_err}\nOriginal:\n{r_inspect}",
+                None,
+                "xhigh",
+                180,
+                16384,
+                True,
+            )
+            cand = str(fix_bp.get("readonly_inspect_js") or "").strip()
+            if cand and _check_probe_js_readonly(cand) is None:
+                r_inspect = cand
+        print(
+            f"[CARTOGRAPHER {model_name} {tid}] Step 1 done in {time.monotonic()-t0:.1f}s "
+            f"(paradigm={control_paradigm}, in={bp_usage.get('prompt_tokens')}, out={bp_usage.get('completion_tokens')})",
+            flush=True,
+        )
+
+        batches = batch_atoms_by_parent(atoms, max_batch_size=18)
+
+        async def _plan_batch(b_tag: str, b_atoms: list[dict[str, Any]], total_b: int) -> list[dict[str, Any]]:
+            b_txt = "\n".join(
+                f'- "{it["atom_id"]}" | bucket={it["bucket"]} | parent={it["parent_id"]} | '
+                f'when={str(it["atom"].get("when") or "")[:120]} | do={str(it["atom"].get("do") or "")[:120]} | '
+                f'check={str(it["atom"].get("check") or it["atom"].get("text") or "")[:190]}'
+                for it in b_atoms
+            )
+            prompt = (
+                f"Task: {tid} — Batch {b_tag}/{total_b} ({len(b_atoms)} atoms)\n"
+                f"Game summary: {g_summary}\n"
+                f"Control paradigm: {control_paradigm}\n"
+                f"Verified boot_steps: {json.dumps(boot_steps, ensure_ascii=False)}\n"
+                f"readonly_inspect_js (populates S.__probe): {r_inspect}\n\n"
+                f"=== ATOMS TO COVER IN THIS BATCH ===\n{b_txt}\n\n"
+                f"=== FILTERED GAME SOURCE ===\n{clean_src}\n\n"
+                f"IMPORTANT: Inside JSON string values (like `expr`, `control_js`), use single quotes `'` "
+                f"(never unescaped double quotes `\"`) so the JSON is 100% valid."
+            )
+            try:
+                res, _ = await call_llm(SCENARIO_BATCH_SYSTEM, prompt, None, cartographer_effort, 300, 24576, True)
+            except Exception as exc:
+                print(f"[CARTOGRAPHER-BATCH-ERR {model_name} {tid} {b_tag}] {type(exc).__name__}: {exc}", flush=True)
+                return []
+            scs = res.get("scenarios") or []
+            for j, sc in enumerate(scs):
+                if isinstance(sc, dict):
+                    sc["id"] = f"{b_tag}_{sc.get('id') or f'S{j+1}'}"
+            return [sc for sc in scs if isinstance(sc, dict)]
+
+        batch_scs = await asyncio.gather(*(_plan_batch(f"B{i+1}", b, len(batches)) for i, b in enumerate(batches)))
+        all_scenarios = [sc for sub in batch_scs for sc in sub]
+
+        # Coverage-gap pass: plan any atoms missed by initial batches (e.g. from transient batch error or omission)
+        covered_ids = {aid for sc in all_scenarios for aid in (sc.get("atom_ids") or [])}
+        uncovered = [it for it in atoms if it["atom_id"] not in covered_ids]
+        if uncovered:
+            gap_batches = batch_atoms_by_parent(uncovered, max_batch_size=18)
+            print(
+                f"[CARTOGRAPHER {model_name} {tid}] Coverage-gap pass for {len(uncovered)} uncovered atoms "
+                f"across {len(gap_batches)} batch(es)...",
+                flush=True,
+            )
+            gap_scs = await asyncio.gather(
+                *(_plan_batch(f"G{i+1}", b, len(gap_batches)) for i, b in enumerate(gap_batches))
+            )
+            all_scenarios.extend(sc for sub in gap_scs for sc in sub)
+
+        plan = {
+            "game_summary": g_summary,
+            "control_paradigm": control_paradigm,
+            "boot_steps": boot_steps,
+            "readonly_inspect_js": r_inspect,
+            "scenarios": all_scenarios,
+        }
+        plan_file.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(
+            f"[CARTOGRAPHER {model_name} {tid}] Generated {len(all_scenarios)} scenarios across {len(batches)} batches "
+            f"in {time.monotonic()-t0:.1f}s",
+            flush=True,
+        )
+
+    raw_html = entry_path.read_text(encoding="utf-8", errors="ignore")
+    patched_html, _ = _inject_closure_bridge_html(raw_html)
+    inspect_js = str(plan.get("readonly_inspect_js") or "").strip()
+    g_summary = str(plan.get("game_summary") or "")
+    control_paradigm = str(plan.get("control_paradigm") or "other")
+    boot_steps = _sanitize_scenario_steps(plan.get("boot_steps") or [])
+    scenarios = plan.get("scenarios") or []
+
+    pool = LeanBrowserPool(entry_path)
+    sem_sc = asyncio.Semaphore(max(1, int(scenario_concurrency)))
+
+    async def _run_sc(sc: dict[str, Any]) -> dict[str, Any]:
+        async with sem_sc:
+            return await execute_scenario(pool, patched_html, entry_path, inspect_js, sc, task_dir)
+
+    try:
+        # Pre-flight smoke check on inspect_js BEFORE running all scenarios
+        smoke = await _smoke_check_inspect_and_boot(pool, patched_html, inspect_js, boot_steps)
+        if not smoke.get("ok"):
+            print(f"[SMOKE-REPAIR {model_name} {tid}] Pre-flight inspect_js failed ({smoke.get('error')}); repairing...", flush=True)
+            rep_prompt = (
+                f"Pre-flight browser test of `readonly_inspect_js` failed with:\n{smoke.get('error')}\n\n"
+                f"Original readonly_inspect_js:\n{inspect_js}\n\n"
+                f"Return JSON `{{\"readonly_inspect_js\": \"...\"}}` fixing the error (100% read-only, use `typeof x !== 'undefined'` guards)."
+            )
+            try:
+                rep, _ = await call_llm(
+                    "Fix the read-only JS inspect expression. Return JSON with key `readonly_inspect_js` only.",
+                    rep_prompt,
+                    None,
+                    repair_effort,
+                    180,
+                    8192,
+                    True,
+                )
+                cand = str(rep.get("readonly_inspect_js") or "").strip()
+                if cand and _check_probe_js_readonly(cand) is None:
+                    inspect_js = cand
+                    plan["readonly_inspect_js"] = inspect_js
+                    plan_file.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception as exc:
+                print(f"[SMOKE-REPAIR-ERR {model_name} {tid}] {type(exc).__name__}: {exc}", flush=True)
+
+        packs = list(await asyncio.gather(*(_run_sc(sc) for sc in scenarios)))
+
+        # Self-repair 1: only trigger on actual inspect() / inspect_rejected errors (not steer errors)
+        inspect_errs = [
+            e for pk in packs for e in (pk.get("errors") or []) if "inspect(" in e or "inspect_rejected:" in e
+        ]
+        if inspect_errs and len(inspect_errs) >= 2:
+            print(f"[SELF-REPAIR {model_name} {tid}] Found {len(inspect_errs)} inspect errors; repairing inspect_js...", flush=True)
+            rep_prompt = (
+                f"Your `readonly_inspect_js` failed in the browser with errors:\n"
+                + "\n".join(inspect_errs[:8])
+                + f"\n\nOriginal readonly_inspect_js:\n{inspect_js}\n\n"
+                f"Return JSON `{{\"readonly_inspect_js\": \"...\"}}` fixing the ReferenceError/TypeError "
+                f"(use `typeof x !== 'undefined'` guards and exact names from the game source)."
+            )
+            try:
+                rep, _ = await call_llm(
+                    "Fix the read-only JS inspect expression. Return JSON with key `readonly_inspect_js` only.",
+                    rep_prompt,
+                    None,
+                    repair_effort,
+                    180,
+                    8192,
+                    True,
+                )
+                new_inspect = str(rep.get("readonly_inspect_js") or "").strip()
+                if new_inspect and _check_probe_js_readonly(new_inspect) is None:
+                    inspect_js = new_inspect
+                    plan["readonly_inspect_js"] = inspect_js
+                    plan_file.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+                    failed_idx = [
+                        i
+                        for i, pk in enumerate(packs)
+                        if any("inspect(" in e or "inspect_rejected:" in e for e in (pk.get("errors") or []))
+                    ]
+                    re_packs = list(await asyncio.gather(*(_run_sc(scenarios[i]) for i in failed_idx)))
+                    for i, pk in zip(failed_idx, re_packs):
+                        packs[i] = pk
+            except Exception as exc:
+                print(f"[SELF-REPAIR-ERR {model_name} {tid}] {type(exc).__name__}: {exc}", flush=True)
+
+        # Self-repair 2: focused trajectory repair on top-5 multi-atom scenarios with missed goals
+        missed_indices = [
+            i for i, pk in enumerate(packs)
+            if _scenario_missed_goals(pk) and len(pk.get("atom_ids") or []) >= 2
+        ]
+        missed_indices.sort(key=lambda i: len(packs[i].get("atom_ids") or []), reverse=True)
+        missed_indices = missed_indices[:5]
+        if missed_indices:
+            print(
+                f"[TRAJ-REPAIR {model_name} {tid}] Repairing {len(missed_indices)} scenarios with missed steer/step_until goals...",
+                flush=True,
+            )
+
+            async def _repair_one(idx: int) -> tuple[int, dict[str, Any] | None]:
+                sc = scenarios[idx]
+                pk = packs[idx]
+                misses = _scenario_missed_goals(pk)
+                rep_prompt = (
+                    f"Task: {tid} — Scenario {sc.get('id')}\n"
+                    f"Game summary: {g_summary}\n"
+                    f"Control paradigm: {control_paradigm}\n"
+                    f"Verified boot_steps: {json.dumps(boot_steps, ensure_ascii=False)}\n"
+                    f"readonly_inspect_js (populates S.__probe): {inspect_js}\n\n"
+                    f"Missed goals: {'; '.join(misses)}\n\n"
+                    f"=== ORIGINAL SCENARIO ===\n{json.dumps(sc, ensure_ascii=False)[:4000]}\n\n"
+                    f"=== ACTUAL BROWSER TIMELINE ===\n{_compact_events_for_repair(pk)}\n\n"
+                    f"Return JSON `{{\"steps\": [...]}}` fixing the genuine-input trajectory."
+                )
+                try:
+                    rep, _ = await call_llm(TRAJECTORY_REPAIR_SYSTEM, rep_prompt, None, repair_effort, 300, 16384, True)
+                    new_steps = rep.get("steps")
+                    if isinstance(new_steps, list) and any(isinstance(s, dict) for s in new_steps):
+                        sc2 = {**sc, "id": f"{sc.get('id')}_r2", "steps": new_steps}
+                        pk2 = await _run_sc(sc2)
+                        return idx, pk2
+                except Exception as exc:
+                    print(f"[TRAJ-REPAIR-ERR {sc.get('id')}] {type(exc).__name__}: {exc}", flush=True)
+                return idx, None
+
+            rep_results = await asyncio.gather(*(_repair_one(i) for i in missed_indices))
+            improved = 0
+            for idx, pk2 in rep_results:
+                if pk2 is None:
+                    continue
+                m1 = _scenario_missed_goal_labels(packs[idx])
+                m2 = _scenario_missed_goal_labels(pk2)
+                if len(m2) < len(m1):
+                    packs[idx] = pk2
+                    improved += 1
+                elif bool(m1 - m2):
+                    # Resolved at least one previously missed goal even if another appeared -> union merge
+                    packs.append(pk2)
+                    improved += 1
+                # Otherwise discard non-improved _r2 instead of burning duplicate Stage 3 judge calls!
+            print(f"[TRAJ-REPAIR {model_name} {tid}] Done: {improved}/{len(missed_indices)} improved", flush=True)
+    finally:
+        await pool.aclose()
+
+    print(
+        f"[BROWSER DONE {model_name} {tid}] {len(packs)} scenarios executed in {time.monotonic()-t0:.1f}s "
+        f"(total shots={sum(len(p['shots']) for p in packs)}, errors={sum(len(p['errors']) for p in packs)})",
+        flush=True,
+    )
+
+    per_sc_verdicts = list(
+        await asyncio.gather(*(judge_scenario_atoms(pk, atoms_map, call_llm, judge_effort=judge_effort) for pk in packs))
+    )
+    merged = merge_scenario_verdicts(per_sc_verdicts)
+
+    final_cnt: Counter[str] = Counter()
+    for it in atoms:
+        aid = it["atom_id"]
+        v = merged.get(aid) or {
+            "status": "UNKNOWN",
+            "reason": "not_covered_by_scenario",
+            "reasoning": "no scenario covered this atom",
+            "slots": [],
+            "agreed": False,
+        }
+        final_cnt[v["status"]] += 1
+        safe_aid = _safe(aid)
+        rf = task_dir / "atoms" / safe_aid / "result.json"
+        rf.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "task_id": tid,
+            "model": model_name,
+            "atom_id": aid,
+            "parent_id": it["parent_id"],
+            "bucket": it["bucket"],
+            "check": (it["atom"].get("check") or it["atom"].get("text") or "").strip(),
+            "route_a_v1": True,
+            "route_a_version": "v4",
+            **v,
+        }
+        rf.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    wall = round(time.monotonic() - t0, 1)
+    dec = final_cnt["PASS"] + final_cnt["FAIL"]
+    summary = {
+        "task_id": tid,
+        "model": model_name,
+        "route_a_version": "v4",
+        "total_atoms": len(atoms),
+        "scenarios": len(packs),
+        "wall_seconds": wall,
+        "status_counts": dict(final_cnt),
+        "decided_pct": round(dec / max(1, len(atoms)) * 100, 1),
+        "unknown_pct": round(final_cnt["UNKNOWN"] / max(1, len(atoms)) * 100, 1),
+    }
+    summary_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(
+        f"=== ROUTE-A DONE {model_name} {tid}: {len(atoms)} atoms in {wall}s | "
+        f"P={final_cnt['PASS']} F={final_cnt['FAIL']} U={final_cnt['UNKNOWN']} | "
+        f"decided={summary['decided_pct']}% (UNKNOWN={summary['unknown_pct']}%) ===",
+        flush=True,
+    )
+    return summary
