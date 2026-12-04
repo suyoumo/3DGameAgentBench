@@ -2215,6 +2215,24 @@ class AuthoringExecutionQuotaTests(unittest.TestCase):
 
 
 class AuthoringExecutionLogSecurityTests(_AuthoringExecutionFixture):
+    def test_harness_command_vocabulary_does_not_rewrite_event_types(self):
+        from arena_authoring.services.authoring_execution import _BoundedRedactingLogCollector
+
+        secret = "fixture-allowlisted-secret-9f2e"
+        collector = _BoundedRedactingLogCollector(8192, 20, [str(self.root)])
+        # argv/environment seeds arrive with the vocabulary filter applied.
+        collector.add_redactions(["acp", "exec", "-m", "1", secret], min_chars=8)
+        collector.feed_event({"type": "acp_turn_complete", "usage": {"input_tokens": 10}})
+        collector.feed_event({
+            "type": "acp_session_update",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": secret}},
+        })
+        lines, *_ = collector.snapshot()
+        first, second = (json.loads(line) for line in lines)
+        self.assertEqual(first["type"], "acp_turn_complete")
+        self.assertEqual(second["type"], "acp_session_update")
+        self.assertEqual(second["update"]["content"]["text"], "[redacted]")
+
     def test_allowlisted_secret_and_server_launch_metadata_never_persist_or_project(self):
         from arena_authoring.services import authoring_execution
 

@@ -86,7 +86,21 @@ PASSTHROUGH_PARSER_ID = "__md_rounds__"
 
 
 def _resumes_existing_progress(adapter_id: str) -> bool:
-    return adapter_id.startswith("mimo+")
+    """Whether a fresh import may continue from this lane's existing checkpoints.
+
+    MiMo desktop runs are resumable by operator contract. Every other adapter
+    deliberately re-runs from round 1, because a fresh model run shares lanes
+    with the previous one and inherited checkpoints would mark rounds complete
+    without a single new attempt.
+
+    An operator restarting a crashed multi-round batch needs those checkpoints
+    to count, otherwise one dead process discards the whole run.  Opt in per
+    process with ``ARENA_AUTHORING_RESUME_EXISTING=1`` rather than widening the
+    default: the difference decides whether a re-import resumes or re-runs.
+    """
+    if adapter_id.startswith("mimo+"):
+        return True
+    return os.environ.get("ARENA_AUTHORING_RESUME_EXISTING", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _next_round_after_contiguous_checkpoints(ready_positions: set[int], total_rounds: int) -> int:

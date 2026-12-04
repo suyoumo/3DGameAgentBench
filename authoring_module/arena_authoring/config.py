@@ -824,6 +824,43 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
             thought_level="max",
         ),
     ),
+    _definition(
+        "minimaxcli+minimax-m4",
+        "MiniMax CLI + MiniMax-M4",
+        "mcode",
+        ("exec", "--permission", "full", "-m", "minimax/MiniMax-M4"),
+        "argv_append",
+        # M4 keeps reasoning forced on in mcode's config, but the ACP model
+        # catalog still splits ":v:" and ":v:thinking"; only the thinking value
+        # exists alongside M3.1's, so name it explicitly rather than relying on
+        # exec's separate (smaller) runtime catalog.
+        authoring=_acp_profile(
+            ("acp",),
+            "m:minimax:MiniMax-M4:v:thinking",
+            policy="local-trusted-acp-mcode",
+            thought_level="max",
+        ),
+    ),
+    _definition(
+        "minimaxcli+minimax-m4-apikey",
+        "MiniMax CLI + MiniMax-M4 (API key)",
+        "mcode",
+        ("exec", "--permission", "full", "-m", "minimax/MiniMax-M4"),
+        "argv_append",
+        # Same model as the definition above, different credential source. mcode
+        # resolves its whole data directory (config, credentials, sessions) from
+        # MINIMAX_DATA_DIR, so pointing one import at a second directory lets an
+        # API key run alongside the managed OAuth login instead of replacing it.
+        # The variable has to be allowlisted or the child never sees it and both
+        # imports would bill the same credential.
+        authoring=_acp_profile(
+            ("acp",),
+            "m:minimax:MiniMax-M4:v:thinking",
+            policy="local-trusted-acp-mcode",
+            thought_level="max",
+            environment_allowlist=(*ACP_TRUSTED_ENV, "MINIMAX_DATA_DIR"),
+        ),
+    ),
 )
 
 

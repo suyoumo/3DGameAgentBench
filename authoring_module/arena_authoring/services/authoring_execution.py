@@ -75,6 +75,17 @@ class _LiveAttempt:
         self.log_snapshot: tuple[list[str], int, int, bool] = ([], 0, 0, False)
 
 
+# Harness argv and the whole environment seed the redaction list, but they mix
+# command vocabulary ("acp", "exec", "-m") and short flags/env values ("1",
+# "true") in with any real secret.  Redacting the vocabulary rewrites structural
+# JSON fields: dropping "acp" turned every ``acp_session_update`` and
+# ``acp_turn_complete`` event type into ``[redacted]_*``, which silently broke
+# token accounting for the MiniMax CLI.  Prompt text and paths are different --
+# they are captured content, so even a one-character line must still be
+# scrubbed (a prompt can legitimately contain a secret fragment).
+_MIN_SECRET_CHARS = 8
+
+
 class _BoundedRedactingLogCollector:
     """Continuously drain untrusted output without retaining secrets or raw bulk."""
 
@@ -93,7 +104,7 @@ class _BoundedRedactingLogCollector:
         self.truncated = False
         self.line_sink = line_sink
 
-    def add_redactions(self, redactions) -> None:
+    def add_redactions(self, redactions, *, min_chars: int = 1) -> None:
         """Extend the redaction list in place, longest match first.
 
         A secret is sometimes only discoverable after the collector already
@@ -102,13 +113,18 @@ class _BoundedRedactingLogCollector:
         so it is added here instead.  Redaction happens at feed time, so this
         covers every line fed after the call; callers must not feed a secret's
         value before registering it.
+
+        ``min_chars`` exists for the argv/environment seeds: those carry
+        command vocabulary next to credentials, and only the credential-shaped
+        entries should be scrubbed.  Content seeds (prompt, paths) keep the
+        default so no prompt line escapes unredacted.
         """
         self._redaction_lines.update(
             line
             for value in redactions
-            if value
+            if value and len(value) >= min_chars
             for line in (value, *value.splitlines())
-            if line
+            if len(line) >= min_chars
         )
         self.redactions = tuple(sorted(self._redaction_lines, key=len, reverse=True))
 
@@ -117,6 +133,13 @@ class _BoundedRedactingLogCollector:
 
     def feed_event(self, event: dict) -> None:
         """Redact values before encoding; never replace JSON syntax."""
+        # Arrival time is stamped here because it is the only point every ACP
+        # event passes through on its way to disk; the provider payload itself
+        # carries no clock, and without one neither turn latency nor output
+        # token rate can be recovered from a finished log.
+        if isinstance(event, dict) and "ts_ms" not in event:
+            event = {**event, "ts_ms": int(time.time() * 1000)}
+
         def redact(value):
             if isinstance(value, str):
                 return self._redact(value)
@@ -1251,8 +1274,12 @@ async def _run_attempt(
             collector = _BoundedRedactingLogCollector(
                 settings.authoring_log_max_bytes,
                 200,
-                [*env.values(), str(workspace.resolve()), binary, *argv, prompt],
+                [str(workspace.resolve()), prompt],
                 line_sink=write_full_log,
+            )
+            collector.add_redactions(
+                [*env.values(), binary, *argv],
+                min_chars=_MIN_SECRET_CHARS,
             )
             prompt_accepted = False
 

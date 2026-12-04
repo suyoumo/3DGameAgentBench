@@ -20,7 +20,11 @@ from arena_authoring.models import (
     AuthoringLane,
 )
 from arena_authoring.services import authoring_execution
-from arena_authoring.services.token_usage import aggregate_usage, export_token_usage
+from arena_authoring.services.token_usage import (
+    aggregate_usage,
+    export_token_usage,
+    log_time_span,
+)
 
 
 def _component(value: str) -> str:
@@ -191,7 +195,15 @@ async def materialize_target_result(db: AsyncSession, target_id: str) -> Path | 
                 usage_paths.append(usage_path)
                 continuity.extend(_continuity(log_path))
                 attempt_logs.append(log_path)
-            _elapsed, _config = _elapsed_and_config(attempt_logs)
+                span = log_time_span(log_path)
+                if span is not None:
+                    current = _elapsed.get(attempt.round_position, 0.0)
+                    _elapsed[attempt.round_position] = max(current, span)
+            _dsh_elapsed, _config = _elapsed_and_config(attempt_logs)
+            # DSH reports its own elapsed seconds; ACP logs only carry stamps,
+            # so keep whichever evidence exists per round.
+            for position, seconds in _dsh_elapsed.items():
+                _elapsed[position] = max(_elapsed.get(position, 0.0), seconds)
 
             checkpoints_destination = temporary / "checkpoints"
             checkpoints_destination.mkdir()

@@ -335,19 +335,25 @@ async def _run_adapter(spec: AuthoringAdapterSpec, workspace: Path, prompt: str 
 
     # Import diagnostics follow the same bounded/redacted output policy as round execution.
     # Keeping the collector shared also prevents an import-only redaction policy from drifting.
-    from arena_authoring.services.authoring_execution import _BoundedRedactingLogCollector
+    from arena_authoring.services.authoring_execution import (
+        _MIN_SECRET_CHARS,
+        _BoundedRedactingLogCollector,
+    )
 
-    redactions = [
-        *invocation.env.values(),
-        str(workspace.resolve()),
-        invocation.binary,
-        *invocation.argv,
-        prompt,
-    ]
+    content_redactions = [str(workspace.resolve()), prompt]
     if invocation.stdin_payload is not None:
-        redactions.append(invocation.stdin_payload.decode("utf-8", errors="replace"))
-    stdout = _BoundedRedactingLogCollector(settings.authoring_log_max_bytes, 200, redactions)
-    stderr = _BoundedRedactingLogCollector(settings.authoring_log_max_bytes, 200, redactions)
+        content_redactions.append(invocation.stdin_payload.decode("utf-8", errors="replace"))
+    stdout = _BoundedRedactingLogCollector(
+        settings.authoring_log_max_bytes, 200, content_redactions,
+    )
+    stderr = _BoundedRedactingLogCollector(
+        settings.authoring_log_max_bytes, 200, content_redactions,
+    )
+    for collector in (stdout, stderr):
+        collector.add_redactions(
+            [*invocation.env.values(), invocation.binary, *invocation.argv],
+            min_chars=_MIN_SECRET_CHARS,
+        )
 
     async def drain(stream, collector) -> None:
         while chunk := await stream.read(4096):

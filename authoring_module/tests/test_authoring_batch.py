@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -60,6 +61,15 @@ class AuthoringBatchScannerTests(unittest.TestCase):
             authoring_batch._next_round_after_contiguous_checkpoints({1, 2, 3, 4, 5}, 5),
             6,
         )
+
+    def test_existing_progress_is_inherited_only_for_mimo_or_opted_in_processes(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ARENA_AUTHORING_RESUME_EXISTING", None)
+            self.assertTrue(authoring_batch._resumes_existing_progress("mimo+mimo-x-pro-preview"))
+            # A fresh model run must not inherit checkpoints from an older batch.
+            self.assertFalse(authoring_batch._resumes_existing_progress("minimaxcli+minimax-m4"))
+        with patch.dict(os.environ, {"ARENA_AUTHORING_RESUME_EXISTING": "1"}):
+            self.assertTrue(authoring_batch._resumes_existing_progress("minimaxcli+minimax-m4"))
 
     def test_effective_round_prompt_keeps_one_shared_root_product(self):
         source = SimpleNamespace(game_key="G1", manifest_json={"workspace_roots": []})

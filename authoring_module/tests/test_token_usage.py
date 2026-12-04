@@ -34,6 +34,86 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(result["totals"]["total_tokens"], 350)
         self.assertEqual(result["totals"]["cached_input_tokens"], 230)
 
+    def test_acp_prompt_response_cache_keys_are_read(self):
+        # MiniMax Code answers an ACP prompt with snake_case counts; without the
+        # aliases the whole run reported cached_input_tokens as null.
+        result = self.export([
+            {
+                "type": "acp_turn_complete",
+                "usage": {
+                    "input_tokens": 18196,
+                    "output_tokens": 3,
+                    "total_tokens": 21103,
+                    "cached_read_tokens": 2904,
+                    "thought_tokens": 7,
+                },
+            },
+        ])
+        self.assertEqual(result["totals"]["cached_input_tokens"], 2904)
+        self.assertEqual(result["totals"]["cache_read_tokens"], 2904)
+        self.assertEqual(result["totals"]["reasoning_tokens"], 7)
+
+    def test_acp_turn_timing_separates_streaming_from_tool_time(self):
+        result = self.export([
+            {"type": "arena_user_message", "content": "build it", "ts_ms": 1_000},
+            {"type": "acp_session_update", "ts_ms": 3_000,
+             "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "think"}}},
+            {"type": "acp_session_update", "ts_ms": 4_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "a"}}},
+            {"type": "acp_session_update", "ts_ms": 5_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "b"}}},
+            {"type": "acp_session_update", "ts_ms": 9_000,
+             "update": {"sessionUpdate": "tool_call_update", "status": "in_progress", "toolCallId": "t1"}},
+            {"type": "acp_session_update", "ts_ms": 13_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}},
+            {"type": "acp_turn_complete", "ts_ms": 14_000,
+             "usage": {"input_tokens": 100, "output_tokens": 500, "total_tokens": 600}},
+        ])
+        turn = result["records"][0]["timing"]
+        self.assertEqual(turn["generation_ms"], 10_000)
+        self.assertEqual(turn["time_to_first_delta_ms"], 2_000)
+        # 3s -> 4s -> 5s streamed; the 8s gap across the tool call is idle time.
+        self.assertEqual(turn["active_generation_ms"], 2_000)
+        self.assertEqual(turn["idle_ms"], 8_000)
+        self.assertEqual(turn["output_tokens_per_second"], 250.0)
+        self.assertEqual(turn["blended_output_tokens_per_second"], 50.0)
+        self.assertEqual(result["timing"]["output_tokens_per_second"], 250.0)
+        self.assertEqual(result["timing"]["blended_output_tokens_per_second"], 50.0)
+
+    def test_consecutive_acp_turns_reset_timing_window(self):
+        result = self.export([
+            {"type": "arena_user_message", "content": "turn 1", "ts_ms": 1_000},
+            {"type": "acp_session_update", "ts_ms": 2_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "a"}}},
+            {"type": "acp_session_update", "ts_ms": 4_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "b"}}},
+            {"type": "acp_turn_complete", "ts_ms": 4_500,
+             "usage": {"input_tokens": 50, "output_tokens": 200, "total_tokens": 250}},
+            {"type": "arena_user_message", "content": "turn 2", "ts_ms": 10_000},
+            {"type": "acp_session_update", "ts_ms": 11_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "c"}}},
+            {"type": "acp_session_update", "ts_ms": 12_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "d"}}},
+            {"type": "acp_turn_complete", "ts_ms": 12_500,
+             "usage": {"input_tokens": 60, "output_tokens": 100, "total_tokens": 160}},
+        ])
+        self.assertEqual(len(result["records"]), 2)
+        t1, t2 = result["records"][0]["timing"], result["records"][1]["timing"]
+        self.assertEqual(t1["generation_ms"], 2_000)
+        self.assertEqual(t1["active_generation_ms"], 2_000)
+        self.assertEqual(t2["generation_ms"], 1_000)
+        self.assertEqual(t2["active_generation_ms"], 1_000)
+        self.assertEqual(result["timing"]["generation_ms"], 3_000)
+        self.assertEqual(result["timing"]["active_generation_ms"], 3_000)
+        self.assertEqual(result["timing"]["output_tokens_per_second"], 100.0)
+
+    def test_untimed_logs_report_no_timing(self):
+        result = self.export([
+            {"type": "acp_turn_complete", "usage": {"input_tokens": 10, "output_tokens": 2}},
+        ])
+        self.assertIsNone(result["timing"])
+        self.assertNotIn("timing", result["records"][0])
+
     def test_unavailable_is_not_zero_and_invalid_counts_are_ignored(self):
         result = self.export([{"type": "result", "usage": {"input_tokens": True, "output_tokens": -1}}])
         self.assertEqual(result["status"], "unavailable")
