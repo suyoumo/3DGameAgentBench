@@ -21,6 +21,7 @@ required game state, leaves the original diagnostic exactly as it was and record
 """
 from __future__ import annotations
 
+import json
 import re
 from copy import deepcopy
 
@@ -1062,7 +1063,7 @@ async def recover_visual(*, results, specification, criteria, source, entry, tas
 
 
 def _json_loads(reply, what):
-    import json
+    from app.services.lean_assertion import parse_model_json
 
     if isinstance(reply, str) and not reply.strip():
         raise ValueError(f"the {what} call returned an empty reply; a truncated output budget "

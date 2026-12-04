@@ -1403,6 +1403,12 @@ async def run_agent(*, entry, atom, target, model_call, harness_id, timeout=600,
     closure_functions: list[str] = []
     try:
         async with active_pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
+            # The wall budget measures the agent's own work. new_context waits on the process-wide
+            # browser slot, which another parent's scene capture can hold for minutes; counting that
+            # wait spent whole budgets before turn 1 (turns 0, wall_budget_exceeded) with
+            # --workers 2. The total elapsed time is still reported in used["wall_seconds"].
+            if max_wall_seconds:
+                deadline = time.monotonic() + float(max_wall_seconds)
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
             if hook_enabled and entry_path.is_file():
