@@ -90,7 +90,7 @@ class ToolProgressEncoder:
         return encoded
 
 
-def iter_log_lines(lines: Iterable[str]) -> Iterator[str]:
+def iter_log_lines(lines: Iterable[str], *, strict: bool = True) -> Iterator[str]:
     """Restore the original lines from a compact log, or read legacy JSONL."""
     source = iter(lines)
     first = next(source, None)
@@ -106,7 +106,14 @@ def iter_log_lines(lines: Iterable[str]) -> Iterator[str]:
     for raw in source:
         line = raw.removesuffix("\n")
         if line.startswith(_DELTA_PREFIX):
-            record = json.loads(line)
+            try:
+                record = json.loads(line)
+            except ValueError:
+                if strict:
+                    raise
+                previous = ""
+                chain = 0
+                continue
             prefix, suffix, middle = record.get("prefix"), record.get("suffix"), record.get("middle")
             if (
                 not previous or chain >= _MAX_DELTA_CHAIN
@@ -114,7 +121,11 @@ def iter_log_lines(lines: Iterable[str]) -> Iterator[str]:
                 or prefix < 0 or suffix < 0 or prefix + suffix > len(previous)
                 or not isinstance(middle, str)
             ):
-                raise ValueError("invalid tool progress delta")
+                if strict:
+                    raise ValueError("invalid tool progress delta")
+                previous = ""
+                chain = 0
+                continue
             line = previous[:prefix] + middle + (previous[-suffix:] if suffix else "")
             chain += 1
         else:

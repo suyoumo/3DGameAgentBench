@@ -114,6 +114,66 @@ class TokenUsageTests(unittest.TestCase):
         self.assertIsNone(result["timing"])
         self.assertNotIn("timing", result["records"][0])
 
+    def test_acp_silent_thinking_and_tool_steps_use_turn_minus_tool_spans(self):
+        # Antigravity ACP (agy acp) emits coarse thought summaries and generates
+        # write_file/edit_file tool-call code without streaming deltas, emitting
+        # agent_message_chunk only for the short trailing confirmation. Dividing
+        # all output tokens by the 800 ms trailing text stream would overstate
+        # speed by an order of magnitude; subtracting tool_call execution spans
+        # from the prompt turn window measures the real model inference duration.
+        result = self.export([
+            {"type": "arena_user_message", "content": "build game", "ts_ms": 1_000},
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 4_000},
+            {"type": "acp_session_update", "ts_ms": 9_000,
+             "update": {"sessionUpdate": "tool_call", "status": "in_progress", "toolCallId": "write-1"}},
+            {"type": "acp_session_update", "ts_ms": 11_000,
+             "update": {"sessionUpdate": "tool_call_update", "status": "completed", "toolCallId": "write-1"}},
+            {"type": "acp_session_update", "ts_ms": 23_200,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Created "}}},
+            {"type": "acp_session_update", "ts_ms": 24_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "index.html."}}},
+            {"type": "acp_turn_complete", "ts_ms": 24_000,
+             "usage": {
+                 "inputTokens": 16_000,
+                 "outputTokens": 900,
+                 "thoughtTokens": 300,
+                 "cachedReadTokens": 12_000,
+                 "cachedWriteTokens": 0,
+                 "totalTokens": 28_900,
+             }},
+        ])
+        self.assertEqual(result["totals"]["input_tokens"], 16_000)
+        self.assertEqual(result["totals"]["output_tokens"], 900)
+        self.assertEqual(result["totals"]["reasoning_tokens"], 300)
+        self.assertEqual(result["totals"]["cached_input_tokens"], 12_000)
+        self.assertEqual(result["totals"]["cache_read_tokens"], 12_000)
+        turn = result["records"][0]["timing"]
+        self.assertEqual(turn["observation"], "acp_turn_minus_tool_spans")
+        # Prompt dispatched at 4s (excluding 3s cold-start), finished at 24s -> 20s turn.
+        self.assertEqual(turn["turn_started_ms"], 4_000)
+        self.assertEqual(turn["generation_ms"], 20_000)
+        # Tool ran from 9s to 11s (2s), so model inference took 18s -> 900 / 18s = 50 tok/s.
+        self.assertEqual(turn["tool_execution_ms"], 2_000)
+        self.assertEqual(turn["active_generation_ms"], 18_000)
+        self.assertEqual(turn["idle_ms"], 2_000)
+        self.assertEqual(turn["output_tokens_per_second"], 50.0)
+        self.assertEqual(turn["blended_output_tokens_per_second"], 45.0)
+        self.assertEqual(result["timing"]["output_tokens_per_second"], 50.0)
+        self.assertEqual(result["timing"]["tool_execution_ms"], 2_000)
+
+    def test_single_chunk_acp_turn_still_reports_output_rate(self):
+        result = self.export([
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 2_000},
+            {"type": "acp_session_update", "ts_ms": 4_400,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OK"}}},
+            {"type": "acp_turn_complete", "ts_ms": 4_500,
+             "usage": {"inputTokens": 100, "outputTokens": 25, "totalTokens": 125}},
+        ])
+        turn = result["records"][0]["timing"]
+        self.assertEqual(turn["generation_ms"], 2_500)
+        self.assertEqual(turn["active_generation_ms"], 2_500)
+        self.assertEqual(turn["output_tokens_per_second"], 10.0)
+
     def test_unavailable_is_not_zero_and_invalid_counts_are_ignored(self):
         result = self.export([{"type": "result", "usage": {"input_tokens": True, "output_tokens": -1}}])
         self.assertEqual(result["status"], "unavailable")
@@ -293,3 +353,165 @@ class TokenUsageTests(unittest.TestCase):
             "usage": {"input_tokens": 10, "output_tokens": 3},
         }])
         self.assertEqual(result["status"], "unavailable")
+
+    def test_non_acp_harnesses_with_retry_stamps_do_not_get_fake_acp_timing(self):
+        cli_result = self.export([
+            {"type": "arena_user_message", "content": "build it", "ts_ms": 1_000},
+            {"type": "result", "usage": {"input_tokens": 100, "output_tokens": 40}},
+            {"type": "arena_retry", "retry_number": 1, "reason": "exit_1", "ts_ms": 5_000},
+            {"type": "result", "usage": {"input_tokens": 120, "output_tokens": 60}},
+        ])
+        self.assertEqual(cli_result["totals"]["output_tokens"], 100)
+        self.assertIsNone(cli_result["timing"])
+        for record in cli_result["records"]:
+            self.assertNotIn("timing", record)
+
+        zcode_result = self.export([
+            {"type": "arena_user_message", "content": "build it", "ts_ms": 1_000},
+            {
+                "type": "arena_zcode_trace",
+                "event": "turn.failed",
+                "ts_ms": 4_000,
+                "usage": {"prompt_tokens": 80, "completion_tokens": 20},
+            },
+            {"type": "arena_retry", "retry_number": 1, "reason": "timeout", "ts_ms": 5_000},
+            {
+                "type": "arena_zcode_trace",
+                "event": "turn.completed",
+                "usage": {"prompt_tokens": 150, "completion_tokens": 50},
+            },
+        ])
+        self.assertEqual(zcode_result["totals"]["output_tokens"], 70)
+        self.assertIsNone(zcode_result["timing"])
+        for record in zcode_result["records"]:
+            self.assertNotIn("timing", record)
+
+    def test_streaming_acp_turn_with_silent_tool_call_keeps_delta_observation(self):
+        events = [
+            {"type": "arena_user_message", "content": "inspect and build", "ts_ms": 500},
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 1_000},
+            # Initial quick tool call with no preceding text/thought delta.
+            {"type": "acp_session_update", "ts_ms": 1_400,
+             "update": {"sessionUpdate": "tool_call", "status": "in_progress", "toolCallId": "read-1"}},
+            {"type": "acp_session_update", "ts_ms": 2_400,
+             "update": {"sessionUpdate": "tool_call_update", "status": "completed", "toolCallId": "read-1"}},
+        ]
+        for stamp in range(3_000, 13_001, 1_000):
+            events.append({
+                "type": "acp_session_update",
+                "ts_ms": stamp,
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk" if stamp == 3_000 else "agent_message_chunk",
+                    "content": {"type": "text", "text": "chunk"},
+                },
+            })
+        events.extend([
+            # Second silent tool call mid-turn (longer than the 5s streaming gap).
+            {"type": "acp_session_update", "ts_ms": 13_500,
+             "update": {"sessionUpdate": "tool_call", "status": "in_progress", "toolCallId": "cmd-1"}},
+            {"type": "acp_session_update", "ts_ms": 19_500,
+             "update": {"sessionUpdate": "tool_call_update", "status": "completed", "toolCallId": "cmd-1"}},
+            {"type": "acp_session_update", "ts_ms": 20_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done "}}},
+            {"type": "acp_session_update", "ts_ms": 22_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}},
+            {"type": "acp_turn_complete", "ts_ms": 22_200,
+             "usage": {"inputTokens": 500, "outputTokens": 1_200, "thoughtTokens": 200, "totalTokens": 1_700}},
+        ])
+        result = self.export(events)
+        turn = result["records"][0]["timing"]
+        self.assertEqual(turn["observation"], "acp_session_updates")
+        self.assertEqual(turn["active_generation_ms"], 12_000)
+        self.assertEqual(turn["output_tokens_per_second"], 100.0)
+        self.assertEqual(result["timing"]["observation"], "acp_session_updates")
+
+    def test_corrupt_mid_log_progress_delta_does_not_double_count_earlier_turns(self):
+        from arena_authoring.services.attempt_logs import HEADER
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "attempt-compact.jsonl"
+            lines = [
+                HEADER,
+                json.dumps({
+                    "type": "acp_turn_complete",
+                    "usage": {"inputTokens": 600, "outputTokens": 400, "totalTokens": 1_000},
+                }),
+                json.dumps({
+                    "type": "acp_session_update",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "status": "in_progress",
+                        "toolCallId": "t1",
+                        "rawOutput": "x" * 200,
+                    },
+                }),
+                '{"type":"arena_tool_progress_delta","prefix":99999,"suffix":0,"middle":"broken"}',
+                json.dumps({
+                    "type": "acp_turn_complete",
+                    "usage": {"inputTokens": 600, "outputTokens": 400, "totalTokens": 1_000},
+                }),
+            ]
+            log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            payload = json.loads(export_token_usage(log, attempt_id="compact").read_text(encoding="utf-8"))
+
+        self.assertEqual(len(payload["records"]), 2)
+        self.assertEqual(payload["totals"]["total_tokens"], 2_000)
+
+    def test_mixed_observation_timing_uses_mixed_rate_definition(self):
+        from arena_authoring.services.token_usage import (
+            _DELTA_RATE_DEFINITION,
+            _MIXED_RATE_DEFINITION,
+            _TURN_MINUS_TOOLS_RATE_DEFINITION,
+        )
+
+        result = self.export([
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 1_000},
+            {"type": "acp_session_update", "ts_ms": 2_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "a"}}},
+            {"type": "acp_session_update", "ts_ms": 4_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "b"}}},
+            {"type": "acp_turn_complete", "ts_ms": 4_200,
+             "usage": {"inputTokens": 50, "outputTokens": 200, "totalTokens": 250}},
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 10_000},
+            {"type": "acp_session_update", "ts_ms": 12_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}},
+            {"type": "acp_turn_complete", "ts_ms": 12_500,
+             "usage": {"inputTokens": 50, "outputTokens": 50, "totalTokens": 100}},
+        ])
+        self.assertEqual(result["timing"]["observation"], "mixed")
+        self.assertEqual(result["timing"]["rate_definition"], _MIXED_RATE_DEFINITION)
+        self.assertNotIn(
+            result["timing"]["rate_definition"],
+            {_DELTA_RATE_DEFINITION, _TURN_MINUS_TOOLS_RATE_DEFINITION},
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "a1.usage.json"
+            second = root / "a2.usage.json"
+            first.write_text(json.dumps({
+                "attempt_id": "a1",
+                "status": "reported",
+                "totals": {"input_tokens": 50, "output_tokens": 200, "total_tokens": 250},
+                "timing": {
+                    "observation": "acp_session_updates",
+                    "generation_ms": 2_000,
+                    "active_generation_ms": 2_000,
+                    "tool_execution_ms": 0,
+                },
+            }), encoding="utf-8")
+            second.write_text(json.dumps({
+                "attempt_id": "a2",
+                "status": "reported",
+                "totals": {"input_tokens": 50, "output_tokens": 50, "total_tokens": 100},
+                "timing": {
+                    "observation": "acp_turn_minus_tool_spans",
+                    "generation_ms": 2_500,
+                    "active_generation_ms": 2_500,
+                    "tool_execution_ms": 0,
+                },
+            }), encoding="utf-8")
+            aggregated = aggregate_usage([first, second])
+
+        self.assertEqual(aggregated["timing"]["observation"], "mixed")
+        self.assertEqual(aggregated["timing"]["rate_definition"], _MIXED_RATE_DEFINITION)

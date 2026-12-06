@@ -259,6 +259,7 @@ async def materialize_target_result(db: AsyncSession, target_id: str) -> Path | 
                 "token_usage": {
                     "status": usage["status"],
                     "totals": usage["totals"],
+                    "timing": usage["timing"],
                 },
             }, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

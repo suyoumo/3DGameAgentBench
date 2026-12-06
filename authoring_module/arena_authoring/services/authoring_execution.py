@@ -1205,12 +1205,15 @@ async def _run_attempt(
             full_log.write(line + "\n")
             full_log.flush()
 
-        write_full_log(json.dumps({
+        user_message_payload = {
             "type": "arena_user_message",
             "role": "user",
             "round_position": round_position,
             "content": prompt,
-        }, ensure_ascii=False))
+        }
+        if execution_mode == "acp_process":
+            user_message_payload["ts_ms"] = int(time.time() * 1000)
+        write_full_log(json.dumps(user_message_payload, ensure_ascii=False))
         async with sessions() as db:
             if not await _set_running(db, lane_id, attempt_id, owner_token, generation):
                 return
@@ -1236,6 +1239,8 @@ async def _run_attempt(
                 "retry_number": retry_number,
                 "reason": reason,
             }
+            if execution_mode == "acp_process":
+                payload["ts_ms"] = int(time.time() * 1000)
             if retry_limit is not None:
                 payload["retry_limit"] = retry_limit
             if delay_seconds is not None:

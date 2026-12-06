@@ -669,7 +669,12 @@ async def _refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict
         if family in by_family:
             task_names.append(family)
             tasks.append(safe(_run_catalog_command(by_family[family], command)))
-    for family, command in (("kimi", ("acp",)), ("geminicli", ("--acp",)), ("qwencli", ("--acp",))):
+    for family, command in (
+        ("kimi", ("acp",)),
+        ("geminicli", ("--acp",)),
+        ("qwencli", ("--acp",)),
+        ("agy", ("acp", "--dangerously-skip-permissions")),
+    ):
         if family in by_family:
             task_names.append(family)
             tasks.append(safe(_acp_choices(by_family[family], command)))
@@ -703,7 +708,7 @@ async def _refresh_authoring_model_specs(*, force_refresh: bool = False) -> dict
     for family in ("qodercli", "qoderclicn"):
         if family in raw:
             discovered[family] = _model_specs_from_choices(by_family[family], _qoder_choices(raw[family]))
-    for family in ("kimi", "geminicli", "qwencli"):
+    for family in ("kimi", "geminicli", "qwencli", "agy"):
         if family in raw:
             discovered[family] = _model_specs_from_choices(by_family[family], raw[family])
     if "codex" in raw:

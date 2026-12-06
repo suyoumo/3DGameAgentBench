@@ -39,6 +39,7 @@ from arena_authoring.models import (
 )
 from arena_authoring.services import authoring_checkpoints, authoring_exports, authoring_execution, authoring_lanes
 from arena_authoring.services.attempt_logs import HEADER as ATTEMPT_LOG_HEADER, ToolProgressEncoder, iter_log_lines
+from arena_authoring.services.token_usage import aggregate_usage, export_token_usage, log_time_span
 
 
 FORMAT_NAME = "arena-authoring-task-package"
@@ -171,14 +172,25 @@ def _normalized_usage(value: dict) -> dict[str, int]:
         "completion_tokens": "output_tokens",
         "outputTokens": "output_tokens",
         "cachedContentTokenCount": "cache_read_tokens",
+        "cachedReadTokens": "cache_read_tokens",
         "cacheReadTokens": "cache_read_tokens",
         "cache_read_input_tokens": "cache_read_tokens",
+        "cached_read_tokens": "cache_read_tokens",
+        "cached_input_tokens": "cache_read_tokens",
         "cached_tokens": "cache_read_tokens",
         "cacheCreationTokens": "cache_write_tokens",
+        "cachedWriteTokens": "cache_write_tokens",
+        "cacheWriteTokens": "cache_write_tokens",
         "cache_creation_input_tokens": "cache_write_tokens",
         "cache_write_input_tokens": "cache_write_tokens",
+        "cached_write_tokens": "cache_write_tokens",
         "thoughtsTokenCount": "reasoning_tokens",
+        "thoughtTokens": "reasoning_tokens",
+        "thought_tokens": "reasoning_tokens",
+        "reasoningTokens": "reasoning_tokens",
+        "thinking_tokens": "reasoning_tokens",
         "totalTokenCount": "total_tokens",
+        "totalTokens": "total_tokens",
     }
     normalized: dict[str, int] = {}
     for key, item in value.items():
@@ -527,12 +539,30 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
             attempt_documents = []
             usage_attempts = []
             usage_totals: dict[str, int] = {}
+            usage_paths: list[Path] = []
+            elapsed_by_round: dict[int, float] = {}
             for attempt in attempts:
                 full_path = authoring_execution._attempt_log_path(lane_set.id, lane.ordinal, attempt.id)
+                attempt_timing = None
+                attempt_elapsed = None
                 if full_path.is_file() and not full_path.is_symlink():
                     with full_path.open(encoding="utf-8", errors="replace") as log:
                         log_payload, summary_lines = _pack_attempt_log(log)
                     log_source = "full_jsonl"
+                    usage_path = export_token_usage(
+                        full_path,
+                        attempt_id=attempt.id,
+                        round_position=attempt.round_position,
+                    )
+                    usage_paths.append(usage_path)
+                    exported_usage = json.loads(usage_path.read_text(encoding="utf-8"))
+                    attempt_timing = exported_usage.get("timing")
+                    attempt_elapsed = log_time_span(full_path)
+                    if attempt_elapsed is not None:
+                        elapsed_by_round[attempt.round_position] = max(
+                            elapsed_by_round.get(attempt.round_position, 0.0),
+                            attempt_elapsed,
+                        )
                 elif attempt.log_tail_json:
                     log_payload, summary_lines = _pack_attempt_log(attempt.log_tail_json)
                     log_source = "bounded_log_tail"
@@ -557,6 +587,8 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                     "round_position": attempt.round_position,
                     "attempt_ordinal": attempt.attempt_ordinal,
                     "usage": selected_usage,
+                    "timing": attempt_timing,
+                    "elapsed_seconds": round(attempt_elapsed, 3) if attempt_elapsed is not None else None,
                     "source": log_source,
                 })
                 attempt_documents.append({
@@ -565,9 +597,15 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                     "log_path": log_path,
                     "session_continuity": _session_continuity(summary_lines),
                 })
+            aggregated = aggregate_usage(usage_paths) if usage_paths else None
             entries[f"{build_path}/token-usage.json"] = _canonical_json({
                 "complete": all(item["usage"] is not None for item in usage_attempts),
                 "totals": usage_totals,
+                "timing": aggregated["timing"] if aggregated is not None else None,
+                "elapsed_seconds": round(sum(elapsed_by_round.values()), 3) if elapsed_by_round else None,
+                "elapsed_by_round": {
+                    str(key): round(value, 3) for key, value in sorted(elapsed_by_round.items())
+                },
                 "attempts": usage_attempts,
             })
             checkpoint_documents = []

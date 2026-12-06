@@ -4,6 +4,8 @@ import json
 import math
 from pathlib import Path
 
+from arena_authoring.services.attempt_logs import iter_log_lines
+
 
 # ZCode and DSH name their terminal trace frames after the turn; MiMo's SSE
 # stream names them after the session state instead, so a MiMo row carrying
@@ -45,9 +47,24 @@ ALIASES = {
     ),
     "reasoning_tokens": (
         "reasoning_tokens", "reasoningTokens", "thoughtTokens", "thoughtsTokenCount",
-        "thought_tokens",
+        "thought_tokens", "thinking_tokens",
     ),
 }
+
+
+def _merged_span_ms(intervals: list[tuple[int, int]]) -> int:
+    valid = sorted((start, end) for start, end in intervals if end > start)
+    if not valid:
+        return 0
+    total = 0
+    cur_start, cur_end = valid[0]
+    for start, end in valid[1:]:
+        if start <= cur_end:
+            cur_end = max(cur_end, end)
+        else:
+            total += cur_end - cur_start
+            cur_start, cur_end = start, end
+    return total + (cur_end - cur_start)
 
 
 def _estimate_text_tokens(text: str) -> int:
@@ -116,6 +133,42 @@ def normalize_usage(raw: dict) -> dict:
     return counts
 
 
+_DELTA_RATE_DEFINITION = (
+    "Provider output tokens divided by the sum of inter-delta gaps "
+    f"shorter than {_STREAMING_GAP_MS} ms; longer gaps are tool "
+    "execution and backoff. blended_output_tokens_per_second spreads "
+    "the same tokens over the whole turn instead."
+)
+_TURN_MINUS_TOOLS_RATE_DEFINITION = (
+    "Provider output tokens divided by the turn wall-clock window minus "
+    "ACP tool_call execution spans (used when the provider generates "
+    "reasoning or tool-call tokens without streaming deltas). "
+    "blended_output_tokens_per_second spreads the same tokens over the "
+    "full turn wall-clock window instead."
+)
+_MIXED_RATE_DEFINITION = (
+    "Provider output tokens divided by the sum of per-turn active generation "
+    f"windows (inter-delta gaps shorter than {_STREAMING_GAP_MS} ms on "
+    "streaming turns, and turn wall-clock windows minus ACP tool_call "
+    "execution spans on turns with unstreamed generation). "
+    "blended_output_tokens_per_second spreads the same tokens over the sum "
+    "of per-turn generation windows instead."
+)
+
+
+def _rate_definition_for(observation: str) -> str:
+    if observation == "acp_turn_minus_tool_spans":
+        return _TURN_MINUS_TOOLS_RATE_DEFINITION
+    if observation == "acp_session_updates":
+        return _DELTA_RATE_DEFINITION
+    return _MIXED_RATE_DEFINITION
+
+
+def _iter_decoded_lines(log_path: Path):
+    with log_path.open(encoding="utf-8", errors="replace") as raw:
+        yield from iter_log_lines(raw, strict=False)
+
+
 def export_token_usage(log_path: Path, **metadata) -> Path:
     """Read the full log (not its bounded tail) and write one JSON per attempt.
 
@@ -124,42 +177,120 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
     Context-window usage updates are deliberately excluded.
 
     Per-turn timing comes from the ``ts_ms`` stamp the execution layer puts on
-    every persisted ACP event: it is measured between the first and the last
-    agent delta, so tool execution and retry backoff stay out of the
-    tokens-per-second figure.
+    every persisted ACP event. Streaming ACP servers use inter-delta gaps so
+    tool execution and retry backoff stay out of ``output_tokens_per_second``;
+    ACP servers whose reasoning or tool-call generation is unstreamed or emitted
+    in coarse multi-second chunks (such as ``agy acp``, which emits thought
+    summaries roughly every 4-8 s and generates ``write_file``/``edit_file``
+    tool-call code without streaming chunks) use the turn wall-clock window
+    minus merged ``tool_call`` execution spans instead.
     """
     records = []
     messages = []
     summary = None
-    events = []
-    turn_started_ms = None
-    first_delta_ms = None
-    last_delta_ms = None
+    text_events = []
+    turn_started_ms: int | None = None
+    last_acp_ms: int | None = None
+    first_delta_ms: int | None = None
+    last_delta_ms: int | None = None
     delta_stamps: list[int] = []
+    saw_acp_turn_start = False
+    saw_thought_delta = False
+    saw_completed_tool = False
+    open_tools: dict[str, int] = {}
+    tool_intervals: list[tuple[int, int]] = []
 
-    def attach_timing(record: dict) -> None:
-        if first_delta_ms is None or last_delta_ms is None:
+    def reset_turn_timing() -> None:
+        nonlocal turn_started_ms, last_acp_ms, first_delta_ms, last_delta_ms
+        nonlocal saw_acp_turn_start, saw_thought_delta, saw_completed_tool
+        turn_started_ms = last_acp_ms = first_delta_ms = last_delta_ms = None
+        delta_stamps.clear()
+        saw_acp_turn_start = False
+        saw_thought_delta = False
+        saw_completed_tool = False
+        open_tools.clear()
+        tool_intervals.clear()
+
+    def attach_timing(record: dict, turn_end_ms: int | None) -> None:
+        if record.get("source") != "acp_turn_complete" or last_acp_ms is None:
             return
-        window_ms = max(0, last_delta_ms - first_delta_ms)
-        # A turn interleaves streaming with tool execution: on a finished
-        # multi-round game log roughly half of the first-to-last window is
-        # silence while a tool runs. Dividing output tokens by the whole window
-        # answers "how fast did this round produce product", not "how fast did
-        # the provider stream", so both numbers are reported and labelled.
+        has_deltas = first_delta_ms is not None and last_delta_ms is not None
+        delta_window_ms = max(0, last_delta_ms - first_delta_ms) if has_deltas else 0
         gaps = [later - earlier for earlier, later in zip(delta_stamps, delta_stamps[1:])]
-        active_ms = sum(gap for gap in gaps if gap <= _STREAMING_GAP_MS)
+        delta_active_ms = sum(gap for gap in gaps if 0 <= gap <= _STREAMING_GAP_MS)
+        has_turn_bounds = (
+            turn_started_ms is not None
+            and turn_end_ms is not None
+            and turn_end_ms > turn_started_ms
+        )
+        if not has_deltas and not has_turn_bounds:
+            return
+        all_tool_intervals = list(tool_intervals)
+        if turn_end_ms is not None:
+            all_tool_intervals.extend(
+                (start, turn_end_ms)
+                for start in open_tools.values()
+                if turn_end_ms >= start
+            )
+        tool_ms = _merged_span_ms(all_tool_intervals)
+        reasoning_tokens = record.get("reasoning_tokens")
+        unstreamed_reasoning = (
+            type(reasoning_tokens) is int
+            and reasoning_tokens > 0
+            and not saw_thought_delta
+        )
+        turn_window_ms = (
+            max(0, turn_end_ms - turn_started_ms)
+            if has_turn_bounds and turn_started_ms is not None and turn_end_ms is not None
+            else 0
+        )
+        non_tool_ms = max(0, turn_window_ms - tool_ms)
+        streaming_baseline_ms = (
+            non_tool_ms
+            if saw_completed_tool
+            else max(0, (turn_end_ms - first_delta_ms) - tool_ms)
+            if has_turn_bounds and turn_end_ms is not None and first_delta_ms is not None
+            else 0
+        )
+        mostly_unstreamed = (
+            saw_acp_turn_start
+            and not open_tools
+            and streaming_baseline_ms > 0
+            and delta_active_ms * 2 < streaming_baseline_ms
+        )
+        use_turn_minus_tools = has_turn_bounds and (
+            delta_active_ms == 0 or unstreamed_reasoning or mostly_unstreamed
+        )
+        if use_turn_minus_tools:
+            assert turn_started_ms is not None and turn_end_ms is not None
+            window_ms = turn_window_ms
+            active_ms = non_tool_ms
+            observation = "acp_turn_minus_tool_spans"
+            finish_ms = turn_end_ms
+            rate_definition = _TURN_MINUS_TOOLS_RATE_DEFINITION
+        else:
+            if not has_deltas:
+                return
+            window_ms = delta_window_ms
+            active_ms = delta_active_ms
+            observation = "acp_session_updates"
+            finish_ms = last_delta_ms
+            rate_definition = _DELTA_RATE_DEFINITION
         timing = {
             "clock": "epoch_ms_on_log_write",
-            "observation": "acp_session_updates",
+            "observation": observation,
             "turn_started_ms": turn_started_ms,
             "first_generated_delta_ms": first_delta_ms,
-            "generation_finish_ms": last_delta_ms,
+            "generation_finish_ms": finish_ms,
             "generation_ms": window_ms,
             "active_generation_ms": active_ms,
+            "tool_execution_ms": tool_ms,
             "idle_ms": max(0, window_ms - active_ms),
             "streaming_gap_ms": _STREAMING_GAP_MS,
             "time_to_first_delta_ms": (
-                None if turn_started_ms is None else first_delta_ms - turn_started_ms
+                None
+                if turn_started_ms is None or first_delta_ms is None
+                else first_delta_ms - turn_started_ms
             ),
         }
         output_tokens = record.get("output_tokens")
@@ -168,40 +299,47 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
             if active_ms > 0:
                 timing["active_output_tokens_per_second"] = round(output_tokens / (active_ms / 1000), 3)
                 timing["output_tokens_per_second"] = timing["active_output_tokens_per_second"]
-                timing["rate_definition"] = (
-                    "Provider output tokens divided by the sum of inter-delta gaps "
-                    f"shorter than {_STREAMING_GAP_MS} ms; longer gaps are tool "
-                    "execution and backoff. blended_output_tokens_per_second "
-                    "spreads the same tokens over the whole turn instead."
-                )
+                timing["rate_definition"] = rate_definition
         record["timing"] = timing
 
     def flush():
-        nonlocal summary, turn_started_ms, first_delta_ms, last_delta_ms
+        nonlocal summary
         batch = [summary] if summary is not None else messages
-        if batch:
-            attach_timing(batch[-1])
         records.extend(batch)
         messages.clear()
         summary = None
-        turn_started_ms = first_delta_ms = last_delta_ms = None
-        delta_stamps.clear()
+        reset_turn_timing()
 
-    with log_path.open(encoding="utf-8") as log:
-        for line in log:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            events.append(event)
-            kind = event.get("type")
-            stamp = event.get("ts_ms")
-            if type(stamp) is int:
+    for line in _iter_decoded_lines(log_path):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "arena_user_message":
+            text_events.append(event)
+        elif kind == "acp_session_update":
+            update = event.get("update")
+            if isinstance(update, dict) and update.get("sessionUpdate") in {
+                "user_message_chunk", "agent_thought_chunk", "agent_message_chunk",
+            }:
+                text_events.append(event)
+        stamp = event.get("ts_ms")
+        if type(stamp) is int:
+            if kind == "arena_user_message":
                 if turn_started_ms is None:
                     turn_started_ms = stamp
-                if kind == "acp_session_update":
+            elif kind in {"acp_turn_start", "acp_session_update", "acp_turn_complete"}:
+                last_acp_ms = stamp
+                if turn_started_ms is None:
+                    turn_started_ms = stamp
+                if kind == "acp_turn_start":
+                    saw_acp_turn_start = True
+                    if first_delta_ms is None and not tool_intervals and not open_tools:
+                        turn_started_ms = stamp
+                elif kind == "acp_session_update":
                     update = event.get("update")
                     session_update = update.get("sessionUpdate") if isinstance(update, dict) else None
                     if session_update in {"agent_message_chunk", "agent_thought_chunk"}:
@@ -209,53 +347,65 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                             first_delta_ms = stamp
                         last_delta_ms = stamp
                         delta_stamps.append(stamp)
-            if kind == "arena_retry":
-                flush()
+                        if session_update == "agent_thought_chunk":
+                            saw_thought_delta = True
+                    elif session_update in {"tool_call", "tool_call_update"} and isinstance(update, dict):
+                        raw_id = update.get("toolCallId")
+                        call_id = raw_id if isinstance(raw_id, str) and raw_id else "__default__"
+                        tool_status = update.get("status")
+                        if tool_status in {"completed", "failed", "cancelled"}:
+                            started = open_tools.pop(call_id, None)
+                            if started is not None and stamp >= started:
+                                tool_intervals.append((started, stamp))
+                                saw_completed_tool = True
+                        else:
+                            open_tools.setdefault(call_id, stamp)
+        if kind == "arena_retry":
+            flush()
+            continue
+        raw = event.get("usage")
+        if kind in TERMINAL_TRACE_EVENTS:
+            name = event.get("event")
+            if name == DSH_USAGE_EVENT and kind == "arena_dsh_trace":
+                # dsh_web records the real per-step usage as ``event="usage"``
+                # rows (see dsh_web._extract_token_usage).  Recognising only
+                # terminal events dropped every one of them and made each
+                # round fall back to the text estimate.  Everything else on a
+                # trace row must stay ignored, so this is name-gated rather
+                # than shape-gated.
+                counts = normalize_usage(raw) if isinstance(raw, dict) else {}
+                if any(value is not None for value in counts.values()):
+                    records.append({"source": name, **counts})
                 continue
-            raw = event.get("usage")
-            if kind in TERMINAL_TRACE_EVENTS:
-                name = event.get("event")
-                if name == DSH_USAGE_EVENT and kind == "arena_dsh_trace":
-                    # dsh_web records the real per-step usage as ``event="usage"``
-                    # rows (see dsh_web._extract_token_usage).  Recognising only
-                    # terminal events dropped every one of them and made each
-                    # round fall back to the text estimate.  Everything else on a
-                    # trace row must stay ignored, so this is name-gated rather
-                    # than shape-gated.
-                    counts = normalize_usage(raw) if isinstance(raw, dict) else {}
-                    if any(value is not None for value in counts.values()):
-                        records.append({"source": name, **counts})
+            if name not in TERMINAL_TRACE_EVENTS[kind]:
+                continue
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except ValueError:
                     continue
-                if name not in TERMINAL_TRACE_EVENTS[kind]:
-                    continue
-                if isinstance(raw, str):
-                    try:
-                        raw = json.loads(raw)
-                    except ValueError:
-                        continue
-                kind = "turn.completed"
-            if kind == "assistant":
-                message = event.get("message")
-                raw = message.get("usage") if isinstance(message, dict) else None
-            if kind not in {"assistant", "result", "turn.completed", "acp_turn_complete"} or not isinstance(raw, dict):
-                continue
-            counts = normalize_usage(raw)
-            if not any(value is not None for value in counts.values()):
-                continue
-            record = {"source": kind, **counts}
-            if kind == "result":
-                summary = record
-            elif kind == "assistant":
-                messages.append(record)
-            else:
-                # A terminal turn record closes the turn it belongs to, so its
-                # timing window is already complete here. Reset per-turn timing
-                # accumulators so subsequent turns in the same attempt do not
-                # double-count earlier deltas.
-                attach_timing(record)
-                records.append(record)
-                turn_started_ms = first_delta_ms = last_delta_ms = None
-                delta_stamps.clear()
+            kind = "turn.completed"
+        if kind == "assistant":
+            message = event.get("message")
+            raw = message.get("usage") if isinstance(message, dict) else None
+        if kind not in {"assistant", "result", "turn.completed", "acp_turn_complete"} or not isinstance(raw, dict):
+            continue
+        counts = normalize_usage(raw)
+        if not any(value is not None for value in counts.values()):
+            continue
+        record = {"source": kind, **counts}
+        if kind == "result":
+            summary = record
+        elif kind == "assistant":
+            messages.append(record)
+        else:
+            # A terminal turn record closes the turn it belongs to, so its
+            # timing window is already complete here. Reset per-turn timing
+            # accumulators so subsequent turns in the same attempt do not
+            # double-count earlier deltas.
+            attach_timing(record, stamp if type(stamp) is int else last_acp_ms)
+            records.append(record)
+            reset_turn_timing()
     flush()
     totals = {
         key: sum(record[key] for record in records) if records and all(record[key] is not None for record in records) else None
@@ -270,7 +420,7 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
     status = "reported" if records else "unavailable"
     estimation = None
     if not records:
-        estimation = estimate_usage(events)
+        estimation = estimate_usage(text_events)
         if estimation is not None:
             totals = estimation
             records = [{"source": "local_estimate", **estimation}]
@@ -314,20 +464,28 @@ def _sum_timing(records: list[dict]) -> dict | None:
         window["active_generation_ms"] for window in windows
         if type(window.get("active_generation_ms")) is int
     )
+    tool_ms = sum(
+        window["tool_execution_ms"] for window in windows
+        if type(window.get("tool_execution_ms")) is int
+    )
     output_tokens = sum(
         record.get("output_tokens") or 0 for record in records
         if isinstance(record.get("timing"), dict) and type(record.get("output_tokens")) is int
     )
+    observations = {
+        window.get("observation")
+        for window in windows
+        if isinstance(window.get("observation"), str)
+    }
+    observation = next(iter(observations)) if len(observations) == 1 else "mixed"
+    rate_definition = _rate_definition_for(observation)
     summary = {
+        "observation": observation,
         "generation_ms": window_ms,
         "active_generation_ms": active_ms,
+        "tool_execution_ms": tool_ms,
         "idle_ms": max(0, window_ms - active_ms),
-        "rate_definition": (
-            "Provider output tokens divided by the sum of inter-delta gaps "
-            f"shorter than {_STREAMING_GAP_MS} ms; longer gaps are tool "
-            "execution and backoff. blended_output_tokens_per_second spreads "
-            "the same tokens over the whole turn instead."
-        ),
+        "rate_definition": rate_definition,
     }
     if window_ms > 0:
         summary["blended_output_tokens_per_second"] = round(output_tokens / (window_ms / 1000), 3)
@@ -353,19 +511,18 @@ def log_time_span(log_path: Path) -> float | None:
     first = None
     last = None
     try:
-        with log_path.open(encoding="utf-8") as log:
-            for line in log:
-                if '"ts_ms"' not in line:
-                    continue
-                try:
-                    stamp = json.loads(line).get("ts_ms")
-                except (ValueError, AttributeError):
-                    continue
-                if type(stamp) is not int:
-                    continue
-                if first is None:
-                    first = stamp
-                last = stamp
+        for line in _iter_decoded_lines(log_path):
+            if '"ts_ms"' not in line:
+                continue
+            try:
+                stamp = json.loads(line).get("ts_ms")
+            except (ValueError, AttributeError):
+                continue
+            if type(stamp) is not int:
+                continue
+            if first is None:
+                first = stamp
+            last = stamp
     except OSError:
         return None
     if first is None or last is None or last < first:
@@ -380,8 +537,10 @@ def aggregate_usage(paths: list[Path]) -> dict:
     known = {key: False for key in ALIASES}
     generation_ms = 0
     active_ms = 0
+    tool_ms = 0
     output_tokens = 0
     timing_known = False
+    observations: set[str] = set()
     for path in paths:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -397,6 +556,8 @@ def aggregate_usage(paths: list[Path]) -> dict:
                 known[key] = True
         timing = payload.get("timing") if isinstance(payload.get("timing"), dict) else None
         if timing is not None:
+            if isinstance(timing.get("observation"), str):
+                observations.add(timing["observation"])
             attempt_generation_ms = timing.get("generation_ms")
             if type(attempt_generation_ms) is int:
                 generation_ms += attempt_generation_ms
@@ -404,6 +565,9 @@ def aggregate_usage(paths: list[Path]) -> dict:
             attempt_active_ms = timing.get("active_generation_ms")
             if type(attempt_active_ms) is int:
                 active_ms += attempt_active_ms
+            attempt_tool_ms = timing.get("tool_execution_ms")
+            if type(attempt_tool_ms) is int:
+                tool_ms += attempt_tool_ms
             attempt_output = counts.get("output_tokens")
             if type(attempt_output) is int:
                 output_tokens += attempt_output
@@ -430,16 +594,14 @@ def aggregate_usage(paths: list[Path]) -> dict:
         totals_out["cache_read_tokens"] = totals_out["cached_input_tokens"]
     timing_out = None
     if timing_known:
+        observation = next(iter(observations)) if len(observations) == 1 else "mixed"
         timing_out = {
+            "observation": observation,
             "generation_ms": generation_ms,
             "active_generation_ms": active_ms,
+            "tool_execution_ms": tool_ms,
             "idle_ms": max(0, generation_ms - active_ms),
-            "rate_definition": (
-                "Provider output tokens divided by the sum of inter-delta gaps "
-                f"shorter than {_STREAMING_GAP_MS} ms; longer gaps are tool "
-                "execution and backoff. blended_output_tokens_per_second spreads "
-                "the same tokens over the whole turn instead."
-            ),
+            "rate_definition": _rate_definition_for(observation),
         }
         if generation_ms > 0:
             timing_out["blended_output_tokens_per_second"] = round(

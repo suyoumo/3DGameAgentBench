@@ -144,6 +144,10 @@ GEMINI_TRUSTED_ENV = LOCAL_TRUSTED_ENV + (
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY",
 )
 
+AGY_TRUSTED_ENV = GEMINI_TRUSTED_ENV + (
+    "TMPDIR", "USER", "LOGNAME",
+)
+
 MODELHUB_GEMINI_ENV = GEMINI_TRUSTED_ENV + (
     "ARENA_GEMINI_API_KEY", "ARENA_GEMINI_API_POOL_FILE", "ARENA_GEMINI_API_NAME",
     "ARENA_GEMINI_UPSTREAM_URL", "ARENA_GEMINI_MODEL", "ARENA_GEMINI_THINKING_BUDGET",
@@ -358,6 +362,20 @@ AUTHORING_ADAPTER_SETUP_GUIDES: dict[str, AuthoringAdapterSetupGuide] = {
         notes=(
             "思考强度由 Arena 经 ACP 设为 max（thinkingEffort）。",
             "模型上下文由所选模型决定（MiniMax-M3.1-Flash-Preview 为 1M）。",
+        ),
+    ),
+    "agy": AuthoringAdapterSetupGuide(
+        harness_label="Antigravity CLI (agy)",
+        install_commands=("安装 Google Antigravity CLI（agy），并确认 agy 在 Arena 服务的 PATH 中。",),
+        configuration_steps=(
+            "运行 agy 或 agy acp --login 完成账号登录（凭据保存在 ~/.gemini/antigravity-cli 与系统钥匙串）。",
+            "执行 agy models，确认目标模型（如 gemini-4-neon-xhigh）在可用列表中。",
+            "跑题通过 agy acp --dangerously-skip-permissions（Agent Client Protocol）无人值守执行并复用原生会话。",
+        ),
+        verification_commands=("agy --version", "agy models"),
+        docs_url="https://antigravity.google/docs/getting-started",
+        notes=(
+            "思考强度由 Arena 经 ACP 设为 xhigh（thought_level）。",
         ),
     ),
 }
@@ -860,6 +878,24 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
             thought_level="max",
             environment_allowlist=(*ACP_TRUSTED_ENV, "MINIMAX_DATA_DIR"),
         ),
+    ),
+    HarnessDefinition(
+        id="agy+gemini-4-neon",
+        display_name="Antigravity CLI + Gemini 4 Neon (XHigh)",
+        binary="agy",
+        evaluation=None,
+        authoring=replace(
+            _acp_profile(
+                ("acp", "--dangerously-skip-permissions"),
+                "gemini-4-neon",
+                policy="local-trusted-acp-agy",
+                environment_allowlist=AGY_TRUSTED_ENV,
+                thought_level="xhigh",
+            ),
+            selected_model_id="gemini-4-neon",
+            selected_model_provider="google-antigravity",
+        ),
+        capabilities={"filesystem": True, "network": True},
     ),
 )
 

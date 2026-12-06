@@ -441,6 +441,10 @@ async def run_round(
         session.client.set_event_sink(record_event)
         handle = AcpRunHandle(session)
         on_handle(handle)
+        on_event({
+            "type": "acp_turn_start",
+            "session_id": session.session_id,
+        })
         result = await asyncio.wait_for(
             session.connection.prompt(
                 session_id=session.session_id,

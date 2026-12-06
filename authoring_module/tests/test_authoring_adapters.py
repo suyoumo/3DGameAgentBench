@@ -490,7 +490,7 @@ claude-opus-5-thinking-high - Duplicate
         expected_families = {
             "builtin-python", "qwencli", "opencode", "qodercli", "qoderclicn", "codex",
             "opencode-acp", "cursor", "cursor-backend", "kimi", "deepseek-harness", "geminicli",
-            "grokbuild", "folder-draft", "zcode", "mimo", "minimaxcli",
+            "grokbuild", "folder-draft", "zcode", "mimo", "minimaxcli", "agy",
         }
         observed_families = {spec.id.split("+", 1)[0] for spec in AUTHORING_ADAPTER_SPECS}
         self.assertEqual(observed_families, expected_families)
@@ -544,6 +544,7 @@ claude-opus-5-thinking-high - Duplicate
             "kimi+kimi-k3": ("kimi", None),
             "geminicli+default": ("gemini", None),
             "cursor+default": ("cursor-agent", None),
+            "agy+gemini-4-neon": ("agy", "gemini-4-neon"),
         }
         by_id = {spec.id: spec for spec in AUTHORING_ADAPTER_SPECS}
         for adapter_id, (binary, model_id) in expected.items():
@@ -552,6 +553,12 @@ claude-opus-5-thinking-high - Duplicate
                 self.assertEqual(spec.execution_mode, "acp_process")
                 self.assertEqual(spec.binary, binary)
                 self.assertEqual(spec.acp_model_id, model_id)
+
+        agy_neon = by_id["agy+gemini-4-neon"]
+        self.assertEqual(agy_neon.argv, ("acp", "--dangerously-skip-permissions"))
+        self.assertEqual(agy_neon.acp_thought_level, "xhigh")
+        self.assertEqual(agy_neon.selected_model_id, "gemini-4-neon")
+        self.assertEqual(agy_neon.selected_model_provider, "google-antigravity")
 
         qoder = by_id["qodercli+qwen3.8-max-preview"]
         self.assertEqual(qoder.execution_mode, "native_cli_session")
