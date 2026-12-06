@@ -332,14 +332,18 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                 if turn_started_ms is None:
                     turn_started_ms = stamp
             elif kind in {"acp_turn_start", "acp_session_update", "acp_turn_complete"}:
+                if kind == "acp_turn_start":
+                    # Every prompt opens a new turn. Reset first: when the
+                    # previous turn's terminal record was lost (a corrupted
+                    # log line), its deltas and tool spans would otherwise be
+                    # counted again inside this turn's window.
+                    reset_turn_timing()
+                    saw_acp_turn_start = True
+                    turn_started_ms = stamp
                 last_acp_ms = stamp
                 if turn_started_ms is None:
                     turn_started_ms = stamp
-                if kind == "acp_turn_start":
-                    saw_acp_turn_start = True
-                    if first_delta_ms is None and not tool_intervals and not open_tools:
-                        turn_started_ms = stamp
-                elif kind == "acp_session_update":
+                if kind == "acp_session_update":
                     update = event.get("update")
                     session_update = update.get("sessionUpdate") if isinstance(update, dict) else None
                     if session_update in {"agent_message_chunk", "agent_thought_chunk"}:

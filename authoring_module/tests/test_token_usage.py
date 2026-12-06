@@ -107,6 +107,33 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(result["timing"]["active_generation_ms"], 3_000)
         self.assertEqual(result["timing"]["output_tokens_per_second"], 100.0)
 
+    def test_lost_terminal_turn_does_not_leak_into_the_next_window(self):
+        # A corrupted log can drop one turn's acp_turn_complete. The next
+        # prompt must start a fresh window instead of re-counting the lost
+        # turn's deltas and tool spans.
+        result = self.export([
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 1_000},
+            {"type": "acp_session_update", "ts_ms": 3_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "a"}}},
+            {"type": "acp_session_update", "ts_ms": 5_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "b"}}},
+            # turn 1's acp_turn_complete is missing
+            {"type": "acp_turn_start", "session_id": "s1", "ts_ms": 10_000},
+            {"type": "acp_session_update", "ts_ms": 12_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "c"}}},
+            {"type": "acp_session_update", "ts_ms": 14_000,
+             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "d"}}},
+            {"type": "acp_turn_complete", "ts_ms": 15_000,
+             "usage": {"input_tokens": 60, "output_tokens": 100, "total_tokens": 160}},
+        ])
+        self.assertEqual(len(result["records"]), 1)
+        timing = result["records"][0]["timing"]
+        self.assertEqual(timing["turn_started_ms"], 10_000)
+        self.assertEqual(timing["generation_ms"], 2_000)
+        self.assertEqual(timing["active_generation_ms"], 2_000)
+        self.assertEqual(timing["observation"], "acp_session_updates")
+        self.assertEqual(result["timing"]["generation_ms"], 2_000)
+
     def test_untimed_logs_report_no_timing(self):
         result = self.export([
             {"type": "acp_turn_complete", "usage": {"input_tokens": 10, "output_tokens": 2}},
