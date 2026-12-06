@@ -26,6 +26,10 @@ from app.services.lean_assertion.cartographer import (
     merge_scenario_verdicts,
     run_task_cartographer,
 )
+from app.services.lean_assertion.run_discovery import (
+    discover_model_entries,
+    inject_model_entries,
+)
 
 
 def load_legacy_pass_ids(eval_dir: Path, model_name: str, tid: str) -> set[str]:
@@ -182,27 +186,45 @@ async def main_async(args: argparse.Namespace) -> int:
     all_items = json.loads(Path(args.atoms_file).read_text(encoding="utf-8"))
     tasks = list(dict.fromkeys(t.strip() for t in args.tasks.split(",") if t.strip()))
     models = list(dict.fromkeys(m.strip() for m in args.models.split(",") if m.strip()))
+    if args.runs_dir:
+        runs_root = Path(args.runs_dir)
+        for m in models:
+            entries = discover_model_entries(runs_root, model_name=m)
+            injected = inject_model_entries(all_items, m, entries)
+            print(f"[RUNS-DISCOVERY {m}] discovered {len(entries)} tasks, injected {injected} atom entries from {runs_root}", flush=True)
     out_root = Path(args.out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     legacy_root = Path(args.skip_legacy_pass_dir) if args.skip_legacy_pass_dir else None
     rejudge_root = Path(args.rejudge_from_dir) if args.rejudge_from_dir else None
-    unknown_by_model: dict[str, set[str]] | None = None
-    if args.only_unknown_matrix:
+    unknown_by_model: dict[str, set[tuple[str, str]]] | None = None
+    if args.subset_manifest:
+        sub_mat = json.loads(Path(args.subset_manifest).read_text(encoding="utf-8"))
+        unknown_by_model = defaultdict(set)
+        for row in sub_mat:
+            aid = row.get("atom_id")
+            rtid = row.get("task_id") or ""
+            if aid:
+                for m_name in models:
+                    unknown_by_model[m_name].add((rtid, aid))
+    elif args.only_unknown_matrix:
         mat = json.loads(Path(args.only_unknown_matrix).read_text(encoding="utf-8"))
         subtier_filter = {s.strip() for s in args.only_unknown_subtiers.split(",") if s.strip()}
         tier_filter = {t.strip() for t in args.only_unknown_tiers.split(",") if t.strip()}
         unknown_by_model = defaultdict(set)
         for row in mat:
             aid = row.get("atom_id")
+            rtid = row.get("task_id") or ""
             if not aid:
                 continue
             if subtier_filter and row.get("subtier") not in subtier_filter:
                 continue
             if tier_filter and row.get("tier") not in tier_filter:
                 continue
-            for m_name, st in (row.get("verdicts") or {}).items():
-                if st == "UNKNOWN":
-                    unknown_by_model[m_name].add(aid)
+            verdicts = row.get("verdicts") or {}
+            for m_name in models:
+                st = verdicts.get(m_name)
+                if st is None or st == "UNKNOWN":
+                    unknown_by_model[m_name].add((rtid, aid))
 
     by_task: dict[str, list[dict]] = defaultdict(list)
     for it in all_items:
@@ -216,9 +238,17 @@ async def main_async(args: argparse.Namespace) -> int:
         orig_atoms = by_task[tid]
         target_atoms = orig_atoms
         skipped_ids: list[str] = []
+        if args.runs_dir:
+            entry_str = (orig_atoms[0].get("models") or {}).get(m)
+            if not entry_str or not Path(entry_str).is_file():
+                print(
+                    f"[SKIP-MISSING-HTML {m} {tid}] No discovered HTML checkpoint under {args.runs_dir} (fail-closed UNKNOWN)",
+                    flush=True,
+                )
+                return
         if unknown_by_model is not None:
             unk_set = unknown_by_model.get(m, set())
-            filtered = [it for it in target_atoms if it["atom_id"] in unk_set]
+            filtered = [it for it in target_atoms if (tid, it["atom_id"]) in unk_set or ("", it["atom_id"]) in unk_set]
             if not filtered:
                 print(f"[SKIP {m} {tid}] 0 remaining UNKNOWN atoms in matrix", flush=True)
                 return
@@ -294,7 +324,9 @@ def main() -> int:
     ap.add_argument("--task-concurrency", type=int, default=3, help="Concurrent tasks to overlap browser & API stages")
     ap.add_argument("--scenario-concurrency", type=int, default=3, help="Concurrent Playwright scenarios per task")
     ap.add_argument("--skip-legacy-pass-dir", default="", help="Optional prior eval dir to skip already-PASS atoms")
-    ap.add_argument("--only-unknown-matrix", default="", help="Optional 5model_merged_matrix.json to run ONLY atoms currently UNKNOWN for each model")
+    ap.add_argument("--runs-dir", default="", help="Optional directory containing new model run artifacts (auto-discovers highest cpN index.html per task)")
+    ap.add_argument("--subset-manifest", default="", help="Optional frozen subset manifest JSON (runs all listed (task_id, atom_id) pairs for every requested model)")
+    ap.add_argument("--only-unknown-matrix", default="", help="Optional matrix JSON to run ONLY atoms currently UNKNOWN (or absent for a new model)")
     ap.add_argument("--only-unknown-subtiers", default="", help="Optional comma-separated subtier filter when using --only-unknown-matrix (e.g. discriminative_pass_vs_fail,hard_fail_no_pass)")
     ap.add_argument("--only-unknown-tiers", default="", help="Optional comma-separated tier filter when using --only-unknown-matrix (e.g. core_hard)")
     ap.add_argument("--rejudge-from-dir", default="", help="Optional existing Route A dir for zero-browser re-judging")

@@ -1511,11 +1511,19 @@ def read_function_source(entry_path, name: str, *, max_lines: int = 80) -> dict:
     return {"file": path.name, "name": target, "found": False, "note": f"no definition found for {target!r}"}
 
 
+_BUSY_WAIT_FORBIDDEN_RE = re.compile(
+    r"\b(?:while|do)\s*\(|\b(?:Date\.now|performance\.now)\b"
+)
+
+
 def _check_steer_control_js(control_js: str) -> str | None:
     """Reject steer control_js attempting to escape the read-only S/mem sandbox."""
     m = _STEER_FORBIDDEN_RE.search(control_js or "")
     if m:
         return f"steer control_js cannot reference {m.group(0)!r} (use only read-only S and mem)"
+    bm = _BUSY_WAIT_FORBIDDEN_RE.search(control_js or "")
+    if bm:
+        return f"steer control_js cannot use busy-wait/clock loop {bm.group(0)!r} under stepped clock"
     return None
 
 
@@ -1527,6 +1535,9 @@ def _check_step_until_expr_readonly(expr: str) -> str | None:
     m = _STEER_FORBIDDEN_RE.search(s)
     if m:
         return f"step_until expr cannot reference {m.group(0)!r} (use only read-only S)"
+    bm = _BUSY_WAIT_FORBIDDEN_RE.search(s)
+    if bm:
+        return f"step_until expr cannot use busy-wait/clock loop {bm.group(0)!r} under stepped clock"
     ro_err = _check_probe_js_readonly(s)
     if ro_err is not None:
         return f"step_until expr rejected: {ro_err}"
@@ -3712,6 +3723,7 @@ def read_source(entry_path, pattern: str, *, context: int = 3, max_matches: int 
     arbitrary bytes, and a decode error must not be reported as "the source says nothing".
     """
     from pathlib import Path as _Path
+    import time as _time
 
     path = _Path(entry_path)
     try:
@@ -3722,6 +3734,10 @@ def read_source(entry_path, pattern: str, *, context: int = 3, max_matches: int 
     lines = text.splitlines()
     compiled = None
     if pattern:
+        if len(pattern) > 240 or re.search(r"\(\?[=!<]|\[\\s\\S\]|\.\*.*\.\*|\.\+.*\.\+", pattern):
+            return {"file": path.name, "matches": 0, "hits": [], "total_lines": len(lines),
+                    "searchable": bool(_TAG_OR_SCRIPT.search(text)),
+                    "error": "pattern rejected (unsafe backtracking regex)"}
         try:
             compiled = re.compile(pattern, re.IGNORECASE)
         except re.error as error:
@@ -3733,8 +3749,11 @@ def read_source(entry_path, pattern: str, *, context: int = 3, max_matches: int 
                 "total_lines": len(lines), "searchable": bool(_TAG_OR_SCRIPT.search(text)),
                 "note": "no pattern given: the first " + str(len(window)) + " lines"}
     hits, seen = [], set()
+    t_start = _time.monotonic()
     for index, line in enumerate(lines, 1):
-        if not compiled.search(line):
+        if (_time.monotonic() - t_start) > 1.5:
+            break
+        if not compiled.search(line[:2000]):
             continue
         low, high = max(1, index - context), min(len(lines), index + context)
         if any(number in seen for number in range(low, high + 1)):

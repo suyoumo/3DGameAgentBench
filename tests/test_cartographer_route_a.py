@@ -14,9 +14,12 @@ from app.services.lean_assertion.agent_loop import (
 )
 from app.services.lean_assertion.cartographer import (
     _extract_json,
+    _is_nav_context_error,
+    _is_pv_true_ec_false_unknown,
     _prepare_clean_source,
     _safe,
     _sanitize_scenario_steps,
+    _scenario_missed_goal_labels,
     _scenario_missed_goals,
     batch_atoms_by_parent,
     format_scenario_timeline_for_judge,
@@ -528,6 +531,76 @@ def test_v51_judge_mech_retry_evidence_complete_tiebreak_and_3of3_fail():
     assert out["A_MECH_RETRY"]["status"] == "PASS"
     assert out["A_EC_TIE"]["status"] == "PASS" and out["A_EC_TIE"].get("arbitrated") is True
     assert out["A_FAIL_3OF3"]["status"] == "FAIL" and out["A_FAIL_3OF3"].get("arbitrated") is True
+
+
+def test_tier_a_nav_error_click_miss_and_pv_true_ec_false_helpers():
+    assert _is_nav_context_error(RuntimeError("Page.evaluate: Execution context was destroyed, most likely because of a navigation"))
+    assert not _is_nav_context_error(RuntimeError("Timeout 3000ms exceeded"))
+
+    pack = {
+        "events": [
+            {
+                "op": "click",
+                "text": "Start Expedition",
+                "clicked": False,
+                "clickable_candidates": [{"tag": "button", "id": "#start-btn", "text": "Begin", "x": 640, "y": 420}],
+            }
+        ],
+        "errors": [],
+    }
+    misses = _scenario_missed_goals(pack)
+    assert len(misses) == 1 and "Start Expedition" in misses[0] and "#start-btn" in misses[0]
+    assert "click:Start Expedition" in _scenario_missed_goal_labels(pack)
+
+    assert _is_pv_true_ec_false_unknown(
+        {
+            "status": "UNKNOWN",
+            "slots": [
+                {"status": "UNKNOWN", "precondition_verified": True, "evidence_complete": False},
+                {"status": "UNKNOWN", "precondition_verified": True, "evidence_complete": False},
+            ],
+        }
+    )
+    assert not _is_pv_true_ec_false_unknown(
+        {
+            "status": "UNKNOWN",
+            "slots": [
+                {"status": "UNKNOWN", "precondition_verified": False, "evidence_complete": True},
+            ],
+        }
+    )
+
+
+def test_tier_b_missed_goals_surfaces_timeout_zero_input_and_end_probe():
+    pack = {
+        "events": [
+            {
+                "op": "steer",
+                "label": "walk_to_gate",
+                "stopped": False,
+                "stepped": 300,
+                "timed_out": True,
+                "zero_input_frames": 180,
+                "last_keys": [],
+                "end_probe": {"player": {"x": 1.5, "z": -2.0}},
+            },
+            {
+                "op": "step_until",
+                "label": "wait_boss",
+                "reached": False,
+                "timed_out": True,
+                "expr": "S.phase === 'boss'",
+                "end_probe": {"phase": "playing"},
+            },
+        ],
+        "errors": [],
+    }
+    misses = _scenario_missed_goals(pack)
+    assert len(misses) == 2
+    assert "timed_out" in misses[0] and "zero_input=180f" in misses[0] and "last_keys=[]" in misses[0] and "end_probe=" in misses[0]
+    assert "timed_out" in misses[1] and "end_probe=" in misses[1]
+
+
 
 
 

@@ -33,12 +33,19 @@ sys.path.insert(0, str(ROOT / "runtime_module"))
 sys.path.insert(0, str(ROOT / "authoring_module"))
 
 from app.services.lean_assertion.cartographer import (
+    LOADED_EVALUATOR_SHA256,
+    _file_sha256,
     _norm_conf,
     _prepare_clean_source,
     _safe,
     format_scenario_timeline_for_judge,
     make_openai_llm_caller,
     select_strided_shots,
+)
+from app.services.lean_assertion.run_discovery import (
+    discover_model_entries,
+    inject_model_entries,
+    load_decided_atoms_from_dirs,
 )
 
 HYBRID_CODE_SYSTEM = """You are an independent, rigorous 3D browser game evaluator performing a
@@ -67,9 +74,11 @@ STRICT FAIL-CLOSED ACCURACY RULES:
        rendered pixels not present here.
      * Complex emergent runtime behaviors (e.g. multi-stage playthrough outcome, AI combat performance,
        actual 3D collision clipping) that cannot be proven solely by reading code snippets.
-2. POLARITY RULE FOR NEGATIVE/ABSENCE REQUIREMENTS:
+2. POLARITY RULE & CHECKPOINT NOTATION:
    - If the requirement says something must NOT exist / was REMOVED, `"yes"` (PASS) means the
      forbidden thing is genuinely ABSENT; `"no"` (FAIL) means the forbidden thing IS STILL PRESENT.
+   - Labels like `C1–C10`, `C4起`, or `cp1–cp10` in atom text refer to **benchmark build rounds**
+     (the evaluated artifact is the final build round `cpN`), NOT in-game ends, waves, or levels.
 3. Answer `"yes"` (PASS) ONLY when `precondition_verified` is `true` and source/runtime evidence
    UNAMBIGUOUSLY proves the requirement is satisfied (cite exact line numbers / identifiers / values).
 4. Answer `"no"` (FAIL) ONLY when `precondition_verified` is `true` and source/runtime evidence
@@ -216,11 +225,25 @@ async def judge_hybrid_batch(
         return done_status
 
     src_txt = _extract_targeted_source_blocks(entry_path, todo)
-    task_dirs = [r / model_name / tid for r in route_a_roots]
+    src_sha256 = _file_sha256(entry_path) if entry_path.is_file() else ""
+    task_dirs: list[Path] = []
+    for r in route_a_roots:
+        for cand in (r / model_name / tid, r / _safe(model_name) / _safe(tid)):
+            if cand not in task_dirs:
+                task_dirs.append(cand)
     rt_txt, shot_paths, shot_manifest = _load_runtime_context_for_atoms(task_dirs, [it["atom_id"] for it in todo])
     need_imgs = any(it.get("has_visual") for it in todo)
     use_imgs = shot_paths if need_imgs else []
     manifest_line = shot_manifest if use_imgs else "(none attached)"
+    provenance_block = {
+        "source_sha256": src_sha256,
+        "evaluator_sha256": LOADED_EVALUATOR_SHA256,
+        "judge_model": os.environ.get("JUDGE_MODEL", "").strip(),
+        "judge_effort": judge_effort,
+        "attached_shots": [p.name for p in use_imgs],
+        "attached_shot_paths": [str(p) for p in use_imgs],
+        "attached_shots_count": len(use_imgs),
+    }
 
     def _build_prompt(sub: list[dict[str, Any]]) -> str:
         ablock = "\n".join(
@@ -245,7 +268,7 @@ async def judge_hybrid_batch(
                 _build_prompt(sub),
                 use_imgs or None,
                 judge_effort,
-                240,
+                420,
                 24576,
                 False,
             )
@@ -330,6 +353,14 @@ async def judge_hybrid_batch(
     tie_map = await _slot(3, need_tie) if need_tie else {}
     for it in todo:
         aid = it["atom_id"]
+        if it.get("bucket") == "pure_visual" and not use_imgs:
+            res = {"status": "UNKNOWN", "reason": "missing_visual_evidence", "reasoning": "host fail-closed gate: pure_visual atom requires verified screenshots", "slots": [s1_map[aid], s2_map[aid]], "agreed": False}
+            rf = out_root / model_name / tid / _safe(aid) / "result.json"
+            rf.parent.mkdir(parents=True, exist_ok=True)
+            rec = {"task_id": tid, "model": model_name, "atom_id": aid, "parent_id": it["parent_id"], "bucket": it["bucket"], "check": (it["atom"].get("check") or it["atom"].get("text") or "").strip(), "hybrid_code_unlock_v1": True, "provenance": provenance_block, **res}
+            rf.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+            done_status[aid] = res["status"]
+            continue
         slots = [s1_map[aid], s2_map[aid]]
         psts = [s["status"] for s in slots]
         if psts[0] == psts[1] and psts[0] in {"PASS", "FAIL"}:
@@ -382,6 +413,7 @@ async def judge_hybrid_batch(
             "bucket": it["bucket"],
             "check": (it["atom"].get("check") or it["atom"].get("text") or "").strip(),
             "hybrid_code_unlock_v1": True,
+            "provenance": provenance_block,
             **res,
         }
         rf.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -407,42 +439,72 @@ async def main_async(args: argparse.Namespace) -> int:
     )
 
     all_items = json.loads(Path(args.atoms_file).read_text(encoding="utf-8"))
-    by_aid = {it["atom_id"]: it for it in all_items}
-    matrix = json.loads(Path(args.matrix_file).read_text(encoding="utf-8"))
     models = [m.strip() for m in args.models.split(",") if m.strip()]
+    if args.runs_dir:
+        runs_root = Path(args.runs_dir)
+        for m in models:
+            entries = discover_model_entries(runs_root, model_name=m)
+            injected = inject_model_entries(all_items, m, entries)
+            print(f"[RUNS-DISCOVERY {m}] discovered {len(entries)} tasks, injected {injected} atom entries from {runs_root}", flush=True)
+    by_key = {(it["task_id"], it["atom_id"]): it for it in all_items}
+    matrix = json.loads(Path(args.matrix_file).read_text(encoding="utf-8")) if args.matrix_file else None
     tasks_filter = {t.strip() for t in args.tasks.split(",") if t.strip()}
     tiers_filter = {t.strip() for t in args.tiers.split(",") if t.strip()}
     subtiers_filter = {s.strip() for s in args.subtiers.split(",") if s.strip()}
+    skip_dirs = [Path(d.strip()) for d in args.skip_decided_dirs.split(",") if d.strip()]
     out_root = Path(args.out_dir)
     route_a_roots: list[Path] = []
     if args.route_a_v5_dir:
-        route_a_roots.append(Path(args.route_a_v5_dir))
-    route_a_roots.append(Path(args.route_a_dir))
+        for d in args.route_a_v5_dir.split(","):
+            d = d.strip()
+            if d:
+                route_a_roots.append(Path(d))
+    if args.route_a_dir:
+        route_a_roots.append(Path(args.route_a_dir))
     out_root.mkdir(parents=True, exist_ok=True)
 
-    # Select target atoms: UNKNOWN for this model (optionally filtered by tier/subtier/code-only)
+    # Select target atoms: UNKNOWN for this model (optionally filtered by prior stage dirs / matrix)
     jobs: list[tuple[str, str, list[dict[str, Any]], Path]] = []
     for m in models:
+        already_decided = load_decided_atoms_from_dirs(skip_dirs, m) if skip_dirs else set()
         by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for row in matrix:
-            tid = row["task_id"]
-            if tasks_filter and tid not in tasks_filter:
-                continue
-            if args.only_all5_unknown and row.get("subtier") != "all_5_unknown":
-                continue
-            if tiers_filter and row.get("tier") not in tiers_filter:
-                continue
-            if subtiers_filter and row.get("subtier") not in subtiers_filter:
-                continue
-            if row["verdicts"].get(m) != "UNKNOWN":
-                continue
-            it = by_aid.get(row["atom_id"])
-            if not it:
-                continue
-            evk = set(it.get("evidence_kinds") or [])
-            if not args.include_non_code and args.code_only and "code" not in evk:
-                continue
-            by_task[tid].append(it)
+        if matrix is not None:
+            for row in matrix:
+                tid = row["task_id"]
+                aid = row["atom_id"]
+                if tasks_filter and tid not in tasks_filter:
+                    continue
+                if args.only_all5_unknown and row.get("subtier") != "all_5_unknown":
+                    continue
+                if tiers_filter and row.get("tier") not in tiers_filter:
+                    continue
+                if subtiers_filter and row.get("subtier") not in subtiers_filter:
+                    continue
+                verdicts = row.get("verdicts") or {}
+                st = verdicts.get(m)
+                if st is not None and st != "UNKNOWN":
+                    continue
+                if (tid, aid) in already_decided:
+                    continue
+                it = by_key.get((tid, aid))
+                if not it:
+                    continue
+                evk = set(it.get("evidence_kinds") or [])
+                if not args.include_non_code and args.code_only and "code" not in evk:
+                    continue
+                by_task[tid].append(it)
+        else:
+            for it in all_items:
+                tid = it["task_id"]
+                aid = it["atom_id"]
+                if tasks_filter and tid not in tasks_filter:
+                    continue
+                if (tid, aid) in already_decided:
+                    continue
+                evk = set(it.get("evidence_kinds") or [])
+                if not args.include_non_code and args.code_only and "code" not in evk:
+                    continue
+                by_task[tid].append(it)
 
         for tid in sorted(by_task):
             t_atoms = by_task[tid]
@@ -450,6 +512,13 @@ async def main_async(args: argparse.Namespace) -> int:
             if not entry_str or not Path(entry_str).is_file():
                 continue
             entry_path = Path(entry_str)
+            if not args.force:
+                t_atoms = [
+                    it for it in t_atoms
+                    if not (out_root / m / tid / _safe(it["atom_id"]) / "result.json").is_file()
+                ]
+                if not t_atoms:
+                    continue
             for i in range(0, len(t_atoms), args.batch_size):
                 jobs.append((m, tid, t_atoms[i : i + args.batch_size], entry_path))
 
@@ -484,9 +553,11 @@ async def main_async(args: argparse.Namespace) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--atoms-file", required=True)
-    ap.add_argument("--matrix-file", required=True)
-    ap.add_argument("--route-a-dir", required=True)
-    ap.add_argument("--route-a-v5-dir", default="", help="Optional Route A v5 dir checked ahead of --route-a-dir")
+    ap.add_argument("--matrix-file", default="", help="Optional matrix/manifest JSON; omit to target all atoms in --atoms-file")
+    ap.add_argument("--runs-dir", default="", help="Optional directory containing new model run artifacts")
+    ap.add_argument("--skip-decided-dirs", default="", help="Optional comma-separated Stage 1 dirs whose PASS/FAIL atoms will be skipped")
+    ap.add_argument("--route-a-dir", default="", help="Optional fallback Route A dir for captured runtime evidence")
+    ap.add_argument("--route-a-v5-dir", default="", help="Optional Route A v5 dir(s) checked ahead of --route-a-dir")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--models", required=True)
     ap.add_argument("--tasks", default="")

@@ -8,9 +8,15 @@ so running workers using `DynamicConcurrencyGate` scale concurrency without rest
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "runtime_module"))
+sys.path.insert(0, str(ROOT / "authoring_module"))
 
 from app.services.lean_assertion.load_control import (
     DEFAULT_LIMITS_FILE,

@@ -87,7 +87,7 @@ def _call_openai_json_once_sync(
     images: list[Path],
     effort: str,
     temperature: float = 0.0,
-    timeout: int = 240,
+    timeout: int = 420,
     max_tokens: int = 16384,
 ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
     content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
@@ -127,7 +127,15 @@ def _call_openai_json_once_sync(
             f"Empty model response (finish_reason={finish_reason}, "
             f"completion_tokens={usage.get('completion_tokens')}, max_tokens={max_tokens})"
         )
-    parsed = _extract_json(content_str)
+    try:
+        parsed = _extract_json(content_str)
+    except Exception as parse_exc:
+        if finish_reason == "length":
+            raise ValueError(
+                f"Truncated JSON (finish_reason=length, completion_tokens={usage.get('completion_tokens')}, "
+                f"max_tokens={max_tokens}): {parse_exc}"
+            ) from parse_exc
+        raise
     return parsed, usage, finish_reason
 
 
@@ -163,16 +171,18 @@ def make_openai_llm_caller(
         user_text: str,
         images: list[Path] | None = None,
         effort: str = "high",
-        timeout: int = 240,
+        timeout: int = 420,
         max_tokens: int = 16384,
         allow_effort_fallback: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        async with sem:
-            last_err: Exception | None = None
-            cur_effort = effort
-            for attempt in range(4):
-                await _wait_rpm()
-                try:
+        max_attempts = 3
+        last_err: Exception | None = None
+        cur_effort = effort
+        cur_max_tokens = max_tokens
+        for attempt in range(max_attempts):
+            await _wait_rpm()
+            try:
+                async with sem:
                     parsed, usage, _ = await asyncio.to_thread(
                         _call_openai_json_once_sync,
                         base_url=base_url,
@@ -184,31 +194,42 @@ def make_openai_llm_caller(
                         effort=cur_effort,
                         temperature=0.0 if attempt == 0 else 0.15,
                         timeout=timeout,
-                        max_tokens=max_tokens,
+                        max_tokens=cur_max_tokens,
                     )
-                    return parsed, usage
-                except urllib.error.HTTPError as e:
-                    err_body = e.read().decode("utf-8", errors="replace")[:300]
-                    last_err = RuntimeError(f"HTTP {e.code}: {err_body}")
-                    print(f"[LLM-HTTP-ERR] attempt={attempt+1}/4 HTTP {e.code}: {err_body[:140]}", flush=True)
-                    if e.code in {429, 500, 502, 503, 504} and attempt < 3:
-                        backoff = min(25.0, (1.8 * (1.8 ** attempt)) + random.uniform(0.3, 1.4))
-                        await asyncio.sleep(backoff)
-                        continue
-                    raise last_err
-                except Exception as e:
-                    last_err = e
-                    if allow_effort_fallback and "finish_reason=length" in str(e):
-                        _step_down = {"max": "xhigh", "xhigh": "high", "high": "medium"}
-                        if cur_effort in _step_down:
-                            cur_effort = _step_down[cur_effort]
-                    print(f"[LLM-ERR] attempt={attempt+1}/4 {type(e).__name__}: {e}", flush=True)
-                    if attempt < 3:
-                        await asyncio.sleep(2.0 * (attempt + 1))
-                        continue
-                    raise
-            assert last_err is not None
-            raise last_err
+                return parsed, usage
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="replace")[:300]
+                last_err = RuntimeError(f"HTTP {e.code}: {err_body}")
+                print(f"[LLM-HTTP-ERR] attempt={attempt+1}/{max_attempts} HTTP {e.code}: {err_body[:140]}", flush=True)
+                if e.code in {429, 500, 502, 503, 504} and attempt < max_attempts - 1:
+                    retry_after = 0.0
+                    try:
+                        ra = e.headers.get("Retry-After") if e.headers else None
+                        if ra:
+                            retry_after = min(30.0, max(0.0, float(ra)))
+                    except Exception:
+                        retry_after = 0.0
+                    backoff = max(retry_after, min(25.0, (1.8 * (1.8 ** attempt)) + random.uniform(0.3, 1.4)))
+                    await asyncio.sleep(backoff)
+                    continue
+                raise last_err
+            except Exception as e:
+                last_err = e
+                is_len = "finish_reason=length" in str(e)
+                is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
+                if allow_effort_fallback and (is_len or (is_timeout and attempt >= 1)):
+                    _step_down = {"max": "xhigh", "xhigh": "high", "high": "medium"}
+                    if cur_effort in _step_down:
+                        cur_effort = _step_down[cur_effort]
+                if is_len:
+                    cur_max_tokens = min(32768, max(cur_max_tokens, 24576) + 8192)
+                print(f"[LLM-ERR] attempt={attempt+1}/{max_attempts} {type(e).__name__}: {e}", flush=True)
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(2.0 * (attempt + 1))
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     _call._judge_model = model  # type: ignore[attr-defined]
     return _call
@@ -301,7 +322,7 @@ STRICT INTEGRITY RULES:
 3. IMPORTANT — `keys` vs `hold`:
    - `keys` presses keys, steps `frames`, then RELEASES them and steps 2 settle frames BEFORE returning!
    - To inspect while keys are STILL HELD (e.g. simultaneous opposite keys `a` + `d`, or holding Shift while running), ALWAYS use `hold` -> `inspect` -> `unhold` (NEVER `keys`!).
-4. For `steer` and `step_until`: `S` IS a shallow read-only copy of `window.__arena_state` (read `S.phase`, `S.score` directly — NEVER write `S.__arena_state`!), plus `S.__probe` (the result of `readonly_inspect_js`). NEVER reference `window`, `document`, `globalThis`, or `Function`. Use standard Playwright key names (`PageUp`, `PageDown`, `Escape`, `ArrowUp`, `ShiftLeft`, never `PgUp`/`Esc`). Return `'STOP'` when target reached, or key list.
+4. For `steer` and `step_until`: `S` IS a shallow read-only copy of `window.__arena_state` (read `S.phase`, `S.score` directly — NEVER write `S.__arena_state`!), plus `S.__probe` (the result of `readonly_inspect_js`). NEVER reference `window`, `document`, `globalThis`, or `Function`, and NEVER use `while(...)` loops or `Date.now()`/`performance.now()` busy-waits (the stepped clock freezes `Date.now()` and will hang Chromium). Use standard Playwright key names (`PageUp`, `PageDown`, `Escape`, `ArrowUp`, `ShiftLeft`, never `PgUp`/`Esc`). Return `'STOP'` when target reached, or key list.
    - World-axis WASD template: `const p=S.__probe.player; const t=S.__probe.target; if(!p||!t) return 'STOP'; if(Math.hypot(p.x-t.x,p.z-t.z)<1.2) return 'STOP'; const ks=[]; if(p.z>t.z+0.3) ks.push('w'); if(p.z<t.z-0.3) ks.push('s'); if(p.x>t.x+0.3) ks.push('a'); if(p.x<t.x-0.3) ks.push('d'); return ks;`
    - Heading-relative turn template: compute angle error `da = Math.atan2(t.x-p.x, t.z-p.z) - p.yaw` wrapped to `[-PI, PI]`; return `['a','w']` or `['d','w']` to turn toward target.
 5. Always `inspect` BEFORE and AFTER key actions; for visual/motion/HUD atoms ALWAYS capture `screenshot` BEFORE AND AFTER the action (and `burst` for motion/animation atoms — never rely on a single frame to judge an animation!).
@@ -364,13 +385,21 @@ STRICT FAIL-CLOSED RULES:
    - Inspect ALL recorded frames (including later frames in the timeline — do NOT pass an atom if an early frame
      looks fine but a later frame violates the invariant!).
    - Note that subsequent `INSPECT` lines may show `probe_diff` / `state_diff` (only keys changed since the
-     previous `INSPECT`; unchanged keys retain their previous values).
+     previous `INSPECT`; unchanged keys retain their previous values, and `"<removed>"` only means a dynamic
+     sub-object key was absent in that transient frame — NOT that the game deleted a public API field!).
    - For visual/HUD/camera/clipping checks, verify the ACTUAL rendered pixels in the attached screenshots — never
      assume visual correctness solely from numeric constants.
+   - CHECKPOINT NOTATION: Labels like `C1–C10`, `C4起`, or `cp1–cp10` in atom text refer to **benchmark build
+     rounds** (the evaluated artifact is the final build round `cpN`), NOT in-game ends, waves, or levels.
 5. Answer `"yes"` (PASS) ONLY when `precondition_verified` is `true` AND the host-recorded runtime
    screenshots and/or exact `inspect` state values/deltas CLEARLY AND UNAMBIGUOUSLY satisfy the
-   requirement. Source excerpts may ONLY corroborate runtime evidence (never PASS a runtime/visual
-   claim from source code alone without matching runtime observation!).
+   requirement.
+   - NO VACUOUS / ZERO-STATE PASS: If the atom requires an active mechanic, scoring/combo change,
+     resource depletion, or state transition, you MUST observe a real non-zero precondition and
+     substantive runtime state delta (NEVER pass on `0 -> 0` or unchanged initial values!).
+   - NO PURE STATIC INFERENCE: Source excerpts may ONLY corroborate runtime evidence (NEVER pass
+     a runtime/visual/state-transition claim from source code + boot-only state alone without
+     observing the target mechanic execute at runtime!).
 6. Answer `"no"` (FAIL) ONLY when `precondition_verified` is `true` AND the game's actual recorded
    runtime behavior/rendering CLEARLY VIOLATES the requirement as written.
 7. Answer `"unknown"` whenever evidence is incomplete, ambiguous, or the precondition/trigger
@@ -403,6 +432,7 @@ You are given:
 Your job: return ONE valid JSON object `{"steps": [ ... ]}` with a REPAIRED genuine-input `steps` array
 (8–24 JSON object steps, NEVER plain strings, NEVER mutating game state) that fixes the trajectory:
 - If the game stayed on `ready`/`title`, prepend `boot_steps`.
+- If a `click` step had `clicked: false`, check its `clickable_candidates` list in the timeline and use the exact visible button text, `#id` selector, or `(x, y)` coordinates.
 - If `steer` got stuck on an obstacle (pedestal/wall/pillar) or stalled, add an intermediate waypoint or offset before the target, or use heading-relative turning (`a`/`d` + `w`) if `control_paradigm` is `heading_turn`.
 - If a key didn't register (e.g. `Shift` vs `ShiftLeft`), use the exact key name the game listens for.
 - For simultaneous multi-key holds during an `inspect`, ALWAYS use `hold` -> `inspect` -> `unhold` (NEVER `keys`).
@@ -629,6 +659,9 @@ def format_scenario_timeline_for_judge(
                 "label": e.get("label"),
                 "steps_count": e.get("steps_count"),
                 "identical": e.get("identical"),
+                "shots_compared": e.get("shots_compared"),
+                "shots_identical": e.get("shots_identical"),
+                "shots_count": e.get("shots_count"),
                 "diff": _compact_json_obj(e.get("diff"), max_list=6, max_str=120),
                 "run_a_final": _compact_json_obj(e.get("run_a_final"), max_list=6, max_str=120),
                 "run_b_final": _compact_json_obj(e.get("run_b_final"), max_list=6, max_str=120),
@@ -743,6 +776,28 @@ def _compact_events_for_repair(pack: dict[str, Any]) -> str:
     return format_scenario_timeline_for_judge(pack, max_chars=9000, max_probe_chars=900, max_state_chars=500)
 
 
+def _is_nav_context_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "execution context was destroyed" in msg
+        or "most likely because of a navigation" in msg
+        or "cannot find context with specified id" in msg
+    )
+
+
+def _is_pv_true_ec_false_unknown(verdict: dict[str, Any] | None) -> bool:
+    if not isinstance(verdict, dict) or verdict.get("status") != "UNKNOWN":
+        return False
+    slots = verdict.get("slots") or []
+    if not slots:
+        return False
+    return (
+        all(s.get("status") == "UNKNOWN" for s in slots)
+        and any(s.get("precondition_verified") is True for s in slots)
+        and any(s.get("evidence_complete") is False for s in slots)
+    )
+
+
 def _scenario_missed_goal_labels(pack: dict[str, Any]) -> set[str]:
     labels: set[str] = set()
     for e in pack.get("events") or []:
@@ -750,6 +805,8 @@ def _scenario_missed_goal_labels(pack: dict[str, Any]) -> set[str]:
             labels.add(f"steer:{e.get('label')}")
         elif e.get("op") == "step_until" and not e.get("reached"):
             labels.add(f"step_until:{e.get('label')}")
+        elif e.get("op") == "click" and e.get("clicked") is False:
+            labels.add(f"click:{str(e.get('text') or '')[:40]}")
     for i, err in enumerate((pack.get("errors") or [])[:3]):
         labels.add(f"err:{str(err)[:60]}")
     return labels
@@ -759,11 +816,35 @@ def _scenario_missed_goals(pack: dict[str, Any]) -> list[str]:
     misses: list[str] = []
     for e in pack.get("events") or []:
         if e.get("op") == "steer" and not e.get("stopped"):
-            stalled_s = " (stalled)" if e.get("stalled") else ""
-            misses.append(f"steer({e.get('label')}) stopped=False{stalled_s} after {e.get('stepped')}f")
+            flags = []
+            if e.get("stalled"):
+                flags.append("stalled")
+            if e.get("timed_out"):
+                flags.append("timed_out")
+            if e.get("zero_input_frames"):
+                flags.append(f"zero_input={e.get('zero_input_frames')}f")
+            if "last_keys" in e:
+                flags.append(f"last_keys={e.get('last_keys')}")
+            flag_s = f" ({', '.join(flags)})" if flags else ""
+            ep_s = ""
+            if e.get("end_probe") is not None:
+                ep_s = f" end_probe={json.dumps(_compact_json_obj(e['end_probe'], max_list=4, max_str=60), ensure_ascii=False)[:180]}"
+            misses.append(f"steer({e.get('label')}) stopped=False{flag_s} after {e.get('stepped')}f{ep_s}")
         elif e.get("op") == "step_until" and not e.get("reached"):
-            stalled_s = " (stalled)" if e.get("stalled") else ""
-            misses.append(f"step_until({e.get('label')}) reached=False{stalled_s} expr={e.get('expr')}")
+            flags = []
+            if e.get("stalled"):
+                flags.append("stalled")
+            if e.get("timed_out"):
+                flags.append("timed_out")
+            flag_s = f" ({', '.join(flags)})" if flags else ""
+            ep_s = ""
+            if e.get("end_probe") is not None:
+                ep_s = f" end_probe={json.dumps(_compact_json_obj(e['end_probe'], max_list=4, max_str=60), ensure_ascii=False)[:180]}"
+            misses.append(f"step_until({e.get('label')}) reached=False{flag_s} expr={e.get('expr')}{ep_s}")
+        elif e.get("op") == "click" and e.get("clicked") is False:
+            cands = e.get("clickable_candidates") or []
+            cand_hint = f" candidates={cands[:4]}" if cands else ""
+            misses.append(f"click({e.get('text')}) clicked=False{cand_hint}")
     for err in (pack.get("errors") or [])[:3]:
         misses.append(f"error: {err}")
     return misses
@@ -950,633 +1031,806 @@ async def execute_scenario(
             await page.evaluate("window.__step(20)")
             frame = 20
 
-            for step_i, st in enumerate(steps):
+            async def _recover_nav(trigger_op: str, trigger_lbl: str) -> None:
+                nonlocal frame
+                held.clear()
+                try:
+                    await page.wait_for_load_state("load", timeout=15000)
+                except Exception:
+                    pass
+                await settle(page)
+                await page.evaluate("window.__step(20)")
+                frame += 20
+                events.append(
+                    {
+                        "frame": frame,
+                        "op": "reload",
+                        "label": f"auto_nav_{trigger_op}_{trigger_lbl}",
+                        "triggered_by": trigger_op,
+                    }
+                )
+
+            nav_recoveries = 0
+            next_step_i = 0
+            while next_step_i < len(steps):
+                step_i = next_step_i
+                next_step_i += 1
+                st = steps[step_i]
                 if (time.monotonic() - t0) > 180.0:
                     errors.append(f"scenario wall cap (180s) hit at step {step_i}")
                     break
                 op = st["op"]
                 lbl = str(st.get("label") or f"s{step_i}")
+                try:
+                    if op == "inspect":
+                        await _do_inspect(page, lbl)
 
-                if op == "inspect":
-                    await _do_inspect(page, lbl)
+                    elif op in {"screenshot", "look"}:
+                        if shot_idx < 24:
+                            await _do_shot(page, lbl)
+                        else:
+                            screenshots_skipped += 1
+                            events.append({"frame": frame, "op": "screenshot_skipped", "label": lbl, "reason": "shot_limit_24"})
 
-                elif op in {"screenshot", "look"}:
-                    if shot_idx < 24:
-                        await _do_shot(page, lbl)
-                    else:
-                        screenshots_skipped += 1
-                        events.append({"frame": frame, "op": "screenshot_skipped", "label": lbl, "reason": "shot_limit_24"})
-
-                elif op == "click":
-                    t_str = str(st.get("text") or "").strip()
-                    sel = st.get("selector")
-                    frames = min(max(0, _safe_int(st.get("frames"), 15)), 300)
-                    clicked = False
-                    if t_str:
-                        try:
-                            loc = page.get_by_role("button", name=re.compile(re.escape(t_str), re.I)).first
-                            if await loc.is_visible(timeout=800):
-                                await loc.click(timeout=3000)
+                    elif op == "click":
+                        t_str = str(st.get("text") or "").strip()
+                        sel = st.get("selector")
+                        frames = min(max(0, _safe_int(st.get("frames"), 15)), 300)
+                        clicked = False
+                        if t_str:
+                            try:
+                                loc = page.get_by_role("button", name=re.compile(re.escape(t_str), re.I)).first
+                                if await loc.is_visible(timeout=800):
+                                    await loc.click(timeout=3000)
+                                    clicked = True
+                            except Exception:
+                                pass
+                            if not clicked:
+                                clicked = await page.evaluate(
+                                    """(needle) => {
+                                      const low = needle.toLowerCase();
+                                      for (const el of document.querySelectorAll('button, [role="button"], a, div, span')) {
+                                        const txt = (el.innerText || el.textContent || '').trim();
+                                        if (txt && txt.length < 80 && txt.toLowerCase().includes(low)) {
+                                          const r = el.getBoundingClientRect();
+                                          if (r.width > 4 && r.height > 4) { el.click(); return true; }
+                                        }
+                                      }
+                                      return false;
+                                    }""",
+                                    t_str,
+                                )
+                        elif sel:
+                            try:
+                                await page.locator(str(sel)).first.click(timeout=3000)
                                 clicked = True
-                        except Exception:
-                            pass
-                        if not clicked:
-                            clicked = await page.evaluate(
-                                """(needle) => {
-                                  const low = needle.toLowerCase();
-                                  for (const el of document.querySelectorAll('button, [role="button"], a, div, span')) {
-                                    const txt = (el.innerText || el.textContent || '').trim();
-                                    if (txt && txt.length < 80 && txt.toLowerCase().includes(low)) {
-                                      const r = el.getBoundingClientRect();
-                                      if (r.width > 4 && r.height > 4) { el.click(); return true; }
-                                    }
-                                  }
-                                  return false;
-                                }""",
-                                t_str,
+                            except Exception as ce:
+                                errors.append(f"click({sel}): {ce}")
+                        elif st.get("x") is not None and st.get("y") is not None:
+                            await page.mouse.click(
+                                _safe_float(st.get("x"), 640.0),
+                                _safe_float(st.get("y"), 360.0),
+                                button=str(st.get("button") or "left"),
                             )
-                    elif sel:
-                        try:
-                            await page.locator(str(sel)).first.click(timeout=3000)
                             clicked = True
-                        except Exception as ce:
-                            errors.append(f"click({sel}): {ce}")
-                    elif st.get("x") is not None and st.get("y") is not None:
-                        await page.mouse.click(
-                            _safe_float(st.get("x"), 640.0),
-                            _safe_float(st.get("y"), 360.0),
-                            button=str(st.get("button") or "left"),
-                        )
-                        clicked = True
-                    if frames > 0:
-                        await page.evaluate(f"window.__step({frames})")
-                        frame += frames
-                    events.append(
-                        {
-                            "frame": frame,
-                            "op": "click",
-                            "text": t_str or sel or f"({st.get('x')},{st.get('y')})",
-                            "clicked": bool(clicked),
-                            "frames": frames,
-                        }
-                    )
-
-                elif op == "keys":
-                    ks = expand_keys(st.get("keys") or [])[:6]
-                    frames = min(max(1, _safe_int(st.get("frames"), 10)), 600)
-                    if ks:
-                        for k in ks:
-                            if k not in held:
-                                await page.keyboard.down(k)
-                        await page.evaluate(f"window.__step({frames})")
-                        for k in reversed(ks):
-                            if k not in held:
-                                await page.keyboard.up(k)
-                        await page.evaluate("window.__step(2)")
-                        frame += frames + 2
+                        if frames > 0:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                        clickable_candidates: list[dict[str, Any]] = []
+                        if not clicked:
+                            try:
+                                clickable_candidates = await page.evaluate(
+                                    r"""() => {
+                                      const out = [];
+                                      const seen = new Set();
+                                      for (const el of document.querySelectorAll('button, [role="button"], a, input[type="button"], input[type="submit"], [onclick], div, span')) {
+                                        if (out.length >= 12) break;
+                                        const r = el.getBoundingClientRect();
+                                        if (r.width < 6 || r.height < 6) continue;
+                                        const cs = window.getComputedStyle(el);
+                                        if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity || '1') <= 0.05) continue;
+                                        const tag = el.tagName.toLowerCase();
+                                        const isNative = tag === 'button' || tag === 'a' || tag === 'input' || el.getAttribute('role') === 'button' || el.hasAttribute('onclick');
+                                        if (!isNative && cs.cursor !== 'pointer') continue;
+                                        const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+                                        const id = el.id ? '#' + el.id : '';
+                                        const key = id + '|' + txt + '|' + Math.round(r.left) + ',' + Math.round(r.top);
+                                        if ((!txt && !id) || seen.has(key)) continue;
+                                        seen.add(key);
+                                        out.push({tag, id: id || undefined, text: txt, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)});
+                                      }
+                                      return out;
+                                    }"""
+                                ) or []
+                            except Exception:
+                                clickable_candidates = []
                         events.append(
                             {
                                 "frame": frame,
-                                "op": "keys",
-                                "keys": ks,
+                                "op": "click",
+                                "text": t_str or sel or f"({st.get('x')},{st.get('y')})",
+                                "clicked": bool(clicked),
                                 "frames": frames,
-                                "released_after": True,
-                                "settle_frames": 2,
+                                **({"clickable_candidates": clickable_candidates} if clickable_candidates else {}),
                             }
                         )
 
-                elif op == "hold":
-                    ks = expand_keys(st.get("keys") or [])[:6]
-                    frames = min(max(1, _safe_int(st.get("frames"), 30)), 1200)
-                    for k in ks:
-                        if k not in held:
-                            await page.keyboard.down(k)
-                            held.add(k)
-                    await page.evaluate(f"window.__step({frames})")
-                    frame += frames
-                    events.append({"frame": frame, "op": "hold", "keys": ks, "frames": frames, "still_held": sorted(held)})
-
-                elif op == "unhold":
-                    ks = expand_keys(st.get("keys")) if st.get("keys") else list(held)
-                    for k in ks:
-                        if k in held:
-                            await page.keyboard.up(k)
-                            held.discard(k)
-                    frames = min(max(0, _safe_int(st.get("frames"), 2)), 120)
-                    if frames > 0:
-                        await page.evaluate(f"window.__step({frames})")
-                        frame += frames
-                    events.append({"frame": frame, "op": "unhold", "keys": ks, "frames": frames})
-
-                elif op == "mouse":
-                    m_act = str(st.get("action") or "move").lower()
-                    dx = _safe_float(st.get("dx"), 0.0)
-                    dy = _safe_float(st.get("dy"), 0.0)
-                    btn = str(st.get("button") or "left")
-                    frames = min(max(0, _safe_int(st.get("frames"), 10)), 300)
-                    if m_act == "move":
-                        await page.evaluate(
-                            "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
-                            [dx, dy],
-                        )
-                    elif m_act == "down":
-                        await page.mouse.down(button=btn)
-                    elif m_act == "up":
-                        await page.mouse.up(button=btn)
-                    elif m_act == "click":
-                        if st.get("x") is not None and st.get("y") is not None:
-                            await page.mouse.click(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0), button=btn)
-                        else:
-                            await page.mouse.click(640, 360, button=btn)
-                    elif m_act == "wheel":
-                        await page.mouse.wheel(dx, dy)
-                    if frames > 0:
-                        await page.evaluate(f"window.__step({frames})")
-                        frame += frames
-                    events.append({"frame": frame, "op": "mouse", "action": m_act, "dx": dx, "dy": dy, "button": btn, "frames": frames})
-
-                elif op == "step":
-                    frames = min(max(1, _safe_int(st.get("frames"), 30)), 3600)
-                    st_t0 = time.monotonic()
-                    done_f = 0
-                    while done_f < frames and (time.monotonic() - st_t0) < 12.0:
-                        c = min(30, frames - done_f)
-                        await page.evaluate(f"window.__step({c})")
-                        done_f += c
-                        frame += c
-                    events.append({"frame": frame, "op": "step", "frames": done_f})
-
-                elif op == "step_until":
-                    expr = str(st.get("expr") or st.get("condition") or st.get("js") or "").strip()
-                    expr_err = _check_step_until_expr_readonly(expr)
-                    if expr_err is not None:
-                        errors.append(f"step_until({lbl}) rejected: {expr_err}")
-                        events.append({"frame": frame, "op": "step_until", "label": lbl, "reached": False, "error": expr_err})
-                        continue
-                    max_f = min(max(10, _safe_int(st.get("max_frames"), 2400)), 18000)
-                    step_sz = min(max(1, _safe_int(st.get("step_size"), 15)), 60)
-                    burst_on_hit = bool(st.get("burst_on_hit"))
-                    if burst_on_hit and shot_idx < 24 and burst_hit_shots < 8:
-                        await _do_shot(page, f"{lbl}-pre")
-                        burst_hit_shots += 1
-                    ks = expand_keys(st.get("keys") or [])[:6]
-                    pressed = []
-                    for k in ks:
-                        if k not in held:
-                            await page.keyboard.down(k)
-                            pressed.append(k)
-                    try:
-                        r = await page.evaluate(
-                            """([expr, inspectCode, maxFrames, stepSize, maxWallMs]) => {
-                              let fn;
-                              try {
-                                fn = new Function(
-                                  'S', 'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
-                                  '"use strict"; return (' + expr + '\\n);'
-                                );
-                              } catch (e) { return {ok: false, err: String(e), stepped: 0, reached: false}; }
-                              const realNow = (typeof window.__arena_real_now === 'function') ? window.__arena_real_now : null;
-                              const t0 = realNow ? realNow() : 0;
-                              let stepped = 0;
-                              let lastSig = null;
-                              let prevProbe = null;
-                              let sameFrames = 0;
-                              const safeSnap = (v) => {
-                                try {
-                                  const seen = new WeakSet();
-                                  const s = JSON.stringify(v, (k, x) => {
-                                    if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x * 1000) / 1000 : String(x);
-                                    if (x && typeof x === 'object') { if (seen.has(x)) return '[C]'; seen.add(x); }
-                                    return x;
-                                  });
-                                  return s ? s.slice(0, 2400) : '';
-                                } catch (_) { return ''; }
-                              };
-                              while (stepped <= maxFrames) {
-                                let S = {};
-                                try { S = JSON.parse(safeSnap(window.__arena_state || {}) || '{}'); } catch (_) { S = {}; }
-                                if (inspectCode && typeof window.__eval_bridge === 'function') {
-                                  try {
-                                    const rawP = window.__eval_bridge('(' + inspectCode + ')');
-                                    S.__probe = JSON.parse(safeSnap(rawP) || '{}');
-                                  } catch (_) { S.__probe = {}; }
-                                } else {
-                                  S.__probe = {};
-                                }
-                                let hit = false;
-                                try { hit = !!fn(S, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined); } catch (_) { hit = false; }
-                                const curSig = safeSnap(S.__probe && Object.keys(S.__probe).length ? S.__probe : S);
-                                if (hit) {
-                                  let endP = null;
-                                  try { endP = curSig ? JSON.parse(curSig) : null; } catch (_) {}
-                                  return {ok: true, reached: true, stepped, prev_probe: prevProbe, end_probe: endP};
-                                }
-                                if (curSig && curSig === lastSig) {
-                                  sameFrames += stepSize;
-                                  if (sameFrames >= 240 && stepped >= 240) {
-                                    return {ok: true, reached: false, stepped, stalled: true};
-                                  }
-                                } else {
-                                  sameFrames = 0;
-                                  lastSig = curSig;
-                                  try { prevProbe = curSig ? JSON.parse(curSig) : null; } catch (_) {}
-                                }
-                                if (stepped >= maxFrames) break;
-                                if (realNow && (realNow() - t0) >= maxWallMs) return {ok: true, reached: false, stepped, timed_out: true};
-                                const c = Math.min(stepSize, maxFrames - stepped);
-                                window.__step(c);
-                                stepped += c;
-                              }
-                              return {ok: true, reached: false, stepped};
-                            }""",
-                            [expr, valid_inspect, max_f, step_sz, 25000],
-                        )
-                    finally:
-                        for k in reversed(pressed):
-                            try:
-                                await page.keyboard.up(k)
-                            except Exception:
-                                pass
-                    stepped = int((r or {}).get("stepped") or 0)
-                    frame += stepped
-                    if not (r or {}).get("ok") and (r or {}).get("err"):
-                        errors.append(f"step_until({lbl}): {r['err']}")
-                    su_ev: dict[str, Any] = {
-                        "frame": frame,
-                        "op": "step_until",
-                        "label": lbl,
-                        "expr": expr[:140],
-                        "reached": bool((r or {}).get("reached")),
-                        "stepped": stepped,
-                        "timed_out": bool((r or {}).get("timed_out")),
-                    }
-                    if (r or {}).get("stalled"):
-                        su_ev["stalled"] = True
-                    if (r or {}).get("reached") and (r or {}).get("prev_probe") is not None:
-                        su_ev["prev_probe"] = r["prev_probe"]
-                    if (r or {}).get("reached") and (r or {}).get("end_probe") is not None:
-                        su_ev["end_probe"] = r["end_probe"]
-                    if burst_on_hit and (r or {}).get("reached") and shot_idx < 24 and burst_hit_shots < 8:
-                        await _do_shot(page, f"{lbl}-hit")
-                        burst_hit_shots += 1
-                        burst_post_frames = min(max(1, _safe_int(st.get("burst_every"), 3)), 15)
-                        burst_post_cnt = min(max(1, _safe_int(st.get("burst_count"), 2)), 3)
-                        for bi in range(burst_post_cnt):
-                            if shot_idx >= 24 or burst_hit_shots >= 8:
-                                break
-                            await page.evaluate(f"window.__step({burst_post_frames})")
-                            frame += burst_post_frames
-                            await _do_shot(page, f"{lbl}-post{bi + 1}")
-                            burst_hit_shots += 1
-                        su_ev["burst_on_hit_shots"] = True
-                    events.append(su_ev)
-
-                elif op == "steer":
-                    ctrl = str(st.get("control_js") or st.get("js") or st.get("code") or "").strip()
-                    perr = _check_steer_control_js(ctrl) if ctrl else "empty control_js"
-                    if perr:
-                        errors.append(f"steer({lbl}) rejected: {perr}")
-                        events.append({"frame": frame, "op": "steer", "label": lbl, "error": perr})
-                        continue
-                    max_f = min(max(10, _safe_int(st.get("max_frames"), 1200)), 12000)
-                    step_sz = min(max(1, _safe_int(st.get("step_size"), 6)), 60)
-                    active_keys: list[str] = []
-                    fsm_mem: dict[str, Any] = {}
-                    stepped = 0
-                    stopped = False
-                    stalled = False
-                    s_err = None
-                    last_sig: str | None = None
-                    same_f = 0
-                    st_t0 = time.monotonic()
-                    try:
-                        while stepped < max_f and (time.monotonic() - st_t0) < 25.0:
-                            ev = await page.evaluate(
-                                """([body, inspectCode, mem]) => {
-                                  const S = Object.assign({}, window.__arena_state || {});
-                                  if (inspectCode && typeof window.__eval_bridge === 'function') {
-                                    try { S.__probe = window.__eval_bridge('(' + inspectCode + ')'); } catch (_) { S.__probe = {}; }
-                                  } else {
-                                    S.__probe = {};
-                                  }
-                                  let sig = '';
-                                  try {
-                                    const skipK = new Set(['frame','clock','time','simTick','virt_ms','audio_len','elapsed','t']);
-                                    const p = S.__probe && S.__probe.player ? S.__probe.player : S.__probe;
-                                    sig = JSON.stringify(p || S, (k, v) => skipK.has(k) ? undefined : v).slice(0, 1200);
-                                  } catch (_) {}
-                                  const m = (mem && typeof mem === 'object') ? mem : {};
-                                  try {
-                                    const fn = new Function(
-                                      'S', 'mem',
-                                      'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
-                                      '"use strict";\\n' + body
-                                    );
-                                    const out = fn(S, m, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
-                                    if (out === 'STOP' || out === true || out === null) return {ok: true, stop: true, keys: [], mem: m, sig};
-                                    if (Array.isArray(out)) return {ok: true, stop: false, keys: out.map(String).slice(0, 6), mem: m, sig};
-                                    if (typeof out === 'string' && out) return {ok: true, stop: false, keys: [out], mem: m, sig};
-                                    if (out && typeof out === 'object') {
-                                      return {ok: true, stop: !!out.stop, keys: Array.isArray(out.keys) ? out.keys.map(String).slice(0, 6) : [], mouse: out.mouse || null, click: out.click || null, mem: m, sig};
-                                    }
-                                    return {ok: true, stop: false, keys: [], mem: m, sig};
-                                  } catch (e) {
-                                    return {ok: false, err: String(e).slice(0, 200), stop: true, keys: [], mem: m, sig};
-                                  }
-                                }""",
-                                [ctrl, valid_inspect, fsm_mem],
-                            )
-                            if not isinstance(ev, dict) or not ev.get("ok"):
-                                s_err = (ev or {}).get("err") or "steer_eval_failed"
-                                errors.append(f"steer({lbl}): {s_err}")
-                                break
-                            if isinstance(ev.get("mem"), dict):
-                                fsm_mem = ev["mem"]
-                            if ev.get("stop"):
-                                stopped = True
-                                break
-                            cur_sig = str(ev.get("sig") or "")
-                            if cur_sig and cur_sig == last_sig:
-                                same_f += step_sz
-                                if same_f >= 180 and stepped >= 180:
-                                    stalled = True
-                                    break
-                            else:
-                                same_f = 0
-                                last_sig = cur_sig
-                            desired = expand_keys(ev.get("keys") or [])[:6]
-                            for k in list(active_keys):
-                                if k not in desired and k not in held:
-                                    await page.keyboard.up(k)
-                                    active_keys.remove(k)
-                            for k in desired:
-                                if k not in active_keys and k not in held:
+                    elif op == "keys":
+                        ks = expand_keys(st.get("keys") or [])[:6]
+                        frames = min(max(1, _safe_int(st.get("frames"), 10)), 600)
+                        if ks:
+                            for k in ks:
+                                if k not in held:
                                     await page.keyboard.down(k)
-                                    active_keys.append(k)
-                            if isinstance(ev.get("mouse"), dict):
-                                mdx = _safe_float(ev["mouse"].get("dx"), 0.0)
-                                mdy = _safe_float(ev["mouse"].get("dy"), 0.0)
-                                if mdx or mdy:
-                                    await page.evaluate(
-                                        "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
-                                        [mdx, mdy],
-                                    )
-                            if isinstance(ev.get("click"), dict) and ev["click"].get("x") is not None:
-                                await page.mouse.click(
-                                    _safe_float(ev["click"].get("x"), 640.0),
-                                    _safe_float(ev["click"].get("y"), 360.0),
-                                )
-                            c = min(step_sz, max_f - stepped)
-                            await page.evaluate(f"window.__step({c})")
-                            frame += c
-                            stepped += c
-                    finally:
-                        for k in reversed(active_keys):
+                            await page.evaluate(f"window.__step({frames})")
+                            for k in reversed(ks):
+                                if k not in held:
+                                    await page.keyboard.up(k)
+                            await page.evaluate("window.__step(2)")
+                            frame += frames + 2
+                            events.append(
+                                {
+                                    "frame": frame,
+                                    "op": "keys",
+                                    "keys": ks,
+                                    "frames": frames,
+                                    "released_after": True,
+                                    "settle_frames": 2,
+                                }
+                            )
+
+                    elif op == "hold":
+                        ks = expand_keys(st.get("keys") or [])[:6]
+                        frames = min(max(1, _safe_int(st.get("frames"), 30)), 1200)
+                        for k in ks:
                             if k not in held:
+                                await page.keyboard.down(k)
+                                held.add(k)
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                        events.append({"frame": frame, "op": "hold", "keys": ks, "frames": frames, "still_held": sorted(held)})
+
+                    elif op == "unhold":
+                        ks = expand_keys(st.get("keys")) if st.get("keys") else list(held)
+                        for k in ks:
+                            if k in held:
+                                await page.keyboard.up(k)
+                                held.discard(k)
+                        frames = min(max(0, _safe_int(st.get("frames"), 2)), 120)
+                        if frames > 0:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                        events.append({"frame": frame, "op": "unhold", "keys": ks, "frames": frames})
+
+                    elif op == "mouse":
+                        m_act = str(st.get("action") or "move").lower()
+                        dx = _safe_float(st.get("dx"), 0.0)
+                        dy = _safe_float(st.get("dy"), 0.0)
+                        btn = str(st.get("button") or "left")
+                        frames = min(max(0, _safe_int(st.get("frames"), 10)), 300)
+                        if m_act == "move":
+                            if st.get("x") is not None and st.get("y") is not None:
+                                await page.mouse.move(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0), steps=max(1, min(20, _safe_int(st.get("steps"), 6))))
+                            else:
+                                await page.evaluate(
+                                    "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
+                                    [dx, dy],
+                                )
+                        elif m_act == "drag":
+                            x1 = _safe_float(st.get("from_x", st.get("x")), 640.0)
+                            y1 = _safe_float(st.get("from_y", st.get("y")), 360.0)
+                            x2 = _safe_float(st.get("to_x"), x1 + dx)
+                            y2 = _safe_float(st.get("to_y"), y1 + dy)
+                            await page.mouse.move(x1, y1)
+                            await page.mouse.down(button=btn)
+                            await page.mouse.move(x2, y2, steps=max(2, min(24, _safe_int(st.get("steps"), 8))))
+                            await page.mouse.up(button=btn)
+                        elif m_act == "down":
+                            if st.get("x") is not None and st.get("y") is not None:
+                                await page.mouse.move(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0))
+                            await page.mouse.down(button=btn)
+                        elif m_act == "up":
+                            if st.get("x") is not None and st.get("y") is not None:
+                                await page.mouse.move(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0))
+                            await page.mouse.up(button=btn)
+                        elif m_act == "click":
+                            if st.get("x") is not None and st.get("y") is not None:
+                                await page.mouse.click(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0), button=btn)
+                            else:
+                                await page.mouse.click(640, 360, button=btn)
+                        elif m_act == "wheel":
+                            await page.mouse.wheel(dx, dy)
+                        if frames > 0:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                        events.append({"frame": frame, "op": "mouse", "action": m_act, "dx": dx, "dy": dy, "button": btn, "frames": frames})
+
+                    elif op == "step":
+                        frames = min(max(1, _safe_int(st.get("frames"), 30)), 3600)
+                        st_t0 = time.monotonic()
+                        done_f = 0
+                        while done_f < frames and (time.monotonic() - st_t0) < 12.0:
+                            c = min(30, frames - done_f)
+                            await page.evaluate(f"window.__step({c})")
+                            done_f += c
+                            frame += c
+                        events.append({"frame": frame, "op": "step", "frames": done_f})
+
+                    elif op == "step_until":
+                        expr = str(st.get("expr") or st.get("condition") or st.get("js") or "").strip()
+                        expr_err = _check_step_until_expr_readonly(expr)
+                        if expr_err is not None:
+                            errors.append(f"step_until({lbl}) rejected: {expr_err}")
+                            events.append({"frame": frame, "op": "step_until", "label": lbl, "reached": False, "error": expr_err})
+                            continue
+                        max_f = min(max(10, _safe_int(st.get("max_frames"), 2400)), 18000)
+                        step_sz = min(max(1, _safe_int(st.get("step_size"), 15)), 60)
+                        burst_on_hit = bool(st.get("burst_on_hit"))
+                        if burst_on_hit and shot_idx < 24 and burst_hit_shots < 8:
+                            await _do_shot(page, f"{lbl}-pre")
+                            burst_hit_shots += 1
+                        ks = expand_keys(st.get("keys") or [])[:6]
+                        pressed = []
+                        for k in ks:
+                            if k not in held:
+                                await page.keyboard.down(k)
+                                pressed.append(k)
+                        try:
+                            r = await asyncio.wait_for(
+                                page.evaluate(
+                                    r"""([expr, inspectCode, maxFrames, stepSize, maxWallMs]) => {
+                                  let fn;
+                                  try {
+                                    fn = new Function(
+                                      'S', 'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
+                                      '"use strict"; return (' + expr + '\n);'
+                                    );
+                                  } catch (e1) {
+                                    if (/\breturn\b/.test(expr)) {
+                                      try {
+                                        fn = new Function(
+                                          'S', 'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
+                                          '"use strict";\n' + expr
+                                        );
+                                      } catch (e2) {
+                                        return {ok: false, err: String(e2), stepped: 0, reached: false};
+                                      }
+                                    } else {
+                                      return {ok: false, err: String(e1), stepped: 0, reached: false};
+                                    }
+                                  }
+                                  const realNow = (typeof window.__arena_real_now === 'function') ? window.__arena_real_now : null;
+                                  const t0 = realNow ? realNow() : 0;
+                                  let stepped = 0;
+                                  let lastSig = null;
+                                  let prevProbe = null;
+                                  let lastProbe = null;
+                                  let sameFrames = 0;
+                                  const skipK = new Set(['frame','clock','time','simTick','virt_ms','audio_len','elapsed','t']);
+                                  const safeJson = (v, stripTimers) => {
+                                    try {
+                                      const seen = new WeakSet();
+                                      const s = JSON.stringify(v, (k, x) => {
+                                        if (stripTimers && skipK.has(k)) return undefined;
+                                        if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x * 1000) / 1000 : String(x);
+                                        if (x && typeof x === 'object') { if (seen.has(x)) return '[C]'; seen.add(x); }
+                                        return x;
+                                      });
+                                      return s || '';
+                                    } catch (_) { return ''; }
+                                  };
+                                  const safeSnap = (v) => safeJson(v, true).slice(0, 2400);
+                                  const fullSnap = (v) => {
+                                    const s = safeJson(v, false).slice(0, 2400);
+                                    try { return s ? JSON.parse(s) : v; } catch (_) { return v; }
+                                  };
+                                  while (stepped <= maxFrames) {
+                                    let S = {};
+                                    try { S = JSON.parse(safeJson(window.__arena_state || {}, false) || '{}'); } catch (_) { S = {}; }
+                                    if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                      try {
+                                        const rawP = window.__eval_bridge('(' + inspectCode + ')');
+                                        S.__probe = JSON.parse(safeJson(rawP, false) || '{}');
+                                      } catch (_) { S.__probe = {}; }
+                                    } else {
+                                      S.__probe = {};
+                                    }
+                                    let hit = false;
+                                    try { hit = !!fn(S, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined); } catch (_) { hit = false; }
+                                    const targetObj = (S.__probe && Object.keys(S.__probe).length) ? S.__probe : S;
+                                    const curSig = safeSnap(targetObj);
+                                    lastProbe = fullSnap(targetObj);
+                                    if (hit) {
+                                      return {ok: true, reached: true, stepped, prev_probe: prevProbe, end_probe: lastProbe};
+                                    }
+                                    if (curSig && curSig === lastSig) {
+                                      sameFrames += stepSize;
+                                      if (sameFrames >= 480 && stepped >= 480) {
+                                        return {ok: true, reached: false, stepped, stalled: true, end_probe: lastProbe};
+                                      }
+                                    } else {
+                                      sameFrames = 0;
+                                      lastSig = curSig;
+                                      prevProbe = lastProbe;
+                                    }
+                                    if (stepped >= maxFrames) break;
+                                    if (realNow && (realNow() - t0) >= maxWallMs) return {ok: true, reached: false, stepped, timed_out: true, end_probe: lastProbe};
+                                    const c = Math.min(stepSize, maxFrames - stepped);
+                                    window.__step(c);
+                                    stepped += c;
+                                  }
+                                  return {ok: true, reached: false, stepped, end_probe: lastProbe};
+                                }""",
+                                [expr, valid_inspect, max_f, step_sz, 40000],
+                                ),
+                                timeout=60.0,
+                            )
+                        except asyncio.TimeoutError:
+                            r = {"ok": False, "err": "step_until_eval_hard_timeout_60s", "stepped": 0, "reached": False, "timed_out": True}
+                        finally:
+                            for k in reversed(pressed):
                                 try:
                                     await page.keyboard.up(k)
                                 except Exception:
                                     pass
-                    events.append(
-                        {
+                        stepped = int((r or {}).get("stepped") or 0)
+                        frame += stepped
+                        if not (r or {}).get("ok") and (r or {}).get("err"):
+                            errors.append(f"step_until({lbl}): {r['err']}")
+                        su_ev: dict[str, Any] = {
+                            "frame": frame,
+                            "op": "step_until",
+                            "label": lbl,
+                            "expr": expr[:140],
+                            "reached": bool((r or {}).get("reached")),
+                            "stepped": stepped,
+                            "timed_out": bool((r or {}).get("timed_out")),
+                        }
+                        if (r or {}).get("stalled"):
+                            su_ev["stalled"] = True
+                        if (r or {}).get("reached") and (r or {}).get("prev_probe") is not None:
+                            su_ev["prev_probe"] = r["prev_probe"]
+                        if (r or {}).get("end_probe") is not None:
+                            su_ev["end_probe"] = r["end_probe"]
+                        if burst_on_hit and (r or {}).get("reached") and shot_idx < 24 and burst_hit_shots < 8:
+                            await _do_shot(page, f"{lbl}-hit")
+                            burst_hit_shots += 1
+                            burst_post_frames = min(max(1, _safe_int(st.get("burst_every"), 3)), 15)
+                            burst_post_cnt = min(max(1, _safe_int(st.get("burst_count"), 2)), 3)
+                            for bi in range(burst_post_cnt):
+                                if shot_idx >= 24 or burst_hit_shots >= 8:
+                                    break
+                                await page.evaluate(f"window.__step({burst_post_frames})")
+                                frame += burst_post_frames
+                                await _do_shot(page, f"{lbl}-post{bi + 1}")
+                                burst_hit_shots += 1
+                            su_ev["burst_on_hit_shots"] = True
+                        events.append(su_ev)
+
+                    elif op == "steer":
+                        ctrl = str(st.get("control_js") or st.get("js") or st.get("code") or "").strip()
+                        perr = _check_steer_control_js(ctrl) if ctrl else "empty control_js"
+                        if perr:
+                            errors.append(f"steer({lbl}) rejected: {perr}")
+                            events.append({"frame": frame, "op": "steer", "label": lbl, "error": perr})
+                            continue
+                        max_f = min(max(10, _safe_int(st.get("max_frames"), 1200)), 12000)
+                        step_sz = min(max(1, _safe_int(st.get("step_size"), 10)), 60)
+                        active_keys: list[str] = []
+                        fsm_mem: dict[str, Any] = {}
+                        stepped = 0
+                        stopped = False
+                        stalled = False
+                        timed_out = False
+                        s_err = None
+                        last_sig: str | None = None
+                        last_probe: Any = None
+                        last_keys: list[str] = []
+                        zero_input_frames = 0
+                        same_f = 0
+                        st_t0 = time.monotonic()
+                        try:
+                            while stepped < max_f:
+                                if (time.monotonic() - st_t0) >= 45.0:
+                                    timed_out = True
+                                    break
+                                ev = await page.evaluate(
+                                    """([body, inspectCode, mem]) => {
+                                      const S = Object.assign({}, window.__arena_state || {});
+                                      if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                        try { S.__probe = window.__eval_bridge('(' + inspectCode + ')'); } catch (_) { S.__probe = {}; }
+                                      } else {
+                                        S.__probe = {};
+                                      }
+                                      const safeStr = (v, skipSet) => {
+                                        try {
+                                          const seen = new WeakSet();
+                                          return JSON.stringify(v, (k, x) => {
+                                            if (skipSet && skipSet.has(k)) return undefined;
+                                            if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x * 1000) / 1000 : String(x);
+                                            if (x && typeof x === 'object') { if (seen.has(x)) return '[C]'; seen.add(x); }
+                                            return x;
+                                          }) || '';
+                                        } catch (_) { return ''; }
+                                      };
+                                      let sig = '';
+                                      let snap = null;
+                                      try {
+                                        const skipK = new Set(['frame','clock','time','simTick','virt_ms','audio_len','elapsed','t']);
+                                        const p = S.__probe && S.__probe.player ? S.__probe.player : S.__probe;
+                                        sig = safeStr(p || S, skipK).slice(0, 1200);
+                                      } catch (_) {}
+                                      try {
+                                        const targetP = (S.__probe && Object.keys(S.__probe).length) ? S.__probe : S;
+                                        const fullP = safeStr(targetP, null);
+                                        if (fullP) {
+                                          snap = fullP.length <= 1600 ? JSON.parse(fullP) : fullP.slice(0, 1600) + '...(trunc)';
+                                        }
+                                      } catch (_) {}
+                                      const m = (mem && typeof mem === 'object') ? mem : {};
+                                      try {
+                                        const fn = new Function(
+                                          'S', 'mem',
+                                          'window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'Function',
+                                          '"use strict";\\n' + body
+                                        );
+                                        const out = fn(S, m, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
+                                        if (out === 'STOP' || out === true || out === null) return {ok: true, stop: true, keys: [], mem: m, sig, snap};
+                                        if (Array.isArray(out)) return {ok: true, stop: false, keys: out.map(String).slice(0, 6), mem: m, sig, snap};
+                                        if (typeof out === 'string' && out) return {ok: true, stop: false, keys: [out], mem: m, sig, snap};
+                                        if (out && typeof out === 'object') {
+                                          return {ok: true, stop: !!out.stop, keys: Array.isArray(out.keys) ? out.keys.map(String).slice(0, 6) : [], mouse: out.mouse || null, click: out.click || null, mem: m, sig, snap};
+                                        }
+                                        return {ok: true, stop: false, keys: [], mem: m, sig, snap};
+                                      } catch (e) {
+                                        return {ok: false, err: String(e).slice(0, 200), stop: true, keys: [], mem: m, sig, snap};
+                                      }
+                                    }""",
+                                    [ctrl, valid_inspect, fsm_mem],
+                                )
+                                if isinstance(ev, dict) and ev.get("snap") is not None:
+                                    last_probe = ev.get("snap")
+                                if not isinstance(ev, dict) or not ev.get("ok"):
+                                    s_err = (ev or {}).get("err") or "steer_eval_failed"
+                                    errors.append(f"steer({lbl}): {s_err}")
+                                    break
+                                if isinstance(ev.get("mem"), dict):
+                                    fsm_mem = ev["mem"]
+                                if ev.get("stop"):
+                                    stopped = True
+                                    break
+                                cur_sig = str(ev.get("sig") or "")
+                                if cur_sig and cur_sig == last_sig:
+                                    same_f += step_sz
+                                    if same_f >= 180 and stepped >= 180:
+                                        stalled = True
+                                        break
+                                else:
+                                    same_f = 0
+                                    last_sig = cur_sig
+                                desired = expand_keys(ev.get("keys") or [])[:6]
+                                last_keys = desired
+                                has_mouse = isinstance(ev.get("mouse"), dict) and bool(_safe_float(ev["mouse"].get("dx"), 0.0) or _safe_float(ev["mouse"].get("dy"), 0.0))
+                                has_click = isinstance(ev.get("click"), dict) and ev["click"].get("x") is not None
+                                for k in list(active_keys):
+                                    if k not in desired and k not in held:
+                                        await page.keyboard.up(k)
+                                        active_keys.remove(k)
+                                for k in desired:
+                                    if k not in active_keys and k not in held:
+                                        await page.keyboard.down(k)
+                                        active_keys.append(k)
+                                if has_mouse:
+                                    mdx = _safe_float(ev["mouse"].get("dx"), 0.0)
+                                    mdy = _safe_float(ev["mouse"].get("dy"), 0.0)
+                                    await page.evaluate(
+                                        "([dx, dy]) => { const t = document.pointerLockElement || document.querySelector('canvas') || document; t.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, cancelable:true, movementX:dx, movementY:dy})); }",
+                                        [mdx, mdy],
+                                    )
+                                if has_click:
+                                    await page.mouse.click(
+                                        _safe_float(ev["click"].get("x"), 640.0),
+                                        _safe_float(ev["click"].get("y"), 360.0),
+                                    )
+                                c = min(step_sz, max_f - stepped)
+                                if not desired and not has_mouse and not has_click:
+                                    zero_input_frames += c
+                                await page.evaluate(f"window.__step({c})")
+                                frame += c
+                                stepped += c
+                        finally:
+                            for k in reversed(active_keys):
+                                if k not in held:
+                                    try:
+                                        await page.keyboard.up(k)
+                                    except Exception:
+                                        pass
+                        steer_ev: dict[str, Any] = {
                             "frame": frame,
                             "op": "steer",
                             "label": lbl,
                             "stopped": stopped,
                             "stepped": stepped,
                             **({"stalled": True} if stalled else {}),
+                            **({"timed_out": True} if timed_out else {}),
                             **({"error": s_err} if s_err else {}),
                         }
-                    )
+                        if not stopped:
+                            steer_ev["last_keys"] = last_keys
+                            if zero_input_frames:
+                                steer_ev["zero_input_frames"] = zero_input_frames
+                            if last_probe is not None:
+                                steer_ev["end_probe"] = last_probe
+                        events.append(steer_ev)
 
-                elif op == "burst":
-                    ks = expand_keys(st.get("keys") or [])[:6]
-                    total_f = min(max(4, _safe_int(st.get("frames"), 40)), 600)
-                    every = max(1, _safe_int(st.get("every"), 10))
-                    max_cnt = min(max(1, _safe_int(st.get("count"), 4)), 5)
-                    pressed = []
-                    for k in ks:
-                        if k not in held:
-                            await page.keyboard.down(k)
-                            pressed.append(k)
-                    done_f = 0
-                    taken = 0
-                    try:
-                        while taken < max_cnt and done_f < total_f and shot_idx < 24:
-                            c = min(every, total_f - done_f)
-                            await page.evaluate(f"window.__step({c})")
-                            frame += c
-                            done_f += c
-                            taken += 1
-                            await _do_shot(page, f"{lbl}-t{taken}")
-                    finally:
-                        for k in reversed(pressed):
-                            try:
-                                await page.keyboard.up(k)
-                            except Exception:
-                                pass
-                    events.append(
-                        {
-                            "frame": frame,
-                            "op": "burst",
-                            "label": lbl,
-                            "keys": ks,
-                            "frames": done_f,
-                            "requested_frames": total_f,
-                            "shots_taken": taken,
-                        }
-                    )
-
-                elif op == "sample_60hz":
-                    ks = expand_keys(st.get("keys") or [])[:6]
-                    total_f = min(max(4, _safe_int(st.get("frames"), 90)), 600)
-                    every = min(max(1, _safe_int(st.get("every"), 2)), 30)
-                    pressed = []
-                    for k in ks:
-                        if k not in held:
-                            await page.keyboard.down(k)
-                            pressed.append(k)
-                    try:
-                        tr = await page.evaluate(
-                            """([inspectCode, totalFrames, everyN, baseFrame]) => {
-                              const flattenNums = (obj, prefix, out, depth) => {
-                                if (depth > 3 || obj === null || obj === undefined) return;
-                                if (typeof obj === 'number' && Number.isFinite(obj)) {
-                                  out[prefix] = Math.round(obj * 10000) / 10000;
-                                  return;
-                                }
-                                if (Array.isArray(obj) && obj.length <= 6) {
-                                  for (let i = 0; i < obj.length; i++) {
-                                    flattenNums(obj[i], prefix + '[' + i + ']', out, depth + 1);
-                                  }
-                                } else if (typeof obj === 'object' && !Array.isArray(obj)) {
-                                  const ks = Object.keys(obj).slice(0, 24);
-                                  for (const k of ks) {
-                                    flattenNums(obj[k], prefix ? (prefix + '.' + k) : k, out, depth + 1);
-                                  }
-                                }
-                              };
-                              const readSnap = () => {
-                                const nums = {};
-                                const st = window.__arena_state || {};
-                                flattenNums(st, 'S', nums, 0);
-                                if (inspectCode && typeof window.__eval_bridge === 'function') {
-                                  try {
-                                    const pr = window.__eval_bridge('(' + inspectCode + ')');
-                                    flattenNums(pr, 'P', nums, 0);
-                                  } catch (_) {}
-                                }
-                                return nums;
-                              };
-                              const stats = {};
-                              const prev = {};
-                              const samples = [];
-                              let done = 0;
-                              const recSample = (f) => {
-                                const cur = readSnap();
-                                samples.push({f, v: cur});
-                                for (const [k, val] of Object.entries(cur)) {
-                                  if (!stats[k]) {
-                                    stats[k] = {first: val, last: val, min: val, max: val, max_step_delta: 0, changes: 0};
-                                  } else {
-                                    const s = stats[k];
-                                    const dv = Math.abs(val - prev[k]);
-                                    if (dv > 1e-6) s.changes++;
-                                    if (dv > s.max_step_delta) s.max_step_delta = Math.round(dv * 10000) / 10000;
-                                    if (val < s.min) s.min = val;
-                                    if (val > s.max) s.max = val;
-                                    s.last = val;
-                                  }
-                                  prev[k] = val;
-                                }
-                              };
-                              recSample(baseFrame);
-                              while (done < totalFrames) {
-                                const c = Math.min(everyN, totalFrames - done);
-                                window.__step(c);
-                                done += c;
-                                recSample(baseFrame + done);
-                              }
-                              // Keep only fields that actually changed (plus top 16 static if none)
-                              const changedStats = {};
-                              const allKeys = Object.keys(stats);
-                              for (const k of allKeys) {
-                                if (stats[k].changes > 0) changedStats[k] = stats[k];
-                              }
-                              const finalStats = Object.keys(changedStats).length ? changedStats : Object.fromEntries(allKeys.slice(0, 16).map(k => [k, stats[k]]));
-                              // Strided keyframes (up to 6) restricted to tracked keys
-                              const trackKeys = Object.keys(finalStats).slice(0, 20);
-                              const kf = [];
-                              const nS = samples.length;
-                              const pick = nS <= 6 ? samples.map((_, i) => i) : [0, Math.round(nS*0.2), Math.round(nS*0.4), Math.round(nS*0.6), Math.round(nS*0.8), nS - 1];
-                              for (const idx of [...new Set(pick)]) {
-                                const row = {f: samples[idx].f};
-                                for (const tk of trackKeys) {
-                                  if (samples[idx].v[tk] !== undefined) row[tk] = samples[idx].v[tk];
-                                }
-                                kf.push(row);
-                              }
-                              return {done, samples_count: nS, numeric_stats: finalStats, keyframes: kf};
-                            }""",
-                            [valid_inspect, total_f, every, frame],
-                        )
-                    finally:
-                        for k in reversed(pressed):
-                            try:
-                                await page.keyboard.up(k)
-                            except Exception:
-                                pass
-                    done_f = int((tr or {}).get("done") or 0)
-                    frame += done_f
-                    events.append(
-                        {
-                            "frame": frame,
-                            "op": "sample_60hz",
-                            "label": lbl,
-                            "keys": ks,
-                            "frames": done_f,
-                            "every": every,
-                            "samples_count": int((tr or {}).get("samples_count") or 0),
-                            "numeric_stats": (tr or {}).get("numeric_stats") or {},
-                            "keyframes": (tr or {}).get("keyframes") or [],
-                        }
-                    )
-
-                elif op == "reload":
-                    for k in list(held):
+                    elif op == "burst":
+                        ks = expand_keys(st.get("keys") or [])[:6]
+                        total_f = min(max(4, _safe_int(st.get("frames"), 40)), 600)
+                        every = max(1, _safe_int(st.get("every"), 10))
+                        max_cnt = min(max(1, _safe_int(st.get("count"), 4)), 5)
+                        pressed = []
+                        for k in ks:
+                            if k not in held:
+                                await page.keyboard.down(k)
+                                pressed.append(k)
+                        done_f = 0
+                        taken = 0
                         try:
-                            await page.keyboard.up(k)
-                        except Exception:
-                            pass
-                    held.clear()
-                    storage_before = await page.evaluate(
-                        "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
-                    )
-                    await page.goto(url, wait_until="load", timeout=30000)
-                    await settle(page)
-                    await page.evaluate("window.__step(20)")
-                    frame += 20
-                    storage_after = await page.evaluate(
-                        "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
-                    )
-                    events.append(
-                        {
-                            "frame": frame,
-                            "op": "reload",
-                            "label": lbl,
-                            **({"storage_before": storage_before} if storage_before else {}),
-                            **({"storage_after": storage_after} if storage_after else {}),
-                        }
-                    )
-
-                elif op == "replay_compare":
-                    sub_steps = st.get("steps") or []
-                    if not sub_steps:
-                        errors.append(f"replay_compare({lbl}): empty steps")
-                    else:
-                        sub_runs: list[dict[str, Any]] = []
-                        for r_idx in (1, 2):
-                            sub_sc = {"id": f"{sid}_{_safe(lbl)}_r{r_idx}", "description": f"replay {r_idx}", "atom_ids": [], "steps": sub_steps}
-                            sub_pk = await execute_scenario(pool, patched_html, entry_path, inspect_js, sub_sc, out_dir / "_replay_tmp")
-                            last_insp = next((ev for ev in reversed(sub_pk.get("events") or []) if ev.get("op") == "inspect"), None)
-                            sub_runs.append(
-                                {
-                                    "probe": (last_insp or {}).get("probe"),
-                                    "arena_state": (last_insp or {}).get("arena_state"),
-                                    "errors": sub_pk.get("errors") or [],
-                                }
-                            )
-                        a_fin = _compact_json_obj({"probe": sub_runs[0]["probe"], "arena_state": sub_runs[0]["arena_state"]})
-                        b_fin = _compact_json_obj({"probe": sub_runs[1]["probe"], "arena_state": sub_runs[1]["arena_state"]})
-                        rc_diff = _json_diff(a_fin, b_fin)
-                        sub_errs = (sub_runs[0]["errors"] or []) + (sub_runs[1]["errors"] or [])
-                        identical: bool | None = (rc_diff == {} or rc_diff is None) if not sub_errs else None
+                            while done_f < total_f:
+                                c = min(every, total_f - done_f)
+                                await page.evaluate(f"window.__step({c})")
+                                frame += c
+                                done_f += c
+                                if taken < max_cnt and shot_idx < 24:
+                                    taken += 1
+                                    await _do_shot(page, f"{lbl}-t{taken}")
+                        finally:
+                            for k in reversed(pressed):
+                                try:
+                                    await page.keyboard.up(k)
+                                except Exception:
+                                    pass
                         events.append(
                             {
                                 "frame": frame,
-                                "op": "replay_compare",
+                                "op": "burst",
                                 "label": lbl,
-                                "steps_count": len(sub_steps),
-                                "identical": identical,
-                                "diff": rc_diff,
-                                "run_a_final": a_fin,
-                                "run_b_final": b_fin,
-                                **({"sub_run_errors": sub_errs[:4]} if sub_errs else {}),
+                                "keys": ks,
+                                "frames": done_f,
+                                "requested_frames": total_f,
+                                "shots_taken": taken,
                             }
                         )
 
-                elif op == "blur_focus":
-                    await page.evaluate("() => { window.dispatchEvent(new Event('blur')); }")
-                    frames = min(max(5, _safe_int(st.get("frames"), 20)), 180)
-                    await page.evaluate(f"window.__step({frames})")
-                    frame += frames
-                    await page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
-                    await page.evaluate("window.__step(5)")
-                    frame += 5
-                    events.append({"frame": frame, "op": "blur_focus", "label": lbl, "frames": frames})
+                    elif op == "sample_60hz":
+                        ks = expand_keys(st.get("keys") or [])[:6]
+                        total_f = min(max(4, _safe_int(st.get("frames"), 90)), 600)
+                        every = min(max(1, _safe_int(st.get("every"), 2)), 30)
+                        pressed = []
+                        for k in ks:
+                            if k not in held:
+                                await page.keyboard.down(k)
+                                pressed.append(k)
+                        try:
+                            tr = await page.evaluate(
+                                """([inspectCode, totalFrames, everyN, baseFrame]) => {
+                                  const flattenNums = (obj, prefix, out, depth) => {
+                                    if (depth > 3 || obj === null || obj === undefined) return;
+                                    if (typeof obj === 'number' && Number.isFinite(obj)) {
+                                      out[prefix] = Math.round(obj * 10000) / 10000;
+                                      return;
+                                    }
+                                    if (Array.isArray(obj) && obj.length <= 6) {
+                                      for (let i = 0; i < obj.length; i++) {
+                                        flattenNums(obj[i], prefix + '[' + i + ']', out, depth + 1);
+                                      }
+                                    } else if (typeof obj === 'object' && !Array.isArray(obj)) {
+                                      const ks = Object.keys(obj).slice(0, 24);
+                                      for (const k of ks) {
+                                        flattenNums(obj[k], prefix ? (prefix + '.' + k) : k, out, depth + 1);
+                                      }
+                                    }
+                                  };
+                                  const readSnap = () => {
+                                    const nums = {};
+                                    const st = window.__arena_state || {};
+                                    flattenNums(st, 'S', nums, 0);
+                                    if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                      try {
+                                        const pr = window.__eval_bridge('(' + inspectCode + ')');
+                                        flattenNums(pr, 'P', nums, 0);
+                                      } catch (_) {}
+                                    }
+                                    return nums;
+                                  };
+                                  const stats = {};
+                                  const prev = {};
+                                  const samples = [];
+                                  let done = 0;
+                                  const recSample = (f) => {
+                                    const cur = readSnap();
+                                    samples.push({f, v: cur});
+                                    for (const [k, val] of Object.entries(cur)) {
+                                      if (!stats[k]) {
+                                        stats[k] = {first: val, last: val, min: val, max: val, max_step_delta: 0, changes: 0};
+                                      } else {
+                                        const s = stats[k];
+                                        const dv = Math.abs(val - prev[k]);
+                                        if (dv > 1e-6) s.changes++;
+                                        if (dv > s.max_step_delta) s.max_step_delta = Math.round(dv * 10000) / 10000;
+                                        if (val < s.min) s.min = val;
+                                        if (val > s.max) s.max = val;
+                                        s.last = val;
+                                      }
+                                      prev[k] = val;
+                                    }
+                                  };
+                                  recSample(baseFrame);
+                                  while (done < totalFrames) {
+                                    const c = Math.min(everyN, totalFrames - done);
+                                    window.__step(c);
+                                    done += c;
+                                    recSample(baseFrame + done);
+                                  }
+                                  // Keep only fields that actually changed (plus top 16 static if none)
+                                  const changedStats = {};
+                                  const allKeys = Object.keys(stats);
+                                  for (const k of allKeys) {
+                                    if (stats[k].changes > 0) changedStats[k] = stats[k];
+                                  }
+                                  const finalStats = Object.keys(changedStats).length ? changedStats : Object.fromEntries(allKeys.slice(0, 16).map(k => [k, stats[k]]));
+                                  // Strided keyframes (up to 6) restricted to tracked keys
+                                  const trackKeys = Object.keys(finalStats).slice(0, 20);
+                                  const kf = [];
+                                  const nS = samples.length;
+                                  const pick = nS <= 6 ? samples.map((_, i) => i) : [0, Math.round(nS*0.2), Math.round(nS*0.4), Math.round(nS*0.6), Math.round(nS*0.8), nS - 1];
+                                  for (const idx of [...new Set(pick)]) {
+                                    const row = {f: samples[idx].f};
+                                    for (const tk of trackKeys) {
+                                      if (samples[idx].v[tk] !== undefined) row[tk] = samples[idx].v[tk];
+                                    }
+                                    kf.push(row);
+                                  }
+                                  return {done, samples_count: nS, numeric_stats: finalStats, keyframes: kf};
+                                }""",
+                                [valid_inspect, total_f, every, frame],
+                            )
+                        finally:
+                            for k in reversed(pressed):
+                                try:
+                                    await page.keyboard.up(k)
+                                except Exception:
+                                    pass
+                        done_f = int((tr or {}).get("done") or 0)
+                        frame += done_f
+                        events.append(
+                            {
+                                "frame": frame,
+                                "op": "sample_60hz",
+                                "label": lbl,
+                                "keys": ks,
+                                "frames": done_f,
+                                "every": every,
+                                "samples_count": int((tr or {}).get("samples_count") or 0),
+                                "numeric_stats": (tr or {}).get("numeric_stats") or {},
+                                "keyframes": (tr or {}).get("keyframes") or [],
+                            }
+                        )
+
+                    elif op == "reload":
+                        for k in list(held):
+                            try:
+                                await page.keyboard.up(k)
+                            except Exception:
+                                pass
+                        held.clear()
+                        storage_before = await page.evaluate(
+                            "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
+                        )
+                        await page.goto(url, wait_until="load", timeout=30000)
+                        await settle(page)
+                        await page.evaluate("window.__step(20)")
+                        frame += 20
+                        storage_after = await page.evaluate(
+                            "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
+                        )
+                        events.append(
+                            {
+                                "frame": frame,
+                                "op": "reload",
+                                "label": lbl,
+                                **({"storage_before": storage_before} if storage_before else {}),
+                                **({"storage_after": storage_after} if storage_after else {}),
+                            }
+                        )
+
+                    elif op == "replay_compare":
+                        sub_steps = st.get("steps") or []
+                        if not sub_steps:
+                            errors.append(f"replay_compare({lbl}): empty steps")
+                        else:
+                            sub_runs: list[dict[str, Any]] = []
+                            for r_idx in (1, 2):
+                                sub_sc = {"id": f"{sid}_{_safe(lbl)}_r{r_idx}", "description": f"replay {r_idx}", "atom_ids": [], "steps": sub_steps}
+                                sub_pk = await execute_scenario(pool, patched_html, entry_path, inspect_js, sub_sc, out_dir / "_replay_tmp")
+                                last_insp = next((ev for ev in reversed(sub_pk.get("events") or []) if ev.get("op") == "inspect"), None)
+                                sub_shots_dir = out_dir / "_replay_tmp" / "scenarios" / _safe(sub_sc["id"]) / "shots"
+                                shot_hashes: list[tuple[str, str]] = []
+                                for sh in sub_pk.get("shots") or []:
+                                    if isinstance(sh, dict):
+                                        fname = str(sh.get("file") or sh.get("path") or "")
+                                        sha = str(sh.get("sha256") or "").strip()
+                                        if sha:
+                                            shot_hashes.append((fname, sha))
+                                        elif sh.get("path") and Path(str(sh["path"])).is_file():
+                                            shot_hashes.append((fname, _file_sha256(Path(str(sh["path"])))))
+                                        elif fname and (sub_shots_dir / fname).is_file():
+                                            shot_hashes.append((fname, _file_sha256(sub_shots_dir / fname)))
+                                    else:
+                                        shp = sub_shots_dir / str(sh)
+                                        if shp.is_file():
+                                            shot_hashes.append((str(sh), _file_sha256(shp)))
+                                sub_runs.append(
+                                    {
+                                        "probe": (last_insp or {}).get("probe"),
+                                        "arena_state": (last_insp or {}).get("arena_state"),
+                                        "shot_hashes": shot_hashes,
+                                        "errors": sub_pk.get("errors") or [],
+                                    }
+                                )
+                            a_fin = _compact_json_obj({"probe": sub_runs[0]["probe"], "arena_state": sub_runs[0]["arena_state"]})
+                            b_fin = _compact_json_obj({"probe": sub_runs[1]["probe"], "arena_state": sub_runs[1]["arena_state"]})
+                            rc_diff = _json_diff(a_fin, b_fin)
+                            sub_errs = (sub_runs[0]["errors"] or []) + (sub_runs[1]["errors"] or [])
+                            ha = [h for _, h in sub_runs[0]["shot_hashes"]]
+                            hb = [h for _, h in sub_runs[1]["shot_hashes"]]
+                            shots_compared = bool(ha) and len(ha) == len(hb)
+                            shots_identical: bool | None = (ha == hb) if (shots_compared and not sub_errs) else None
+                            identical: bool | None = (rc_diff == {} or rc_diff is None) if not sub_errs else None
+                            events.append(
+                                {
+                                    "frame": frame,
+                                    "op": "replay_compare",
+                                    "label": lbl,
+                                    "steps_count": len(sub_steps),
+                                    "identical": identical,
+                                    "shots_compared": shots_compared,
+                                    "shots_identical": shots_identical,
+                                    "shots_count": [len(ha), len(hb)],
+                                    "diff": rc_diff,
+                                    "run_a_final": a_fin,
+                                    "run_b_final": b_fin,
+                                    **({"sub_run_errors": sub_errs[:4]} if sub_errs else {}),
+                                }
+                            )
+
+                    elif op == "blur_focus":
+                        await page.evaluate("() => { window.dispatchEvent(new Event('blur')); }")
+                        frames = min(max(5, _safe_int(st.get("frames"), 20)), 180)
+                        await page.evaluate(f"window.__step({frames})")
+                        frame += frames
+                        await page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
+                        await page.evaluate("window.__step(5)")
+                        frame += 5
+                        events.append({"frame": frame, "op": "blur_focus", "label": lbl, "frames": frames})
+
+                except Exception as step_exc:
+                    if _is_nav_context_error(step_exc) and nav_recoveries < 8:
+                        nav_recoveries += 1
+                        await _recover_nav(op, lbl)
+                    else:
+                        raise
 
             if not events or events[-1].get("op") != "inspect":
-                await _do_inspect(page, "final")
+                try:
+                    await _do_inspect(page, "final")
+                except Exception as fin_exc:
+                    if _is_nav_context_error(fin_exc) and nav_recoveries < 8:
+                        nav_recoveries += 1
+                        await _recover_nav("final_inspect", "final")
+                        await _do_inspect(page, "final")
+                    else:
+                        raise
     except Exception as exc:
         errors.append(f"scenario_exception: {type(exc).__name__}: {exc}")
 
@@ -1678,10 +1932,10 @@ async def judge_scenario_atoms(
 
         def _build_prompt(aids_subset: list[str]) -> str:
             sub_block = "\n".join(
-                f'- "{aid}" | bucket={atoms_map[aid]["bucket"]} | when={str(atoms_map[aid]["atom"].get("when") or "")[:160]} | '
-                f'do={str(atoms_map[aid]["atom"].get("do") or "")[:160]} | '
-                f'check={str(atoms_map[aid]["atom"].get("check") or atoms_map[aid]["atom"].get("text") or "")[:260]} | '
-                f'expect={str(atoms_map[aid]["atom"].get("expect") or "")[:280]}'
+                f'- "{aid}" | bucket={atoms_map[aid]["bucket"]} | when={str(atoms_map[aid]["atom"].get("when") or "")[:200]} | '
+                f'do={str(atoms_map[aid]["atom"].get("do") or "")[:200]} | '
+                f'check={str(atoms_map[aid]["atom"].get("check") or atoms_map[aid]["atom"].get("text") or "")[:450]} | '
+                f'expect={str(atoms_map[aid]["atom"].get("expect") or "")[:500]}'
                 for aid in aids_subset
             )
             return (
@@ -1699,7 +1953,7 @@ async def judge_scenario_atoms(
                     _build_prompt(aids_subset),
                     use_imgs,
                     judge_effort,
-                    240,
+                    420,
                     24576,
                     False,
                 )
@@ -1755,7 +2009,10 @@ async def judge_scenario_atoms(
                 }
 
         def _slot_needs_mech_retry(s: dict[str, Any]) -> bool:
-            if s.get("unknown_reason") in {"judge_error", "invalid_judge_answer"}:
+            ur = s.get("unknown_reason")
+            if ur == "invalid_judge_answer":
+                return True
+            if ur == "judge_error" and "TimeoutError" not in str(s.get("reasoning") or ""):
                 return True
             if s.get("status") in {"PASS", "FAIL"} and _norm_conf(s.get("confidence")) is None:
                 return True
@@ -1795,6 +2052,15 @@ async def judge_scenario_atoms(
 
         slot3_targets = list(dict.fromkeys(need_tie + need_fail_confirm))
         tie_map = await _slot(3, slot3_targets) if slot3_targets else {}
+        _pk_events = pack.get("events") or []
+        _is_static_only_pack = (
+            len(_pk_events) <= 3
+            and not (pack.get("shots") or [])
+            and bool(pack.get("source_snippets"))
+            and all(ev.get("op") == "inspect" for ev in _pk_events if isinstance(ev, dict))
+        )
+        _replay_evs = [ev for ev in _pk_events if isinstance(ev, dict) and ev.get("op") == "replay_compare"]
+        _replay_missing_visual = bool(_replay_evs) and not any(ev.get("shots_compared") for ev in _replay_evs)
         for aid in active_aids:
             if atoms_map[aid].get("has_visual") and not use_imgs:
                 sub_results[aid] = {
@@ -1802,6 +2068,16 @@ async def judge_scenario_atoms(
                     "status": "UNKNOWN",
                     "reason": "missing_visual_evidence",
                     "reasoning": "host fail-closed gate: visual atom requires valid screenshots",
+                    "slots": [s1_map[aid], s2_map[aid]],
+                    "agreed": False,
+                }
+                continue
+            if atoms_map[aid].get("bucket") == "pure_visual" and _replay_missing_visual:
+                sub_results[aid] = {
+                    "scenario_id": pack["scenario_id"],
+                    "status": "UNKNOWN",
+                    "reason": "missing_replay_visual_comparison",
+                    "reasoning": "host fail-closed gate: pure_visual replay_compare requires paired sub-run screenshots",
                     "slots": [s1_map[aid], s2_map[aid]],
                     "agreed": False,
                 }
@@ -1918,6 +2194,14 @@ async def judge_scenario_atoms(
                 else:
                     ur = slots[0].get("unknown_reason") or "insufficient_evidence"
                 res = {"status": "UNKNOWN", "reason": ur, "reasoning": slots[0].get("reasoning") or "", "slots": slots, "agreed": False}
+            if _is_static_only_pack and atoms_map[aid].get("bucket") == "state_only" and res.get("status") == "PASS":
+                res = {
+                    "status": "UNKNOWN",
+                    "reason": "static_only_no_runtime_action",
+                    "reasoning": "host fail-closed gate: state_only PASS requires runtime action beyond boot-only inspect",
+                    "slots": res.get("slots") or slots,
+                    "agreed": False,
+                }
             sub_results[aid] = {"scenario_id": pack["scenario_id"], **res}
         return sub_results
 
@@ -2027,8 +2311,8 @@ async def run_task_cartographer(
             f"Task: {tid} ({atoms[0].get('title', '')})\n\n=== GAME SOURCE ({entry_path.name}) ===\n{clean_src}",
             None,
             step1_effort,
-            300,
-            16384,
+            420,
+            24576,
             True,
         )
         g_summary = str(bp.get("game_summary") or "")
@@ -2061,23 +2345,25 @@ async def run_task_cartographer(
         async def _plan_batch(b_tag: str, b_atoms: list[dict[str, Any]], total_b: int) -> list[dict[str, Any]]:
             b_txt = "\n".join(
                 f'- "{it["atom_id"]}" | bucket={it["bucket"]} | parent={it["parent_id"]} | '
-                f'when={str(it["atom"].get("when") or "")[:120]} | do={str(it["atom"].get("do") or "")[:120]} | '
-                f'check={str(it["atom"].get("check") or it["atom"].get("text") or "")[:190]}'
+                f'when={str(it["atom"].get("when") or "")[:150]} | do={str(it["atom"].get("do") or "")[:150]} | '
+                f'check={str(it["atom"].get("check") or it["atom"].get("text") or "")[:240]} | '
+                f'expect={str(it["atom"].get("expect") or "")[:260]}'
                 for it in b_atoms
             )
             prompt = (
-                f"Task: {tid} — Batch {b_tag}/{total_b} ({len(b_atoms)} atoms)\n"
+                f"Task: {tid}\n"
                 f"Game summary: {g_summary}\n"
                 f"Control paradigm: {control_paradigm}\n"
                 f"Verified boot_steps: {json.dumps(boot_steps, ensure_ascii=False)}\n"
                 f"readonly_inspect_js (populates S.__probe): {r_inspect}\n\n"
-                f"=== ATOMS TO COVER IN THIS BATCH ===\n{b_txt}\n\n"
                 f"=== FILTERED GAME SOURCE ===\n{clean_src}\n\n"
+                f"Batch {b_tag}/{total_b} ({len(b_atoms)} atoms)\n"
+                f"=== ATOMS TO COVER IN THIS BATCH ===\n{b_txt}\n\n"
                 f"IMPORTANT: Inside JSON string values (like `expr`, `control_js`), use single quotes `'` "
                 f"(never unescaped double quotes `\"`) so the JSON is 100% valid."
             )
             try:
-                res, _ = await call_llm(SCENARIO_BATCH_SYSTEM, prompt, None, cartographer_effort, 300, 24576, True)
+                res, _ = await call_llm(SCENARIO_BATCH_SYSTEM, prompt, None, cartographer_effort, 420, 24576, True)
             except Exception as exc:
                 print(f"[CARTOGRAPHER-BATCH-ERR {model_name} {tid} {b_tag}] {type(exc).__name__}: {exc}", flush=True)
                 return []
@@ -2108,6 +2394,8 @@ async def run_task_cartographer(
             )
             all_scenarios.extend(sc for sub in gap_scs for sc in sub)
 
+        if not all_scenarios:
+            raise RuntimeError(f"All scenario planning batches failed for {model_name} {tid} (0 scenarios generated)")
         plan = {
             "provenance": provenance,
             "game_summary": g_summary,
@@ -2136,7 +2424,29 @@ async def run_task_cartographer(
 
     async def _run_sc(sc: dict[str, Any]) -> dict[str, Any]:
         async with sem_sc:
-            return await execute_scenario(pool, patched_html, entry_path, inspect_js, sc, task_dir)
+            try:
+                return await asyncio.wait_for(
+                    execute_scenario(pool, patched_html, entry_path, inspect_js, sc, task_dir),
+                    timeout=240.0,
+                )
+            except asyncio.TimeoutError:
+                sid = _safe(sc.get("id") or "S00")
+                s_dir = task_dir / "scenarios" / sid
+                s_dir.mkdir(parents=True, exist_ok=True)
+                pack = {
+                    "scenario_id": sid,
+                    "description": sc.get("description") or "",
+                    "atom_ids": sc.get("atom_ids") or [],
+                    "elapsed_s": 240.0,
+                    "events": [],
+                    "shots": [],
+                    "screenshots_skipped": 0,
+                    "source_snippets": [],
+                    "errors": ["scenario_exception: TimeoutError: scenario hard timeout (240s)"],
+                    "evaluator_sha256": LOADED_EVALUATOR_SHA256,
+                }
+                _atomic_write_json(s_dir / "evidence_pack.json", pack)
+                return pack
 
     try:
         # Pre-flight smoke check on inspect_js BEFORE running all scenarios
@@ -2211,13 +2521,13 @@ async def run_task_cartographer(
             except Exception as exc:
                 print(f"[SELF-REPAIR-ERR {model_name} {tid}] {type(exc).__name__}: {exc}", flush=True)
 
-        # Self-repair 2: focused trajectory repair on top-6 scenarios with missed goals (including 1-atom scenarios)
+        # Self-repair 2: focused trajectory repair on top-12 scenarios with missed goals (including 1-atom scenarios)
         missed_indices = [
             i for i, pk in enumerate(packs)
             if _scenario_missed_goals(pk) and len(pk.get("atom_ids") or []) >= 1
         ]
         missed_indices.sort(key=lambda i: len(packs[i].get("atom_ids") or []), reverse=True)
-        missed_indices = missed_indices[:6]
+        missed_indices = missed_indices[:12]
         if missed_indices:
             print(
                 f"[TRAJ-REPAIR {model_name} {tid}] Repairing {len(missed_indices)} scenarios with missed steer/step_until goals...",
@@ -2240,7 +2550,7 @@ async def run_task_cartographer(
                     f"Return JSON `{{\"steps\": [...]}}` fixing the genuine-input trajectory."
                 )
                 try:
-                    rep, _ = await call_llm(TRAJECTORY_REPAIR_SYSTEM, rep_prompt, None, repair_effort, 300, 16384, True)
+                    rep, _ = await call_llm(TRAJECTORY_REPAIR_SYSTEM, rep_prompt, None, repair_effort, 420, 24576, True)
                     new_steps = rep.get("steps")
                     if isinstance(new_steps, list) and any(isinstance(s, dict) for s in new_steps):
                         sc2 = {**sc, "id": f"{sc.get('id')}_r2", "steps": new_steps}
@@ -2290,6 +2600,89 @@ async def run_task_cartographer(
         )
     )
     merged = merge_scenario_verdicts(per_sc_verdicts)
+
+    # Self-repair 3 (Tier A3): targeted evidence re-capture for pv=True, ec=False near-miss UNKNOWNs
+    ev_target_aids = {aid for aid, v in merged.items() if _is_pv_true_ec_false_unknown(v)}
+    if ev_target_aids:
+        sc_by_id = {_safe(sc.get("id") or "S00"): sc for sc in scenarios}
+        ev_by_base: dict[str, tuple[dict[str, Any], dict[str, Any], list[str], bool]] = {}
+        for pk in packs:
+            pk_aids = [aid for aid in (pk.get("atom_ids") or []) if aid in ev_target_aids]
+            if not pk_aids:
+                continue
+            pk_sid = str(pk.get("scenario_id") or "")
+            is_r2 = pk_sid.endswith("_r2")
+            base_sid = pk_sid[:-3] if is_r2 else pk_sid
+            orig_sc = sc_by_id.get(pk_sid) or sc_by_id.get(base_sid)
+            if orig_sc is not None:
+                prev = ev_by_base.get(base_sid)
+                if prev is None or (is_r2 and not prev[3]) or (is_r2 == prev[3] and len(pk_aids) > len(prev[2])):
+                    ev_by_base[base_sid] = (orig_sc, pk, pk_aids, is_r2)
+        ev_candidates: list[tuple[dict[str, Any], dict[str, Any], list[str]]] = [
+            (orig_sc, pk, pk_aids) for orig_sc, pk, pk_aids, _ in ev_by_base.values()
+        ]
+        ev_candidates.sort(key=lambda x: len(x[2]), reverse=True)
+        ev_candidates = ev_candidates[:3]
+        if ev_candidates:
+            print(
+                f"[EV-REPAIR {model_name} {tid}] Re-capturing missing evidence for {len(ev_target_aids)} pv=True/ec=False atom(s) "
+                f"across {len(ev_candidates)} scenario(s)...",
+                flush=True,
+            )
+            ev_pool = LeanBrowserPool(entry_path)
+            ev_sem = asyncio.Semaphore(max(1, int(scenario_concurrency)))
+
+            async def _run_ev_repair(orig_sc: dict[str, Any], pk: dict[str, Any], target_aids: list[str]) -> dict[str, dict[str, Any]]:
+                missing_lines = []
+                for aid in target_aids[:6]:
+                    v = merged.get(aid) or {}
+                    reasons = [str(s.get("reasoning") or "").strip() for s in (v.get("slots") or []) if str(s.get("reasoning") or "").strip()]
+                    chk = str((atoms_map.get(aid, {}).get("atom") or {}).get("check") or "")[:220]
+                    missing_lines.append(f'- "{aid}" ({chk}): {(" | ".join(reasons[:2]))[:320]}')
+                rep_prompt = (
+                    f"Task: {tid} — Evidence-Completeness Repair for Scenario {orig_sc.get('id')}\n"
+                    f"Game summary: {g_summary}\n"
+                    f"Control paradigm: {control_paradigm}\n"
+                    f"Verified boot_steps: {json.dumps(boot_steps, ensure_ascii=False)}\n"
+                    f"readonly_inspect_js (populates S.__probe): {inspect_js}\n\n"
+                    f"The precondition WAS reached in the prior run, but judges marked evidence_complete=false for:\n"
+                    + "\n".join(missing_lines)
+                    + f"\n\n=== ORIGINAL SCENARIO ===\n{json.dumps(orig_sc, ensure_ascii=False)[:4000]}\n\n"
+                    f"=== PRIOR BROWSER TIMELINE ===\n{_compact_events_for_repair(pk)}\n\n"
+                    f"Keep the working genuine-input path to the precondition, and add targeted `screenshot`, `burst`, "
+                    f"`inspect`, or `sample_60hz` steps (BEFORE and AFTER the key transition) to capture the exact missing evidence. "
+                    f"Return JSON `{{\"steps\": [...]}}`."
+                )
+                try:
+                    rep, _ = await call_llm(TRAJECTORY_REPAIR_SYSTEM, rep_prompt, None, repair_effort, 420, 24576, True)
+                    new_steps = rep.get("steps")
+                    if not (isinstance(new_steps, list) and any(isinstance(s, dict) for s in new_steps)):
+                        return {}
+                    sc_ev = {**orig_sc, "id": f"{orig_sc.get('id')}_evrep", "atom_ids": target_aids, "steps": new_steps}
+                    async with ev_sem:
+                        pk_ev = await asyncio.wait_for(
+                            execute_scenario(ev_pool, patched_html, entry_path, inspect_js, sc_ev, task_dir),
+                            timeout=240.0,
+                        )
+                    return await judge_scenario_atoms(
+                        pk_ev,
+                        atoms_map,
+                        call_llm,
+                        judge_effort=judge_effort,
+                        allowed_shot_dir=task_dir / "scenarios" / _safe(pk_ev.get("scenario_id") or "S00") / "shots",
+                    )
+                except Exception as exc:
+                    print(f"[EV-REPAIR-ERR {orig_sc.get('id')}] {type(exc).__name__}: {exc}", flush=True)
+                    return {}
+
+            try:
+                ev_verdicts = list(await asyncio.gather(*(_run_ev_repair(sc, pk, aids) for sc, pk, aids in ev_candidates)))
+            finally:
+                await ev_pool.aclose()
+            ev_resolved = sum(1 for vm in ev_verdicts for v in vm.values() if v.get("status") in {"PASS", "FAIL"})
+            if any(ev_verdicts):
+                merged = merge_scenario_verdicts(per_sc_verdicts + [vm for vm in ev_verdicts if vm])
+            print(f"[EV-REPAIR {model_name} {tid}] Done: resolved {ev_resolved}/{len(ev_target_aids)} atom(s)", flush=True)
 
     final_cnt: Counter[str] = Counter()
     for it in atoms:
