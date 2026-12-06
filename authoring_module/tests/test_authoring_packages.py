@@ -2,6 +2,7 @@ import hashlib
 import json
 import shutil
 import time
+import unittest
 import zipfile
 from pathlib import Path
 
@@ -223,3 +224,68 @@ class AuthoringTaskPackageRoundTripTests(_AuthoringExecutionFixture):
         )
         self.assertEqual(imported.status_code, 201, imported.text)
         self.assertEqual(imported.json()["checkpoint_count"], 1)
+
+    def test_import_refuses_an_acp_harness_with_a_desktop_trajectory(self):
+        draft, _, _, _, _ = self._run_first_round()
+        exported = self.client.post(f"/api/drafts/{draft['id']}/task-package/export")
+        self.assertEqual(exported.status_code, 201, exported.text)
+        folder = Path(exported.json()["folder_path"])
+        build = next((folder / "builds").iterdir())
+
+        document = json.loads((build / "build.json").read_bytes())
+        document["harness"]["adapter_id"] = "agy+gemini-4-neon"
+        (build / "build.json").write_text(json.dumps(document), encoding="utf-8")
+
+        conversation = json.loads((build / "conversations/round-01/attempt-01.json").read_bytes())
+        log_path = build / conversation["history"]["log_path"]
+        log_path.write_text("\n".join(json.dumps(event) for event in (
+            {"type": "SYSTEM_MESSAGE", "content": "desktop session"},
+            {"type": "PLANNER_RESPONSE", "content": "plan"},
+            {"type": "desktop_turn_complete", "usage": {"input_tokens": 10, "output_tokens": 5}},
+        )) + "\n", encoding="utf-8")
+
+        manifest_path = folder / authoring_packages.MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_bytes())
+        for item in manifest["files"]:
+            content = (folder / item["path"]).read_bytes()
+            item.update(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        imported = self.client.post(
+            "/api/drafts/task-packages/import/folder", json={"folder_path": str(folder)},
+        )
+        self.assertEqual(imported.status_code, 422, imported.text)
+        self.assertEqual(imported.json()["detail"]["code"], "adapter_evidence_mismatch")
+
+
+class AuthoringPackageExecutionEvidenceTests(unittest.TestCase):
+    def test_acp_events_are_recognized_including_redacted_names(self):
+        evidence = authoring_packages._execution_evidence([
+            json.dumps({"type": "acp_turn_start"}),
+        ])
+        self.assertEqual(evidence, {"lines": 1, "acp_events": True, "non_acp_trace": False})
+        redacted = authoring_packages._execution_evidence(['{"type":"[redacted]_session_update"}'])
+        self.assertTrue(redacted["acp_events"])
+
+    def test_desktop_trajectory_is_not_mistaken_for_acp(self):
+        evidence = authoring_packages._execution_evidence([
+            json.dumps({"type": "PLANNER_RESPONSE"}),
+            json.dumps({"type": "desktop_turn_complete"}),
+        ])
+        self.assertEqual(evidence, {"lines": 2, "acp_events": False, "non_acp_trace": True})
+
+    def test_only_a_positive_mismatch_is_refused(self):
+        self.assertEqual(
+            authoring_packages._declared_execution_mode("agy+gemini-4-neon"), "acp_process",
+        )
+        desktop = {"lines": 2, "acp_events": False, "non_acp_trace": True}
+        authoring_packages._check_execution_evidence(
+            "agy+gemini-4-neon", {"lines": 0, "acp_events": False, "non_acp_trace": False},
+        )
+        authoring_packages._check_execution_evidence(
+            "agy+gemini-4-neon", {"lines": 2, "acp_events": True, "non_acp_trace": True},
+        )
+        authoring_packages._check_execution_evidence("unknown-adapter", desktop)
+        with self.assertRaises(authoring_packages.AuthoringPackageError) as raised:
+            authoring_packages._check_execution_evidence("agy+gemini-4-neon", desktop)
+        self.assertEqual(raised.exception.code, "adapter_evidence_mismatch")

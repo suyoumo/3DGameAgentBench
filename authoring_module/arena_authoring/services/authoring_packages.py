@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from arena_authoring.config import settings
+from arena_authoring.config import HARNESS_DEFINITIONS, settings
 from arena_authoring.models import (
     AuthoringAttemptEvent,
     AuthoringCheckpoint,
@@ -243,28 +243,87 @@ def _conversation_document(attempt: AuthoringRoundAttempt, prompt: str, log_path
     }
 
 
-def _pack_attempt_log(lines: Iterable[str]) -> tuple[bytes, list[str]]:
+_ACP_EVIDENCE_MARKERS = (
+    '"acp_turn_start"', '"[redacted]_turn_start"',
+    '"acp_session_update"', '"[redacted]_session_update"',
+    '"acp_turn_complete"', '"[redacted]_turn_complete"',
+)
+_NON_ACP_TRACE_MARKERS = ('"desktop_turn_complete"', '"PLANNER_RESPONSE"')
+
+
+def _execution_evidence(lines: Iterable[str]) -> dict:
+    """Summarize which execution protocol an attempt log actually contains.
+
+    Deliberately tolerant of the redacted event names old logs carry, and
+    narrow about what counts as a conflicting trace: only explicit non-ACP
+    markers (Antigravity Desktop trajectories) set ``non_acp_trace``.
+    """
+    evidence = {"lines": 0, "acp_events": False, "non_acp_trace": False}
+    for line in lines:
+        evidence["lines"] += 1
+        if not evidence["acp_events"] and any(marker in line for marker in _ACP_EVIDENCE_MARKERS):
+            evidence["acp_events"] = True
+        if not evidence["non_acp_trace"] and any(marker in line for marker in _NON_ACP_TRACE_MARKERS):
+            evidence["non_acp_trace"] = True
+    return evidence
+
+
+def _declared_execution_mode(adapter_id: str) -> str | None:
+    for definition in HARNESS_DEFINITIONS:
+        if definition.id == adapter_id and definition.authoring is not None:
+            return definition.authoring.execution_mode
+    return None
+
+
+def _check_execution_evidence(adapter_id: str, evidence: dict) -> None:
+    """Refuse a package that declares ACP but carries a non-ACP trajectory.
+
+    Only a positive mismatch fails: a non-empty log with a known non-ACP trace
+    marker and no ACP event at all. Unknown adapters, empty logs, legacy logs
+    without per-turn markers and truncated tails pass unchanged.
+    """
+    if _declared_execution_mode(adapter_id) != "acp_process":
+        return
+    if evidence["lines"] == 0 or evidence["acp_events"]:
+        return
+    if evidence["non_acp_trace"]:
+        raise AuthoringPackageError("adapter_evidence_mismatch")
+
+
+def _pack_attempt_log(lines: Iterable[str]) -> tuple[bytes, list[str], dict]:
     encoder = ToolProgressEncoder()
     payload = bytearray()
     summary_lines = []
+    evidence = {"lines": 0, "acp_events": False, "non_acp_trace": False}
     for line in iter_log_lines(lines):
+        evidence["lines"] += 1
+        if not evidence["acp_events"] and any(marker in line for marker in _ACP_EVIDENCE_MARKERS):
+            evidence["acp_events"] = True
+        if not evidence["non_acp_trace"] and any(marker in line for marker in _NON_ACP_TRACE_MARKERS):
+            evidence["non_acp_trace"] = True
         if not payload:
             payload.extend((ATTEMPT_LOG_HEADER + "\n").encode("utf-8"))
         payload.extend((encoder.encode(line) + "\n").encode("utf-8"))
         if any(key in line for key in ('"usage"', '"usageMetadata"', '"arena_session_continuity"')):
             summary_lines.append(line)
-    return bytes(payload), summary_lines
+    return bytes(payload), summary_lines, evidence
 
 
-def _read_log_tail(path: Path) -> tuple[list[str], int, int]:
+def _read_log_tail(path: Path) -> tuple[list[str], int, int, dict]:
+    evidence = {"lines": 0, "acp_events": False, "non_acp_trace": False}
     if not path.is_file():
-        return [], 0, 0
+        return [], 0, 0, evidence
     tail: deque[tuple[str, int]] = deque()
     tail_bytes = 0
     line_count = 0
     with path.open(encoding="utf-8", errors="replace") as source:
         for line in iter_log_lines(source):
             line_count += 1
+            evidence["lines"] += 1
+            if not evidence["acp_events"] and any(marker in line for marker in _ACP_EVIDENCE_MARKERS):
+                evidence["acp_events"] = True
+            if not evidence["non_acp_trace"] and any(marker in line for marker in _NON_ACP_TRACE_MARKERS):
+                evidence["non_acp_trace"] = True
             size = len(line.encode("utf-8")) + 1
             if size > settings.authoring_log_max_bytes:
                 continue
@@ -273,7 +332,7 @@ def _read_log_tail(path: Path) -> tuple[list[str], int, int]:
                 tail_bytes -= dropped_size
             tail.append((line, size))
             tail_bytes += size
-    return [line for line, _ in tail], line_count, tail_bytes
+    return [line for line, _ in tail], line_count, tail_bytes, evidence
 
 
 def _session_continuity(lines: list[str]) -> dict | None:
@@ -547,8 +606,9 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                 attempt_elapsed = None
                 if full_path.is_file() and not full_path.is_symlink():
                     with full_path.open(encoding="utf-8", errors="replace") as log:
-                        log_payload, summary_lines = _pack_attempt_log(log)
+                        log_payload, summary_lines, evidence = _pack_attempt_log(log)
                     log_source = "full_jsonl"
+                    _check_execution_evidence(lane.adapter_id, evidence)
                     usage_path = export_token_usage(
                         full_path,
                         attempt_id=attempt.id,
@@ -564,10 +624,11 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                             attempt_elapsed,
                         )
                 elif attempt.log_tail_json:
-                    log_payload, summary_lines = _pack_attempt_log(attempt.log_tail_json)
+                    log_payload, summary_lines, evidence = _pack_attempt_log(attempt.log_tail_json)
                     log_source = "bounded_log_tail"
                 else:
                     log_payload, summary_lines = b"", []
+                    evidence = {"lines": 0, "acp_events": False, "non_acp_trace": False}
                     log_source = "missing"
                 stem = f"round-{attempt.round_position:02d}/attempt-{attempt.attempt_ordinal:02d}"
                 log_path = f"logs/{stem}.jsonl"
@@ -590,6 +651,7 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                     "timing": attempt_timing,
                     "elapsed_seconds": round(attempt_elapsed, 3) if attempt_elapsed is not None else None,
                     "source": log_source,
+                    "execution_evidence": evidence,
                 })
                 attempt_documents.append({
                     **_attempt_payload(attempt),
@@ -633,6 +695,15 @@ async def export_task_package(db: AsyncSession, draft_id: str) -> dict:
                     "next_round_position": execution.next_round_position if execution else 1,
                     "blocking_reason_code": execution.blocking_reason_code if execution else None,
                     "state_generation": execution.state_generation if execution else 0,
+                    "evidence": {
+                        "declared_execution_mode": _declared_execution_mode(lane.adapter_id),
+                        "acp_attempts": sum(
+                            1 for item in usage_attempts if item["execution_evidence"]["acp_events"]
+                        ),
+                        "non_acp_trace_attempts": sum(
+                            1 for item in usage_attempts if item["execution_evidence"]["non_acp_trace"]
+                        ),
+                    },
                 },
                 "attempts": attempt_documents,
                 "checkpoints": checkpoint_documents,
@@ -954,9 +1025,10 @@ async def import_task_package(db: AsyncSession, folder: Path) -> dict:
                         raise AuthoringPackageError("package_invalid")
                     log_path = root / log_relative
                     try:
-                        log_tail, line_count, tail_bytes = _read_log_tail(log_path)
+                        log_tail, line_count, tail_bytes, evidence = _read_log_tail(log_path)
                     except ValueError as error:
                         raise AuthoringPackageError("package_invalid") from error
+                    _check_execution_evidence(lane.adapter_id, evidence)
                     attempt = AuthoringRoundAttempt(
                         id=attempt_id,
                         lane_id=lane_id,
