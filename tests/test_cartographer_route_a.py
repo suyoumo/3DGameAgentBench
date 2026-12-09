@@ -601,6 +601,44 @@ def test_tier_b_missed_goals_surfaces_timeout_zero_input_and_end_probe():
     assert "timed_out" in misses[1] and "end_probe=" in misses[1]
 
 
+def test_harness_blur_suppresses_keyup_repeat_and_pixel_diff(tmp_path: Path):
+    from PIL import Image
+    from app.services.lean_assertion.cartographer import _compute_image_pixel_diff, _key_to_dom_code
+
+    # 1. DOM key code mapping
+    assert _key_to_dom_code("w") == "KeyW"
+    assert _key_to_dom_code("h") == "KeyH"
+    assert _key_to_dom_code("1") == "Digit1"
+    assert _key_to_dom_code(" ") == "Space"
+    assert _key_to_dom_code("ShiftLeft") == "ShiftLeft"
+
+    # 2. Host-verified pixel diff
+    p1 = tmp_path / "img1.png"
+    p2 = tmp_path / "img2.png"
+    p3 = tmp_path / "img3.png"
+    # Identical images -> 0% diff
+    im1 = Image.new("RGB", (64, 64), color=(100, 150, 200))
+    im1.save(p1)
+    im1.save(p2)
+    diff_same = _compute_image_pixel_diff(p1, p2)
+    assert diff_same is not None
+    assert diff_same["changed_pct"] == 0.0
+    assert diff_same["max_ch_diff"] == 0
+    assert diff_same["mae"] == 0.0
+
+    # Half pixels modified above threshold
+    im3 = Image.new("RGB", (64, 64), color=(100, 150, 200))
+    for y in range(32):
+        for x in range(64):
+            im3.putpixel((x, y), (200, 20, 50))
+    im3.save(p3)
+    diff_diff = _compute_image_pixel_diff(p1, p3)
+    assert diff_diff is not None
+    assert diff_diff["changed_pct"] == 50.0
+    assert diff_diff["max_ch_diff"] > 50
+    assert diff_diff["mae"] > 2.0
+
+
 
 
 

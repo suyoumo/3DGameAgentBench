@@ -333,8 +333,8 @@ EVERY element of `steps` MUST be a JSON object using one of these exact schemas:
 - {"op": "screenshot", "label": "hud_before"}
 - {"op": "click", "text": "Start", "frames": 20}  (or {"op": "click", "x": 640, "y": 360, "frames": 15} for canvas focus — NEVER empty text:"")
 - {"op": "keys", "keys": ["Enter"], "frames": 10}
-- {"op": "hold", "keys": ["ShiftLeft", "w"], "frames": 60}
-- {"op": "unhold", "keys": ["ShiftLeft", "w"]}
+- {"op": "hold", "keys": ["ShiftLeft", "w"], "frames": 60, "emit_repeat": false}  (set `"emit_repeat": true` ONLY when testing OS auto-repeat `keydown` with `e.repeat=true`, e.g. key-repeat debounce/guard checks)
+- {"op": "unhold", "keys": ["ShiftLeft", "w"]}  (NEVER call `unhold` immediately after `blur_focus` when testing whether `blur`/`visibilitychange` clears held keys — `unhold` dispatches a real `keyup` that would mask a missing `blur` listener!)
 - {"op": "mouse", "action": "move"|"click"|"down"|"up"|"wheel", "dx": 80, "dy": 0, "button": "left", "frames": 10}  (dx/dy MUST be plain numbers!)
 - {"op": "step", "frames": 120}
 - {"op": "step_until", "expr": "S.__probe && S.__probe.alarm === true", "max_frames": 2400, "step_size": 15, "keys": [], "burst_on_hit": true, "label": "wait_alarm"}  (set `burst_on_hit: true` for transient VFX/flash/hitstop/particle/impact atoms to auto-capture pre, exact-hit, and post-hit keyframes!)
@@ -343,7 +343,7 @@ EVERY element of `steps` MUST be a JSON object using one of these exact schemas:
 - {"op": "sample_60hz", "keys": ["Space"], "frames": 90, "every": 2, "label": "jump_arc"}  (high-frequency 30-60Hz read-only telemetry trace returning per-field min/max/first/last/peak_delta + keyframe samples for physics, jump arcs, velocity decay, collision bounds, and cooldown timers)
 - {"op": "reload", "label": "fresh_session"}  (automatically captures `storage_before` / `storage_after` localStorage snapshots)
 - {"op": "replay_compare", "steps": [ ... ], "label": "determinism_check"}  (runs `steps` twice in fresh identical contexts and records exact Run-A vs Run-B diff for seeded determinism atoms)
-- {"op": "blur_focus", "frames": 20, "label": "blur_test"}
+- {"op": "blur_focus", "frames": 20, "label": "blur_test"}  (dispatches `blur` + `focus` WITHOUT sending `keyup`, and clears the harness's internal `held` tracker so subsequent cleanup does not synthesize a masking `keyup`)
 Note: `window.__arena_audio_log` automatically records oscillator/buffer `start` events, `ctx_suspend`/`ctx_resume`, and `GainNode.gain` ramps (`gain_setValueAtTime`, `gain_linearRampToValueAtTime`, etc.) for WebAudio/mute/volume checks.
 
 Reply with ONE valid JSON object ONLY:
@@ -388,7 +388,10 @@ STRICT FAIL-CLOSED RULES:
      previous `INSPECT`; unchanged keys retain their previous values, and `"<removed>"` only means a dynamic
      sub-object key was absent in that transient frame — NOT that the game deleted a public API field!).
    - For visual/HUD/camera/clipping checks, verify the ACTUAL rendered pixels in the attached screenshots — never
-     assume visual correctness solely from numeric constants.
+     assume visual correctness solely from numeric constants. When the timeline reports host-computed
+     `pixel_diff_vs_prev` (`changed_pct`, `mae`, `max_ch_diff`) between consecutive screenshots (e.g. while paused),
+     treat those metrics as ground truth: NEVER claim two screenshots are "visually unchanged" if `changed_pct >= 5%`
+     or `mae >= 2.0`!
    - CHECKPOINT NOTATION: Labels like `C1–C10`, `C4起`, or `cp1–cp10` in atom text refer to **benchmark build
      rounds** (the evaluated artifact is the final build round `cpN`), NOT in-game ends, waves, or levels.
 5. Answer `"yes"` (PASS) ONLY when `precondition_verified` is `true` AND the host-recorded runtime
@@ -466,6 +469,54 @@ def _file_sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _compute_image_pixel_diff(prev_path: Path, cur_path: Path, *, thresh: int = 8) -> dict[str, float | int] | None:
+    """Compute host-verified RGB pixel diff metrics between two consecutive screenshots.
+
+    Uses Pillow if available; returns None on decode/size mismatch so callers remain fail-safe.
+    """
+    try:
+        from PIL import Image, ImageChops
+    except Exception:
+        return None
+    try:
+        with Image.open(prev_path) as im1, Image.open(cur_path) as im2:
+            a = im1.convert("RGB")
+            b = im2.convert("RGB")
+            if a.size != b.size:
+                return None
+            diff = ImageChops.difference(a, b)
+            raw = diff.tobytes()
+            n_pixels = a.size[0] * a.size[1]
+            if n_pixels <= 0:
+                return None
+            max_ch = max(raw) if raw else 0
+            mae = sum(raw) / float(len(raw)) if raw else 0.0
+            # Count pixels where any RGB channel differs by > thresh
+            r_b = raw[0::3]
+            g_b = raw[1::3]
+            b_b = raw[2::3]
+            changed = sum(1 for r, g, bl in zip(r_b, g_b, b_b) if r > thresh or g > thresh or bl > thresh)
+            return {
+                "changed_pct": round(changed / n_pixels * 100.0, 2),
+                "mae": round(mae, 3),
+                "max_ch_diff": int(max_ch),
+            }
+    except Exception:
+        return None
+
+
+def _key_to_dom_code(key: str) -> str:
+    """Best-effort DOM KeyboardEvent.code mapping for synthetic e.repeat=true dispatch."""
+    k = str(key or "")
+    if len(k) == 1 and k.isalpha():
+        return f"Key{k.upper()}"
+    if len(k) == 1 and k.isdigit():
+        return f"Digit{k}"
+    if k == " ":
+        return "Space"
+    return k
 
 
 def _norm_conf(v: Any) -> str | None:
@@ -1005,9 +1056,27 @@ async def execute_scenario(
         sp = shot_dir / fname
         await page.screenshot(path=str(sp), type="png")
         sha = _file_sha256(sp)
-        row = {"frame": frame, "op": "screenshot", "label": label, "file": fname, "path": str(sp), "sha256": sha}
+        pdiff = _compute_image_pixel_diff(Path(shots[-1]["path"]), sp) if shots else None
+        row = {
+            "frame": frame,
+            "op": "screenshot",
+            "label": label,
+            "file": fname,
+            "path": str(sp),
+            "sha256": sha,
+            **({"pixel_diff_vs_prev": pdiff} if pdiff is not None else {}),
+        }
         shots.append(row)
-        events.append({"frame": frame, "op": "screenshot", "label": label, "file": fname, "sha256": sha})
+        events.append(
+            {
+                "frame": frame,
+                "op": "screenshot",
+                "label": label,
+                "file": fname,
+                "sha256": sha,
+                **({"pixel_diff_vs_prev": pdiff} if pdiff is not None else {}),
+            }
+        )
         return row
 
     steps = _sanitize_scenario_steps(scenario.get("steps") or [])
@@ -1182,13 +1251,49 @@ async def execute_scenario(
                     elif op == "hold":
                         ks = expand_keys(st.get("keys") or [])[:6]
                         frames = min(max(1, _safe_int(st.get("frames"), 30)), 1200)
+                        emit_repeat = bool(st.get("emit_repeat", False))
+                        repeat_every = min(max(2, _safe_int(st.get("repeat_every_frames"), 6)), 30)
+                        repeat_delay = min(max(4, _safe_int(st.get("repeat_delay_frames"), 18)), 60)
                         for k in ks:
                             if k not in held:
                                 await page.keyboard.down(k)
                                 held.add(k)
-                        await page.evaluate(f"window.__step({frames})")
-                        frame += frames
-                        events.append({"frame": frame, "op": "hold", "keys": ks, "frames": frames, "still_held": sorted(held)})
+                        repeat_dispatches = 0
+                        if emit_repeat and ks and frames > repeat_delay:
+                            await page.evaluate(f"window.__step({repeat_delay})")
+                            frame += repeat_delay
+                            rem = frames - repeat_delay
+                            dom_specs = [{"key": k, "code": _key_to_dom_code(k)} for k in ks]
+                            while rem > 0:
+                                await page.evaluate(
+                                    """(specs) => {
+                                        const t = document.activeElement || window;
+                                        for (const s of specs) {
+                                            t.dispatchEvent(new KeyboardEvent('keydown', {
+                                                key: s.key, code: s.code, repeat: true, bubbles: true, cancelable: true
+                                            }));
+                                        }
+                                    }""",
+                                    dom_specs,
+                                )
+                                repeat_dispatches += 1
+                                chunk = min(repeat_every, rem)
+                                await page.evaluate(f"window.__step({chunk})")
+                                frame += chunk
+                                rem -= chunk
+                        else:
+                            await page.evaluate(f"window.__step({frames})")
+                            frame += frames
+                        events.append(
+                            {
+                                "frame": frame,
+                                "op": "hold",
+                                "keys": ks,
+                                "frames": frames,
+                                "still_held": sorted(held),
+                                **({"emit_repeat": True, "repeat_dispatches": repeat_dispatches} if emit_repeat else {}),
+                            }
+                        )
 
                     elif op == "unhold":
                         ks = expand_keys(st.get("keys")) if st.get("keys") else list(held)
@@ -1805,6 +1910,7 @@ async def execute_scenario(
                             )
 
                     elif op == "blur_focus":
+                        held_before_blur = sorted(held)
                         await page.evaluate("() => { window.dispatchEvent(new Event('blur')); }")
                         frames = min(max(5, _safe_int(st.get("frames"), 20)), 180)
                         await page.evaluate(f"window.__step({frames})")
@@ -1812,7 +1918,18 @@ async def execute_scenario(
                         await page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
                         await page.evaluate("window.__step(5)")
                         frame += 5
-                        events.append({"frame": frame, "op": "blur_focus", "label": lbl, "frames": frames})
+                        # Clear internal held tracker WITHOUT dispatching keyup to the page,
+                        # so a subsequent `unhold` cannot synthesize a keyup that masks a missing blur listener.
+                        held.clear()
+                        events.append(
+                            {
+                                "frame": frame,
+                                "op": "blur_focus",
+                                "label": lbl,
+                                "frames": frames,
+                                **({"held_before_blur": held_before_blur, "keyup_suppressed": True} if held_before_blur else {}),
+                            }
+                        )
 
                 except Exception as step_exc:
                     if _is_nav_context_error(step_exc) and nav_recoveries < 8:
@@ -1903,7 +2020,29 @@ async def judge_scenario_atoms(
 
     selected_shots = select_strided_shots(pack.get("shots") or [], limit=12, allowed_dir=allowed_shot_dir)
     shot_paths = [Path(s["path"]) for s in selected_shots]
-    shot_manifest = ", ".join(f"{s['file']}(f={s['frame']}, {s['label']})" for s in selected_shots)
+    # Compute consecutive screenshot pixel diffs on the fly for legacy packs that lacked them,
+    # so the judge receives ground-truth changed_pct / MAE when inspecting paused or static frames.
+    shot_diffs_by_file: dict[str, dict[str, float | int]] = {}
+    prev_valid_path: Path | None = None
+    for s in selected_shots:
+        p = Path(s["path"])
+        existing_diff = s.get("pixel_diff_vs_prev")
+        if isinstance(existing_diff, dict):
+            shot_diffs_by_file[str(s.get("file") or "")] = existing_diff
+        elif prev_valid_path is not None:
+            computed = _compute_image_pixel_diff(prev_valid_path, p)
+            if computed is not None:
+                shot_diffs_by_file[str(s.get("file") or "")] = computed
+        prev_valid_path = p
+
+    def _fmt_shot_entry(s: dict[str, Any]) -> str:
+        base = f"{s['file']}(f={s['frame']}, {s['label']})"
+        d = shot_diffs_by_file.get(str(s.get("file") or ""))
+        if d:
+            return f"{base}[diff={d['changed_pct']}%/mae={d['mae']}]"
+        return base
+
+    shot_manifest = ", ".join(_fmt_shot_entry(s) for s in selected_shots)
 
     async def _judge_subbatch(sub_aids: list[str]) -> dict[str, dict[str, Any]]:
         sub_results: dict[str, dict[str, Any]] = {}
