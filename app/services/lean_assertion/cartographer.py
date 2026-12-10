@@ -456,10 +456,36 @@ def _safe(name: str) -> str:
     return cleaned
 
 
+def _break_cycles(obj: Any, _seen: frozenset[int] = frozenset()) -> Any:
+    if isinstance(obj, dict):
+        oid = id(obj)
+        if oid in _seen:
+            return "[Circular]"
+        nxt = _seen | {oid}
+        return {k: _break_cycles(v, nxt) for k, v in obj.items()}
+    if isinstance(obj, list):
+        oid = id(obj)
+        if oid in _seen:
+            return "[Circular]"
+        nxt = _seen | {oid}
+        return [_break_cycles(v, nxt) for v in obj]
+    if isinstance(obj, tuple):
+        oid = id(obj)
+        if oid in _seen:
+            return "[Circular]"
+        nxt = _seen | {oid}
+        return tuple(_break_cycles(v, nxt) for v in obj)
+    return obj
+
+
 def _atomic_write_json(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        text = json.dumps(obj, ensure_ascii=False, indent=2)
+    except ValueError:
+        text = json.dumps(_break_cycles(obj), ensure_ascii=False, indent=2)
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -993,7 +1019,19 @@ async def execute_scenario(
     t0 = time.monotonic()
 
     async def _do_inspect(page: Any, label: str) -> dict[str, Any]:
-        raw_state = await page.evaluate("() => window.__arena_state || {}")
+        raw_state = await page.evaluate(
+            """() => {
+              try {
+                const seen = new WeakSet();
+                const s = JSON.stringify(window.__arena_state || {}, (k, x) => {
+                  if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x * 10000) / 10000 : String(x);
+                  if (x && typeof x === 'object') { if (seen.has(x)) return '[Circular]'; seen.add(x); }
+                  return x;
+                });
+                return s ? JSON.parse(s) : {};
+              } catch (_) { return {}; }
+            }"""
+        )
         audio_log = await page.evaluate("() => (window.__arena_audio_log || []).slice(-24)")
         probe_val = None
         probe_error = None

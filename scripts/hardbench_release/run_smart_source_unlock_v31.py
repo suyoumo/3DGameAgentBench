@@ -469,7 +469,7 @@ async def judge_smart_batch(
     provenance_block = {
         "source_sha256": src_sha256,
         "evaluator_sha256": LOADED_EVALUATOR_SHA256,
-        "judge_model": os.environ.get("JUDGE_MODEL", "").strip(),
+        "judge_model": str(getattr(call_llm, "_judge_model", "") or os.environ.get("JUDGE_MODEL", "")).strip(),
         "judge_effort": judge_effort,
         "attached_shots": [p.name for p in use_imgs],
         "attached_shot_paths": [str(p) for p in use_imgs],
