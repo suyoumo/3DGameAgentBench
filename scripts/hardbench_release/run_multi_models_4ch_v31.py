@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""Multi-model 4-channel 50+ API concurrency HardBench-Core v3.1 evaluator.
+
+Runs the official v3.1 2-stage pipeline across one or more new models using a
+shared dynamic queue over all 4 API keys (52 total API concurrency):
+  Stage 1: Route A v5 (fixed Cartographer + Playwright Chromium + dual-xhigh judge)
+  Stage 2: Smart Zero-Truncation Multi-File Source + Runtime Context Hybrid v2 v3.1
+
+All outputs and logs are persisted permanently under:
+  <HARDBENCH_OUT_12M>/<model>/
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from collections import Counter, defaultdict
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import time
+from typing import Any
+import urllib.error
+import urllib.request
+
+REPO_ROOT = Path(os.environ.get("HARDBENCH_REPO_ROOT", str(Path(__file__).resolve().parents[2])))
+SCRIPT_DIR = Path(__file__).resolve().parent
+OUT_12M = Path(os.environ.get("HARDBENCH_OUT_12M", "./eval_results_12models"))
+BASE_5M = Path(os.environ.get("HARDBENCH_BASE_5M", "./eval_results_5models"))
+RUNS_17M = Path(os.environ.get("HARDBENCH_RUNS_17M", "./runs_17models"))
+V31_MANIFEST = Path(os.environ.get("HARDBENCH_V31_MANIFEST", str(OUT_12M / "hardbench_frozen_AG_V3_H4_IRT_DW2.json")))
+ENV_FILE = Path(os.environ.get("HARDBENCH_ENV_FILE", str(BASE_5M / ".channels_local.env")))
+
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "runtime_module"))
+sys.path.insert(0, str(REPO_ROOT / "authoring_module"))
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from app.services.lean_assertion.cartographer import (  # noqa: E402
+    _safe,
+    make_openai_llm_caller,
+    run_task_cartographer,
+)
+from app.services.lean_assertion.run_discovery import (  # noqa: E402
+    discover_model_entries,
+    inject_model_entries,
+    is_valid_route_a_verdict,
+)
+import run_smart_source_unlock_v31 as s2v31  # noqa: E402
+
+
+MAX_GLOBAL_CHROMIUM = 6
+
+
+def preflight_filter_channels(
+    env: dict[str, str],
+    ch_cfgs: list[tuple[Any, ...]],
+    *, timeout_s: float = 12.0,
+) -> list[tuple[Any, ...]]:
+    """Probe configured channels before launching workers; drop 402/404/broken channels."""
+    healthy: list[tuple[Any, ...]] = []
+    for cfg in ch_cfgs:
+        ch = str(cfg[0])
+        base_url = env.get(f"{ch}_BASE_URL", "").rstrip("/")
+        api_key = env.get(f"{ch}_API_KEY", "")
+        model = env.get(f"{ch}_MODEL", "step-5")
+        if not base_url or not api_key:
+            print(f"[PREFLIGHT] DROP {ch}: missing BASE_URL or API_KEY", flush=True)
+            continue
+        req = urllib.request.Request(
+            base_url + "/chat/completions",
+            data=json.dumps({
+                "model": model,
+                "messages": [{"role": "user", "content": "ok"}],
+                "max_tokens": 4,
+            }).encode("utf-8"),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        )
+        t0 = time.monotonic()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                dt_ms = round((time.monotonic() - t0) * 1000)
+                print(f"[PREFLIGHT] OK   {ch} ({model}, HTTP {resp.status}, {dt_ms}ms)", flush=True)
+                healthy.append(cfg)
+        except urllib.error.HTTPError as exc:
+            err_txt = exc.read().decode("utf-8", errors="replace")[:120]
+            if exc.code in (401, 402, 403, 404):
+                print(f"[PREFLIGHT] DROP {ch} (HTTP {exc.code}): {err_txt}", flush=True)
+            else:
+                print(f"[PREFLIGHT] WARN {ch} (HTTP {exc.code}, keeping): {err_txt}", flush=True)
+                healthy.append(cfg)
+        except Exception as exc:
+            print(f"[PREFLIGHT] DROP {ch} ({type(exc).__name__}): {exc}", flush=True)
+    if not healthy:
+        raise RuntimeError("[PREFLIGHT] All configured API channels failed health probe; aborting.")
+    return healthy
+
+
+def cap_stage1_chromium_concurrency(
+    ch_cfgs: list[tuple[str, int, float, int, int]],
+    max_chromium: int = MAX_GLOBAL_CHROMIUM,
+) -> list[tuple[str, int, float, int, int]]:
+    """Cap total Stage 1 Chromium contexts (sum(task_conc * scen_conc)) to prevent WebGL starvation."""
+    total_ctx = sum(max(1, int(c[3])) * max(1, int(c[4])) for c in ch_cfgs)
+    if total_ctx <= max_chromium:
+        return ch_cfgs
+    capped: list[tuple[str, int, float, int, int]] = []
+    per_ch = max(1, max_chromium // max(1, len(ch_cfgs)))
+    rem = max(0, max_chromium - per_ch * len(ch_cfgs))
+    for idx, (ch, api_conc, rpm, _tc, _sc) in enumerate(ch_cfgs):
+        tc = per_ch + (1 if idx < rem else 0)
+        capped.append((ch, api_conc, rpm, tc, 1))
+    print(
+        f"[STAGE1-GUARD] Capped total Chromium contexts from {total_ctx} -> "
+        f"{sum(c[3] * c[4] for c in capped)} (max={max_chromium})",
+        flush=True,
+    )
+    return capped
+
+
+def _find_poisoned_scenarios(task_dir: Path) -> list[Path]:
+    bad: list[Path] = []
+    sc_root = task_dir / "scenarios"
+    if not sc_root.is_dir():
+        return bad
+    for ep in sorted(sc_root.glob("*/evidence_pack.json")):
+        try:
+            pk = json.loads(ep.read_text(encoding="utf-8"))
+            shots = pk.get("shots") or []
+            errs = pk.get("errors") or []
+            if len(shots) == 0 or any("wall cap" in str(e) or "hard timeout" in str(e) for e in errs):
+                bad.append(ep.parent)
+        except Exception:
+            bad.append(ep.parent)
+    return bad
+
+
+def load_env(path: Path) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+def load_decided_stage1(stage1_root: Path, model: str) -> set[tuple[str, str]]:
+    decided: set[tuple[str, str]] = set()
+    mdir = stage1_root / model
+    if not mdir.is_dir():
+        return decided
+    for rf in mdir.rglob("result.json"):
+        try:
+            d = json.loads(rf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if is_valid_route_a_verdict(d) in {"PASS", "FAIL"}:
+            tid, aid = d.get("task_id"), d.get("atom_id")
+            if tid and aid:
+                decided.add((str(tid), str(aid)))
+    return decided
+
+
+async def run_stage1_multi(
+    by_mt: dict[tuple[str, str], list[dict[str, Any]]],
+    env: dict[str, str],
+    ch_cfgs: list[tuple[str, int, float, int, int]],
+) -> None:
+    def _is_healthy_s1_task(task_dir: Path) -> bool:
+        if not (task_dir / "summary.json").is_file():
+            return False
+        sc_packs = list((task_dir / "scenarios").glob("*/evidence_pack.json")) if (task_dir / "scenarios").is_dir() else []
+        if sc_packs:
+            bad_sc = len(_find_poisoned_scenarios(task_dir))
+            if (bad_sc / len(sc_packs)) >= 0.5:
+                return False
+        atoms_dir = task_dir / "atoms"
+        rfs = list(atoms_dir.rglob("result.json")) if atoms_dir.is_dir() else list(task_dir.rglob("result.json"))
+        if not rfs:
+            return True
+        err_cnt = 0
+        for rf in rfs:
+            try:
+                d = json.loads(rf.read_text(encoding="utf-8"))
+                if d.get("status") not in {"PASS", "FAIL"}:
+                    rsn = str(d.get("reason") or d.get("unknown_reason") or "")
+                    if "judge_error" in rsn or "scenario_execution_error" in rsn:
+                        err_cnt += 1
+            except Exception:
+                err_cnt += 1
+        return (err_cnt / len(rfs)) < 0.5
+
+    ch_cfgs = preflight_filter_channels(env, ch_cfgs)
+    ch_cfgs = cap_stage1_chromium_concurrency(ch_cfgs, max_chromium=MAX_GLOBAL_CHROMIUM)
+
+    t0 = time.monotonic()
+    pending: list[tuple[str, str]] = []
+    skipped = 0
+    unhealthy_requeued = 0
+    for (m, tid) in sorted(by_mt):
+        s1_dir = OUT_12M / m / "stage1_route_a_v5"
+        tdir = s1_dir / m / tid
+        if _is_healthy_s1_task(tdir):
+            skipped += 1
+        else:
+            if (tdir / "summary.json").is_file():
+                unhealthy_requeued += 1
+                (tdir / "summary.json").unlink(missing_ok=True)
+            pending.append((m, tid))
+    if unhealthy_requeued:
+        print(f"[STAGE1] Re-queued {unhealthy_requeued} unhealthy tasks (>=50% judge/execution errors)", flush=True)
+
+    pending.sort(key=lambda mt: (-len(by_mt[mt]), mt[0], mt[1]))
+    print(
+        f"[STAGE1] pending_units={len(pending)} skipped_done={skipped} "
+        f"total_api_conc={sum(c[1] for c in ch_cfgs)} total_task_conc={sum(c[3] for c in ch_cfgs)}",
+        flush=True,
+    )
+    if not pending:
+        return
+
+    queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+    for mt in pending:
+        queue.put_nowait(mt)
+
+    done_units = 0
+    err_units: list[tuple[str, str, str]] = []
+    tot_counts: Counter[str] = Counter()
+    heal_sem = asyncio.Semaphore(2)
+
+    async def _channel_worker(ch: str, api_conc: int, rpm: float, task_conc: int, scen_conc: int) -> None:
+        nonlocal done_units
+        call_llm = make_openai_llm_caller(
+            base_url=env[f"{ch}_BASE_URL"],
+            api_key=env[f"{ch}_API_KEY"],
+            model=env[f"{ch}_MODEL"],
+            api_concurrency=api_conc,
+            max_rpm=rpm,
+        )
+
+        async def _slot(slot_id: int) -> None:
+            nonlocal done_units
+            while True:
+                try:
+                    m, tid = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                atoms = by_mt[(m, tid)]
+                s1_dir = OUT_12M / m / "stage1_route_a_v5"
+                s1_dir.mkdir(parents=True, exist_ok=True)
+                t_start = time.monotonic()
+                try:
+                    summary = await run_task_cartographer(
+                        m,
+                        tid,
+                        atoms,
+                        s1_dir,
+                        call_llm,
+                        step1_effort="max",
+                        cartographer_effort="xhigh",
+                        repair_effort="max",
+                        judge_effort="xhigh",
+                        scenario_concurrency=scen_conc,
+                        force=False,
+                        original_total_atoms=len(atoms),
+                    )
+                    # Inline 1-pass self-heal for transient 0-shot / timeout scenarios
+                    tdir_now = s1_dir / m / tid
+                    bad_scens = _find_poisoned_scenarios(tdir_now)
+                    if bad_scens:
+                        print(
+                            f"[STAGE1-HEAL {ch}#{slot_id}] {m}/{tid}: retrying {len(bad_scens)} "
+                            f"0-shot/timeout scenario(s) at concurrency=1...",
+                            flush=True,
+                        )
+                        for sp in bad_scens:
+                            shutil.rmtree(sp, ignore_errors=True)
+                        (tdir_now / "summary.json").unlink(missing_ok=True)
+                        for rp in (tdir_now / "atoms").glob("*/result.json"):
+                            try:
+                                if json.loads(rp.read_text(encoding="utf-8")).get("status") not in {"PASS", "FAIL"}:
+                                    rp.unlink(missing_ok=True)
+                            except Exception:
+                                rp.unlink(missing_ok=True)
+                        async with heal_sem:
+                            summary = await run_task_cartographer(
+                                m,
+                                tid,
+                                atoms,
+                                s1_dir,
+                                call_llm,
+                                step1_effort="max",
+                                cartographer_effort="xhigh",
+                                repair_effort="max",
+                                judge_effort="xhigh",
+                                scenario_concurrency=1,
+                                force=False,
+                                original_total_atoms=len(atoms),
+                            )
+                    done_units += 1
+                    sc = (summary or {}).get("status_counts") or {}
+                    for k, v in sc.items():
+                        tot_counts[k] += int(v)
+                    print(
+                        f"[STAGE1 {ch}#{slot_id}] DONE {m}/{tid} ({len(atoms)}a) in {time.monotonic()-t_start:.1f}s -> {sc} "
+                        f"| progress={done_units}/{len(pending)} elapsed={time.monotonic()-t0:.0f}s",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    done_units += 1
+                    msg = f"{type(exc).__name__}: {exc}"[:200]
+                    err_units.append((m, tid, msg))
+                    print(
+                        f"[STAGE1 {ch}#{slot_id}] ERR {m}/{tid}: {msg} "
+                        f"| progress={done_units}/{len(pending)}",
+                        flush=True,
+                    )
+                finally:
+                    queue.task_done()
+
+        await asyncio.gather(*(_slot(i + 1) for i in range(task_conc)))
+
+    await asyncio.gather(*(_channel_worker(*cfg) for cfg in ch_cfgs))
+    print(
+        f"[STAGE1 COMPLETE] wall={time.monotonic()-t0:.1f}s units={done_units}/{len(pending)} "
+        f"errs={len(err_units)} counts={dict(tot_counts)}",
+        flush=True,
+    )
+    if err_units:
+        print(f"[STAGE1 ERRS] {err_units}", flush=True)
+
+
+async def run_stage2_multi(
+    models: list[str],
+    by_mt: dict[tuple[str, str], list[dict[str, Any]]],
+    entries_by_model: dict[str, dict[str, str]],
+    env: dict[str, str],
+    ch_cfgs: list[tuple[str, int, float, int]],
+    *,
+    batch_size: int = 4,
+    max_source_chars: int = 520000,
+) -> None:
+    t0 = time.monotonic()
+    all_batches: list[tuple[str, str, list[dict[str, Any]]]] = []
+    skipped_s1 = 0
+    skipped_s2 = 0
+
+    for m in models:
+        s1_dir = OUT_12M / m / "stage1_route_a_v5"
+        s2_dir = OUT_12M / m / "stage2_hybrid_v2"
+        s2_dir.mkdir(parents=True, exist_ok=True)
+        s1_decided = load_decided_stage1(s1_dir, m)
+        entries = entries_by_model[m]
+
+        work_by_tid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for (mm, tid), atoms in sorted(by_mt.items()):
+            if mm != m or tid not in entries:
+                continue
+            for it in atoms:
+                aid = it["atom_id"]
+                if (tid, aid) in s1_decided:
+                    skipped_s1 += 1
+                    continue
+                rf = s2_dir / m / tid / _safe(aid) / "result.json"
+                if rf.is_file():
+                    try:
+                        d = json.loads(rf.read_text(encoding="utf-8"))
+                        if d.get("status") in {"PASS", "FAIL", "UNKNOWN"} and not all(
+                            s.get("unknown_reason") == "judge_error" for s in (d.get("slots") or [])
+                        ):
+                            skipped_s2 += 1
+                            continue
+                    except Exception:
+                        pass
+                work_by_tid[tid].append(it)
+
+        for tid in sorted(work_by_tid, key=lambda t: (-len(work_by_tid[t]), t)):
+            items = work_by_tid[tid]
+            by_p: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for it in items:
+                by_p[str(it.get("parent_id") or "")].append(it)
+            cur: list[dict[str, Any]] = []
+            for pid in sorted(by_p):
+                for s_i in range(0, len(by_p[pid]), batch_size):
+                    chunk = by_p[pid][s_i : s_i + batch_size]
+                    if cur and len(cur) + len(chunk) > batch_size:
+                        all_batches.append((m, tid, cur))
+                        cur = []
+                    cur.extend(chunk)
+            if cur:
+                all_batches.append((m, tid, cur))
+
+    tot_atoms = sum(len(b) for _, _, b in all_batches)
+    print(
+        f"[STAGE2] models={models} pending_atoms={tot_atoms} across {len(all_batches)} batches "
+        f"| skipped_s1_decided={skipped_s1} skipped_s2_existing={skipped_s2} "
+        f"| total_api_conc={sum(c[1] for c in ch_cfgs)}",
+        flush=True,
+    )
+    if not all_batches:
+        return
+
+    ch_cfgs = preflight_filter_channels(env, ch_cfgs)
+
+    # Pre-flight Stage1 -> Stage2 evidence contract check
+    s1_packs_present: dict[tuple[str, str], int] = {}
+    for m, tid, _ in all_batches:
+        if (m, tid) not in s1_packs_present:
+            t_sc = OUT_12M / m / "stage1_route_a_v5" / m / tid / "scenarios"
+            s1_packs_present[(m, tid)] = len(list(t_sc.glob("*/evidence_pack.json"))) if t_sc.is_dir() else 0
+    with_s1 = sum(1 for v in s1_packs_present.values() if v > 0)
+    print(
+        f"[STAGE2-CONTRACT] verified Stage1 evidence_packs on {with_s1}/{len(s1_packs_present)} pending (model,task) pairs",
+        flush=True,
+    )
+    if s1_packs_present and with_s1 == 0:
+        raise RuntimeError(
+            "[STAGE2-CONTRACT-ABORT] 0 Stage1 evidence_pack.json files found under expected ra_roots! "
+            "Check stage1_route_a_v5/<model>/<tid>/scenarios path."
+        )
+
+    queue: asyncio.Queue[tuple[str, str, list[dict[str, Any]]]] = asyncio.Queue()
+    for item in all_batches:
+        queue.put_nowait(item)
+
+    done_batches = 0
+    totals: Counter[str] = Counter()
+    contract_checked_atoms = 0
+    contract_none_boot_atoms = 0
+    contract_abort_err: str | None = None
+
+    async def _channel_worker(ch: str, api_conc: int, rpm: float, batch_conc: int) -> None:
+        nonlocal done_batches, contract_checked_atoms, contract_none_boot_atoms, contract_abort_err
+        ch_broken = False
+        consec_fatal = 0
+        call_llm = make_openai_llm_caller(
+            base_url=env[f"{ch}_BASE_URL"],
+            api_key=env[f"{ch}_API_KEY"],
+            model=env[f"{ch}_MODEL"],
+            api_concurrency=api_conc,
+            max_rpm=rpm,
+        )
+
+        async def _slot(slot_id: int) -> None:
+            nonlocal done_batches, contract_checked_atoms, contract_none_boot_atoms, contract_abort_err, ch_broken, consec_fatal
+            while not ch_broken and contract_abort_err is None:
+                try:
+                    m, tid, batch = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                hp = Path(entries_by_model[m][tid])
+                ra_roots = [OUT_12M / m / "stage1_route_a_v5"]
+                s2_dir = OUT_12M / m / "stage2_hybrid_v2"
+                try:
+                    res = await s2v31.judge_smart_batch(
+                        m,
+                        tid,
+                        batch,
+                        hp,
+                        ra_roots,
+                        s2_dir,
+                        call_llm,
+                        judge_effort="xhigh",
+                        max_source_chars=max_source_chars,
+                    )
+                    # Detect 402/ERROR_RETRY circuit breaker condition
+                    if res and all(st == "ERROR_RETRY" for st in res.values()):
+                        consec_fatal += 1
+                        if consec_fatal >= 3:
+                            ch_broken = True
+                            print(
+                                f"[CIRCUIT-BREAKER] Tripping {ch} after {consec_fatal} consecutive ERROR_RETRY batches; "
+                                f"re-queueing ({m}/{tid}) to healthy channels.",
+                                flush=True,
+                            )
+                            queue.put_nowait((m, tid, batch))
+                            continue
+                    else:
+                        consec_fatal = 0
+
+                    # Runtime Fail-Fast contract check on first 12 batches with Stage1 packs
+                    if with_s1 > 0 and done_batches < 12 and s1_packs_present.get((m, tid), 0) > 0:
+                        for it in batch:
+                            rf = s2_dir / m / tid / _safe(it["atom_id"]) / "result.json"
+                            if rf.is_file():
+                                try:
+                                    tier = (json.loads(rf.read_text(encoding="utf-8")).get("provenance") or {}).get("scenario_match_tier")
+                                    contract_checked_atoms += 1
+                                    if tier == "none_boot_only":
+                                        contract_none_boot_atoms += 1
+                                except Exception:
+                                    pass
+                        if contract_checked_atoms >= 15 and (contract_none_boot_atoms / contract_checked_atoms) >= 0.85:
+                            contract_abort_err = (
+                                f"[STAGE2-CONTRACT-ABORT] {contract_none_boot_atoms}/{contract_checked_atoms} "
+                                f"early Stage2 atoms degraded to none_boot_only despite Stage1 evidence existing!"
+                            )
+                            print(contract_abort_err, flush=True)
+
+                    for st in res.values():
+                        totals[st] += 1
+                    done_batches += 1
+                    if done_batches % 10 == 0 or done_batches == len(all_batches):
+                        print(
+                            f"[STAGE2 {ch}#{slot_id}] batch {done_batches}/{len(all_batches)} ({m}/{tid}, {len(batch)}a) "
+                            f"| totals={dict(totals)} | elapsed={time.monotonic()-t0:.0f}s",
+                            flush=True,
+                        )
+                except Exception as exc:
+                    done_batches += 1
+                    totals["EXC"] += len(batch)
+                    print(f"[STAGE2 {ch}#{slot_id}] ERR {m}/{tid}: {type(exc).__name__}: {exc}", flush=True)
+                finally:
+                    queue.task_done()
+
+        await asyncio.gather(*(_slot(i + 1) for i in range(batch_conc)))
+
+    await asyncio.gather(*(_channel_worker(*cfg) for cfg in ch_cfgs))
+    if contract_abort_err:
+        raise RuntimeError(contract_abort_err)
+    print(
+        f"[STAGE2 COMPLETE] wall={time.monotonic()-t0:.1f}s batches={done_batches}/{len(all_batches)} "
+        f"totals={dict(totals)}",
+        flush=True,
+    )
+
+
+async def main_async(args: argparse.Namespace) -> int:
+    t_all = time.monotonic()
+    env = load_env(ENV_FILE)
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    rows = json.loads(V31_MANIFEST.read_text(encoding="utf-8"))
+    official_tids = {r["task_id"] for r in rows}
+
+    entries_by_model: dict[str, dict[str, str]] = {}
+    by_mt: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
+    for m in models:
+        (OUT_12M / m / "stage1_route_a_v5").mkdir(parents=True, exist_ok=True)
+        (OUT_12M / m / "stage2_hybrid_v2").mkdir(parents=True, exist_ok=True)
+        entries = discover_model_entries(RUNS_17M, model_name=m)
+        if m == "gemini3.8":
+            u30_dir = RUNS_17M / "gemini3.8/u_30_drop_circuit_fps_3d_yuchenli"
+            if u30_dir.is_dir() and "U030" not in entries:
+                u30_cands = sorted(u30_dir.rglob("index.html"))
+                if u30_cands:
+                    # Choose highest checkpoint / final index.html
+                    chosen = max(u30_cands, key=lambda p: (1 if "/final/" in p.as_posix() else 0, len(p.as_posix())))
+                    entries["U030"] = str(chosen)
+                    print(f"[{m}] Injected manual task U030 -> {entries['U030']}", flush=True)
+            t165_entry = RUNS_17M / "gemini3.8/T165_830_165_paperfold_courier_3d_gemini-3.8-flash/builds/001-geminicli-gemini-3-8-flash/checkpoints/cp6/game/index.html"
+            if t165_entry.is_file() and "T165" not in entries:
+                entries["T165"] = str(t165_entry)
+                print(f"[{m}] Injected manual task T165 -> {entries['T165']}", flush=True)
+        entries_by_model[m] = entries
+        injected = inject_model_entries(rows, m, entries)
+        cov_tids = sorted(set(entries) & official_tids)
+        miss_tids = sorted(official_tids - set(entries))
+        for r in rows:
+            if r["task_id"] in entries:
+                by_mt[(m, r["task_id"])].append(r)
+        cov_atoms = sum(len(by_mt[(m, t)]) for t in cov_tids)
+        print(
+            f"=== DISCOVERED {m}: {len(cov_tids)}/65 tasks ({cov_atoms}/{len(rows)} atoms, injected={injected}) "
+            f"| missing={len(miss_tids)} ===",
+            flush=True,
+        )
+
+    # 3 channels (CH1-CH3 only, CH4 disabled per user request) -> 15 + 15 + 15 = 45 API concurrency
+    # Stage 1: 12 concurrent tasks x 2 scenarios = up to 24 Chromium contexts (safe on 15 cores)
+    s1_cfgs = [
+        ("CH1", 15, 0.0, 4, 2),
+        ("CH2", 15, 0.0, 4, 2),
+        ("CH3", 15, 0.0, 4, 2),
+    ]
+    # Stage 2: 24 concurrent batches x 2 parallel judge slots -> saturates all 45 API slots
+    s2_cfgs = [
+        ("CH1", 15, 0.0, 8),
+        ("CH2", 15, 0.0, 8),
+        ("CH3", 15, 0.0, 8),
+    ]
+
+    if not args.stage2_only:
+        await run_stage1_multi(by_mt, env, s1_cfgs)
+
+    if not args.stage1_only:
+        await run_stage2_multi(
+            models,
+            by_mt,
+            entries_by_model,
+            env,
+            s2_cfgs,
+            batch_size=4,
+            max_source_chars=520000,
+        )
+
+    print(f"=== ALL DONE for {models} in {time.monotonic()-t_all:.1f}s ===", flush=True)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", required=True, help="Comma-separated model names, e.g. mimov2.6,longcat")
+    ap.add_argument("--stage1-only", action="store_true")
+    ap.add_argument("--stage2-only", action="store_true")
+    return asyncio.run(main_async(ap.parse_args()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

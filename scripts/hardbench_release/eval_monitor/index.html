@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HardBench-Core v3.1 评估进度监控与并发调控台</title>
+<style>
+  :root {
+    --bg: #0f141c;
+    --panel: #161d28;
+    --panel2: #1d2635;
+    --border: #2a364a;
+    --text: #e6edf6;
+    --muted: #8fa1b8;
+    --accent: #4ea1ff;
+    --green: #3ddc97;
+    --yellow: #f7c948;
+    --red: #ff6b6b;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  header h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: 0.2px; }
+  .header-right { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 12px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; }
+  .container { max-width: 1440px; margin: 0 auto; padding: 18px 22px 40px; display: flex; flex-direction: column; gap: 18px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi-label { color: var(--muted); font-size: 12px; }
+  .kpi-val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .kpi-sub { color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .grid-2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+  @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .btn {
+    background: var(--accent);
+    color: #08101c;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-weight: 600;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn:hover { opacity: 0.9; }
+  .btn-sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  .btn-danger { background: var(--red); color: #fff; }
+  .btn-sm { padding: 4px 9px; font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; background: rgba(255,255,255,0.02); }
+  tr:hover td { background: rgba(255,255,255,0.025); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .b-green { background: rgba(61,220,151,0.15); color: var(--green); }
+  .b-yellow { background: rgba(247,201,72,0.16); color: var(--yellow); }
+  .b-red { background: rgba(255,107,107,0.16); color: var(--red); }
+  .b-blue { background: rgba(78,161,255,0.16); color: var(--accent); }
+  .b-muted { background: rgba(143,161,184,0.15); color: var(--muted); }
+  .bar-wrap { width: 100%; height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width 0.3s; }
+  .form-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px; }
+  .field label { color: var(--muted); font-size: 11px; }
+  input, select {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .log-box {
+    background: #0a0e14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    font-size: 11px;
+    color: #c9d4e3;
+    max-height: 290px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .ch-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
+  .ch-box { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .ch-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; }
+  .ch-inputs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .ch-inputs label { font-size: 10px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+  .ch-inputs input { width: 100%; padding: 4px 6px; }
+  .toast { position: fixed; bottom: 18px; right: 22px; background: var(--panel2); border: 1px solid var(--accent); padding: 10px 14px; border-radius: 8px; display: none; z-index: 99; }
+</style>
+</head>
+<body>
+<header>
+  <h1>HardBench-Core v3.1 · 评估进度监控与并发调控台</h1>
+  <div class="header-right">
+    <span><span class="dot" id="liveDot"></span><span id="lastUpdated">加载中...</span></span>
+    <button class="btn btn-sec btn-sm" onclick="refreshAll()">立即刷新</button>
+  </div>
+</header>
+
+<div class="container">
+  <!-- KPI Strip -->
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">API 并发利用率 / 配置总额</div>
+      <div class="kpi-val" id="kpiUtil">--</div>
+      <div class="kpi-sub" id="kpiUtilSub">等待任务状态...</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">当前活跃任务 & 预估剩余时间 (ETA)</div>
+      <div class="kpi-val" id="kpiEta">--</div>
+      <div class="kpi-sub" id="kpiEtaSub">空闲</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">本机负载 & Chromium 进程</div>
+      <div class="kpi-val" id="kpiSys">--</div>
+      <div class="kpi-sub" id="kpiSysSub">--</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">已入库评估模型 (v3.1)</div>
+      <div class="kpi-val" id="kpiModels">--</div>
+      <div class="kpi-sub" id="kpiModelsSub">580 活跃原子 / 65 正式题</div>
+    </div>
+  </div>
+
+  <!-- Row 1: One-click Launch + Concurrency Control -->
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">🚀 一键发起新模型评估 / 决出率优化</div>
+        <span class="badge b-blue">自动修复 ra_roots</span>
+      </div>
+      <div class="form-row">
+        <div class="field" style="flex:2">
+          <label>选择已发现的跑题结果目录（自动扫描 准出66跑题结果17模型/）</label>
+          <select id="pkgSelect" onchange="onPkgSelect()"></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field" style="flex:2">
+          <label>自定义结果目录路径（可直接粘贴任意本地目录）</label>
+          <input id="pkgPath" type="text" placeholder="/path/to/model_runs_package/..." />
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label>模型输出名（隔离目录名）</label>
+          <input id="modelName" type="text" placeholder="如 step5preview_new" />
+        </div>
+        <div class="field">
+          <label>执行模式</label>
+          <select id="runMode">
+            <option value="full">全量评估 (Stage1 + Stage2)</option>
+            <option value="stage2-reunlock">仅 Stage2 挂回重判 UNKNOWN（快）</option>
+            <option value="stage2-only">仅跑 Stage2（断点续跑）</option>
+            <option value="stage1-only">仅跑 Stage1（浏览器采集）</option>
+          </select>
+        </div>
+        <button class="btn" onclick="launchEval()">一键启动评估</button>
+      </div>
+      <div style="color:var(--muted);font-size:11px;">
+        提示：如果某模型之前跑过但 Stage2 没挂上 Stage1 截图（如 geminineon / mimov2.6 / gemini3.8），选「仅 Stage2 挂回重判 UNKNOWN」可在 3~5 分钟内直接拉高决出率，且自动保留已判出的 PASS/FAIL。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">🎛️ 通道并发调控（CH1–CH4）</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sec btn-sm" onclick="probeChannels()">探测 CH1–CH4</button>
+          <button class="btn btn-sec btn-sm" onclick="applyPreset('safe4ch')">4CH 53并发</button>
+          <button class="btn btn-sec btn-sm" onclick="applyPreset('safe3ch')">稳健 3CH</button>
+          <button class="btn btn-sm" onclick="saveConc()">保存配置</button>
+        </div>
+      </div>
+      <div id="probeStrip" style="font-size:11px;color:var(--muted);margin-bottom:8px;">点击「探测 CH1–CH4」实时校验各通道可用性与延迟</div>
+      <div class="ch-grid" id="chGrid"></div>
+      <div class="form-row" style="margin-bottom:0">
+        <div class="field"><label>Stage2 Batch Size</label><input id="cfgBatchSize" type="number" min="1" max="8" value="4" /></div>
+        <div class="field"><label>Max Source Chars</label><input id="cfgMaxChars" type="number" step="10000" value="520000" /></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Row 2: Active Jobs & Live Log -->
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">⚡ 运行中与近期评估任务（进度 / 速率 / ETA / 429）</div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>日志文件 / 任务</th>
+            <th>阶段</th>
+            <th>进度</th>
+            <th class="num">速率</th>
+            <th class="num">已耗 / ETA</th>
+            <th class="num">超时/429</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="jobsTbody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">📜 实时日志尾随 <span id="curLogName" style="color:var(--muted);font-weight:400;font-size:12px"></span></div>
+        <button class="btn btn-sec btn-sm" onclick="refreshLog()">刷新日志</button>
+      </div>
+      <div class="log-box" id="logBox">点击左侧任意任务的「看日志」按钮查看实时输出...</div>
+    </div>
+  </div>
+
+  <!-- Row 3: Live Models Progress & Leaderboard -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">📊 HardBench-Core v3.1 模型评估进展与实时榜单（含 Stage2 证据挂接健康度）</div>
+      <span class="badge b-muted" id="lbCount">--</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>模型</th>
+          <th>来源</th>
+          <th class="num">题数</th>
+          <th class="num">S1完成</th>
+          <th class="num">S2挂接率</th>
+          <th class="num">PASS / FAIL / UNK</th>
+          <th class="num">决出率</th>
+          <th class="num">IRT-DW2</th>
+          <th class="num">Raw-DW2</th>
+          <th class="num">θ</th>
+        </tr>
+      </thead>
+      <tbody id="lbTbody"></tbody>
+    </table>
+  </div>
+
+  <!-- Row 4: Model Per-Task Drilldown -->
+  <div class="card" id="drillCard" style="display:none">
+    <div class="card-head">
+      <div class="card-title">🔍 单模型逐题下钻：<span id="drillTitle" style="color:var(--accent)"></span></div>
+      <button class="btn btn-sec btn-sm" onclick="document.getElementById('drillCard').style.display='none'">收起</button>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>题号</th>
+          <th class="num">原子数</th>
+          <th class="num">PASS / FAIL / UNK</th>
+          <th class="num">S1 场景(0图/报错)</th>
+          <th class="num">S2 挂接</th>
+          <th>主要 UNKNOWN 原因</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="drillTbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let currentLog = '';
+let concState = null;
+let channelMeta = {};
+let packagesList = [];
+
+function fmtDur(sec) {
+  if (sec === null || sec === undefined) return '--';
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return sec + 's';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return `${m}m${s}s`;
+  return `${Math.floor(m/60)}h${m%60}m`;
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  setTimeout(() => { el.style.display = 'none'; }, 3200);
+}
+
+function renderConc(cfg, meta) {
+  concState = JSON.parse(JSON.stringify(cfg));
+  channelMeta = meta || {};
+  const grid = document.getElementById('chGrid');
+  grid.innerHTML = '';
+  for (const ch of ['CH1', 'CH2', 'CH3', 'CH4']) {
+    const c = (cfg.channels && cfg.channels[ch]) || {enabled:false, api_conc:15, rpm:0, s1_task_conc:2, s1_scen_conc:1, s2_batch_conc:8};
+    const m = channelMeta[ch] || {};
+    const box = document.createElement('div');
+    box.className = 'ch-box';
+    box.innerHTML = `
+      <div class="ch-head">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="en_${ch}" ${c.enabled ? 'checked' : ''} /> ${ch}
+          <span style="font-size:10px;color:var(--muted);font-weight:400">${m.model || '未配置'}</span>
+        </label>
+        <span class="badge ${c.enabled ? 'b-green' : 'b-muted'}">${c.enabled ? '启用' : '停用'}</span>
+      </div>
+      <div class="ch-inputs">
+        <label>API并发<input type="number" id="api_${ch}" value="${c.api_conc}" min="1" max="30"></label>
+        <label>S1任务并发<input type="number" id="s1_${ch}" value="${c.s1_task_conc}" min="1" max="10"></label>
+        <label>S2批并发<input type="number" id="s2_${ch}" value="${c.s2_batch_conc}" min="1" max="16"></label>
+      </div>
+    `;
+    grid.appendChild(box);
+  }
+  document.getElementById('cfgBatchSize').value = cfg.batch_size || 4;
+  document.getElementById('cfgMaxChars').value = cfg.max_source_chars || 520000;
+}
+
+function applyPreset(kind) {
+  const is4 = kind === 'safe4ch';
+  const cfg = {
+    channels: {
+      CH1: {enabled:true, api_conc:15, rpm:0, s1_task_conc: 2, s1_scen_conc:1, s2_batch_conc:8},
+      CH2: {enabled:true, api_conc:15, rpm:0, s1_task_conc: 2, s1_scen_conc:1, s2_batch_conc:8},
+      CH3: {enabled:true, api_conc:15, rpm:0, s1_task_conc: 2, s1_scen_conc:1, s2_batch_conc:8},
+      CH4: {enabled:is4, api_conc:5, rpm:42, s1_task_conc:1, s1_scen_conc:1, s2_batch_conc:2},
+    },
+    batch_size: 4,
+    max_source_chars: 520000
+  };
+  renderConc(cfg, channelMeta);
+  toast('已套用预设（4CH=50并发，CH4限流5防429），点击「保存配置」生效');
+}
+
+async function probeChannels() {
+  const strip = document.getElementById('probeStrip');
+  strip.textContent = '正在探测 CH1–CH4...';
+  const r = await fetch('/api/channels/probe');
+  if (!r.ok) { strip.textContent = '探测失败'; return; }
+  const d = await r.json();
+  const parts = ['CH1','CH2','CH3','CH4'].map(ch => {
+    const c = (d.channels || {})[ch] || {};
+    if (c.ok) return `<span class="badge b-green">${ch} OK ${c.latency_ms}ms (${c.model})</span>`;
+    return `<span class="badge b-red" title="${(c.error||'').replace(/"/g,'')}">${ch} ERR ${c.status}</span>`;
+  });
+  strip.innerHTML = parts.join(' ');
+}
+
+async function recoverTask(model, tid) {
+  if (!confirm(`确认定向补跑 ${model} / ${tid} 的异常 Stage1 场景 + Stage2 UNKNOWN？`)) return;
+  const r = await fetch('/api/launch', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({model, package_dir: '__AUTO__', mode: 's1s2-recover', tasks: tid})
+  });
+  const data = await r.json();
+  if (!r.ok) { toast('启动失败: ' + (data.detail || r.status)); return; }
+  toast(`已启动单题补跑 ${model}/${tid} (PID ${data.pid})`);
+  currentLog = data.log_file.split('/').pop();
+  refreshAll();
+}
+
+async function openDrilldown(model) {
+  const card = document.getElementById('drillCard');
+  document.getElementById('drillTitle').textContent = model;
+  card.style.display = 'block';
+  const tbody = document.getElementById('drillTbody');
+  tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">加载中...</td></tr>';
+  const r = await fetch(`/api/models/${encodeURIComponent(model)}/details`);
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="7">该模型为冻结基线，无实时逐题目录</td></tr>'; return; }
+  const d = await r.json();
+  tbody.innerHTML = (d.tasks || []).map(t => `
+    <tr>
+      <td><strong>${t.task_id}</strong></td>
+      <td class="num">${t.atoms}</td>
+      <td class="num">${t.pass} / ${t.fail} / <strong style="color:${t.unknown>=4?'var(--red)':'var(--text)'}">${t.unknown}</strong></td>
+      <td class="num">${t.scenarios} (${t.zero_shots}/${t.err_scens})</td>
+      <td class="num">${t.s2_exact}/${t.s2_total}</td>
+      <td style="color:var(--muted)">${t.top_unk_reason || '--'}</td>
+      <td><button class="btn btn-sec btn-sm" onclick="recoverTask('${model}','${t.task_id}')">补跑 S1+S2</button></td>
+    </tr>
+  `).join('');
+  card.scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+
+async function saveConc() {
+  const channels = {};
+  for (const ch of ['CH1', 'CH2', 'CH3', 'CH4']) {
+    const old = (concState && concState.channels && concState.channels[ch]) || {};
+    channels[ch] = {
+      enabled: document.getElementById(`en_${ch}`).checked,
+      api_conc: parseInt(document.getElementById(`api_${ch}`).value || '15', 10),
+      rpm: old.rpm || (ch === 'CH4' ? 42.0 : 0.0),
+      s1_task_conc: parseInt(document.getElementById(`s1_${ch}`).value || '2', 10),
+      s1_scen_conc: old.s1_scen_conc || 1,
+      s2_batch_conc: parseInt(document.getElementById(`s2_${ch}`).value || '8', 10),
+    };
+  }
+  const payload = {
+    channels,
+    batch_size: parseInt(document.getElementById('cfgBatchSize').value || '4', 10),
+    max_source_chars: parseInt(document.getElementById('cfgMaxChars').value || '520000', 10),
+  };
+  const r = await fetch('/api/concurrency', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  if (r.ok) { toast('并发配置已保存（新发起任务立即生效）'); refreshJobs(); }
+}
+
+async function loadPackages() {
+  const r = await fetch('/api/packages');
+  if (!r.ok) return;
+  const data = await r.json();
+  packagesList = data.packages || [];
+  const sel = document.getElementById('pkgSelect');
+  sel.innerHTML = '<option value="">-- 选择跑题目录 --</option>' + packagesList.map(
+    (p, i) => `<option value="${i}">${p.name} (${p.covered_tasks}/65题)</option>`
+  ).join('');
+}
+
+function onPkgSelect() {
+  const idx = document.getElementById('pkgSelect').value;
+  if (idx === '') return;
+  const p = packagesList[parseInt(idx, 10)];
+  if (!p) return;
+  document.getElementById('pkgPath').value = p.path;
+  const clean = p.name.split('_准出')[0];
+  document.getElementById('modelName').value = clean;
+}
+
+async function launchEval() {
+  const model = document.getElementById('modelName').value.trim();
+  const package_dir = document.getElementById('pkgPath').value.trim();
+  const mode = document.getElementById('runMode').value;
+  if (!model || !package_dir) { toast('请先选择目录并填写模型名'); return; }
+  const r = await fetch('/api/launch', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({model, package_dir, mode})
+  });
+  const data = await r.json();
+  if (!r.ok) { toast('启动失败: ' + (data.detail || r.status)); return; }
+  toast(`已启动 ${data.job_id} (PID ${data.pid})`);
+  currentLog = data.log_file.split('/').pop();
+  refreshAll();
+}
+
+async function stopPid(pid) {
+  if (!confirm(`确认终止评估进程 PID ${pid} ?`)) return;
+  const r = await fetch(`/api/jobs/${pid}/stop`, {method:'POST'});
+  if (r.ok) { toast(`已发送停止信号给 PID ${pid}`); refreshJobs(); }
+}
+
+async function viewLog(name) {
+  currentLog = name;
+  document.getElementById('curLogName').textContent = name;
+  await refreshLog();
+}
+
+async function refreshLog() {
+  if (!currentLog) return;
+  const r = await fetch(`/api/logs/${encodeURIComponent(currentLog)}?tail=120`);
+  if (!r.ok) return;
+  const data = await r.json();
+  const box = document.getElementById('logBox');
+  box.textContent = (data.lines || []).join('\n');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function refreshJobs() {
+  const r = await fetch('/api/jobs');
+  if (!r.ok) return;
+  const d = await r.json();
+  if (!concState) renderConc(d.concurrency, d.channel_meta);
+
+  const procs = (d.system && d.system.eval_procs) || [];
+  document.getElementById('kpiUtil').textContent = `${d.concurrency_util_pct}%`;
+  document.getElementById('kpiUtilSub').textContent = `估算活跃槽位 ${d.active_slots_est} / 配置总额 ${d.configured_api_conc} (运行进程 ${procs.length})`;
+
+  const active = (d.recent_logs || []).find(x => x.is_active) || (d.recent_logs || [])[0];
+  if (active && active.is_active) {
+    const hits = active.channel_hits || {};
+    const chStr = ['CH1','CH2','CH3','CH4'].map(c => `${c}:${hits[c]||0}`).join(' ');
+    const tot = active.totals || {};
+    const pfu = (tot.PASS||tot.FAIL||tot.UNKNOWN) ? ` · P${tot.PASS||0}/F${tot.FAIL||0}/U${tot.UNKNOWN||0}` : '';
+    document.getElementById('kpiEta').textContent = fmtDur(active.eta_s);
+    document.getElementById('kpiEtaSub').textContent = `${active.phase} ${active.done}/${active.total} (${active.pct}%) · ${active.rate_per_min}/min${pfu} · ${chStr}`;
+  } else if (active) {
+    document.getElementById('kpiEta').textContent = '空闲';
+    document.getElementById('kpiEtaSub').textContent = `最近完成: ${active.log_name} (${fmtDur(active.elapsed_s)})`;
+  }
+
+  document.getElementById('kpiSys').textContent = `${d.system.load_pct}% CPU`;
+  document.getElementById('kpiSysSub').textContent = `Load ${d.system.load_1m} / ${d.system.cpu_cores}核 · Chromium进程: ${d.system.chromium_procs}`;
+
+  const tbody = document.getElementById('jobsTbody');
+  const rows = (d.recent_logs || []).slice(0, 8);
+  tbody.innerHTML = rows.map(j => {
+    const badge = j.completed ? '<span class="badge b-green">完成</span>' : (j.is_active ? '<span class="badge b-yellow">运行中</span>' : '<span class="badge b-muted">已停</span>');
+    const errStr = `${j.err_timeout}/${j.err_429}`;
+    const stopBtn = (j.is_active && procs.length > 0) ? `<button class="btn btn-danger btn-sm" onclick="stopPid(${procs[0].pid})">停止</button>` : '';
+    return `<tr>
+      <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${j.log_name}">${j.log_name}</td>
+      <td>${badge} <span style="color:var(--muted)">${j.phase}</span></td>
+      <td style="min-width:130px">
+        <div style="display:flex;justify-content:space-between;font-size:11px"><span>${j.done}/${j.total}</span><span>${j.pct}%</span></div>
+        <div class="bar-wrap"><div class="bar-fill" style="width:${j.pct}%"></div></div>
+      </td>
+      <td class="num">${j.rate_per_min}/m</td>
+      <td class="num">${fmtDur(j.elapsed_s)} / ${j.completed ? '0s' : fmtDur(j.eta_s)}</td>
+      <td class="num" style="color:${(j.err_timeout+j.err_429)>0?'var(--yellow)':'var(--muted)'}">${errStr}</td>
+      <td style="white-space:nowrap"><button class="btn btn-sec btn-sm" onclick="viewLog('${j.log_name}')">看日志</button> ${stopBtn}</td>
+    </tr>`;
+  }).join('');
+
+  if (!currentLog && rows.length > 0) {
+    viewLog(rows[0].log_name);
+  } else if (currentLog) {
+    refreshLog();
+  }
+}
+
+async function refreshOverview() {
+  const r = await fetch('/api/overview');
+  if (!r.ok) return;
+  const d = await r.json();
+  const lb = d.leaderboard || [];
+  document.getElementById('kpiModels').textContent = `${lb.length} 模型`;
+  document.getElementById('kpiModelsSub').textContent = `实时目录 ${d.live_models.length} + 冻结基线 17 · ${d.manifest_atoms} 原子`;
+  document.getElementById('lbCount').textContent = `共 ${lb.length} 个模型`;
+
+  const tbody = document.getElementById('lbTbody');
+  tbody.innerHTML = lb.map((m, idx) => {
+    const srcBadge = m.source === 'live_dir' ? '<span class="badge b-blue">实时目录</span>' : '<span class="badge b-muted">冻结17M</span>';
+    const decCls = m.decided_pct >= 75 ? 'b-green' : (m.decided_pct >= 65 ? 'b-yellow' : 'b-red');
+    const s2Health = m.s2_exact_tier_pct === null ? '--' : `<span class="badge ${m.s2_exact_tier_pct>=50?'b-green':'b-red'}">${m.s2_exact_tier_pct}%</span>`;
+    const nameCell = m.source === 'live_dir'
+      ? `<a href="#" onclick="openDrilldown('${m.model}');return false;" style="color:var(--accent);text-decoration:none"><strong>${m.model}</strong></a>`
+      : `<strong>${m.model}</strong>`;
+    return `<tr>
+      <td>${idx + 1}</td>
+      <td>${nameCell}</td>
+      <td>${srcBadge}</td>
+      <td class="num">${m.tasks_total}/65</td>
+      <td class="num">${m.s1_done_tasks}/${m.tasks_total}</td>
+      <td class="num">${s2Health}</td>
+      <td class="num">${m.pass} / ${m.fail} / ${m.unknown}</td>
+      <td class="num"><span class="badge ${decCls}">${m.decided_pct.toFixed(1)}%</span></td>
+      <td class="num"><strong>${m.irt_dw2_pct.toFixed(1)}%</strong></td>
+      <td class="num">${m.raw_dw2_pct.toFixed(1)}%</td>
+      <td class="num">${m.theta >= 0 ? '+' : ''}${m.theta.toFixed(3)}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('lastUpdated').textContent = '更新于 ' + new Date().toLocaleTimeString();
+}
+
+async function refreshAll() {
+  await Promise.all([refreshJobs(), refreshOverview()]);
+}
+
+loadPackages();
+refreshAll();
+setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>
