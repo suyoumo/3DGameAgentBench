@@ -168,6 +168,8 @@ async def run_stage1_multi(
     by_mt: dict[tuple[str, str], list[dict[str, Any]]],
     env: dict[str, str],
     ch_cfgs: list[tuple[str, int, float, int, int]],
+    *,
+    max_chromium: int = MAX_GLOBAL_CHROMIUM,
 ) -> None:
     def _is_healthy_s1_task(task_dir: Path) -> bool:
         if not (task_dir / "summary.json").is_file():
@@ -194,7 +196,7 @@ async def run_stage1_multi(
         return (err_cnt / len(rfs)) < 0.5
 
     ch_cfgs = preflight_filter_channels(env, ch_cfgs)
-    ch_cfgs = cap_stage1_chromium_concurrency(ch_cfgs, max_chromium=MAX_GLOBAL_CHROMIUM)
+    ch_cfgs = cap_stage1_chromium_concurrency(ch_cfgs, max_chromium=max_chromium)
 
     t0 = time.monotonic()
     pending: list[tuple[str, str]] = []

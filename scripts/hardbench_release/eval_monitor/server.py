@@ -141,6 +141,19 @@ def get_system_metrics() -> dict[str, Any]:
                 })
     except Exception:
         pass
+    api_conns = 0
+    if eval_procs:
+        try:
+            pids_arg = ",".join(str(p["pid"]) for p in eval_procs)
+            lout = subprocess.check_output(
+                ["/usr/sbin/lsof", "-nP", "-a", "-p", pids_arg, "-iTCP:443", "-sTCP:ESTABLISHED"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            api_conns = max(0, len([ln for ln in lout.splitlines()[1:] if "ESTABLISHED" in ln]))
+        except Exception:
+            api_conns = 0
     return {
         "cpu_cores": cpu_cnt,
         "load_1m": round(load1, 2),
@@ -148,6 +161,7 @@ def get_system_metrics() -> dict[str, Any]:
         "load_pct": round(min(100.0, load1 / cpu_cnt * 100.0), 1),
         "chromium_procs": chromium_cnt,
         "eval_procs": eval_procs,
+        "api_conns": api_conns,
     }
 
 
@@ -461,7 +475,7 @@ def api_jobs() -> dict[str, Any]:
             prog["managed"] = lf.name in managed_logs
             recent_logs.append(prog)
 
-    # Compute overall concurrency utilization estimate
+    # Compute overall concurrency utilization (prefer real live HTTPS connections via lsof)
     enabled_api_conc = sum(
         int(c.get("api_conc", 0))
         for c in (cfg.get("channels") or {}).values()
@@ -470,18 +484,22 @@ def api_jobs() -> dict[str, Any]:
     active_log = next((x for x in recent_logs if x["is_active"]), None)
     util_pct = 0.0
     active_slots_est = 0
-    if active_log and sys_m["eval_procs"]:
-        active_conc = active_log["total_api_conc"] or enabled_api_conc
-        rem = max(1, active_log["total"] - active_log["done"]) if active_log["total"] > 0 else active_conc
-        if active_log["phase"] == "stage2":
-            # Each stage2 batch fires 2 parallel judge slots (up to active_conc)
-            s2_cap = sum(int(c.get("s2_batch_conc", 8)) for c in (cfg.get("channels") or {}).values() if c.get("enabled")) * 2
-            active_slots_est = min(active_conc, max(2, min(s2_cap, rem * 2)))
+    live_conns = int(sys_m.get("api_conns") or 0)
+    if sys_m["eval_procs"]:
+        if live_conns > 0:
+            active_slots_est = min(enabled_api_conc, live_conns)
             util_pct = round(min(100.0, active_slots_est / max(1, enabled_api_conc) * 100.0), 1)
-        elif active_log["phase"] == "stage1":
-            s1_cap = sum(int(c.get("s1_task_conc", 2)) for c in (cfg.get("channels") or {}).values() if c.get("enabled")) * 4
-            active_slots_est = min(active_conc, max(sys_m["chromium_procs"], min(s1_cap, rem * 4)))
-            util_pct = round(min(100.0, active_slots_est / max(1, enabled_api_conc) * 100.0), 1)
+        elif active_log:
+            active_conc = active_log["total_api_conc"] or enabled_api_conc
+            rem = max(1, active_log["total"] - active_log["done"]) if active_log["total"] > 0 else active_conc
+            if active_log["phase"] == "stage2":
+                s2_cap = sum(int(c.get("s2_batch_conc", 8)) for c in (cfg.get("channels") or {}).values() if c.get("enabled")) * 2
+                active_slots_est = min(active_conc, max(2, min(s2_cap, rem * 2)))
+                util_pct = round(min(100.0, active_slots_est / max(1, enabled_api_conc) * 100.0), 1)
+            elif active_log["phase"] == "stage1":
+                s1_cap = sum(int(c.get("s1_task_conc", 2)) for c in (cfg.get("channels") or {}).values() if c.get("enabled")) * 4
+                active_slots_est = min(active_conc, min(s1_cap, rem * 4))
+                util_pct = round(min(100.0, active_slots_est / max(1, enabled_api_conc) * 100.0), 1)
 
     return {
         "timestamp": time.time(),
