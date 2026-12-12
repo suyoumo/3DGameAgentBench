@@ -131,7 +131,7 @@ def get_system_metrics() -> dict[str, Any]:
             low = cmd.lower()
             if "chromium" in low or "chrome for testing" in low or "chrome-headless-shell" in low:
                 chromium_cnt += 1
-            if ("run_pair_20261210" in cmd or "run_multi_models_4ch" in cmd or "run_new_model_4ch" in cmd or "run_managed_eval_v31" in cmd or "run_fix_all_affected_s2" in cmd or "run_all_models_full_opt" in cmd) and "ps -axo" not in cmd and "/bin/zsh" not in cmd and "/bin/sh" not in cmd:
+            if ("run_pair_20261210" in cmd or "run_multi_models_4ch" in cmd or "run_new_model_4ch" in cmd or "run_managed_eval_v31" in cmd or "run_fix_all_affected_s2" in cmd or "run_all_models_full_opt" in cmd or "run_3models_45c" in cmd or "run_recover_all_timeouts" in cmd) and "ps -axo" not in cmd and "/bin/zsh" not in cmd and "/bin/sh" not in cmd:
                 eval_procs.append({
                     "pid": int(pid_s),
                     "cpu_pct": float(pcpu),
