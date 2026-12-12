@@ -46,6 +46,16 @@ sys.path.insert(0, str(RELEASE_DIR))
 sys.path.insert(0, str(SCRIPT_DIR))
 import score_model_irt_dw2 as S  # noqa: E402
 import run_managed_eval_v31 as ME  # noqa: E402
+from codex_llm_caller import (  # noqa: E402
+    TRANSPORT as CODEX_TRANSPORT,
+    channel_transport,
+    codex_login_problem,
+    root_judge,
+)
+
+
+def _codex_label(model: str) -> str:
+    return f"{model or 'gpt-6.1-terra'} · Codex订阅"
 
 app = FastAPI(title="HardBench-Core v3.1 Eval Monitor")
 
@@ -97,8 +107,16 @@ def load_channel_meta() -> dict[str, dict[str, str]]:
         k, v = line.split("=", 1)
         raw[k.strip()] = v.strip().strip('"').strip("'")
     for ch in ("CH1", "CH2", "CH3", "CH4"):
-        if f"{ch}_API_KEY" in raw:
+        if channel_transport(raw, ch) == CODEX_TRANSPORT:
             meta[ch] = {
+                "transport": CODEX_TRANSPORT,
+                "base_url": "codex-cli",
+                "model": _codex_label(raw.get(f"{ch}_MODEL", "")),
+                "has_key": "false",
+            }
+        elif f"{ch}_API_KEY" in raw:
+            meta[ch] = {
+                "transport": "openai",
                 "base_url": raw.get(f"{ch}_BASE_URL", ""),
                 "model": raw.get(f"{ch}_MODEL", ""),
                 "has_key": "true",
@@ -416,7 +434,9 @@ def get_frozen_17m_scores(manifest: list[dict[str, Any]]) -> list[dict[str, Any]
 @app.get("/api/overview")
 def api_overview() -> dict[str, Any]:
     manifest = get_manifest()
-    frozen = get_frozen_17m_scores(manifest)
+    judge = root_judge(OUT_12M) or {"transport": "openai"}
+    # The frozen leaderboard was judged by another judge: a Codex results root ranks only its own models.
+    frozen = [] if judge.get("transport") == CODEX_TRANSPORT else get_frozen_17m_scores(manifest)
     frozen_names = {x["model"] for x in frozen}
     live_models: list[dict[str, Any]] = []
     for d in sorted(OUT_12M.iterdir()):
@@ -432,6 +452,7 @@ def api_overview() -> dict[str, Any]:
         "manifest_tasks": len({r["task_id"] for r in manifest}),
         "live_models": sorted(live_models, key=lambda x: -x["irt_dw2_pct"]),
         "leaderboard": all_models,
+        "judge": judge,
     }
 
 
@@ -640,6 +661,15 @@ def api_probe_channels() -> dict[str, Any]:
                 raw[k.strip()] = v.strip().strip('"').strip("'")
     results: dict[str, Any] = {}
     for ch in ("CH1", "CH2", "CH3", "CH4"):
+        if channel_transport(raw, ch) == CODEX_TRANSPORT:
+            # Subscription channel: check the login only; a ping request would spend quota.
+            t0 = time.monotonic()
+            problem = codex_login_problem(raw.get(f"{ch}_CODEX_BIN", "").strip() or "codex")
+            results[ch] = {"ok": problem is None, "status": "codex-cli",
+                           "latency_ms": round((time.monotonic() - t0) * 1000),
+                           "model": _codex_label(raw.get(f"{ch}_MODEL", "")), "base_url": "codex-cli",
+                           "error": problem or ""}
+            continue
         if f"{ch}_API_KEY" not in raw:
             results[ch] = {"ok": False, "status": "unconfigured", "latency_ms": None, "model": "", "error": "No key"}
             continue

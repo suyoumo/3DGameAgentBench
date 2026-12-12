@@ -71,6 +71,14 @@ from build_entries_lock import (  # noqa: E402
     collect_stage1_evidence_manifest,
     compute_evidence_fingerprint,
 )
+from codex_llm_caller import (  # noqa: E402
+    TRANSPORT as CODEX_TRANSPORT,
+    bind_output_root,
+    channel_transport,
+    codex_login_problem,
+    judge_identity_of,
+    make_codex_llm_caller,
+)
 import run_smart_source_unlock_v31 as s2v31  # noqa: E402
 from score_model_irt_dw2 import score_from_frozen  # noqa: E402
 
@@ -267,6 +275,7 @@ def make_portable_llm_caller(
         "completion_tokens": 0,
         "reasoning_tokens": 0,
         "wall_seconds": 0.0,
+        "image_calls": 0,
     }
 
     async def _wait_rpm() -> None:
@@ -318,6 +327,7 @@ def make_portable_llm_caller(
                         use_response_format=use_response_format,
                     )
                 stats["calls"] += 1
+                stats["image_calls"] += 1 if images else 0
                 stats["wall_seconds"] += time.monotonic() - t_call
                 stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
                 stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
@@ -445,7 +455,7 @@ def load_locked_evidence_packs(
                     "shots": shot_entries,
                 }
             )
-            loaded.append((shots_dir, pk))
+            loaded.append((shots_dir, s2v31.relocate_pack_shots(pk, shots_dir)))
         live_sha = compute_evidence_fingerprint(live_manifest)
         if locked_sha and live_sha != locked_sha and not allow_evidence_drift:
             raise SystemExit(
@@ -460,7 +470,8 @@ def load_locked_evidence_packs(
     loaded = []
     for item in packs_meta:
         ep = Path(item["evidence_pack_path"])
-        loaded.append((Path(item["shots_dir"]), json.loads(ep.read_text(encoding="utf-8"))))
+        shots_dir = Path(item["shots_dir"])
+        loaded.append((shots_dir, s2v31.relocate_pack_shots(json.loads(ep.read_text(encoding="utf-8")), shots_dir)))
     return live_sha, loaded
 
 
@@ -580,7 +591,13 @@ def select_smoke_task(
 
 
 def build_channels_from_args(args: argparse.Namespace) -> list[tuple[str, str, str, str, int, float]]:
-    """Return list of (ch_name, base_url, api_key, model, api_conc, max_rpm)."""
+    """Return list of (ch_name, base_url, api_key, model, api_conc, max_rpm).
+
+    A Codex CLI channel (``--transport codex-cli``, or ``CHn_TRANSPORT=codex-cli`` in the env
+    file) has base_url ``codex-cli`` and no key: it answers through the local ``codex exec`` login.
+    """
+    if getattr(args, "transport", "openai") == CODEX_TRANSPORT and not args.env_file:
+        return [("CH1", CODEX_TRANSPORT, "", args.model or "gpt-6.1-terra", args.api_conc, 0.0)]
     if args.base_url and args.api_key and args.model:
         return [("CH1", args.base_url, args.api_key, args.model, args.api_conc, args.max_rpm)]
     if not args.env_file:
@@ -592,7 +609,8 @@ def build_channels_from_args(args: argparse.Namespace) -> list[tuple[str, str, s
         ch_names = []
         for idx in range(1, 9):
             cname = f"CH{idx}"
-            if f"{cname}_BASE_URL" in env and f"{cname}_API_KEY" in env and f"{cname}_MODEL" in env:
+            if f"{cname}_MODEL" in env and (channel_transport(env, cname) == CODEX_TRANSPORT
+                                            or (f"{cname}_BASE_URL" in env and f"{cname}_API_KEY" in env)):
                 ch_names.append(cname)
     if not ch_names:
         raise SystemExit(f"No CH*_BASE_URL / CH*_API_KEY / CH*_MODEL found in {args.env_file}")
@@ -600,13 +618,47 @@ def build_channels_from_args(args: argparse.Namespace) -> list[tuple[str, str, s
     for c in ch_names:
         conc = int(env.get(f"{c}_CONCURRENCY", args.api_conc))
         rpm = float(env.get(f"{c}_MAX_RPM", args.max_rpm))
-        out.append((c, env[f"{c}_BASE_URL"], env[f"{c}_API_KEY"], env[f"{c}_MODEL"], conc, rpm))
+        if channel_transport(env, c) == CODEX_TRANSPORT:
+            out.append((c, CODEX_TRANSPORT, "", env[f"{c}_MODEL"], conc, 0.0))
+        else:
+            out.append((c, env[f"{c}_BASE_URL"], env[f"{c}_API_KEY"], env[f"{c}_MODEL"], conc, rpm))
     return out
 
 
+def make_channel_caller(
+    ch_cfg: tuple[str, str, str, str, int, float],
+    *,
+    args: argparse.Namespace,
+    effort_map: dict[str, str | None],
+    temperature: float | None,
+    use_response_format: bool,
+    record_root: Path,
+):
+    """The judge caller for one channel. Codex channels ignore the payload options (effort map,
+    temperature, response_format, max_tokens): the CLI takes the effort (capped at xhigh) only."""
+    cname, burl, akey, mdl, conc, rpm = ch_cfg
+    if burl == CODEX_TRANSPORT:
+        return make_codex_llm_caller(
+            model=mdl, binary=getattr(args, "codex_bin", "") or "codex", concurrency=conc,
+            record_dir=record_root / "codex_calls" / cname,
+            browse_source=getattr(args, "codex_source", "browse") == "browse",
+            lean_context=getattr(args, "codex_context", "lean") == "lean",
+        )
+    return make_portable_llm_caller(
+        base_url=burl, api_key=akey, model=mdl, api_concurrency=conc, max_rpm=rpm,
+        effort_map=effort_map, max_tokens_cap=args.max_tokens_cap,
+        temperature=temperature, use_response_format=use_response_format,
+    )
+
+
 def _merge_stats(target: dict[str, Any], delta: dict[str, Any]) -> None:
-    for k in ("calls", "errors", "prompt_tokens", "completion_tokens", "reasoning_tokens"):
+    for k in ("calls", "errors", "prompt_tokens", "completion_tokens", "reasoning_tokens", "image_calls"):
         target[k] = int(target.get(k, 0)) + int(delta.get(k, 0))
+    # Codex callers also count cached input, source browsing and usage-limit waits.
+    for k in ("cached_input_tokens", "workspace_calls", "commands", "sandbox_denied_commands",
+              "discarded_tool_use", "usage_limit_waits"):
+        if k in delta:
+            target[k] = int(target.get(k, 0)) + int(delta.get(k, 0))
     target["wall_seconds"] = round(float(target.get("wall_seconds", 0.0)) + float(delta.get("wall_seconds", 0.0)), 2)
 
 
@@ -644,12 +696,21 @@ async def run_rejudge(args: argparse.Namespace) -> int:
         models = [models[0]]
 
     channels = build_channels_from_args(args)
+    identity = judge_identity_of([(CODEX_TRANSPORT if c[1] == CODEX_TRANSPORT else "openai", c[3]) for c in channels],
+                                 source=getattr(args, "codex_source", "browse"),
+                                 context=getattr(args, "codex_context", "lean"))
+    for ch_cfg in channels:
+        if ch_cfg[1] == CODEX_TRANSPORT:
+            problem = codex_login_problem(getattr(args, "codex_bin", "") or "codex")
+            if problem:
+                raise SystemExit(f"Codex channel {ch_cfg[0]} is not usable: {problem}")
     emap = parse_effort_map(args.effort_map)
     temp_val = parse_temperature(args.temperature)
     use_rf = not args.no_response_format
     sha12 = LOADED_EVALUATOR_SHA256[:12]
     cmp_root = Path(args.cmp_root)
     judge_root = cmp_root / sha12 / _safe(args.judge_tag)
+    bind_output_root(judge_root, identity)  # a judge tag holds one transport's verdicts only
     judge_root.mkdir(parents=True, exist_ok=True)
 
     print(
@@ -724,12 +785,9 @@ async def run_rejudge(args: argparse.Namespace) -> int:
 
         async def _s1_worker(ch_cfg: tuple[str, str, str, str, int, float]) -> None:
             nonlocal done_s1
-            cname, burl, akey, mdl, conc, rpm = ch_cfg
-            call_llm = make_portable_llm_caller(
-                base_url=burl, api_key=akey, model=mdl, api_concurrency=conc, max_rpm=rpm,
-                effort_map=emap, max_tokens_cap=args.max_tokens_cap,
-                temperature=temp_val, use_response_format=use_rf,
-            )
+            cname = ch_cfg[0]
+            call_llm = make_channel_caller(ch_cfg, args=args, effort_map=emap, temperature=temp_val,
+                                           use_response_format=use_rf, record_root=judge_root)
 
             async def _slot() -> None:
                 nonlocal done_s1
@@ -826,12 +884,9 @@ async def run_rejudge(args: argparse.Namespace) -> int:
 
             async def _s2_worker(ch_cfg: tuple[str, str, str, str, int, float]) -> None:
                 nonlocal done_b
-                cname, burl, akey, mdl, conc, rpm = ch_cfg
-                call_llm = make_portable_llm_caller(
-                    base_url=burl, api_key=akey, model=mdl, api_concurrency=conc, max_rpm=rpm,
-                    effort_map=emap, max_tokens_cap=args.max_tokens_cap,
-                    temperature=temp_val, use_response_format=use_rf,
-                )
+                cname = ch_cfg[0]
+                call_llm = make_channel_caller(ch_cfg, args=args, effort_map=emap, temperature=temp_val,
+                                               use_response_format=use_rf, record_root=judge_root)
 
                 async def _slot() -> None:
                     nonlocal done_b
@@ -893,14 +948,16 @@ async def run_rejudge(args: argparse.Namespace) -> int:
         ev_sha, ev_packs = evidence_by_mt[(m0, t0_id)]
         tot_shots = sum(len(pk.get("shots") or []) for _, pk in ev_packs)
         g1_ok = (run_stats["stage1"]["calls"] + run_stats["stage2"]["calls"]) > 0
-        g2_ok = tot_shots > 0 and run_stats["stage1"]["errors"] == 0
+        image_calls = run_stats["stage1"].get("image_calls", 0) + run_stats["stage2"].get("image_calls", 0)
+        # Screenshots in the packs are not enough: they must reach the judge (dead paths send none).
+        g2_ok = tot_shots > 0 and image_calls > 0 and run_stats["stage1"]["errors"] == 0
         g3_ok = run_stats["stage2"]["errors"] == 0
         print(
             f"\n=== SMOKE 3-GATE REPORT ({m0}/{t0_id}, shots={tot_shots}, ev_sha={ev_sha[:12]}) ===\n"
             f"  Gate 1 (JSON / effort / params) : {'PASS' if g1_ok else 'FAIL'} "
             f"(calls={run_stats['stage1']['calls'] + run_stats['stage2']['calls']})\n"
             f"  Gate 2 (Multimodal image_url)   : {'PASS' if g2_ok else 'CHECK'} "
-            f"(s1_errors={run_stats['stage1']['errors']}, s1_counts={dict(s1_tot)})\n"
+            f"(image_calls={image_calls}, s1_errors={run_stats['stage1']['errors']}, s1_counts={dict(s1_tot)})\n"
             f"  Gate 3 (520KB Stage 2 window)   : {'PASS' if g3_ok else 'FAIL'} "
             f"(s2_errors={run_stats['stage2']['errors']}, s2_counts={dict(s2_tot)})\n"
             f"  Usage  : prompt={run_stats['stage1']['prompt_tokens'] + run_stats['stage2']['prompt_tokens']} "
@@ -1192,6 +1249,15 @@ def main() -> int:
     ap.add_argument("--judge-tag", default="", help="Short output tag for this judge run, e.g. deepseekv41flash1017")
     ap.add_argument("--env-file", default="", help="Multi-channel env file (CH1_BASE_URL/CH1_API_KEY/CH1_MODEL...)")
     ap.add_argument("--channels", default="", help="Optional subset of channels, e.g. CH1,CH2,CH3")
+    ap.add_argument("--transport", choices=["openai", CODEX_TRANSPORT], default="openai",
+                    help="codex-cli: judge through the local Codex CLI login (with --model), no API key")
+    ap.add_argument("--codex-bin", default="", help="Codex CLI binary for codex-cli channels (default: codex)")
+    ap.add_argument("--codex-source", choices=["paste", "browse"], default="browse",
+                    help="Stage 2 source for codex-cli judges: paste the selected files into the prompt (as the "
+                         "API judges get them) or let Codex read them in a sandboxed directory")
+    ap.add_argument("--codex-context", choices=["lean", "full"], default="lean",
+                    help="codex-cli judges: lean = one-line judge instructions, no skills/apps/multi-agent blocks, "
+                         "no tools without a workspace; full = Codex's own agent context")
     ap.add_argument("--base-url", default="")
     ap.add_argument("--api-key", default="")
     ap.add_argument("--model", default="")

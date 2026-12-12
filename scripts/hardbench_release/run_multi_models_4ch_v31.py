@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -47,6 +48,14 @@ from app.services.lean_assertion.run_discovery import (  # noqa: E402
     inject_model_entries,
     is_valid_route_a_verdict,
 )
+from codex_llm_caller import (  # noqa: E402
+    TRANSPORT as CODEX_TRANSPORT,
+    bind_output_root,
+    channel_transport,
+    codex_login_problem,
+    judge_identity,
+    make_channel_llm_caller,
+)
 import run_smart_source_unlock_v31 as s2v31  # noqa: E402
 
 
@@ -62,6 +71,16 @@ def preflight_filter_channels(
     healthy: list[tuple[Any, ...]] = []
     for cfg in ch_cfgs:
         ch = str(cfg[0])
+        if channel_transport(env, ch) == CODEX_TRANSPORT:
+            # A subscription channel: check the login only (a probe request would spend quota).
+            binary = env.get(f"{ch}_CODEX_BIN", "").strip() or "codex"
+            problem = codex_login_problem(binary)
+            if problem:
+                print(f"[PREFLIGHT] DROP {ch} (codex-cli): {problem}", flush=True)
+            else:
+                print(f"[PREFLIGHT] OK   {ch} (codex-cli, {env.get(f'{ch}_MODEL', '')}, logged in)", flush=True)
+                healthy.append(cfg)
+            continue
         base_url = env.get(f"{ch}_BASE_URL", "").rstrip("/")
         api_key = env.get(f"{ch}_API_KEY", "")
         model = env.get(f"{ch}_MODEL", "step-5")
@@ -119,17 +138,66 @@ def cap_stage1_chromium_concurrency(
     return capped
 
 
+# Cartographer steps that take screenshots (plus `step_until` with `burst_on_hit`). A planned scenario
+# with none of them (telemetry only: inspect / sample_60hz / step ...) always ends with 0 shots;
+# re-running it repeats the same result.
+SHOT_OPS = frozenset({"screenshot", "look", "burst"})
+
+
+def _takes_shots(step: Any) -> bool:
+    if not isinstance(step, dict):
+        return False
+    op = str(step.get("op") or step.get("tool") or "").strip().lower()
+    return op in SHOT_OPS or (op == "step_until" and bool(step.get("burst_on_hit")))
+
+
+def shotless_by_design(task_dir: Path) -> set[str]:
+    """Ids of planned scenarios (cartographer_plan.json) that contain no screenshot step."""
+    try:
+        plan = json.loads((task_dir / "cartographer_plan.json").read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    ids: set[str] = set()
+    for sc in (plan.get("scenarios") if isinstance(plan, dict) else None) or []:
+        steps = sc.get("steps") if isinstance(sc, dict) else None
+        if not isinstance(steps, list) or not steps:
+            continue
+        if not any(_takes_shots(st) for st in steps) and sc.get("id"):
+            ids.add(str(sc["id"]))
+    return ids
+
+
+# Errors raised by the planner's own step scripts (`steer`/`step_until`/`inspect` JS, rejected
+# expressions, empty replays). The plan, the game and the stepped clock are fixed, so a re-run
+# reproduces them exactly; only infrastructure errors (wall cap, scenario_exception, failed click
+# ...) can be transient.
+_SCRIPT_ERROR_RE = re.compile(r"^(?:(?:steer|step_until|inspect)\([^)]*\)(?: rejected)?: |inspect_rejected: |replay_compare\([^)]*\): empty steps)")
+
+
+def transient_errors(pack: dict[str, Any]) -> list[str]:
+    """Scenario errors that a re-run might not repeat (everything except planner script errors)."""
+    return [str(e) for e in pack.get("errors") or [] if not _SCRIPT_ERROR_RE.match(str(e))]
+
+
+def unexpected_zero_shots(pack: dict[str, Any], shotless: set[str]) -> bool:
+    """0 shots counts as a failure unless the scenario was planned without screenshots and hit no
+    transient (infrastructure) error."""
+    if pack.get("shots"):
+        return False
+    return str(pack.get("scenario_id") or "") not in shotless or bool(transient_errors(pack))
+
+
 def _find_poisoned_scenarios(task_dir: Path) -> list[Path]:
     bad: list[Path] = []
     sc_root = task_dir / "scenarios"
     if not sc_root.is_dir():
         return bad
+    shotless = shotless_by_design(task_dir)
     for ep in sorted(sc_root.glob("*/evidence_pack.json")):
         try:
             pk = json.loads(ep.read_text(encoding="utf-8"))
-            shots = pk.get("shots") or []
             errs = pk.get("errors") or []
-            if len(shots) == 0 or any("wall cap" in str(e) or "hard timeout" in str(e) for e in errs):
+            if unexpected_zero_shots(pk, shotless) or any("wall cap" in str(e) or "hard timeout" in str(e) for e in errs):
                 bad.append(ep.parent)
         except Exception:
             bad.append(ep.parent)
@@ -171,6 +239,9 @@ async def run_stage1_multi(
     *,
     max_chromium: int = MAX_GLOBAL_CHROMIUM,
 ) -> None:
+    # One judge per output root: Codex and API (step-5) judgements never share a directory.
+    bind_output_root(OUT_12M, judge_identity(env, [str(c[0]) for c in ch_cfgs]))
+
     def _is_healthy_s1_task(task_dir: Path) -> bool:
         if not (task_dir / "summary.json").is_file():
             return False
@@ -235,13 +306,8 @@ async def run_stage1_multi(
 
     async def _channel_worker(ch: str, api_conc: int, rpm: float, task_conc: int, scen_conc: int) -> None:
         nonlocal done_units
-        call_llm = make_openai_llm_caller(
-            base_url=env[f"{ch}_BASE_URL"],
-            api_key=env[f"{ch}_API_KEY"],
-            model=env[f"{ch}_MODEL"],
-            api_concurrency=api_conc,
-            max_rpm=rpm,
-        )
+        call_llm = make_channel_llm_caller(env, ch, api_concurrency=api_conc, max_rpm=rpm,
+                                           record_root=OUT_12M / "_codex_calls")
 
         async def _slot(slot_id: int) -> None:
             nonlocal done_units
@@ -345,6 +411,7 @@ async def run_stage2_multi(
     batch_size: int = 4,
     max_source_chars: int = 520000,
 ) -> None:
+    bind_output_root(OUT_12M, judge_identity(env, [str(c[0]) for c in ch_cfgs]))
     t0 = time.monotonic()
     all_batches: list[tuple[str, str, list[dict[str, Any]]]] = []
     skipped_s1 = 0
@@ -438,13 +505,8 @@ async def run_stage2_multi(
         nonlocal done_batches, contract_checked_atoms, contract_none_boot_atoms, contract_abort_err
         ch_broken = False
         consec_fatal = 0
-        call_llm = make_openai_llm_caller(
-            base_url=env[f"{ch}_BASE_URL"],
-            api_key=env[f"{ch}_API_KEY"],
-            model=env[f"{ch}_MODEL"],
-            api_concurrency=api_conc,
-            max_rpm=rpm,
-        )
+        call_llm = make_channel_llm_caller(env, ch, api_concurrency=api_conc, max_rpm=rpm,
+                                           record_root=OUT_12M / "_codex_calls")
 
         async def _slot(slot_id: int) -> None:
             nonlocal done_batches, contract_checked_atoms, contract_none_boot_atoms, contract_abort_err, ch_broken, consec_fatal

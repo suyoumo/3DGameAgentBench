@@ -33,6 +33,7 @@ CONC_FILE = MONITOR_DIR / "concurrency_config.json"
 
 sys.path.insert(0, str(RELEASE_DIR))
 import run_multi_models_4ch_v31 as R  # noqa: E402
+from codex_llm_caller import bind_output_root, channel_configured, judge_identity  # noqa: E402
 import score_model_irt_dw2 as S  # noqa: E402
 
 
@@ -146,10 +147,11 @@ def clean_s1s2_recover(model: str, only_tasks: set[str]) -> tuple[int, int, int]
     for tid in sorted(only_tasks):
         t_s1 = s1_dir / tid
         if t_s1.is_dir():
+            shotless = R.shotless_by_design(t_s1)
             for ep in sorted(t_s1.glob("scenarios/*/evidence_pack.json")):
                 try:
                     pk = json.loads(ep.read_text(encoding="utf-8"))
-                    bad = (len(pk.get("shots") or []) == 0) or bool(pk.get("errors"))
+                    bad = R.unexpected_zero_shots(pk, shotless) or bool(R.transient_errors(pk))
                 except Exception:
                     bad = True
                 if bad:
@@ -190,12 +192,13 @@ def audit_model_health(model: str, manifest: list[dict[str, Any]], *, min_unk_he
         for td in s1_dir.iterdir():
             if not td.is_dir():
                 continue
+            shotless = R.shotless_by_design(td)
             for ep in td.glob("scenarios/*/evidence_pack.json"):
                 tot_scens += 1
                 try:
                     pk = json.loads(ep.read_text(encoding="utf-8"))
-                    z = len(pk.get("shots") or []) == 0
-                    e = bool(pk.get("errors"))
+                    z = R.unexpected_zero_shots(pk, shotless)
+                    e = bool(R.transient_errors(pk))
                     if z:
                         zero_shots += 1
                     if e:
@@ -281,7 +284,7 @@ async def main_async(args: argparse.Namespace) -> int:
         c = (cfg.get("channels") or {}).get(ch) or {}
         if not c.get("enabled"):
             continue
-        if f"{ch}_API_KEY" not in env:
+        if not channel_configured(env, ch):
             continue
         s1_cfgs.append((ch, int(c.get("api_conc", 15)), float(c.get("rpm", 0.0)), int(c.get("s1_task_conc", 2)), int(c.get("s1_scen_conc", 1))))
         s2_cfgs.append((ch, int(c.get("api_conc", 15)), float(c.get("rpm", 0.0)), int(c.get("s2_batch_conc", 8))))
@@ -289,6 +292,10 @@ async def main_async(args: argparse.Namespace) -> int:
     if not s1_cfgs:
         print("[ERR] No enabled channels configured!", flush=True)
         return 1
+    # Before anything is written: a Codex run needs its own output root (never the API one).
+    identity = judge_identity(env, [c[0] for c in s1_cfgs])
+    bind_output_root(OUT_12M, identity)
+    print(f"[JUDGE] {identity} -> {OUT_12M}", flush=True)
 
     rows = json.loads(R.V31_MANIFEST.read_text(encoding="utf-8"))
     official_tids = {r["task_id"] for r in rows}

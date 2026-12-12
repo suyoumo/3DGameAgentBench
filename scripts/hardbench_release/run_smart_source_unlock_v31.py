@@ -303,6 +303,29 @@ def extract_smart_source_blocks(
     return combined[:max_chars], True, len(full_combined), included_files
 
 
+def relocate_pack_shots(pack: dict[str, Any], shots_dir: Path) -> dict[str, Any]:
+    """Point a frozen pack's screenshots at its own ``shots/`` folder when the recorded paths are gone.
+
+    Evidence packs store absolute screenshot paths from the machine that captured them. Copied to
+    another machine (for example downloaded from the HF archive), every path is dead, the judges see
+    no screenshot and every visual atom fails closed as UNKNOWN. Each missing screenshot is looked up
+    by file name inside the pack's own ``shots/`` folder (never outside it); paths that exist are left
+    alone, so nothing changes on the capturing machine. The files' content is what the evidence
+    fingerprint covers, not their recorded paths.
+    """
+    for shot in pack.get("shots") or []:
+        if not isinstance(shot, dict):
+            continue
+        recorded = str(shot.get("path") or "")
+        if recorded and Path(recorded).is_file():
+            continue
+        name = Path(str(shot.get("file") or recorded)).name
+        local = shots_dir / name if name else None
+        if local is not None and local.is_file():
+            shot["path"] = str(local)
+    return pack
+
+
 def load_runtime_context_clean(
     route_a_task_dirs: list[Path],
     batch_atoms: list[dict[str, Any]],
@@ -363,6 +386,7 @@ def load_runtime_context_clean(
         chunks.append(f"--- [{tag}] Scenario {pk.get('scenario_id')} (match={match_tier}) ---\n{tl}")
         shots_dir = p.parent / "shots"
         if shots_dir.is_dir():
+            relocate_pack_shots(pk, shots_dir)
             picked = select_strided_shots(pk.get("shots") or [], limit=per_sc_shots, allowed_dir=shots_dir)
             shot_records.extend(picked)
 
@@ -434,6 +458,34 @@ def get_route_a_roots(model_name: str) -> list[Path]:
     return [OUT_12M / model_name / "stage1_route_a_v5"]
 
 
+def smart_source_workspace(entry_path: Path) -> dict[str, Path]:
+    """The files ``extract_smart_source_blocks`` reads, under the names it shows the judge."""
+    raw_html = entry_path.read_text(encoding="utf-8", errors="ignore")
+    gdir = entry_path.parent.resolve()
+    files: dict[str, Path] = {entry_path.name: entry_path}
+    for jp in _discover_local_js_files(entry_path, raw_html):
+        rel = jp.relative_to(gdir).as_posix() if gdir in jp.parents else jp.name
+        files.setdefault(rel, jp)
+    return files
+
+
+def browse_source_section(workspace: dict[str, Path], src_txt: str) -> str:
+    """Stage 2 source section for a judge that reads the files itself (Codex ``browse_source``)."""
+    listing = []
+    for rel, path in workspace.items():
+        raw = path.read_bytes()
+        listing.append(f"- {rel}: {raw.count(b'\n') + 1} lines, {len(raw)} bytes")
+    counts = re.search(r"exact_full_project_keyword_counts: (.*)", src_txt)
+    return (
+        "=== GAME PROJECT SOURCE: the complete, unmodified files are in your working directory ===\n"
+        + "\n".join(listing) + "\n"
+        + (f"Host keyword counts over these files: {counts.group(1)}\n" if counts else "")
+        + "Read the code each atom depends on (for example rg -n, sed -n 'START,ENDp', nl -ba) before "
+        "answering and cite file:line. An absence claim needs a search over all the files. If after "
+        "searching you cannot find or verify the relevant code, answer unknown.\n\n"
+    )
+
+
 async def judge_smart_batch(
     model_name: str,
     tid: str,
@@ -455,6 +507,12 @@ async def judge_smart_batch(
         return {}
 
     src_txt, was_trunc, compact_chars, inc_files = extract_smart_source_blocks(entry_path, todo, max_chars=max_source_chars)
+    # A Codex judge with browse_source reads the files itself instead of getting them pasted.
+    workspace = smart_source_workspace(entry_path) if getattr(call_llm, "_browses_source", False) else None
+    source_section = (
+        browse_source_section(workspace, src_txt) if workspace else
+        f"=== GAME PROJECT SOURCE (files={inc_files}, 1-based line numbers preserved) ===\n{src_txt}\n\n"
+    )
     src_sha256 = _file_sha256(entry_path) if entry_path.is_file() else ""
     task_dirs: list[Path] = []
     for r in route_a_roots:
@@ -481,6 +539,9 @@ async def judge_smart_batch(
         "max_source_chars": max_source_chars,
         "unlock_tag": tag_label,
     }
+    if workspace:
+        provenance_block["source_access"] = "codex_browse"
+        provenance_block["workspace_files"] = list(workspace)
 
     def _build_prompt(sub: list[dict[str, Any]]) -> str:
         ablock = "\n".join(
@@ -493,7 +554,7 @@ async def judge_smart_batch(
         return (
             f"Task: {tid} ({todo[0].get('title', '')}) | Model: {model_name}\n"
             f"Runtime scenario match: {match_tier} | Attached screenshots ({len(use_imgs)} verified): {manifest_line}\n\n"
-            f"=== GAME PROJECT SOURCE (files={inc_files}, 1-based line numbers preserved) ===\n{src_txt}\n\n"
+            + source_section
             + (f"=== CAPTURED RUNTIME EVIDENCE EXCERPTS ===\n{rt_txt}\n\n" if rt_txt else "")
             + f"=== ATOMS TO VERIFY ===\n{ablock}\n\n"
             "CRITICAL PRECONDITION GUARD: Before issuing FAIL from any runtime trace, you MUST verify BOTH: "
@@ -514,6 +575,7 @@ async def judge_smart_batch(
                 420,
                 65536,
                 False,
+                **({"workspace": workspace} if workspace else {}),
             )
             raw = parsed.get("results") if isinstance(parsed, dict) else {}
             if not isinstance(raw, dict):

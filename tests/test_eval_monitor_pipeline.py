@@ -104,6 +104,85 @@ def test_find_poisoned_scenarios(tmp_path: Path) -> None:
     assert bad == ["timeout_sc", "zero_sc"]
 
 
+def test_scenarios_planned_without_screenshots_are_not_retried(tmp_path: Path) -> None:
+    tdir = tmp_path / "T111"
+    plan = {"scenarios": [
+        {"id": "telemetry", "steps": [{"op": "inspect"}, {"op": "sample_60hz", "frames": 60}]},
+        {"id": "telemetry_crashed", "steps": [{"op": "inspect"}, {"op": "step", "frames": 5}]},
+        {"id": "shot_planned", "steps": [{"op": "inspect"}, {"op": "Screenshot"}]},
+        {"id": "burst_on_hit", "steps": [{"op": "step_until", "expr": "1", "burst_on_hit": True}]},
+    ]}
+    tdir.mkdir()
+    (tdir / "cartographer_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    packs = {
+        "telemetry": {"shots": [], "errors": []},
+        "telemetry_crashed": {"shots": [], "errors": ["scenario_exception: boom"]},
+        "shot_planned": {"shots": [], "errors": []},
+        "burst_on_hit": {"shots": [], "errors": []},
+        "telemetry_r2": {"shots": [], "errors": []},  # repair variant: not in the plan, old rule
+    }
+    for sid, pk in packs.items():
+        (tdir / "scenarios" / sid).mkdir(parents=True)
+        (tdir / "scenarios" / sid / "evidence_pack.json").write_text(
+            json.dumps({"scenario_id": sid, **pk}), encoding="utf-8")
+
+    assert R.shotless_by_design(tdir) == {"telemetry", "telemetry_crashed"}
+    bad = sorted(p.name for p in R._find_poisoned_scenarios(tdir))
+    assert bad == ["burst_on_hit", "shot_planned", "telemetry_crashed", "telemetry_r2"]
+    # No plan file: every 0-shot scenario stays poisoned (unchanged behaviour).
+    (tdir / "cartographer_plan.json").unlink()
+    assert len(R._find_poisoned_scenarios(tdir)) == 5
+
+
+def test_planner_script_errors_do_not_poison_a_shotless_scenario(tmp_path: Path) -> None:
+    # A planner step script that throws fails the same way on every re-run; only infrastructure
+    # errors (crash, click timeout, wall cap) can be transient and justify healing.
+    tdir = tmp_path / "T111"
+    ids = ["steer_err", "until_rejected", "inspect_err", "click_timeout", "wall_cap"]
+    plan = {"scenarios": [{"id": sid, "steps": [{"op": "inspect"}, {"op": "steer", "label": "x"}]} for sid in ids]}
+    tdir.mkdir()
+    (tdir / "cartographer_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    errors = {
+        "steer_err": ["steer(approach_victim): TypeError: Cannot read properties of undefined (reading 'find')"],
+        "until_rejected": ["step_until(rope) rejected: step_until expr cannot reference 'parent' (use only read-only S)"],
+        "inspect_err": ["inspect(ready_baseline): TypeError: (a || []).slice is not a function", "inspect_rejected: bad"],
+        "click_timeout": ["click(#start): Locator.click: Timeout 3000ms exceeded."],
+        "wall_cap": ["scenario wall cap (180s) hit at step 4"],
+    }
+    for sid in ids:
+        (tdir / "scenarios" / sid).mkdir(parents=True)
+        (tdir / "scenarios" / sid / "evidence_pack.json").write_text(
+            json.dumps({"scenario_id": sid, "shots": [], "errors": errors[sid]}), encoding="utf-8")
+
+    assert R.transient_errors({"errors": errors["steer_err"] + errors["until_rejected"] + errors["inspect_err"]}) == []
+    assert R.transient_errors({"errors": errors["click_timeout"]}) == errors["click_timeout"]
+    bad = sorted(p.name for p in R._find_poisoned_scenarios(tdir))
+    assert bad == ["click_timeout", "wall_cap"]
+
+
+def test_managed_heal_skips_scenarios_planned_without_screenshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out_12m = tmp_path / "out"
+    t_s1 = out_12m / "m" / "stage1_route_a_v5" / "m" / "T111"
+    (t_s1 / "scenarios" / "telemetry").mkdir(parents=True)
+    (t_s1 / "cartographer_plan.json").write_text(
+        json.dumps({"scenarios": [{"id": "telemetry", "steps": [{"op": "inspect"}]}]}), encoding="utf-8")
+    (t_s1 / "scenarios" / "telemetry" / "evidence_pack.json").write_text(
+        json.dumps({"scenario_id": "telemetry", "shots": [], "errors": []}), encoding="utf-8")
+    (t_s1 / "summary.json").write_text("{}", encoding="utf-8")
+    for aid in ("T111.a1", "T111.a2"):
+        (t_s1 / "atoms" / aid).mkdir(parents=True)
+        (t_s1 / "atoms" / aid / "result.json").write_text(
+            json.dumps({"atom_id": aid, "status": "UNKNOWN"}), encoding="utf-8")
+    manifest = [{"task_id": "T111", "atom_id": aid, "frozen_irt_beta": 0.0, "frozen_scheme_weight": 1.0,
+                 "irt_calibration_reg": 0.5, "verdicts_17m_v5_h2": {"base_m": "PASS"}} for aid in ("T111.a1", "T111.a2")]
+    monkeypatch.setattr(ME, "OUT_12M", out_12m)
+
+    audit = ME.audit_model_health("m", manifest, min_unk_heal=2)
+    assert audit["heal_candidate_tasks"] == [] and audit["s1_zero_shots_pct"] == 0.0
+    rm_scen, _, _ = ME.clean_s1s2_recover("m", {"T111"})
+    assert rm_scen == 0 and (t_s1 / "scenarios" / "telemetry" / "evidence_pack.json").is_file()
+
+
 def test_discover_package_entries_manifest_and_nested(tmp_path: Path) -> None:
     # 1. Flat manifest.csv package
     flat = tmp_path / "flat_pkg"
