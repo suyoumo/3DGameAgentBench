@@ -307,6 +307,7 @@ RULES:
   - NEVER assign to any game variable or DOM. Use separate `const x = ...;` statements.
   - NEVER shadow a closure variable with the same name (`const G = typeof G !== 'undefined' ? G : null` throws a TDZ ReferenceError!); always use a prefixed local name like `const _G = typeof G !== 'undefined' ? G : null;`.
   - Guard uncertain variables with `typeof x !== 'undefined'`.
+  - If the source defines `window.__arena_state`, it is always readable here and is the most reliable source: take phase/mode, score, timers, player and entity values from it first (`const _A = window.__arena_state || {};`) and read closure variables only for details it lacks — a closure variable that the bridge cannot reach silently reads as null.
   - Return a compact JSON object (<2500 chars) with player position/heading/velocity, key entities/items/enemies (compact `{id/name, x, z, hp/taken/active}`), phase/mode, score, timers, and `audio_len: (window.__arena_audio_log||[]).length`."""
 
 SCENARIO_BATCH_SYSTEM = """You are a 3D Browser Game Test Architect.
@@ -343,7 +344,7 @@ EVERY element of `steps` MUST be a JSON object using one of these exact schemas:
 - {"op": "sample_60hz", "keys": ["Space"], "frames": 90, "every": 2, "label": "jump_arc"}  (high-frequency 30-60Hz read-only telemetry trace returning per-field min/max/first/last/peak_delta + keyframe samples for physics, jump arcs, velocity decay, collision bounds, and cooldown timers)
 - {"op": "reload", "label": "fresh_session"}  (automatically captures `storage_before` / `storage_after` localStorage snapshots)
 - {"op": "replay_compare", "steps": [ ... ], "label": "determinism_check"}  (runs `steps` twice in fresh identical contexts and records exact Run-A vs Run-B diff for seeded determinism atoms)
-- {"op": "blur_focus", "frames": 20, "label": "blur_test"}  (dispatches `blur` + `focus` WITHOUT sending `keyup`, and clears the harness's internal `held` tracker so subsequent cleanup does not synthesize a masking `keyup`)
+- {"op": "blur_focus", "frames": 20, "mode": "tab", "label": "blur_test"}  (the user switches away for `frames` and comes back: this page's window really loses focus (trusted window `blur`, `document.hasFocus()` false); `"mode": "tab"` (default, another browser tab/page) also hides the page (`document.hidden` + `visibilitychange`), `"mode": "window"` (another app window) keeps it visible; keys/buttons held before the switch are released on the other page, so this page gets NO `keyup`/`mouseup`; on return a trusted `focus` fires with no new press, and a later press of the same key is a fresh keydown. Clears the harness's internal `held` tracker so subsequent cleanup does not synthesize a masking `keyup`. Pick the mode the atom names: tab/other page → "tab", other window/app → "window")
 Note: `window.__arena_audio_log` automatically records oscillator/buffer `start` events, `ctx_suspend`/`ctx_resume`, and `GainNode.gain` ramps (`gain_setValueAtTime`, `gain_linearRampToValueAtTime`, etc.) for WebAudio/mute/volume checks.
 
 Reply with ONE valid JSON object ONLY:
@@ -495,6 +496,215 @@ def _file_sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# Two fresh browser contexts do not rasterize bit-exactly: GPU/dither noise changes PNG bytes (and a handful of edge
+# pixels) even when replayed state is identical, so byte hashes alone report "frames differ" for visually identical
+# replays. replay_compare therefore also compares decoded pixels: a pixel counts only when some RGB channel differs by
+# more than _REPLAY_PIXEL_TOL, and a pair is render-equivalent when at most _REPLAY_NOISE_PX such pixels remain.
+_REPLAY_PIXEL_TOL = 16
+_REPLAY_NOISE_PX = 16
+_PIXEL_DIFF_JS = r"""async ([a, b, tol]) => {
+  const dec = async (s) => {
+    const bin = atob(s); const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return await createImageBitmap(new Blob([u], {type: 'image/png'}), {colorSpaceConversion: 'none', premultiplyAlpha: 'none'});
+  };
+  const ia = await dec(a), ib = await dec(b);
+  if (ia.width !== ib.width || ia.height !== ib.height) return {size_mismatch: [[ia.width, ia.height], [ib.width, ib.height]]};
+  const w = ia.width, h = ia.height;
+  const px = (img) => { const c = new OffscreenCanvas(w, h); const g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(img, 0, 0); return g.getImageData(0, 0, w, h).data; };
+  const da = px(ia), db = px(ib);
+  let diff = 0, over = 0, maxd = 0;
+  for (let i = 0; i < da.length; i += 4) {
+    const d = Math.max(Math.abs(da[i] - db[i]), Math.abs(da[i + 1] - db[i + 1]), Math.abs(da[i + 2] - db[i + 2]));
+    if (d) { diff++; if (d > maxd) maxd = d; if (d > tol) over++; }
+  }
+  return {px: w * h, diff_px: diff, over_tol_px: over, max_delta: maxd};
+}"""
+
+
+async def _replay_pixel_diffs(page: Any, pairs: list[tuple[Path, Path]]) -> list[dict[str, Any]] | None:
+    """Pixel-compare paired replay screenshots in a throwaway context of the same browser (never the game page)."""
+    browser = getattr(getattr(page, "context", None), "browser", None)
+    if browser is None or not pairs:
+        return None
+    ctx = None
+    try:
+        ctx = await browser.new_context()
+        pg = await ctx.new_page()
+        out: list[dict[str, Any]] = []
+        for pa, pb in pairs:
+            try:
+                r = await pg.evaluate(
+                    _PIXEL_DIFF_JS,
+                    [base64.b64encode(pa.read_bytes()).decode("ascii"), base64.b64encode(pb.read_bytes()).decode("ascii"), _REPLAY_PIXEL_TOL],
+                )
+            except Exception as exc:  # noqa: BLE001 - one undecodable pair must not sink the replay event
+                r = {"error": str(exc)[:120]}
+            out.append({"shot": pa.name, **(r if isinstance(r, dict) else {"error": "non-object result"})})
+        return out
+    except Exception:  # noqa: BLE001 - pixel stats are advisory; byte hashes stay authoritative for shots_identical
+        return None
+    finally:
+        if ctx is not None:
+            try:
+                await asyncio.wait_for(ctx.close(), timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# A real switch to another tab/window, as the page sees it: a trusted window `blur` (document.hasFocus() false), for a tab
+# also document.hidden + `visibilitychange`, no keyup/mouseup for input released on the other page, and a trusted `focus`
+# on return. With focus emulation off for this page only, minimizing its window yields the trusted blur/focus pair in
+# headless Chromium (other pages keep emulated focus); headless cannot hide a page, so tab visibility is emulated.
+_SWALLOW_ON_JS = r"""() => {
+  if (window.__arenaSwallowOff) return;
+  const kill = (e) => { e.stopImmediatePropagation(); e.preventDefault(); };
+  const types = ['keyup', 'mouseup', 'pointerup', 'click', 'auxclick', 'contextmenu'];
+  for (const t of types) window.addEventListener(t, kill, true);
+  window.__arenaSwallowOff = () => { for (const t of types) window.removeEventListener(t, kill, true); delete window.__arenaSwallowOff; };
+}"""
+_SWALLOW_OFF_JS = "() => { if (typeof window.__arenaSwallowOff === 'function') window.__arenaSwallowOff(); }"
+_HIDE_JS = r"""() => { const d = document;
+  try { Object.defineProperty(d, 'hidden', {configurable: true, get: () => true}); } catch (_) {}
+  try { Object.defineProperty(d, 'visibilityState', {configurable: true, get: () => 'hidden'}); } catch (_) {}
+  d.dispatchEvent(new Event('visibilitychange')); }"""
+_SHOW_JS = r"""() => { const d = document;
+  for (const k of ['hidden', 'visibilityState']) { if (Object.prototype.hasOwnProperty.call(d, k)) { try { delete d[k]; } catch (_) {} } }
+  d.dispatchEvent(new Event('visibilitychange')); }"""
+_FAKE_BLUR_JS = r"""() => { try { Object.defineProperty(document, 'hasFocus', {configurable: true, writable: true, value: () => false}); } catch (_) {}
+  window.dispatchEvent(new FocusEvent('blur')); }"""
+_FAKE_FOCUS_JS = r"""() => { if (Object.prototype.hasOwnProperty.call(document, 'hasFocus')) { try { delete document.hasFocus; } catch (_) {} }
+  window.dispatchEvent(new FocusEvent('focus')); }"""
+_FOCUS_STATE_JS = "() => ({hidden: document.hidden, visibilityState: document.visibilityState, hasFocus: document.hasFocus()})"
+
+
+async def _wait_focus(page: Any, want: bool) -> bool:
+    for _ in range(12):
+        await asyncio.sleep(0.05)
+        if bool(await page.evaluate("document.hasFocus()")) is want:
+            return True
+    return False
+
+
+async def _focus_switch(page: Any, mode: str, held_keys: list[str], frames: int) -> dict[str, Any]:
+    tab = mode != "window"
+    rec: dict[str, Any] = {"mode": "tab" if tab else "window"}
+    cdp: Any = None
+    win: Any = None
+    # The user lets go of held keys/buttons on the other page, so this page never receives keyup/mouseup. Release them
+    # through the swallow guard BEFORE leaving: the page sees nothing either way, Playwright's pressed-key state is reset
+    # (a fresh press after return is not reported as an auto-repeat), and no input is injected while the window is away
+    # (injected input would hand focus straight back).
+    await page.evaluate(_SWALLOW_ON_JS)
+    for k in held_keys:
+        try:
+            await page.keyboard.up(k)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        await page.mouse.up()
+    except Exception:  # noqa: BLE001
+        pass
+    trusted_blur = False
+    try:
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+        win = (await cdp.send("Browser.getWindowForTarget"))["windowId"]
+        await cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "minimized"}})
+        trusted_blur = await _wait_focus(page, False)
+    except Exception as exc:  # noqa: BLE001
+        rec["trusted_error"] = str(exc)[:120]
+    if not trusted_blur:
+        await page.evaluate(_FAKE_BLUR_JS)
+    if tab:
+        await page.evaluate(_HIDE_JS)
+    rec["away_state"] = await page.evaluate(_FOCUS_STATE_JS)
+    await page.evaluate(f"window.__step({int(frames)})")
+    if tab:
+        await page.evaluate(_SHOW_JS)
+    trusted_focus = False
+    if trusted_blur and cdp is not None:
+        try:
+            await cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+            await page.bring_to_front()
+            trusted_focus = await _wait_focus(page, True)
+        except Exception as exc:  # noqa: BLE001
+            rec["trusted_error"] = str(exc)[:120]
+    if cdp is not None:
+        try:
+            await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            await cdp.detach()
+        except Exception:  # noqa: BLE001
+            pass
+    if not trusted_focus:
+        await page.evaluate(_FAKE_FOCUS_JS)
+    await asyncio.sleep(0.1)
+    await page.evaluate(_SWALLOW_OFF_JS)
+    rec.update(trusted_blur=trusted_blur, trusted_focus=trusted_focus, back_state=await page.evaluate(_FOCUS_STATE_JS))
+    return rec
+
+
+def _track_pressed_keys(page: Any) -> set[str]:
+    """Mirror Playwright's per-page pressed-key set; returns the live set of keys sent down and not yet up.
+
+    Playwright reports a keydown for a key it still believes is down as an auto-repeat (KeyboardEvent.repeat).
+    `page.keyboard` is one object per page, so wrapping its down/up here covers every scenario op.
+    """
+    kb = page.keyboard
+    pressed: set[str] = set()
+    orig_down, orig_up = kb.down, kb.up
+
+    async def _down(key: str, *args: Any, **kwargs: Any) -> None:
+        await orig_down(key, *args, **kwargs)
+        pressed.add(key)
+
+    async def _up(key: str, *args: Any, **kwargs: Any) -> None:
+        pressed.discard(key)
+        await orig_up(key, *args, **kwargs)
+
+    kb.down, kb.up = _down, _up
+    return pressed
+
+
+async def _release_keys_across_navigation(page: Any, pressed: set[str]) -> list[str]:
+    """Release keys still down in Playwright after the document was replaced; the new document sees nothing.
+
+    A game-triggered navigation inside a keys/hold step aborts the step before its keyup, so Playwright keeps the key
+    pressed and the next fresh press of it reaches the new document as an auto-repeat, which `if (e.repeat) return`
+    handlers drop. Measured on T145 (two models): C on leg 5 resets and reloads mid-step; every later C on leg 1 came
+    in as a repeat and never reset, and the judge read that as a defect. Same release-through-the-swallow-guard as
+    the focus switch, because the new document never saw the keydown.
+    """
+    stale = sorted(pressed)
+    if not stale:
+        return stale
+    try:
+        await page.evaluate(_SWALLOW_ON_JS)
+    except Exception:  # noqa: BLE001
+        pass
+    for k in stale:
+        try:
+            await page.keyboard.up(k)
+        except Exception:  # noqa: BLE001
+            pass
+    pressed.clear()
+    try:
+        await page.evaluate(_SWALLOW_OFF_JS)
+    except Exception:  # noqa: BLE001
+        pass
+    return stale
+
+
+def _render_equivalent(diffs: list[dict[str, Any]] | None, n_pairs: int) -> bool | None:
+    if not diffs or len(diffs) != n_pairs:
+        return None
+    if any(d.get("size_mismatch") for d in diffs):
+        return False
+    if any("over_tol_px" not in d for d in diffs):
+        return None
+    return all(int(d["over_tol_px"]) <= _REPLAY_NOISE_PX for d in diffs)
 
 
 def _compute_image_pixel_diff(prev_path: Path, cur_path: Path, *, thresh: int = 8) -> dict[str, float | int] | None:
@@ -738,6 +948,20 @@ def format_scenario_timeline_for_judge(
                 "identical": e.get("identical"),
                 "shots_compared": e.get("shots_compared"),
                 "shots_identical": e.get("shots_identical"),
+                **(
+                    {
+                        "shots_render_equivalent": e.get("shots_render_equivalent"),
+                        "shots_note": (
+                            "shots_identical compares PNG bytes, which differ across fresh browser contexts from GPU rasterization noise; "
+                            f"shots_render_equivalent=true means every paired frame matches within {_REPLAY_PIXEL_TOL}/255 per channel "
+                            f"except at most {_REPLAY_NOISE_PX} pixels (visually identical); false means visible differences "
+                            "(see shot_pixel_diff: over_tol_px/max_delta per differing frame)"
+                        ),
+                        "shot_pixel_diff": [d for d in (e.get("shot_pixel_diff") or []) if d.get("diff_px") or d.get("error") or d.get("size_mismatch")][:6],
+                    }
+                    if e.get("shots_identical") is False
+                    else {}
+                ),
                 "shots_count": e.get("shots_count"),
                 "diff": _compact_json_obj(e.get("diff"), max_list=6, max_str=120),
                 "run_a_final": _compact_json_obj(e.get("run_a_final"), max_list=6, max_str=120),
@@ -745,6 +969,19 @@ def format_scenario_timeline_for_judge(
                 **({"sub_run_errors": e.get("sub_run_errors")} if e.get("sub_run_errors") else {}),
             }
             ev_lines.append(f"[f={f} REPLAY_COMPARE] {json.dumps(rc_summary, ensure_ascii=False)[:2200]}")
+        elif op == "blur_focus":
+            fs = {k: e.get(k) for k in ("label", "mode", "frames", "held_before_blur", "keyup_suppressed", "trusted_blur", "trusted_focus", "away_state", "trusted_error") if e.get(k) is not None}
+            tab = e.get("mode", "tab") != "window"
+            blur_src = "trusted window blur" if e.get("trusted_blur") else "synthetic window blur (isTrusted=false; the real focus change failed)"
+            focus_src = "a trusted focus" if e.get("trusted_focus") else "a synthetic focus (isTrusted=false)"
+            fs["harness_note"] = (
+                f"the user switched to another {'browser tab' if tab else 'app window'} for {e.get('frames')} frames and came back: "
+                f"this page's window lost focus ({blur_src}, document.hasFocus()=false)"
+                + (", and the page was hidden (document.hidden=true + visibilitychange; emulated with isTrusted=false because headless Chromium cannot hide a page)" if tab else ", the page stayed visible")
+                + "; keys/buttons held before the switch were released on the other page, so no keyup/mouseup reached this page; "
+                f"on return {'visibilitychange then ' if tab else ''}{focus_src} fired with no new keydown/mousedown, and a later press of the same key is a fresh keydown (repeat=false)"
+            )
+            ev_lines.append(f"[f={f} FOCUS_SWITCH] {json.dumps(fs, ensure_ascii=False)[:1400]}")
         elif op == "sample_60hz":
             s60 = {
                 "label": e.get("label"),
@@ -913,6 +1150,8 @@ def _scenario_missed_goals(pack: dict[str, Any]) -> list[str]:
                 flags.append("stalled")
             if e.get("timed_out"):
                 flags.append("timed_out")
+            if e.get("expr_error"):
+                flags.append(f"expr_error={e.get('expr_error')}")
             flag_s = f" ({', '.join(flags)})" if flags else ""
             ep_s = ""
             if e.get("end_probe") is not None:
@@ -934,7 +1173,9 @@ async def _smoke_check_inspect_and_boot(
     boot_steps: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Quick (<3s) pre-flight check in Chromium to confirm `readonly_inspect_js` works cleanly
-    and returns a non-null object before executing all scenarios."""
+    and returns a non-null object before executing all scenarios. When at most a quarter of its
+    fields hold data even after the boot steps while `window.__arena_state` is readable, the probe
+    fails too, so SMOKE-REPAIR gets the state's keys to read from instead of silent nulls."""
     from urllib.parse import urlsplit
 
     inspect_err = _check_probe_js_readonly(inspect_js) if inspect_js else "empty inspect_js"
@@ -959,34 +1200,162 @@ async def _smoke_check_inspect_and_boot(
             await settle(page)
             await page.evaluate("window.__step(20)")
 
-            pr = await page.evaluate(
-                """(code) => {
-                  try {
-                    const val = (typeof window.__eval_bridge === 'function')
-                      ? window.__eval_bridge('(' + code + ')')
-                      : (new Function('return (' + code + ')'))();
-                    if (val === undefined || val === null) return {ok: false, err: 'probe returned null/undefined'};
-                    const seen = new WeakSet();
-                    const s = JSON.stringify(val, (k, v) => {
-                      if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
-                      if (v && typeof v === 'object') {
-                        if (seen.has(v)) return '[Circular]';
-                        seen.add(v);
-                      }
-                      return v;
-                    });
-                    return {ok: true, value: s ? JSON.parse(s.slice(0, 4000)) : null};
-                  } catch (e) {
-                    return {ok: false, err: String(e).slice(0, 240)};
-                  }
-                }""",
-                inspect_js,
-            )
+            pr = await page.evaluate(_SMOKE_PROBE_JS, inspect_js)
             if not isinstance(pr, dict) or not pr.get("ok"):
                 return {"ok": False, "error": (pr or {}).get("err") or "probe_failed", "probe": None}
-            return {"ok": True, "error": None, "probe": pr.get("value")}
+            probe = pr.get("value")
+            live, total = _probe_liveness(probe)
+            if total >= 3 and live * 4 <= total:
+                # Title screens legitimately hold nulls: judge liveness only after the boot steps.
+                await _smoke_run_boot(page, boot_steps)
+                pr2 = await page.evaluate(_SMOKE_PROBE_JS, inspect_js)
+                if isinstance(pr2, dict) and pr2.get("ok"):
+                    probe = pr2.get("value")
+                    live, total = _probe_liveness(probe)
+                if total >= 3 and live * 4 <= total:
+                    arena = await page.evaluate(
+                        "() => { try { const a = window.__arena_state; if (!a || typeof a !== 'object') return null;"
+                        " return {keys: Object.keys(a).slice(0, 40), sample: JSON.stringify(a).slice(0, 900)}; } catch (_) { return null; } }"
+                    )
+                    if isinstance(arena, dict) and len(arena.get("keys") or []) >= 3:
+                        return {
+                            "ok": False,
+                            "error": (
+                                f"probe_mostly_null: after boot_steps only {live}/{total} probe fields hold data "
+                                f"(closure variables the bridge cannot reach read as null), but window.__arena_state "
+                                f"is readable here with keys {arena['keys']}; sample: {arena.get('sample')}. "
+                                "Read those values from window.__arena_state (const _A = window.__arena_state || {};) "
+                                "and keep closure reads only for details it lacks."
+                            ),
+                            "probe": probe,
+                        }
+                    # No __arena_state: a game whose code lives in a closure (e.g. `function boot(THREE){...}`)
+                    # may still publish its own read-only object on window. Without this the smoke check passed a
+                    # probe that read null in every field and the whole task went UNKNOWN (gpt6astra T009: 90/90
+                    # mostly-null inspects while `window.stadium` exposed state/players/ball/score/time getters).
+                    app = await page.evaluate(_APP_GLOBALS_JS)
+                    if isinstance(app, list) and app:
+                        listing = "; ".join(f"window.{g['name']} keys {g['keys']}" for g in app)
+                        return {
+                            "ok": False,
+                            "error": (
+                                f"probe_mostly_null: after boot_steps only {live}/{total} probe fields hold data "
+                                "(closure variables the bridge cannot reach read as null) and window.__arena_state is "
+                                f"absent, but the game publishes its own objects on window: {listing}. Read the "
+                                "state from those objects (e.g. const _G = window.<name> || {};) and keep closure "
+                                "reads only for details they lack."
+                            ),
+                            "probe": probe,
+                        }
+            return {"ok": True, "error": None, "probe": probe}
     except Exception as exc:
         return {"ok": False, "error": f"smoke_exception: {type(exc).__name__}: {exc}", "probe": None}
+
+
+# Objects the game itself put on window: own properties a blank same-origin frame lacks, minus the harness's
+# own globals, keeping plain objects with at least three enumerable keys (getters included, never invoked).
+_APP_GLOBALS_JS = r"""() => {
+  try {
+    const f = document.createElement('iframe'); f.style.display = 'none'; document.documentElement.appendChild(f);
+    const base = new Set(Object.getOwnPropertyNames(f.contentWindow)); f.remove();
+    const harness = /^(__step|__eval_bridge|__arena|__det|__snapshot|__THREE__|THREE$|webkit|on)/;
+    const out = [];
+    for (const k of Object.getOwnPropertyNames(window)) {
+      if (base.has(k) || harness.test(k)) continue;
+      const d = Object.getOwnPropertyDescriptor(window, k);
+      if (!d || !('value' in d)) continue;
+      const v = d.value;
+      if (!v || typeof v !== 'object' || v === window || (typeof Node === 'function' && v instanceof Node)) continue;
+      let keys; try { keys = Object.keys(v); } catch (_) { continue; }
+      if (keys.length < 3) continue;
+      out.push({name: k, keys: keys.slice(0, 30)});
+      if (out.length >= 6) break;
+    }
+    return out;
+  } catch (_) { return null; }
+}"""
+
+
+_SMOKE_PROBE_JS = """(code) => {
+  try {
+    const val = (typeof window.__eval_bridge === 'function')
+      ? window.__eval_bridge('(' + code + ')')
+      : (new Function('return (' + code + ')'))();
+    if (val === undefined || val === null) return {ok: false, err: 'probe returned null/undefined'};
+    const seen = new WeakSet();
+    const s = JSON.stringify(val, (k, v) => {
+      if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : String(v);
+      if (v && typeof v === 'object') { if (seen.has(v)) return '[Circular]'; seen.add(v); }
+      return v;
+    });
+    // Parse the whole serialization: cutting the JSON text at 4000 chars made every larger probe a SyntaxError,
+    // so a working probe was sent to SMOKE-REPAIR (o55_T108, x62_T122) and cost a repair call for nothing.
+    return {ok: true, value: s ? JSON.parse(s) : null};
+  } catch (e) {
+    return {ok: false, err: String(e).slice(0, 240)};
+  }
+}"""
+
+
+def _probe_liveness(probe: Any) -> tuple[int, int]:
+    """(fields holding data, fields) over the probe's top-level keys, `audio_len` excluded. A field
+    holds data when some leaf below it is neither null nor an empty string/array/object; numbers
+    (0 included) and booleans count."""
+    def has_leaf(v: Any) -> bool:
+        if v is None or v == "" or v == [] or v == {}:
+            return False
+        if isinstance(v, dict):
+            return any(has_leaf(x) for x in v.values())
+        if isinstance(v, list):
+            return any(has_leaf(x) for x in v)
+        return True
+
+    if not isinstance(probe, dict):
+        return 0, 0
+    keys = [k for k in probe if k != "audio_len"]
+    return sum(1 for k in keys if has_leaf(probe[k])), len(keys)
+
+
+async def _smoke_run_boot(page: Any, boot_steps: list[dict[str, Any]]) -> None:
+    """Replay the plan's boot steps (keys / click / step) the way scenarios do; best effort."""
+    for st in (boot_steps or [])[:4]:
+        op = str(st.get("op") or "").strip().lower()
+        try:
+            if op == "keys":
+                ks = expand_keys(st.get("keys") or [])[:6]
+                frames = min(max(1, _safe_int(st.get("frames"), 10)), 600)
+                for k in ks:
+                    await page.keyboard.down(k)
+                await page.evaluate(f"window.__step({frames})")
+                for k in reversed(ks):
+                    await page.keyboard.up(k)
+                await page.evaluate("window.__step(2)")
+            elif op == "click":
+                t_str = str(st.get("text") or "").strip()
+                if t_str:
+                    await page.evaluate(
+                        """(needle) => {
+                          const low = needle.toLowerCase();
+                          for (const el of document.querySelectorAll('button, [role="button"], a, div, span')) {
+                            const txt = (el.innerText || el.textContent || '').trim();
+                            if (txt && txt.length < 80 && txt.toLowerCase().includes(low)) {
+                              const r = el.getBoundingClientRect();
+                              if (r.width > 4 && r.height > 4) { el.click(); return true; }
+                            }
+                          }
+                          return false;
+                        }""",
+                        t_str,
+                    )
+                elif st.get("x") is not None and st.get("y") is not None:
+                    await page.mouse.click(_safe_float(st.get("x"), 640.0), _safe_float(st.get("y"), 360.0))
+                frames = min(max(0, _safe_int(st.get("frames"), 15)), 300)
+                if frames:
+                    await page.evaluate(f"window.__step({frames})")
+            elif op == "step":
+                await page.evaluate(f"window.__step({min(max(1, _safe_int(st.get('frames'), 10)), 600)})")
+        except Exception:
+            continue
 
 
 async def execute_scenario(
@@ -1123,6 +1492,7 @@ async def execute_scenario(
         async with pool.new_context(viewport={"width": 1280, "height": 720}) as (context, url):
             await context.add_init_script(STEPPED_CLOCK_JS)
             page = await context.new_page()
+            pressed_keys = _track_pressed_keys(page)
             entry_url_path = urlsplit(url).path
 
             async def _intercept(route: Any) -> None:
@@ -1145,6 +1515,7 @@ async def execute_scenario(
                     await page.wait_for_load_state("load", timeout=15000)
                 except Exception:
                     pass
+                stale_keys = await _release_keys_across_navigation(page, pressed_keys)
                 await settle(page)
                 await page.evaluate("window.__step(20)")
                 frame += 20
@@ -1154,6 +1525,7 @@ async def execute_scenario(
                         "op": "reload",
                         "label": f"auto_nav_{trigger_op}_{trigger_lbl}",
                         "triggered_by": trigger_op,
+                        **({"released_stale_keys": stale_keys} if stale_keys else {}),
                     }
                 )
 
@@ -1449,7 +1821,10 @@ async def execute_scenario(
                                   let prevProbe = null;
                                   let lastProbe = null;
                                   let sameFrames = 0;
+                                  let exprErr = null;
                                   const skipK = new Set(['frame','clock','time','simTick','virt_ms','audio_len','elapsed','t']);
+                                  const hasLeaf = (v) => v !== null && v !== undefined && v !== '' && (typeof v !== 'object'
+                                    || (Array.isArray(v) ? v.some(hasLeaf) : Object.keys(v).some((k) => k !== 'audio_len' && hasLeaf(v[k]))));
                                   const safeJson = (v, stripTimers) => {
                                     try {
                                       const seen = new WeakSet();
@@ -1462,7 +1837,6 @@ async def execute_scenario(
                                       return s || '';
                                     } catch (_) { return ''; }
                                   };
-                                  const safeSnap = (v) => safeJson(v, true).slice(0, 2400);
                                   const fullSnap = (v) => {
                                     const s = safeJson(v, false).slice(0, 2400);
                                     try { return s ? JSON.parse(s) : v; } catch (_) { return v; }
@@ -1478,18 +1852,28 @@ async def execute_scenario(
                                     } else {
                                       S.__probe = {};
                                     }
+                                    // Planners and repair prompts see the probe's fields beside S's own (end_probe shows the probe when it holds data),
+                                    // so they often write `S.rally` for a field that only the probe has; that reads undefined forever and the step
+                                    // runs to its cap. Fill S's absent/null top-level keys from the probe; S's own values always win.
+                                    if (S.__probe && typeof S.__probe === 'object' && !Array.isArray(S.__probe)) {
+                                      for (const k of Object.keys(S.__probe)) { if (k !== '__probe' && (S[k] === undefined || S[k] === null)) S[k] = S.__probe[k]; }
+                                    }
                                     let hit = false;
-                                    try { hit = !!fn(S, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined); } catch (_) { hit = false; }
-                                    const targetObj = (S.__probe && Object.keys(S.__probe).length) ? S.__probe : S;
-                                    const curSig = safeSnap(targetObj);
+                                    try { hit = !!fn(S, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined); }
+                                    catch (e) { hit = false; if (exprErr === null) exprErr = String(e).slice(0, 160); }
+                                    // Report the probe when it holds data, else the exported state. Stall detection
+                                    // compares the WHOLE state (probe included, timer keys stripped): a probe that is
+                                    // all nulls or a 2400-char prefix must not hide a game that is still moving.
+                                    const targetObj = (S.__probe && hasLeaf(S.__probe)) ? S.__probe : S;
+                                    const curSig = safeJson(S, true);
                                     lastProbe = fullSnap(targetObj);
                                     if (hit) {
-                                      return {ok: true, reached: true, stepped, prev_probe: prevProbe, end_probe: lastProbe};
+                                      return {ok: true, reached: true, stepped, prev_probe: prevProbe, end_probe: lastProbe, expr_error: exprErr};
                                     }
                                     if (curSig && curSig === lastSig) {
                                       sameFrames += stepSize;
                                       if (sameFrames >= 480 && stepped >= 480) {
-                                        return {ok: true, reached: false, stepped, stalled: true, end_probe: lastProbe};
+                                        return {ok: true, reached: false, stepped, stalled: true, end_probe: lastProbe, expr_error: exprErr};
                                       }
                                     } else {
                                       sameFrames = 0;
@@ -1497,12 +1881,12 @@ async def execute_scenario(
                                       prevProbe = lastProbe;
                                     }
                                     if (stepped >= maxFrames) break;
-                                    if (realNow && (realNow() - t0) >= maxWallMs) return {ok: true, reached: false, stepped, timed_out: true, end_probe: lastProbe};
+                                    if (realNow && (realNow() - t0) >= maxWallMs) return {ok: true, reached: false, stepped, timed_out: true, end_probe: lastProbe, expr_error: exprErr};
                                     const c = Math.min(stepSize, maxFrames - stepped);
                                     window.__step(c);
                                     stepped += c;
                                   }
-                                  return {ok: true, reached: false, stepped, end_probe: lastProbe};
+                                  return {ok: true, reached: false, stepped, end_probe: lastProbe, expr_error: exprErr};
                                 }""",
                                 [expr, valid_inspect, max_f, step_sz, 40000],
                                 ),
@@ -1531,6 +1915,10 @@ async def execute_scenario(
                         }
                         if (r or {}).get("stalled"):
                             su_ev["stalled"] = True
+                        if (r or {}).get("expr_error"):
+                            # The expression threw on some step (read as "not reached"); keep the first error
+                            # so TRAJ-REPAIR and the judge see why the wait never ended.
+                            su_ev["expr_error"] = str(r["expr_error"])[:160]
                         if (r or {}).get("reached") and (r or {}).get("prev_probe") is not None:
                             su_ev["prev_probe"] = r["prev_probe"]
                         if (r or {}).get("end_probe") is not None:
@@ -1585,6 +1973,12 @@ async def execute_scenario(
                                       } else {
                                         S.__probe = {};
                                       }
+                                      // Planners and repair prompts see the probe's fields beside S's own (end_probe shows the probe when it holds data),
+                                      // so they often write `S.rally` for a field that only the probe has; that reads undefined forever and the step
+                                      // runs to its cap. Fill S's absent/null top-level keys from the probe; S's own values always win.
+                                      if (S.__probe && typeof S.__probe === 'object' && !Array.isArray(S.__probe)) {
+                                        for (const k of Object.keys(S.__probe)) { if (k !== '__probe' && (S[k] === undefined || S[k] === null)) S[k] = S.__probe[k]; }
+                                      }
                                       const safeStr = (v, skipSet) => {
                                         try {
                                           const seen = new WeakSet();
@@ -1598,13 +1992,22 @@ async def execute_scenario(
                                       };
                                       let sig = '';
                                       let snap = null;
+                                      const hasLeaf = (v) => v !== null && v !== undefined && v !== '' && (typeof v !== 'object'
+                                        || (Array.isArray(v) ? v.some(hasLeaf) : Object.keys(v).some((k) => k !== 'audio_len' && hasLeaf(v[k]))));
+                                      const probeLive = !!(S.__probe && hasLeaf(S.__probe));
                                       try {
+                                        // Stall = the player (or probe) stopped changing. A probe of nulls never changes,
+                                        // so without data fall back to the whole exported state.
                                         const skipK = new Set(['frame','clock','time','simTick','virt_ms','audio_len','elapsed','t']);
-                                        const p = S.__probe && S.__probe.player ? S.__probe.player : S.__probe;
-                                        sig = safeStr(p || S, skipK).slice(0, 1200);
+                                        if (probeLive) {
+                                          const p = S.__probe.player && hasLeaf(S.__probe.player) ? S.__probe.player : S.__probe;
+                                          sig = safeStr(p, skipK).slice(0, 1200);
+                                        } else {
+                                          sig = safeStr(S, skipK);
+                                        }
                                       } catch (_) {}
                                       try {
-                                        const targetP = (S.__probe && Object.keys(S.__probe).length) ? S.__probe : S;
+                                        const targetP = probeLive ? S.__probe : S;
                                         const fullP = safeStr(targetP, null);
                                         if (fullP) {
                                           snap = fullP.length <= 1600 ? JSON.parse(fullP) : fullP.slice(0, 1600) + '...(trunc)';
@@ -1871,6 +2274,7 @@ async def execute_scenario(
                             "() => { try { const o = {}; for (let i = 0; i < localStorage.length && i < 20; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k) || '').slice(0, 160); } return o; } catch (_) { return {}; } }"
                         )
                         await page.goto(url, wait_until="load", timeout=30000)
+                        stale_keys = await _release_keys_across_navigation(page, pressed_keys)
                         await settle(page)
                         await page.evaluate("window.__step(20)")
                         frame += 20
@@ -1884,6 +2288,7 @@ async def execute_scenario(
                                 "label": lbl,
                                 **({"storage_before": storage_before} if storage_before else {}),
                                 **({"storage_after": storage_after} if storage_after else {}),
+                                **({"released_stale_keys": stale_keys} if stale_keys else {}),
                             }
                         )
 
@@ -1899,25 +2304,33 @@ async def execute_scenario(
                                 last_insp = next((ev for ev in reversed(sub_pk.get("events") or []) if ev.get("op") == "inspect"), None)
                                 sub_shots_dir = out_dir / "_replay_tmp" / "scenarios" / _safe(sub_sc["id"]) / "shots"
                                 shot_hashes: list[tuple[str, str]] = []
+                                shot_paths: list[Path | None] = []
                                 for sh in sub_pk.get("shots") or []:
                                     if isinstance(sh, dict):
                                         fname = str(sh.get("file") or sh.get("path") or "")
                                         sha = str(sh.get("sha256") or "").strip()
+                                        cands = ([Path(str(sh["path"]))] if sh.get("path") else []) + ([sub_shots_dir / fname] if fname else [])
+                                        found = next((c for c in cands if c.is_file()), None)
                                         if sha:
                                             shot_hashes.append((fname, sha))
+                                            shot_paths.append(found)
                                         elif sh.get("path") and Path(str(sh["path"])).is_file():
                                             shot_hashes.append((fname, _file_sha256(Path(str(sh["path"])))))
+                                            shot_paths.append(Path(str(sh["path"])))
                                         elif fname and (sub_shots_dir / fname).is_file():
                                             shot_hashes.append((fname, _file_sha256(sub_shots_dir / fname)))
+                                            shot_paths.append(sub_shots_dir / fname)
                                     else:
                                         shp = sub_shots_dir / str(sh)
                                         if shp.is_file():
                                             shot_hashes.append((str(sh), _file_sha256(shp)))
+                                            shot_paths.append(shp)
                                 sub_runs.append(
                                     {
                                         "probe": (last_insp or {}).get("probe"),
                                         "arena_state": (last_insp or {}).get("arena_state"),
                                         "shot_hashes": shot_hashes,
+                                        "shot_paths": shot_paths,
                                         "errors": sub_pk.get("errors") or [],
                                     }
                                 )
@@ -1929,6 +2342,13 @@ async def execute_scenario(
                             hb = [h for _, h in sub_runs[1]["shot_hashes"]]
                             shots_compared = bool(ha) and len(ha) == len(hb)
                             shots_identical: bool | None = (ha == hb) if (shots_compared and not sub_errs) else None
+                            shots_render_equivalent: bool | None = True if shots_identical is True else None
+                            shot_pixel_diff: list[dict[str, Any]] | None = None
+                            if shots_identical is False:
+                                pa, pb = sub_runs[0]["shot_paths"], sub_runs[1]["shot_paths"]
+                                if len(pa) == len(ha) and len(pb) == len(hb) and all(pa) and all(pb):
+                                    shot_pixel_diff = await _replay_pixel_diffs(page, list(zip(pa, pb)))
+                                    shots_render_equivalent = _render_equivalent(shot_pixel_diff, len(ha))
                             identical: bool | None = (rc_diff == {} or rc_diff is None) if not sub_errs else None
                             events.append(
                                 {
@@ -1939,6 +2359,8 @@ async def execute_scenario(
                                     "identical": identical,
                                     "shots_compared": shots_compared,
                                     "shots_identical": shots_identical,
+                                    "shots_render_equivalent": shots_render_equivalent,
+                                    **({"shot_pixel_diff": shot_pixel_diff} if shot_pixel_diff is not None else {}),
                                     "shots_count": [len(ha), len(hb)],
                                     "diff": rc_diff,
                                     "run_a_final": a_fin,
@@ -1949,11 +2371,10 @@ async def execute_scenario(
 
                     elif op == "blur_focus":
                         held_before_blur = sorted(held)
-                        await page.evaluate("() => { window.dispatchEvent(new Event('blur')); }")
+                        switch_mode = "window" if str(st.get("mode") or "").strip().lower() == "window" else "tab"
                         frames = min(max(5, _safe_int(st.get("frames"), 20)), 180)
-                        await page.evaluate(f"window.__step({frames})")
+                        switch_rec = await _focus_switch(page, switch_mode, held_before_blur, frames)
                         frame += frames
-                        await page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
                         await page.evaluate("window.__step(5)")
                         frame += 5
                         # Clear internal held tracker WITHOUT dispatching keyup to the page,
@@ -1965,6 +2386,8 @@ async def execute_scenario(
                                 "op": "blur_focus",
                                 "label": lbl,
                                 "frames": frames,
+                                "mode": switch_mode,
+                                **{k: switch_rec[k] for k in ("trusted_blur", "trusted_focus", "away_state", "back_state", "trusted_error") if k in switch_rec},
                                 **({"held_before_blur": held_before_blur, "keyup_suppressed": True} if held_before_blur else {}),
                             }
                         )

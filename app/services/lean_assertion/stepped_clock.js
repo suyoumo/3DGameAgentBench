@@ -37,14 +37,114 @@
   _lockProp('__arena_real_now', Object.freeze(() => _realPerfNow()));
   performance.now = function () { P.perf_now_calls++; return P.virt; };
   Date.now = function () { P.date_now_calls++; return 1700000000000 + P.virt; };
+  // Event.timeStamp is wall-clock time. A game that times key holds with it (e.g. hold R 1 s =
+  // full reset) would read host slowness between keydown and keyup as a long press. Give each
+  // event the virtual time of its first read; the host dispatches input between steps, so that is
+  // the virtual time of the dispatch.
+  try {
+    const tsFirst = new WeakMap();
+    const tsDesc = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp');
+    Object.defineProperty(Event.prototype, 'timeStamp', {
+      configurable: true, enumerable: tsDesc ? tsDesc.enumerable : true,
+      get() { P.event_timestamp_reads++; if (!tsFirst.has(this)) tsFirst.set(this, P.virt); return tsFirst.get(this); },
+    });
+  } catch (e) { P.errors.push('event-timestamp: ' + e); }
   let rafQueue = new Map(), rafId = 0, timers = [], timerId = 0;
   window.requestAnimationFrame = cb => { rafQueue.set(++rafId, cb); return rafId; };
   window.cancelAnimationFrame = id => { rafQueue.delete(id); };
   window.setTimeout = (fn, ms = 0, ...args) => { const id = ++timerId; timers.push({id, at: P.virt + Math.max(0, +ms || 0), fn, args, every: null}); P.timers++; return id; };
   window.setInterval = (fn, ms = 0, ...args) => { const id = ++timerId; timers.push({id, at: P.virt + Math.max(0, +ms || 0), fn, args, every: Math.max(1, +ms || 1)}); P.timers++; return id; };
   window.clearTimeout = window.clearInterval = id => { timers = timers.filter(t => t.id !== id); };
+  // CSS animations, CSS transitions and element.animate() run on the document timeline, i.e. on
+  // wall-clock time, not on this virtual clock. Fast stepping advances a 16.7 ms virtual frame in
+  // roughly 1 ms of wall time (one T115 scenario: 3154 frames in 3.06 s), so a 2.4 s CSS fade-out
+  // toast was still at full opacity 360 virtual frames (6 s) later, and a 0.3 s fade-in overlay looks
+  // absent right after it was triggered. Pin every animation to virtual time: pause it when first
+  // seen, then set its currentTime from the virtual time elapsed since, and finish() it once its
+  // active interval ends so the finish / animationend / transitionend events still happen.
+  // Animations the page pauses itself through the Web Animations API (anim.pause()) stay paused.
+  const _anim = new WeakMap();
+  const _pagePaused = new WeakSet();
+  let _animInternal = false;
+  P.anim_synced = 0;
+  try {
+    const AP = window.Animation && Animation.prototype;
+    if (AP && AP.pause && AP.play) {
+      const _origPause = AP.pause, _origPlay = AP.play;
+      AP.pause = function (...a) { if (!_animInternal) _pagePaused.add(this); return _origPause.apply(this, a); };
+      AP.play = function (...a) {
+        if (!_animInternal) {
+          _pagePaused.delete(this);
+          const r = _anim.get(this);
+          if (r) { r.v0 = P.virt; r.t0 = +this.currentTime || 0; r.done = false; }
+        }
+        return _origPlay.apply(this, a);
+      };
+    }
+  } catch (e) { P.errors.push('anim-wrap: ' + e); }
+  const _syncAnimations = () => {
+    if (!document.getAnimations) return;
+    let list;
+    try { list = document.getAnimations(); } catch (e) { return; }
+    _animInternal = true;
+    try {
+      for (const a of list) {
+        try {
+          if (_pagePaused.has(a)) continue;
+          let r = _anim.get(a);
+          if (!r) {
+            if (a.playState === 'idle') continue;
+            r = {v0: P.virt, t0: +a.currentTime || 0, done: a.playState === 'finished'};
+            _anim.set(a, r);
+            P.anim_synced++;
+          }
+          if (r.done) continue;
+          if (a.playState === 'running') a.pause();
+          const rate = +a.playbackRate || 1;
+          const target = r.t0 + (P.virt - r.v0) * rate;
+          const timing = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+          const end = timing && Number.isFinite(timing.endTime) ? timing.endTime : Infinity;
+          if (rate > 0 && target >= end) { a.finish(); r.done = true; }
+          else a.currentTime = Math.max(0, target);
+        } catch (e) {}
+      }
+    } finally { _animInternal = false; }
+  };
+  // A real browser ends every rAF with a compositor present, which flushes each WebGL context.
+  // __step(n) runs n frames inside one JS task with no present in between, so ANGLE/Metal keeps
+  // every frame's per-draw buffers alive until something flushes. Measured on T069 (one scenario,
+  // 18937 frames via step_until step_size 15): the GPU process grew 166 MB -> 3.8 GB in ~6 s and
+  // died (exit_code=5); the game got "Context Lost" mid-scenario, so later screenshots showed a
+  // broken canvas, and after three GPU crashes Chromium blocked WebGL for the 127.0.0.1 host, so
+  // every later context on that pool (TRAJ-REPAIR _r2 scenarios) loaded a game with no renderer
+  // and arena_state read null throughout. Flushing each WebGL context once per virtual frame, as
+  // the present would, kept the GPU process at 235 MB with no crash, same frames and states.
+  // flush() only submits queued commands; it changes no pixels and no page-visible state.
+  const _glCtxs = [];
+  try {
+    const wrapGetContext = (proto) => {
+      if (!proto || !proto.getContext) return;
+      const _origGetContext = proto.getContext;
+      proto.getContext = function (type, ...rest) {
+        const c = _origGetContext.call(this, type, ...rest);
+        try {
+          if (c && /^(webgl2?|experimental-webgl)$/.test(String(type)) && !_glCtxs.includes(c)) _glCtxs.push(c);
+        } catch (e) {}
+        return c;
+      };
+    };
+    wrapGetContext(window.HTMLCanvasElement && HTMLCanvasElement.prototype);
+    wrapGetContext(window.OffscreenCanvas && OffscreenCanvas.prototype);
+  } catch (e) { P.errors.push('gl-wrap: ' + e); }
+  P.gl_flushes = 0;
+  const _flushGL = () => {
+    for (const g of _glCtxs) {
+      try { if (!g.isContextLost()) { g.flush(); P.gl_flushes++; } } catch (e) {}
+    }
+  };
   const _stepFn = Object.freeze((frames = 1) => {
     const out = [];
+    _syncAnimations();                 // pin animations started by input dispatched since the last step
     for (let f = 0; f < frames; f++) {
       P.virt += STEP;
       const due = timers.filter(t => t.at <= P.virt).sort((a, b) => a.at - b.at || a.id - b.id);
@@ -54,6 +154,8 @@
       }
       const cbs = [...rafQueue.values()]; rafQueue.clear();
       for (const cb of cbs) { try { cb(P.virt); } catch (e) { out.push('raf-error: ' + e); } }
+      _syncAnimations();
+      _flushGL();
       P.steps++;
     }
     return out;
