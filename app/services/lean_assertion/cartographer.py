@@ -1844,9 +1844,13 @@ async def execute_scenario(
                                   while (stepped <= maxFrames) {
                                     let S = {};
                                     try { S = JSON.parse(safeJson(window.__arena_state || {}, false) || '{}'); } catch (_) { S = {}; }
-                                    if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                    // No bridge (game code in external or module scripts): evaluate the probe in page scope, as _do_inspect does,
+                                    // so loops see the same probe the inspect ops saw instead of an empty one.
+                                    if (inspectCode) {
                                       try {
-                                        const rawP = window.__eval_bridge('(' + inspectCode + ')');
+                                        const rawP = (typeof window.__eval_bridge === 'function')
+                                          ? window.__eval_bridge('(' + inspectCode + ')')
+                                          : (new Function('return (' + inspectCode + ')'))();
                                         S.__probe = JSON.parse(safeJson(rawP, false) || '{}');
                                       } catch (_) { S.__probe = {}; }
                                     } else {
@@ -1968,8 +1972,12 @@ async def execute_scenario(
                                 ev = await page.evaluate(
                                     """([body, inspectCode, mem]) => {
                                       const S = Object.assign({}, window.__arena_state || {});
-                                      if (inspectCode && typeof window.__eval_bridge === 'function') {
-                                        try { S.__probe = window.__eval_bridge('(' + inspectCode + ')'); } catch (_) { S.__probe = {}; }
+                                      if (inspectCode) {   // no bridge: page-scope fallback, as in _do_inspect and step_until
+                                        try {
+                                          S.__probe = (typeof window.__eval_bridge === 'function')
+                                            ? window.__eval_bridge('(' + inspectCode + ')')
+                                            : (new Function('return (' + inspectCode + ')'))();
+                                        } catch (_) { S.__probe = {}; }
                                       } else {
                                         S.__probe = {};
                                       }
@@ -2181,9 +2189,11 @@ async def execute_scenario(
                                     const nums = {};
                                     const st = window.__arena_state || {};
                                     flattenNums(st, 'S', nums, 0);
-                                    if (inspectCode && typeof window.__eval_bridge === 'function') {
+                                    if (inspectCode) {   // no bridge: page-scope fallback, as in _do_inspect
                                       try {
-                                        const pr = window.__eval_bridge('(' + inspectCode + ')');
+                                        const pr = (typeof window.__eval_bridge === 'function')
+                                          ? window.__eval_bridge('(' + inspectCode + ')')
+                                          : (new Function('return (' + inspectCode + ')'))();
                                         flattenNums(pr, 'P', nums, 0);
                                       } catch (_) {}
                                     }
