@@ -38,6 +38,7 @@ LOGS_DIR = Path(os.environ.get("HARDBENCH_LOGS_DIR", str(OUT_12M / "_logs")))
 MONITOR_DIR = Path(os.environ.get("HARDBENCH_MONITOR_DIR", str(OUT_12M / "eval_monitor")))
 STATE_DIR = MONITOR_DIR / "_monitor_state"
 CONC_FILE = MONITOR_DIR / "concurrency_config.json"
+TELEMETRY_FILE = MONITOR_DIR / "live_channel_stats.json"
 V31_MANIFEST = Path(os.environ.get("HARDBENCH_V31_MANIFEST", str(OUT_12M / "hardbench_frozen_AG_V3_H4_IRT_DW2.json")))
 ENV_FILE = Path(os.environ.get("HARDBENCH_ENV_FILE", str(BASE_5M / ".channels_local.env")))
 PYTHON_BIN = os.environ.get("HARDBENCH_PYTHON_BIN", sys.executable)
@@ -81,6 +82,18 @@ def default_conc_config() -> dict[str, Any]:
         "batch_size": 4,
         "max_source_chars": 520000,
     }
+
+
+def load_live_channel_telemetry() -> dict[str, Any]:
+    """Load optional live per-key concurrency telemetry emitted by KeyPoolRouter."""
+    if TELEMETRY_FILE.is_file():
+        try:
+            d = json.loads(TELEMETRY_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {}
 
 
 def load_conc_config() -> dict[str, Any]:
@@ -527,6 +540,7 @@ def api_jobs() -> dict[str, Any]:
         "system": sys_m,
         "concurrency": cfg,
         "channel_meta": ch_meta,
+        "live_channel_telemetry": load_live_channel_telemetry(),
         "configured_api_conc": enabled_api_conc,
         "active_slots_est": active_slots_est,
         "concurrency_util_pct": util_pct,
@@ -675,8 +689,20 @@ def api_probe_channels() -> dict[str, Any]:
             continue
         url = raw.get(f"{ch}_BASE_URL", "").rstrip("/") + "/chat/completions"
         model = raw.get(f"{ch}_MODEL", "step-5")
-        body = json.dumps({"model": model, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 4}).encode()
-        req = urllib.request.Request(url, data=body, headers={"Authorization": f"Bearer {raw[f'{ch}_API_KEY']}", "Content-Type": "application/json"})
+        is_kimi = "kimi" in model.lower() or "k3" in model.lower()
+        probe_payload: dict[str, Any] = {"model": model, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 4}
+        if is_kimi:
+            probe_payload["temperature"] = 1.0
+        body = json.dumps(probe_payload).encode()
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {raw[f'{ch}_API_KEY']}",
+                "Content-Type": "application/json",
+                "User-Agent": "claude-code/1.0",
+            },
+        )
         t0 = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
@@ -690,6 +716,12 @@ def api_probe_channels() -> dict[str, Any]:
             dt = round((time.monotonic() - t0) * 1000)
             results[ch] = {"ok": False, "status": -1, "latency_ms": dt, "model": model, "base_url": raw.get(f"{ch}_BASE_URL", ""), "error": str(e)[:160]}
     return {"timestamp": time.time(), "channels": results}
+
+
+@app.get("/api/channels/telemetry")
+def api_channel_telemetry() -> dict[str, Any]:
+    """Return live per-key concurrency and failover telemetry when available."""
+    return {"timestamp": time.time(), "telemetry": load_live_channel_telemetry()}
 
 
 @app.get("/api/models/{model}/details")

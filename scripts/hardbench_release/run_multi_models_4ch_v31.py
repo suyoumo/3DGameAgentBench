@@ -87,14 +87,22 @@ def preflight_filter_channels(
         if not base_url or not api_key:
             print(f"[PREFLIGHT] DROP {ch}: missing BASE_URL or API_KEY", flush=True)
             continue
+        is_kimi = "kimi" in model.lower() or "k3" in model.lower()
+        req_payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": "ok"}],
+            "max_tokens": 4,
+        }
+        if is_kimi:
+            req_payload["temperature"] = 1.0
         req = urllib.request.Request(
             base_url + "/chat/completions",
-            data=json.dumps({
-                "model": model,
-                "messages": [{"role": "user", "content": "ok"}],
-                "max_tokens": 4,
-            }).encode("utf-8"),
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            data=json.dumps(req_payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "claude-code/1.0",
+            },
         )
         t0 = time.monotonic()
         try:
@@ -104,7 +112,9 @@ def preflight_filter_channels(
                 healthy.append(cfg)
         except urllib.error.HTTPError as exc:
             err_txt = exc.read().decode("utf-8", errors="replace")[:120]
-            if exc.code in (401, 402, 403, 404):
+            low_err = err_txt.lower()
+            is_quota = any(p in low_err for p in ("usage limit", "5-hour", "insufficient_quota", "exceeded_current_quota"))
+            if exc.code in (400, 401, 402, 403, 404) or is_quota:
                 print(f"[PREFLIGHT] DROP {ch} (HTTP {exc.code}): {err_txt}", flush=True)
             else:
                 print(f"[PREFLIGHT] WARN {ch} (HTTP {exc.code}, keeping): {err_txt}", flush=True)
@@ -592,6 +602,179 @@ async def run_stage2_multi(
     )
 
 
+import inspect
+import key_pool_router as kpr  # noqa: E402
+
+
+async def run_overlapped_pipeline(
+    models: list[str],
+    by_mt: dict[tuple[str, str], list[dict[str, Any]]],
+    env: dict[str, str],
+    *,
+    task_concurrency: int = 16,
+    max_chromium: int = MAX_GLOBAL_CHROMIUM,
+    s2_concurrency: int = 12,
+    batch_size: int = 4,
+    max_source_chars: int = 520000,
+    telemetry_file: Path | None = None,
+    skip_stage2: bool = False,
+) -> None:
+    """Opt-in overlapped Stage 1 + Stage 2 pipeline backed by KeyPoolRouter.
+
+    Keeps official final-round effort defaults (max/xhigh) while overlapping
+    Stage 1 LLM planning/judging, bounded Chromium execution, and background
+    Stage 2 unlocking as each Stage 1 task completes.
+    """
+    ch_ids = kpr.discover_channels(env)
+    init_states = kpr.preflight_probe_channels(env, ch_ids)
+    router = kpr.KeyPoolRouter(env, ch_ids, init_states, telemetry_file=telemetry_file)
+    call_llm = router.make_callable()
+    supports_bsem = "browser_sem" in inspect.signature(run_task_cartographer).parameters
+
+    t0 = time.monotonic()
+    pending_s1: list[tuple[str, str]] = []
+    done_s1_existing: list[tuple[str, str]] = []
+    for (m, tid) in sorted(by_mt):
+        tdir = OUT_12M / m / "stage1_route_a_v5" / m / tid
+        if (tdir / "summary.json").is_file() and len(_find_poisoned_scenarios(tdir)) == 0:
+            done_s1_existing.append((m, tid))
+        else:
+            pending_s1.append((m, tid))
+    pending_s1.sort(key=lambda mt: (-len(by_mt[mt]), mt[0], mt[1]))
+
+    s1_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+    for mt in pending_s1:
+        s1_queue.put_nowait(mt)
+
+    s2_queue: asyncio.Queue[tuple[str, str, list[dict[str, Any]]] | None] = asyncio.Queue()
+    s2_enqueued = 0
+    s2_done = 0
+    s2_totals: Counter[str] = Counter()
+
+    def _enqueue_s2(m: str, tid: str) -> int:
+        nonlocal s2_enqueued
+        if skip_stage2:
+            return 0
+        s1_dir = OUT_12M / m / "stage1_route_a_v5"
+        s2_dir = OUT_12M / m / "stage2_hybrid_v2"
+        s1_dec = load_decided_stage1(s1_dir, m)
+        todo: list[dict[str, Any]] = []
+        for it in by_mt.get((m, tid), []):
+            aid = it["atom_id"]
+            if (tid, aid) in s1_dec:
+                continue
+            rf = s2_dir / m / tid / _safe(aid) / "result.json"
+            if rf.is_file():
+                continue
+            todo.append(it)
+        if not todo:
+            return 0
+        added = 0
+        for i in range(0, len(todo), batch_size):
+            s2_queue.put_nowait((m, tid, todo[i : i + batch_size]))
+            s2_enqueued += 1
+            added += 1
+        router.s2_total_batches = s2_enqueued
+        return added
+
+    for (m, tid) in done_s1_existing:
+        _enqueue_s2(m, tid)
+
+    router.phase = "stage1"
+    router.total = len(pending_s1)
+    router.flush(force=True)
+
+    browser_sem = asyncio.Semaphore(max(1, int(max_chromium)))
+    done_tasks = 0
+
+    async def _s2_worker(slot_id: int) -> None:
+        nonlocal s2_done
+        while True:
+            item = await s2_queue.get()
+            if item is None:
+                s2_queue.task_done()
+                return
+            m, tid, batch = item
+            hp = Path((batch[0].get("models") or {}).get(m) or "")
+            ra_roots = [OUT_12M / m / "stage1_route_a_v5"]
+            s2_dir = OUT_12M / m / "stage2_hybrid_v2"
+            s2_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                res = await s2v31.judge_smart_batch(
+                    m,
+                    tid,
+                    batch,
+                    hp,
+                    ra_roots,
+                    s2_dir,
+                    call_llm,
+                    judge_effort="xhigh",
+                    max_source_chars=max_source_chars,
+                )
+                for st in res.values():
+                    s2_totals[st] += 1
+            except Exception as exc:
+                print(f"[STAGE2-OVERLAP #{slot_id}] ERR {m}/{tid}: {exc}", flush=True)
+            finally:
+                s2_done += 1
+                router.s2_done_batches = s2_done
+                router.flush()
+                s2_queue.task_done()
+
+    async def _s1_worker(slot_id: int) -> None:
+        nonlocal done_tasks
+        while True:
+            try:
+                m, tid = s1_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            atoms = by_mt[(m, tid)]
+            s1_dir = OUT_12M / m / "stage1_route_a_v5"
+            s1_dir.mkdir(parents=True, exist_ok=True)
+            extra_kw: dict[str, Any] = {"browser_sem": browser_sem} if supports_bsem else {}
+            try:
+                await run_task_cartographer(
+                    m,
+                    tid,
+                    atoms,
+                    s1_dir,
+                    call_llm,
+                    step1_effort="max",
+                    cartographer_effort="xhigh",
+                    repair_effort="max",
+                    judge_effort="xhigh",
+                    scenario_concurrency=1,
+                    force=False,
+                    original_total_atoms=len(atoms),
+                    **extra_kw,
+                )
+                _enqueue_s2(m, tid)
+            except Exception as exc:
+                print(f"[STAGE1-OVERLAP #{slot_id}] ERR {m}/{tid}: {exc}", flush=True)
+            finally:
+                done_tasks += 1
+                router.done = done_tasks
+                router.flush()
+                s1_queue.task_done()
+
+    s2_tasks = [] if skip_stage2 else [asyncio.create_task(_s2_worker(i + 1)) for i in range(max(1, s2_concurrency))]
+    if pending_s1:
+        await asyncio.gather(*(_s1_worker(i + 1) for i in range(max(1, task_concurrency))))
+    if not skip_stage2:
+        router.phase = "stage2"
+        router.flush(force=True)
+        for _ in s2_tasks:
+            s2_queue.put_nowait(None)
+        await asyncio.gather(*s2_tasks)
+    router.phase = "completed"
+    router.flush(force=True)
+    print(
+        f"[OVERLAP COMPLETE] wall={time.monotonic()-t0:.1f}s s1={done_tasks}/{len(pending_s1)} "
+        f"s2={s2_done}/{s2_enqueued} s2_totals={dict(s2_totals)}",
+        flush=True,
+    )
+
+
 async def main_async(args: argparse.Namespace) -> int:
     t_all = time.monotonic()
     env = load_env(ENV_FILE)
@@ -647,19 +830,32 @@ async def main_async(args: argparse.Namespace) -> int:
         ("CH3", 15, 0.0, 8),
     ]
 
-    if not args.stage2_only:
-        await run_stage1_multi(by_mt, env, s1_cfgs)
-
-    if not args.stage1_only:
-        await run_stage2_multi(
+    if getattr(args, "overlap_pipeline", False) and not args.stage2_only:
+        telem_path = Path(args.telemetry_file) if getattr(args, "telemetry_file", "") else (OUT_12M / "eval_monitor" / "live_channel_stats.json")
+        await run_overlapped_pipeline(
             models,
             by_mt,
-            entries_by_model,
             env,
-            s2_cfgs,
-            batch_size=4,
-            max_source_chars=520000,
+            task_concurrency=int(getattr(args, "task_concurrency", 16)),
+            max_chromium=int(getattr(args, "max_chromium", MAX_GLOBAL_CHROMIUM)),
+            s2_concurrency=int(getattr(args, "s2_concurrency", 12)),
+            telemetry_file=telem_path,
+            skip_stage2=bool(args.stage1_only),
         )
+    else:
+        if not args.stage2_only:
+            await run_stage1_multi(by_mt, env, s1_cfgs, max_chromium=int(getattr(args, "max_chromium", MAX_GLOBAL_CHROMIUM)))
+
+        if not args.stage1_only:
+            await run_stage2_multi(
+                models,
+                by_mt,
+                entries_by_model,
+                env,
+                s2_cfgs,
+                batch_size=4,
+                max_source_chars=520000,
+            )
 
     print(f"=== ALL DONE for {models} in {time.monotonic()-t_all:.1f}s ===", flush=True)
     return 0
@@ -670,6 +866,11 @@ def main() -> int:
     ap.add_argument("--models", required=True, help="Comma-separated model names, e.g. mimov2.6,longcat")
     ap.add_argument("--stage1-only", action="store_true")
     ap.add_argument("--stage2-only", action="store_true")
+    ap.add_argument("--overlap-pipeline", action="store_true", help="Opt-in KeyPoolRouter + overlapped S1/S2 pipeline")
+    ap.add_argument("--task-concurrency", type=int, default=16)
+    ap.add_argument("--max-chromium", type=int, default=MAX_GLOBAL_CHROMIUM)
+    ap.add_argument("--s2-concurrency", type=int, default=12)
+    ap.add_argument("--telemetry-file", default="")
     return asyncio.run(main_async(ap.parse_args()))
 
 
