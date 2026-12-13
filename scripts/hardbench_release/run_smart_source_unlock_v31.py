@@ -362,7 +362,7 @@ def load_runtime_context_clean(
             pk_aids = set(pk.get("atom_ids") or [])
             if want_aids & pk_aids:
                 tier1.append((tag, p, pk))
-            elif any(pid and any(pid in a for a in pk_aids) for pid in want_pids):
+            elif any(pid and any(f".{pid}." in a for a in pk_aids) for pid in want_pids):
                 tier2.append((tag, p, pk))
             else:
                 tier3.append((tag, p, pk))

@@ -97,9 +97,11 @@ def _call_openai_json_once_sync(
         b64 = base64.b64encode(raw).decode("ascii")
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
 
+    is_kimi = "kimi" in model.lower() or "k3" in model.lower()
+    eff_temp = 1.0 if is_kimi else temperature
     payload = {
         "model": model,
-        "temperature": temperature,
+        "temperature": eff_temp,
         "max_tokens": max_tokens,
         "reasoning_effort": effort,
         "response_format": {"type": "json_object"},
@@ -112,7 +114,11 @@ def _call_openai_json_once_sync(
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/chat/completions",
         data=body,
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "claude-code/1.0",
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -235,36 +241,72 @@ def make_openai_llm_caller(
     return _call
 
 
-def _prepare_clean_source(entry_path: Path, max_chars: int = 45000) -> str:
-    """Extract a compact, high-signal JS blueprint from index.html (~40-45KB):
+_VENDOR_JS_PAT = re.compile(
+    r"(^|/)(three(\.min|\.module)?\.js|orbitcontrols|cannon|ammo|rapier|pixi|babylon|lodash|jquery|"
+    r"vendor|libs?|node_modules|_shared|assets)(/|\.|$)",
+    re.I,
+)
+
+
+def _prepare_clean_source(entry_path: Path, max_chars: int = 55000) -> str:
+    """Extract a compact, high-signal JS blueprint from index.html plus local non-vendor .js files:
     strips CSS, base64, and pure 3D mesh/geometry builder boilerplate while keeping
     constants, state, controls, physics, collision, scoring, HUD, and arena_state."""
-    raw = entry_path.read_text(encoding="utf-8", errors="ignore")
-    cleaned = re.sub(r"data:[a-zA-Z0-9+/=;,.-]{120,}", "data:<B64>", raw)
-    cleaned = re.sub(r"['\"][A-Za-z0-9+/=]{300,}['\"]", '"<BLOB>"', cleaned)
-    cleaned = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", "", cleaned, flags=re.I)
-    lines = cleaned.splitlines()
-    numbered = [f"{i+1}: {ln.rstrip()}" for i, ln in enumerate(lines) if ln.strip()]
-    joined = "\n".join(numbered)
+    raw_html = entry_path.read_text(encoding="utf-8", errors="ignore")
+    gdir = entry_path.parent
+    files: list[tuple[str, str]] = [(entry_path.name, raw_html)]
+    seen: set[Path] = {entry_path.resolve()}
+    for src in re.findall(r'<script[^>]+src=["\']([^"\']+)["\']', raw_html, re.I):
+        if src.startswith(("http://", "https://", "//", "data:")):
+            continue
+        cand = (gdir / src.split("?")[0]).resolve()
+        if cand.is_file() and cand.suffix.lower() in {".js", ".mjs"} and cand not in seen:
+            rel = cand.relative_to(gdir.resolve()).as_posix() if gdir.resolve() in cand.parents else cand.name
+            if not _VENDOR_JS_PAT.search(rel) and cand.stat().st_size <= 800_000:
+                seen.add(cand)
+                files.append((rel, cand.read_text(encoding="utf-8", errors="ignore")))
+    if len(files) == 1 and len(raw_html) < 4000:
+        for cand in sorted(gdir.rglob("*.js")):
+            rc = cand.resolve()
+            if rc in seen or not rc.is_file():
+                continue
+            rel = cand.relative_to(gdir).as_posix()
+            if _VENDOR_JS_PAT.search(rel) or rc.stat().st_size > 800_000:
+                continue
+            seen.add(rc)
+            files.append((rel, rc.read_text(encoding="utf-8", errors="ignore")))
+
+    all_numbered: list[str] = []
+    for fname, raw in files:
+        cleaned = re.sub(r"data:[a-zA-Z0-9+/=;,.-]{120,}", "data:<B64>", raw)
+        cleaned = re.sub(r"['\"][A-Za-z0-9+/=]{300,}['\"]", '"<BLOB>"', cleaned)
+        cleaned = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", "", cleaned, flags=re.I)
+        if len(files) > 1:
+            all_numbered.append(f"=== FILE: {fname} ===")
+        for i, ln in enumerate(cleaned.splitlines()):
+            if ln.strip():
+                all_numbered.append(f"{i+1}: {ln.rstrip()}")
+
+    joined = "\n".join(all_numbered)
     if len(joined) <= max_chars:
         return joined
     keep_re = re.compile(
-        r"(__arena_state|addEventListener|keydown|keyup|pointerlock|mouse|click|function\s+|const\s+[A-Z0-9_]+\s*=|"
+        r"(^=== FILE:|__arena_state|addEventListener|keydown|keyup|pointerlock|mouse|click|function\s+|const\s+[A-Z0-9_]+\s*=|"
         r"\b(state|phase|mode|score|loot|player|guard|camera|exit|alarm|speed|weight|stamina|hp|health|wave|night|day|round|"
         r"level|stage|timer|clock|reset|start|end|win|lose|over|pause|replay|hud|overlay|btn|button|prompt|audio|oscillator|"
         r"collide|collision|radius|dist|hypot|grab|pickup|interact|shoot|fire|jump|dash|sail|wind|rally|serve|goal)\b)",
         re.I,
     )
     keep_idx: set[int] = set()
-    for i, ln in enumerate(lines):
+    for i, ln in enumerate(all_numbered):
         if keep_re.search(ln):
-            for j in range(max(0, i - 1), min(len(lines), i + 2)):
+            for j in range(max(0, i - 1), min(len(all_numbered), i + 2)):
                 keep_idx.add(j)
-    for j in range(min(80, len(lines))):
+    for j in range(min(80, len(all_numbered))):
         keep_idx.add(j)
-    for j in range(max(0, len(lines) - 120), len(lines)):
+    for j in range(max(0, len(all_numbered) - 120), len(all_numbered)):
         keep_idx.add(j)
-    filtered = [f"{i+1}: {lines[i].rstrip()[:220]}" for i in sorted(keep_idx) if lines[i].strip()]
+    filtered = [all_numbered[i][:220] for i in sorted(keep_idx)]
     out = "\n".join(filtered)
     if len(out) <= max_chars:
         return out
@@ -2132,7 +2174,7 @@ async def judge_scenario_atoms(
                     judge_effort,
                     420,
                     24576,
-                    False,
+                    True,
                 )
                 raw = parsed.get("results") if isinstance(parsed, dict) else {}
                 if not isinstance(raw, dict):
@@ -2421,6 +2463,9 @@ def merge_scenario_verdicts(per_sc_verdicts: list[dict[str, dict[str, Any]]]) ->
     return merged
 
 
+_STEP1_CACHE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
 async def run_task_cartographer(
     model_name: str,
     tid: str,
@@ -2436,6 +2481,10 @@ async def run_task_cartographer(
     force: bool = False,
     original_total_atoms: int | None = None,
     skipped_legacy_pass_ids: list[str] | None = None,
+    browser_sem: asyncio.Semaphore | None = None,
+    step1_cache_dir: Path | None = None,
+    max_traj_repairs: int = 12,
+    max_ev_repairs: int = 3,
 ) -> dict[str, Any]:
     """Run full 3-stage Route A evaluation for one `(model_name, tid)`."""
     t0 = time.monotonic()
@@ -2482,40 +2531,96 @@ async def run_task_cartographer(
             plan = cand_plan
             print(f"[CARTOGRAPHER {model_name} {tid}] Loaded cached plan ({len(plan.get('scenarios') or [])} scenarios)", flush=True)
     if plan is None:
-        print(f"[CARTOGRAPHER {model_name} {tid}] Step 1/2: Reverse-engineering inspect_js from {len(clean_src)} chars...", flush=True)
-        bp, bp_usage = await call_llm(
-            INSPECT_SYSTEM,
-            f"Task: {tid} ({atoms[0].get('title', '')})\n\n=== GAME SOURCE ({entry_path.name}) ===\n{clean_src}",
-            None,
-            step1_effort,
-            420,
-            24576,
-            True,
-        )
+        bp: dict[str, Any] | None = None
+        bp_usage: dict[str, Any] = {}
+        cache_hit = False
+        if step1_cache_dir is not None and not force:
+            step1_cache_dir.mkdir(parents=True, exist_ok=True)
+            s1_cache_file = step1_cache_dir / f"{source_sha256}.json"
+            s1_lock = _STEP1_CACHE_LOCKS.setdefault(source_sha256, asyncio.Lock())
+            async with s1_lock:
+                if s1_cache_file.is_file():
+                    try:
+                        cached_bp = json.loads(s1_cache_file.read_text(encoding="utf-8"))
+                        if isinstance(cached_bp, dict) and cached_bp.get("readonly_inspect_js"):
+                            bp = cached_bp
+                            cache_hit = True
+                            print(f"[CARTOGRAPHER {model_name} {tid}] Step 1/2 cache HIT ({source_sha256[:10]})", flush=True)
+                    except Exception:
+                        bp = None
+                if bp is None:
+                    print(f"[CARTOGRAPHER {model_name} {tid}] Step 1/2: Reverse-engineering inspect_js from {len(clean_src)} chars...", flush=True)
+                    bp, bp_usage = await call_llm(
+                        INSPECT_SYSTEM,
+                        f"Task: {tid} ({atoms[0].get('title', '')})\n\n=== GAME SOURCE ({entry_path.name}) ===\n{clean_src}",
+                        None,
+                        step1_effort,
+                        420,
+                        24576,
+                        True,
+                    )
+                    r_ins_tmp = str(bp.get("readonly_inspect_js") or "").strip()
+                    r_err_tmp = _check_probe_js_readonly(r_ins_tmp) if r_ins_tmp else "empty"
+                    if r_err_tmp is not None:
+                        print(f"[CARTOGRAPHER {model_name} {tid}] Step 1 inspect_js rejected ({r_err_tmp}); auto-fixing...", flush=True)
+                        fix_bp, _ = await call_llm(
+                            "Rewrite `readonly_inspect_js` so it is 100% read-only with NO mutating `=` assignments. Return JSON `{\"readonly_inspect_js\": \"...\"}` only.",
+                            f"Rejected error: {r_err_tmp}\nOriginal:\n{r_ins_tmp}",
+                            None,
+                            step1_effort,
+                            180,
+                            16384,
+                            True,
+                        )
+                        cand = str(fix_bp.get("readonly_inspect_js") or "").strip()
+                        if cand and _check_probe_js_readonly(cand) is None:
+                            bp = {**bp, "readonly_inspect_js": cand}
+                    try:
+                        _atomic_write_json(s1_cache_file, {
+                            "source_sha256": source_sha256,
+                            "game_summary": str(bp.get("game_summary") or ""),
+                            "control_paradigm": str(bp.get("control_paradigm") or "other"),
+                            "boot_steps": _sanitize_scenario_steps(bp.get("boot_steps") or []),
+                            "readonly_inspect_js": str(bp.get("readonly_inspect_js") or "").strip(),
+                        })
+                    except Exception:
+                        pass
+        if bp is None:
+            print(f"[CARTOGRAPHER {model_name} {tid}] Step 1/2: Reverse-engineering inspect_js from {len(clean_src)} chars...", flush=True)
+            bp, bp_usage = await call_llm(
+                INSPECT_SYSTEM,
+                f"Task: {tid} ({atoms[0].get('title', '')})\n\n=== GAME SOURCE ({entry_path.name}) ===\n{clean_src}",
+                None,
+                step1_effort,
+                420,
+                24576,
+                True,
+            )
         g_summary = str(bp.get("game_summary") or "")
         control_paradigm = str(bp.get("control_paradigm") or "other")
         boot_steps = _sanitize_scenario_steps(bp.get("boot_steps") or [])
         r_inspect = str(bp.get("readonly_inspect_js") or "").strip()
-        r_err = _check_probe_js_readonly(r_inspect) if r_inspect else "empty"
-        if r_err is not None:
-            print(f"[CARTOGRAPHER {model_name} {tid}] Step 1 inspect_js rejected ({r_err}); auto-fixing...", flush=True)
-            fix_bp, _ = await call_llm(
-                "Rewrite `readonly_inspect_js` so it is 100% read-only with NO mutating `=` assignments. Return JSON `{\"readonly_inspect_js\": \"...\"}` only.",
-                f"Rejected error: {r_err}\nOriginal:\n{r_inspect}",
-                None,
-                "xhigh",
-                180,
-                16384,
-                True,
+        if not cache_hit:
+            r_err = _check_probe_js_readonly(r_inspect) if r_inspect else "empty"
+            if r_err is not None:
+                print(f"[CARTOGRAPHER {model_name} {tid}] Step 1 inspect_js rejected ({r_err}); auto-fixing...", flush=True)
+                fix_bp, _ = await call_llm(
+                    "Rewrite `readonly_inspect_js` so it is 100% read-only with NO mutating `=` assignments. Return JSON `{\"readonly_inspect_js\": \"...\"}` only.",
+                    f"Rejected error: {r_err}\nOriginal:\n{r_inspect}",
+                    None,
+                    step1_effort,
+                    180,
+                    16384,
+                    True,
+                )
+                cand = str(fix_bp.get("readonly_inspect_js") or "").strip()
+                if cand and _check_probe_js_readonly(cand) is None:
+                    r_inspect = cand
+            print(
+                f"[CARTOGRAPHER {model_name} {tid}] Step 1 done in {time.monotonic()-t0:.1f}s "
+                f"(paradigm={control_paradigm}, in={bp_usage.get('prompt_tokens')}, out={bp_usage.get('completion_tokens')})",
+                flush=True,
             )
-            cand = str(fix_bp.get("readonly_inspect_js") or "").strip()
-            if cand and _check_probe_js_readonly(cand) is None:
-                r_inspect = cand
-        print(
-            f"[CARTOGRAPHER {model_name} {tid}] Step 1 done in {time.monotonic()-t0:.1f}s "
-            f"(paradigm={control_paradigm}, in={bp_usage.get('prompt_tokens')}, out={bp_usage.get('completion_tokens')})",
-            flush=True,
-        )
 
         batches = batch_atoms_by_parent(atoms, max_batch_size=6)
 
@@ -2596,6 +2701,8 @@ async def run_task_cartographer(
     boot_steps = _sanitize_scenario_steps(plan.get("boot_steps") or [])
     scenarios = plan.get("scenarios") or []
 
+    if browser_sem is not None:
+        await browser_sem.acquire()
     pool = LeanBrowserPool(entry_path)
     sem_sc = asyncio.Semaphore(max(1, int(scenario_concurrency)))
 
@@ -2698,13 +2805,13 @@ async def run_task_cartographer(
             except Exception as exc:
                 print(f"[SELF-REPAIR-ERR {model_name} {tid}] {type(exc).__name__}: {exc}", flush=True)
 
-        # Self-repair 2: focused trajectory repair on top-12 scenarios with missed goals (including 1-atom scenarios)
+        # Self-repair 2: focused trajectory repair on top-N scenarios with missed goals
         missed_indices = [
             i for i, pk in enumerate(packs)
             if _scenario_missed_goals(pk) and len(pk.get("atom_ids") or []) >= 1
         ]
         missed_indices.sort(key=lambda i: len(packs[i].get("atom_ids") or []), reverse=True)
-        missed_indices = missed_indices[:12]
+        missed_indices = missed_indices[:max(0, int(max_traj_repairs))]
         if missed_indices:
             print(
                 f"[TRAJ-REPAIR {model_name} {tid}] Repairing {len(missed_indices)} scenarios with missed steer/step_until goals...",
@@ -2754,7 +2861,11 @@ async def run_task_cartographer(
                 # Otherwise discard non-improved _r2 instead of burning duplicate Stage 3 judge calls!
             print(f"[TRAJ-REPAIR {model_name} {tid}] Done: {improved}/{len(missed_indices)} improved", flush=True)
     finally:
-        await pool.aclose()
+        try:
+            await pool.aclose()
+        finally:
+            if browser_sem is not None:
+                browser_sem.release()
 
     print(
         f"[BROWSER DONE {model_name} {tid}] {len(packs)} scenarios executed in {time.monotonic()-t0:.1f}s "
@@ -2799,13 +2910,15 @@ async def run_task_cartographer(
             (orig_sc, pk, pk_aids) for orig_sc, pk, pk_aids, _ in ev_by_base.values()
         ]
         ev_candidates.sort(key=lambda x: len(x[2]), reverse=True)
-        ev_candidates = ev_candidates[:3]
+        ev_candidates = ev_candidates[:max(0, int(max_ev_repairs))]
         if ev_candidates:
             print(
                 f"[EV-REPAIR {model_name} {tid}] Re-capturing missing evidence for {len(ev_target_aids)} pv=True/ec=False atom(s) "
                 f"across {len(ev_candidates)} scenario(s)...",
                 flush=True,
             )
+            if browser_sem is not None:
+                await browser_sem.acquire()
             ev_pool = LeanBrowserPool(entry_path)
             ev_sem = asyncio.Semaphore(max(1, int(scenario_concurrency)))
 
@@ -2855,7 +2968,11 @@ async def run_task_cartographer(
             try:
                 ev_verdicts = list(await asyncio.gather(*(_run_ev_repair(sc, pk, aids) for sc, pk, aids in ev_candidates)))
             finally:
-                await ev_pool.aclose()
+                try:
+                    await ev_pool.aclose()
+                finally:
+                    if browser_sem is not None:
+                        browser_sem.release()
             ev_resolved = sum(1 for vm in ev_verdicts for v in vm.values() if v.get("status") in {"PASS", "FAIL"})
             if any(ev_verdicts):
                 merged = merge_scenario_verdicts(per_sc_verdicts + [vm for vm in ev_verdicts if vm])
