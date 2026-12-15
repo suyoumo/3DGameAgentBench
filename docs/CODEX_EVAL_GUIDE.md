@@ -421,7 +421,7 @@ tail -f "$HOME/codex-eval/out/$MODEL.run.log"        # 实时看日志，按 Ctr
 |---|---|
 | `SUMMARY.md` | 一页总结：完成题数、PASS/FAIL/UNKNOWN 总数、判出率、**IRT-DW2 主分**、每题明细 |
 | `summary.json` | 同样的内容，机器可读 |
-| `verdicts.json` | 580 个评分点各自的最终结果 |
+| `verdicts.json` | 580 个评分点各自的最终结果（按题号分组：有几个评分点编号在不同题里重复，例如 `H01.A1`） |
 | `jobs/<题号>/` | 每题的原始记录：`run.log`、截图、每次 Codex 调用的请求和回答、`DONE.json` |
 | `_old_attempts/` | 中断或失败后被重跑的旧记录（保留备查，不要删） |
 

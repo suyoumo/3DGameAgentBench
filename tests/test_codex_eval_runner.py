@@ -211,3 +211,23 @@ def test_env_differences_reports_version_missing_and_extra_packages():
     assert diffs == ["playwright 1.61.0 (locked 1.65.2)", "pyyaml missing (locked 6.0.3)",
                      "pillow 12.0.0 is installed but not in the locked list"]
     assert rce._norm("Typing_Extensions") == "typing-extensions"
+
+
+def test_summary_keeps_atoms_apart_when_two_tasks_share_an_atom_id(tmp_path):
+    # The real manifest has 6 atom_ids (H01.A1 ...) that occur in several tasks.
+    rows = [{"task_id": t, "atom_id": "H01.A1", "final_round": 3, "frozen_irt_beta": b, "frozen_scheme_weight": w,
+             "irt_calibration_reg": 0.5} for t, b, w in (("T086", 0.2, 1.0), ("T122", -0.4, 2.0))]
+    man = tmp_path / "manifest.json"
+    man.write_text(json.dumps(rows))
+    out = tmp_path / "out"
+    for task, status in (("T086", "PASS"), ("T122", "FAIL")):
+        job = out / "m1" / "jobs" / task
+        write_result(job / "m1" / "stage1_route_a_v5" / "m1" / task / "atoms" / "a", task, "H01.A1", status)
+        (job / "DONE.json").write_text("{}")
+    assert rce.cmd_summary(SimpleNamespace(model="m1", out=str(out), manifest=str(man), judge="j")) == 0
+    s = json.loads((out / "m1" / "summary.json").read_text())
+    assert (s["atoms"], s["PASS"], s["FAIL"]) == (2, 1, 1)
+    from score_model_irt_dw2 import score_from_frozen
+    assert s["irt_dw2_pct"] == round(score_from_frozen(rows, ["PASS", "FAIL"])["irt_dw2_pct"], 2)
+    v = json.loads((out / "m1" / "verdicts.json").read_text())
+    assert v == {"T086": {"H01.A1": "PASS"}, "T122": {"H01.A1": "FAIL"}}

@@ -656,24 +656,26 @@ def cmd_summary(args) -> int:
     from score_model_irt_dw2 import score_from_frozen
     rows = load_manifest(Path(args.manifest))
     mdir = model_dir(args)
-    verdicts, per_task, missing, calls, call_errors = {}, {}, [], 0, {}
+    # task -> atom_id -> verdict. Keyed by task: some atom_ids (e.g. H01.A1) occur in several tasks.
+    verdicts: dict[str, dict[str, str]] = {}
+    per_task, missing, calls, call_errors = {}, [], 0, {}
     for task in manifest_tasks(rows):
         job = mdir / "jobs" / task
         task_rows = [r for r in rows if r["task_id"] == task]
         if job_state(job) != "done":
             missing.append(task)
-            verdicts.update({r["atom_id"]: "SKIP_MISSING_TASK" for r in task_rows})
+            verdicts[task] = {r["atom_id"]: "SKIP_MISSING_TASK" for r in task_rows}
             continue
         v = job_verdicts(job, args.model, task, task_rows)
-        verdicts.update(v)
+        verdicts[task] = v
         per_task[task] = count(v)
         job_calls = codex_calls(job)
         calls += job_calls["codex_calls"]
         if job_calls["codex_prompts_unanswered"]:
             call_errors[task] = job_calls["codex_prompts_unanswered"]
-    ordered = [verdicts[r["atom_id"]] for r in rows]
+    ordered = [verdicts[r["task_id"]][r["atom_id"]] for r in rows]
     score = score_from_frozen(rows, ordered, reg=float(rows[0].get("irt_calibration_reg", 0.5)))
-    c = count({k: v for k, v in verdicts.items() if v != "SKIP_MISSING_TASK"})
+    c = count({(t, a): v for t, tv in verdicts.items() for a, v in tv.items() if v != "SKIP_MISSING_TASK"})
     n = sum(c.values())
     summary = {"model": args.model, "judge": f"codex-cli/{args.judge}", "evaluator_expected": EXPECTED_EVALUATOR,
                "tasks_done": len(per_task), "tasks_missing": missing, "atoms": n, **c,
