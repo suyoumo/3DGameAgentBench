@@ -160,6 +160,32 @@ def test_planner_script_errors_do_not_poison_a_shotless_scenario(tmp_path: Path)
     assert bad == ["click_timeout", "wall_cap"]
 
 
+def test_repaired_scenarios_without_screenshot_steps_are_not_poisoned(tmp_path: Path) -> None:
+    # TRAJ-REPAIR (`_r2`) and EV-REPAIR (`_evrep`) scenarios are not in cartographer_plan.json; their
+    # recorded steps decide whether 0 shots was the plan or a failure.
+    tdir = tmp_path / "T089"
+    tdir.mkdir()
+    plan = {"scenarios": [{"id": "B4_S_retry", "steps": [{"op": "inspect"}, {"op": "keys"}]},
+                          {"id": "B1_S_hud", "steps": [{"op": "screenshot"}]}]}
+    (tdir / "cartographer_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    packs = {
+        "B4_S_retry": {"events": [{"op": "inspect"}, {"op": "keys"}], "shots": [], "errors": []},
+        "B4_S_retry_r2": {"events": [{"op": "inspect"}, {"op": "step_until"}, {"op": "keys"}], "shots": [],
+                          "errors": ["step_until(wait) rejected: step_until expr cannot reference 'prototype' (use only read-only S)"]},
+        "B1_S_hud_evrep": {"events": [{"op": "inspect"}, {"op": "screenshot", "label": "hud"}], "shots": [], "errors": []},
+        "B2_S_crash_r2": {"events": [], "shots": [], "errors": []},
+        "B3_S_skip_r2": {"events": [{"op": "screenshot_skipped"}], "shots": [], "errors": []},
+    }
+    for sid, pack in packs.items():
+        (tdir / "scenarios" / sid).mkdir(parents=True)
+        (tdir / "scenarios" / sid / "evidence_pack.json").write_text(
+            json.dumps({"scenario_id": sid, **pack}), encoding="utf-8")
+
+    assert R.shotless_by_design(tdir) == {"B4_S_retry", "B4_S_retry_r2"}
+    bad = sorted(p.name for p in R._find_poisoned_scenarios(tdir))
+    assert bad == ["B1_S_hud_evrep", "B2_S_crash_r2", "B3_S_skip_r2"]
+
+
 def test_managed_heal_skips_scenarios_planned_without_screenshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out_12m = tmp_path / "out"
     t_s1 = out_12m / "m" / "stage1_route_a_v5" / "m" / "T111"

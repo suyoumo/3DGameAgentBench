@@ -379,29 +379,146 @@ def load_runtime_context_clean(
         per_sc_chars = 3000
         per_sc_shots = 2
 
-    chunks: list[str] = []
-    shot_records: list[dict[str, Any]] = []
-    for tag, p, pk in chosen:
-        tl = format_scenario_timeline_for_judge(pk, max_chars=per_sc_chars, max_probe_chars=2000, max_state_chars=1600)
-        chunks.append(f"--- [{tag}] Scenario {pk.get('scenario_id')} (match={match_tier}) ---\n{tl}")
-        shots_dir = p.parent / "shots"
-        if shots_dir.is_dir():
-            relocate_pack_shots(pk, shots_dir)
-            picked = select_strided_shots(pk.get("shots") or [], limit=per_sc_shots, allowed_dir=shots_dir)
-            shot_records.extend(picked)
+    chunks = [_scenario_chunk(e, match_tier, per_sc_chars) for e in chosen]
+    picked = _dedup_shots(
+        [(_scenario_key(e), s) for e in chosen for s in _pack_shots(e, per_sc_shots)], max_shots
+    )
+    if match_tier == "exact_or_parent" and _starved_atoms(batch_atoms, tier1, chosen, chunks, picked, max_chars):
+        chosen, chunks, picked = _fair_runtime_context(
+            route_a_task_dirs, batch_atoms, tier1, tier2, match_tier=match_tier, max_scenarios=max_scenarios,
+            max_chars=max_chars, max_shots=max_shots,
+        )
 
-    dedup_shots: list[dict[str, Any]] = []
-    seen_paths: set[str] = set()
-    for s in shot_records:
-        sp = str(s.get("path") or "")
-        if sp and sp not in seen_paths:
-            seen_paths.add(sp)
-            dedup_shots.append(s)
-            if len(dedup_shots) >= max_shots:
-                break
-    shot_paths = [Path(s["path"]) for s in dedup_shots]
-    shot_manifest = ", ".join(f"{s.get('file')}(f={s.get('frame')}, {s.get('label')})" for s in dedup_shots)
+    shot_paths = [Path(s["path"]) for _, s in picked]
+    shot_manifest = ", ".join(f"{s.get('file')}(f={s.get('frame')}, {s.get('label')})" for _, s in picked)
     return "\n\n".join(chunks)[:max_chars], shot_paths, shot_manifest, match_tier
+
+
+# A batch holds up to four atoms that can come from different Stage-1 scenarios. Taking the matched scenarios in
+# name order let the first one fill the whole screenshot budget and push later timelines past the character cap,
+# so an atom could be judged without any of its own evidence (T063: six race frames attached for a title-page
+# atom). When that happens the context is rebuilt so each atom's own scenario comes first.
+_FAIR_SHOTS_PER_VISUAL_SCENARIO = 3
+_FAIR_MAX_SHOTS = 12
+
+
+def _scenario_key(entry: tuple[str, Path, dict[str, Any]]) -> str:
+    tag, p, pk = entry
+    return f"{tag}:{pk.get('scenario_id') or p.parent.name}"
+
+
+def _scenario_chunk(entry: tuple[str, Path, dict[str, Any]], match_tier: str, per_sc_chars: int) -> str:
+    tag, _, pk = entry
+    tl = format_scenario_timeline_for_judge(pk, max_chars=per_sc_chars, max_probe_chars=2000, max_state_chars=1600)
+    return f"--- [{tag}] Scenario {pk.get('scenario_id')} (match={match_tier}) ---\n{tl}"
+
+
+def _pack_shots(entry: tuple[str, Path, dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    _, p, pk = entry
+    shots_dir = p.parent / "shots"
+    if not shots_dir.is_dir():
+        return []
+    relocate_pack_shots(pk, shots_dir)
+    return select_strided_shots(pk.get("shots") or [], limit=limit, allowed_dir=shots_dir)
+
+
+def _dedup_shots(records: list[tuple[str, dict[str, Any]]], cap: int) -> list[tuple[str, dict[str, Any]]]:
+    out: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for key, s in records:
+        sp = str(s.get("path") or "")
+        if sp and sp not in seen:
+            seen.add(sp)
+            out.append((key, s))
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _own_scenarios(atom_id: str, tier1: list[tuple[str, Path, dict[str, Any]]]) -> list[tuple[str, Path, dict[str, Any]]]:
+    return [e for e in tier1 if atom_id in set(e[2].get("atom_ids") or [])]
+
+
+def _starved_atoms(batch_atoms, tier1, chosen, chunks, picked, max_chars) -> list[str]:
+    """Atoms whose own Stage-1 scenario timeline is not complete in the text, or (visual atoms) none of whose own
+    screenshots are attached although their scenarios have some."""
+    complete: set[str] = set()
+    pos = 0
+    for e, ch in zip(chosen, chunks):
+        if pos + len(ch) <= max_chars:
+            complete.add(_scenario_key(e))
+        pos += len(ch) + 2
+    shot_keys = {k for k, _ in picked}
+    starved = []
+    for it in batch_atoms:
+        own = _own_scenarios(it["atom_id"], tier1)
+        if not own:
+            continue
+        if not any(_scenario_key(e) in complete for e in own):
+            starved.append(it["atom_id"])
+        elif it.get("has_visual") and any(_pack_shots(e, 1) for e in own) and not any(_scenario_key(e) in shot_keys for e in own):
+            starved.append(it["atom_id"])
+    return starved
+
+
+def _stage1_verdict_scenarios(route_a_task_dirs: list[Path], atom_id: str) -> set[str]:
+    """Scenario keys that produced the atom's own Stage-1 verdict (atoms/<atom>/result.json)."""
+    keys: set[str] = set()
+    for task_dir in route_a_task_dirs:
+        rp = task_dir / "atoms" / _safe(atom_id) / "result.json"
+        if not rp.is_file():
+            continue
+        try:
+            sid = json.loads(rp.read_text(encoding="utf-8")).get("scenario_id")
+        except Exception:
+            continue
+        if sid:
+            keys.add(f"{task_dir.parent.parent.name}:{sid}")
+    return keys
+
+
+def _fair_runtime_context(route_a_task_dirs, batch_atoms, tier1, tier2, *, match_tier, max_scenarios, max_chars, max_shots):
+    visual = [it for it in batch_atoms if it.get("has_visual")]
+    ordered_atoms = visual + [it for it in batch_atoms if not it.get("has_visual")]
+    own: dict[str, list[tuple[str, Path, dict[str, Any]]]] = {}
+    for it in ordered_atoms:
+        s1 = _stage1_verdict_scenarios(route_a_task_dirs, it["atom_id"])
+        lst = _own_scenarios(it["atom_id"], tier1)
+        # The scenario the atom's Stage-1 verdict came from first; for visual atoms, scenarios with screenshots next.
+        own[it["atom_id"]] = sorted(
+            lst, key=lambda e: (_scenario_key(e) not in s1, bool(it.get("has_visual")) and not _pack_shots(e, 1))
+        )
+
+    primaries: list[tuple[str, Path, dict[str, Any]]] = []
+    for it in visual:
+        e = next((e for e in own[it["atom_id"]] if _pack_shots(e, 1)), None)
+        if e is not None and all(_scenario_key(e) != _scenario_key(x) for x in primaries):
+            primaries.append(e)
+    order = list(primaries)
+    depth = 0
+    while any(depth < len(own[it["atom_id"]]) for it in ordered_atoms):
+        order.extend(own[it["atom_id"]][depth] for it in ordered_atoms if depth < len(own[it["atom_id"]]))
+        depth += 1
+    chosen: list[tuple[str, Path, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for e in order + tier1 + tier2:
+        if _scenario_key(e) not in seen:
+            seen.add(_scenario_key(e))
+            chosen.append(e)
+    chosen = chosen[:max_scenarios]
+
+    first_round = {_scenario_key(e) for e in primaries}
+    first_round |= {_scenario_key(own[it["atom_id"]][0]) for it in ordered_atoms if own[it["atom_id"]]}
+    per_sc_chars = min(9500, max(4000, max_chars // max(1, len(first_round)) - 200))
+    chunks = [_scenario_chunk(e, match_tier, per_sc_chars) for e in chosen]
+
+    k = len(primaries)
+    per_primary = max(_FAIR_SHOTS_PER_VISUAL_SCENARIO, max_shots // k) if k else 0
+    cap = min(_FAIR_MAX_SHOTS, max(max_shots, per_primary * k))
+    records = [(_scenario_key(e), s) for e in primaries for s in _pack_shots(e, per_primary)]
+    primary_keys = {_scenario_key(e) for e in primaries}
+    records += [(_scenario_key(e), s) for e in chosen if _scenario_key(e) not in primary_keys for s in _pack_shots(e, 6)]
+    return chosen, chunks, _dedup_shots(records, cap)
 
 
 def build_html_map(models: list[str], tasks: set[str]) -> dict[tuple[str, str], Path]:

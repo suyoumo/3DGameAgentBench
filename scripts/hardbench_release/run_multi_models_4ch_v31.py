@@ -152,18 +152,39 @@ def _takes_shots(step: Any) -> bool:
 
 
 def shotless_by_design(task_dir: Path) -> set[str]:
-    """Ids of planned scenarios (cartographer_plan.json) that contain no screenshot step."""
+    """Ids of scenarios that contain no screenshot step.
+
+    Planned scenarios are read from cartographer_plan.json. Scenarios added after planning
+    (TRAJ-REPAIR `_r2`, EV-REPAIR `_evrep`) are never written back to the plan, so they are judged by
+    the steps their evidence pack recorded: a run that never attempted a screenshot ends with 0 shots
+    every time.
+    """
     try:
         plan = json.loads((task_dir / "cartographer_plan.json").read_text(encoding="utf-8"))
     except Exception:
         return set()
     ids: set[str] = set()
+    planned: set[str] = set()
     for sc in (plan.get("scenarios") if isinstance(plan, dict) else None) or []:
+        if isinstance(sc, dict) and sc.get("id"):
+            planned.add(str(sc["id"]))
         steps = sc.get("steps") if isinstance(sc, dict) else None
         if not isinstance(steps, list) or not steps:
             continue
         if not any(_takes_shots(st) for st in steps) and sc.get("id"):
             ids.add(str(sc["id"]))
+    for ep in sorted((task_dir / "scenarios").glob("*/evidence_pack.json")):
+        try:
+            pack = json.loads(ep.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        sid = str(pack.get("scenario_id") or ep.parent.name)
+        events = pack.get("events") if isinstance(pack, dict) else None
+        if sid in planned or not isinstance(events, list) or not events:
+            continue
+        if not any(_takes_shots(ev) or str(ev.get("op") or "") == "screenshot_skipped"
+                   for ev in events if isinstance(ev, dict)):
+            ids.add(sid)
     return ids
 
 
