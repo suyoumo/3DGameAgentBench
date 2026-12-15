@@ -25,6 +25,7 @@ One-page orientation for AI coding agents working on the active HardBench / Thre
 - **`scripts/run_student_eval.py`** — Student/model evaluation runner against prepared rubric tasks.
 - **`scripts/run_final_only_shards.py`** — Final-round per-parent sharded evaluator for multi-round trajectories.
 - **`scripts/run_folder_trajectory.py`** — Folder-based trajectory evaluation runner binding artifacts to frozen evaluator identity.
+- **`scripts/hardbench_release/codex_eval/run_codex_eval.py`** — Codex-subscription judge (`gpt-6.1-terra`) for one model's 65 final-round tasks: `check` / `run` / `status` / `summary`. Step-by-step guide for operators and helper agents: `docs/CODEX_EVAL_GUIDE.md`.
 
 ## DO-NOT-SEARCH / LEGACY Zones
 
