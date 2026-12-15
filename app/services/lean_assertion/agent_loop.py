@@ -1315,9 +1315,159 @@ def _inject_closure_bridge_html(html_text: str) -> tuple[str, list[str]]:
     tail_start = max(0, end_idx - 512)
     tail = body[tail_start:end_idx]
     m_iife = re.search(r"(\}\s*\)\s*\([^)]*\)\s*;?\s*\Z|\}\s*\([^)]*\)\s*\)\s*;?\s*\Z)", tail)
-    ins_at = (s_start + tail_start + m_iife.start()) if m_iife else s_end
     bridge_stmt = "\n;try{window.__eval_bridge=function(__c){return eval(__c);};}catch(__e){}\n"
+    if not m_iife:
+        wrapped = _bridge_inside_wrapper_function(html_text, body, s_start, s_end)
+        if wrapped is not None:
+            return wrapped, transition_fns
+    ins_at = (s_start + tail_start + m_iife.start()) if m_iife else s_end
     return html_text[:ins_at] + bridge_stmt + html_text[ins_at:], transition_fns
+
+
+# A function whose body opens near the top of the script: `function boot(){`, `async function
+# launch(T){`, `window.startAlpine = function(THREE) {`, `const main = (T) => {`, or a load listener.
+_WRAPPER_HEAD_RE = re.compile(
+    r"(?:(?<![\w$.])(?:async\s+)?function\s*\*?\s*[A-Za-z_$]?[\w$]*\s*\([^()]*\)\s*\{"
+    r"|(?<![\w$.])(?:async\s+)?\([^()]*\)\s*=>\s*\{"
+    r"|(?<![\w$.])(?:async\s+)?[A-Za-z_$][\w$]*\s*=>\s*\{)"
+)
+_REGEX_PREFIX_WORDS = frozenset({"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "yield", "await"})
+_WRAPPER_MIN_SHARE = 0.6
+
+
+def _js_match_brace(src: str, open_idx: int) -> int | None:
+    """Index of the `}` that closes `src[open_idx] == '{'`, skipping strings, template literals
+    (with nested `${}`), comments and regex literals. None when the scan is unsure (unbalanced or
+    unterminated), so callers fall back to the old behaviour."""
+    n = len(src)
+    depth = 0
+    i = open_idx
+    prev = ""  # last significant char; "w" after an identifier/number
+    prev_word = ""
+    while i < n:
+        c = src[i]
+        if c in "\"'":
+            j = i + 1
+            while j < n and src[j] != c:
+                if src[j] == "\\":
+                    j += 1
+                elif src[j] == "\n":
+                    return None
+                j += 1
+            if j >= n:
+                return None
+            i, prev = j + 1, c
+            continue
+        if c == "`":
+            j = i + 1
+            while j < n and src[j] != "`":
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "$" and j + 1 < n and src[j + 1] == "{":
+                    k = _js_match_brace(src, j + 1)
+                    if k is None:
+                        return None
+                    j = k + 1
+                    continue
+                j += 1
+            if j >= n:
+                return None
+            i, prev = j + 1, "`"
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            k = src.find("\n", i)
+            if k < 0:
+                return None
+            i = k
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            k = src.find("*/", i + 2)
+            if k < 0:
+                return None
+            i = k + 2
+            continue
+        if c == "/" and (prev in ("", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^")
+                         or (prev == "w" and prev_word in _REGEX_PREFIX_WORDS)):
+            j = i + 1
+            in_class = False
+            while j < n:
+                ch = src[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == "\n":
+                    return None
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    break
+                j += 1
+            if j >= n:
+                return None
+            j += 1
+            while j < n and (src[j].isalnum() or src[j] == "_"):
+                j += 1
+            i, prev = j, "w"
+            prev_word = ""
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        if c.isalnum() or c in "_$":
+            j = i
+            while j < n and (src[j].isalnum() or src[j] in "_$"):
+                j += 1
+            prev_word = src[i:j]
+            i, prev = j, "w"
+            continue
+        if not c.isspace():
+            prev = c
+        i += 1
+    return None
+
+
+def _bridge_inside_wrapper_function(html_text: str, body: str, s_start: int, s_end: int) -> str | None:
+    """Many games keep all their code inside one function that runs once (`async function boot(){...}
+    boot()`, `function launch(T){...} launch(window.THREE)`, `.then(launch)`, `window.startX =
+    function(THREE){...}`). A bridge placed at script level cannot see that function's variables, so
+    every closure read in the probe comes back null. When the first function body (among those opening near
+    the top of the script) that spans most of it, put the bridge at the START of that body (after any directive
+    prologue such as 'use strict', which must stay first): a closure created there sees every later
+    `let`/`const` of the body once initialised plus every outer binding, and it is installed
+    synchronously when the function runs, before any `await`. A script-level bridge is kept as a
+    fallback that installs itself only if the function never ran. Returns None when no such function
+    is found, so those scripts keep the old placement."""
+    head_zone = body[: min(len(body), 3000)]
+    for m_head in list(_WRAPPER_HEAD_RE.finditer(head_zone))[:24]:
+        open_idx = m_head.end() - 1
+        close_idx = _js_match_brace(body, open_idx)
+        if close_idx is not None and (close_idx - open_idx) >= _WRAPPER_MIN_SHARE * len(body):
+            break
+    else:
+        return None
+    m_dir = re.match(r"(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*(?:(['\"])use strict\1\s*;?)?", body[open_idx + 1:])
+    in_at = s_start + open_idx + 1 + (m_dir.end() if m_dir else 0)
+    # Inside the function body every `let`/`const` of the body is in scope, including ones still in their
+    # temporal dead zone (the function is suspended at an `await` before them, e.g. an async asset loader
+    # that has not finished). `typeof x` on such a binding throws instead of returning 'undefined', which
+    # would lose the whole probe. On that error, evaluate the code once more at global scope: the same
+    # result the old script-level bridge gave (closure-only fields null, __arena_state fields intact).
+    inner = (
+        "\n;try{window.__eval_bridge=function(__c){try{return eval(__c);}catch(__e){"
+        "if(__e instanceof ReferenceError&&/before initialization/.test(String(__e.message)))return (0,eval)(__c);"
+        "throw __e;}};}catch(__e){}\n"
+    )
+    fallback = (
+        "\n;try{if(typeof window.__eval_bridge!=='function')"
+        "window.__eval_bridge=function(__c){return eval(__c);};}catch(__e){}\n"
+    )
+    return html_text[:in_at] + inner + html_text[in_at:s_end] + fallback + html_text[s_end:]
 
 
 def _extract_game_control_map(html_text: str) -> dict:
