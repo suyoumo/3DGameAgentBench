@@ -36,7 +36,12 @@ EXPECTED_EVALUATOR = "3280854f"  # evaluator_sha256 prefix every Codex result so
 DEFAULT_JUDGE = "gpt-6.1-terra"
 # hardbench_frozen_AG_V3_H4_IRT_DW2.json: the frozen 580-atom / 65-task set every score so far was computed on.
 EXPECTED_MANIFEST_SHA256 = "191a600aad7538b8cda25d0e6eaa4694f4ab4541dde5dc1cd8256224f470e0c7"
-TESTED_CODEX_VERSION = "0.177.1"  # Codex CLI version all earlier Codex results were produced with
+# Python environment of every earlier Codex result (see requirements-locked.txt next to this file). Fixed: it decides
+# what evidence the judge sees (e.g. Pillow would add screenshot pixel diffs to the Stage 1 prompt).
+LOCKED_REQUIREMENTS = Path(__file__).with_name("requirements-locked.txt")
+EXPECTED_PYTHON = "3.12.16"
+LOCAL_PACKAGES = {"threejs-arena", "arena-runtime", "arena-authoring"}  # this repo, installed as editables
+EXPECTED_CHROMIUM = "159.0.8154.6"  # what playwright 1.65.2 installs
 # Per task: one channel, 4 parallel Codex calls, one browser scenario at a time (the validated setting).
 CONCURRENCY = {
     "channels": {
@@ -201,11 +206,42 @@ def codex_quota(codex: str, timeout: float = 30) -> dict | None:
     }
 
 
-def browser_ok() -> str:
+def browser_version() -> tuple[str | None, str]:
+    """(Chromium version, "") if headless Chromium starts, else (None, last error line)."""
     code = ("from playwright.sync_api import sync_playwright\n"
-            "with sync_playwright() as p:\n    b = p.chromium.launch(); b.close()\nprint('ok')")
+            "with sync_playwright() as p:\n    b = p.chromium.launch(); print(b.version); b.close()")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
-    return "ok" if out.stdout.strip() == "ok" else (out.stderr.strip().splitlines() or ["unknown error"])[-1]
+    if out.returncode == 0 and out.stdout.strip():
+        return out.stdout.strip().splitlines()[-1], ""
+    return None, (out.stderr.strip().splitlines() or ["unknown error"])[-1]
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def locked_requirements(path: Path = LOCKED_REQUIREMENTS) -> dict[str, str]:
+    pins = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            name, _, version = line.partition("==")
+            pins[_norm(name)] = version.strip()
+    return pins
+
+
+def installed_packages() -> dict[str, str]:
+    import importlib.metadata as md
+    return {_norm(d.metadata["Name"]): d.version for d in md.distributions() if d.metadata["Name"]}
+
+
+def env_differences(installed: dict[str, str], locked: dict[str, str]) -> list[str]:
+    """Every way the Python packages differ from the locked list (this repo's own editable packages excluded)."""
+    have = {n: v for n, v in installed.items() if n not in LOCAL_PACKAGES}
+    out = [f"{n} {have[n]} (locked {locked[n]})" for n in sorted(locked) if n in have and have[n] != locked[n]]
+    out += [f"{n} missing (locked {locked[n]})" for n in sorted(locked) if n not in have]
+    out += [f"{n} {have[n]} is installed but not in the locked list" for n in sorted(have) if n not in locked]
+    return out
 
 
 def discover(runs_root: Path, model: str) -> dict[str, str]:
@@ -251,8 +287,6 @@ def cmd_check(args) -> int:
                  "subscription -- run `codex logout`, then `codex login` and choose ChatGPT (guide step 2)")
         else:
             ok(f"codex {ver} at {codex}: {text.splitlines()[0] if text else 'logged in'}")
-        if TESTED_CODEX_VERSION not in ver:
-            warn(f"codex version is {ver or 'unknown'}, earlier results used {TESTED_CODEX_VERSION} (guide step 2)")
         q = codex_quota(codex)
         if q:
             msg = (f"Codex quota: weekly used {q['used_percent']}%, resets {q['resets']}, "
@@ -261,9 +295,27 @@ def cmd_check(args) -> int:
         else:
             warn("could not read the Codex quota (the run still works; the credit guard will be off)")
 
-    b = browser_ok()
-    (ok if b == "ok" else fail)("headless Chromium starts" if b == "ok"
-                                else f"Chromium does not start: {b} (guide step 1: .venv/bin/playwright install chromium)")
+    py = ".".join(map(str, sys.version_info[:3]))
+    if sys.version_info[:2] != (3, 12):
+        fail(f"Python {py} ({sys.executable}); the evaluation needs Python 3.12 (guide step 1)")
+    elif py != EXPECTED_PYTHON:
+        warn(f"Python {py}; earlier results used {EXPECTED_PYTHON} (guide step 1)")
+    else:
+        ok(f"Python {py} ({sys.executable})")
+    diffs = env_differences(installed_packages(), locked_requirements())
+    if diffs:
+        fail(f"Python packages differ from {LOCKED_REQUIREMENTS.name} ({len(diffs)}): {'; '.join(diffs[:8])}"
+             + (" ..." if len(diffs) > 8 else "") + " -- recreate the environment exactly as in guide step 1")
+    else:
+        ok(f"Python packages identical to {LOCKED_REQUIREMENTS.name} (playwright {installed_packages().get('playwright')}, no Pillow)")
+
+    chromium, error = browser_version()
+    if chromium is None:
+        fail(f"Chromium does not start: {error} (guide step 1: install the browser with the venv's playwright)")
+    elif chromium != EXPECTED_CHROMIUM:
+        warn(f"headless Chromium {chromium} starts, but earlier results used {EXPECTED_CHROMIUM} (guide step 1)")
+    else:
+        ok(f"headless Chromium {chromium} starts")
 
     manifest = Path(args.manifest)
     if not manifest.is_file():

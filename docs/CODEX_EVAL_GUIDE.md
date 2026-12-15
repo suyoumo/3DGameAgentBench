@@ -2,7 +2,7 @@
 
 **写给谁**：第一次接触本仓库、要把某个模型的 65 道题评测一遍的同学，以及在旁边帮忙操作的 AI agent。
 
-**怎么读**：从上到下照做。每一步都写了"要敲的命令"和"做完应该看到什么"。看到的结果和文档写的不一样时，**先停下**，去「常见问题」一节查；查不到就把屏幕输出发给负责人，不要自己改代码或换办法绕过去。
+**怎么读**：从上到下照做。每一步都写了"要敲的命令"和"做完应该看到什么"。看到的结果和文档写的不一样时，**先停下**，去「常见问题」一节查；查不到就把屏幕输出发给负责人。
 
 > 如果你是帮人操作的 AI agent：开始前先读最后的「给 AI agent 的规则」。
 
@@ -14,7 +14,7 @@
 |---|---|
 | 输入 | 某个模型做出来的 65 个网页游戏（每题最后一轮的 `index.html`） |
 | 裁判 | Codex CLI 里的 `gpt-6.1-terra`。用你的 **ChatGPT 订阅额度**，**不用 API key** |
-| 过程 | 每题先在无头浏览器里真的去玩，按评分点检查（Stage 1）；Stage 1 判不出来的评分点，再让裁判读源码和截图来判（Stage 2） |
+| 过程 | 每题先在无头浏览器里真的去玩，按评分点检查（Stage 1）；Stage 1 判不出来的评分点，再让裁判读源码来判（Stage 2） |
 | 输出 | 580 个评分点各自的 PASS / FAIL / UNKNOWN，以及官方主分 **IRT-DW2** |
 | 时间 | 8 题并行，一个模型大约 1～1.5 小时 |
 | 额度 | 我们的账号上，一个模型大约用掉 **10%～14% 的 Codex 周额度**（不同套餐不一样，仅供参考） |
@@ -24,16 +24,45 @@
 
 ---
 
+## 哪些必须一样，哪些按自己情况来
+
+我们的目的是让大家的结果能和已有结果（已经跑完的 8 个模型）放在一起比。所以**会影响判分的东西必须一样**，其余的按你自己的情况来。第 4 步的 `check` 会自动核对"必须一样"的那几项，不一样就报 `FAIL`。
+
+**必须一样（check 会核对）**
+
+| 项目 | 固定成什么 | 为什么 |
+|---|---|---|
+| 评测代码 | 分支 `docs/codex-eval-tutorial`，评测器指纹 `3280854f`，不改任何文件 | 代码决定怎么测、怎么判 |
+| Python 环境 | 照第 1 步，按 `requirements-locked.txt` 装（Python 3.12.16，Playwright 1.65.2，**不装 Pillow**） | 包的版本会改变裁判看到的证据。例如装了 Pillow，裁判 prompt 里会多出截图像素差，已有的 8 个模型都没有这一项；Playwright 版本决定 Chromium 版本 |
+| 裁判 | Codex 里的 `gpt-6.1-terra`，用 ChatGPT 订阅登录 | 裁判模型决定判分；用 API key 会直接花钱 |
+| 评分清单 | `hardbench_frozen_AG_V3_H4_IRT_DW2.json`，sha256 `191a600a…` | 580 个评分点和计分权重 |
+| 游戏文件 | 负责人给的包，和登记表 `entries_lock.json` 逐字节一致 | 必须是那个模型最后一轮的产物 |
+| 每题的并发设置 | 写死在脚本里，不用管 | 会影响浏览器取证的时序 |
+
+**按你自己的情况来**
+
+| 项目 | 说明 |
+|---|---|
+| Codex CLI 的版本和安装位置 | 能登录、能跑就行。我们用的是 0.177.1，新版本也可以 |
+| 同时跑几题（`--workers`） | 默认 8。机器弱可以调小，只影响快慢 |
+| 文件夹放在哪 | 文档里用 `~/codex-eval/`，换别的位置也行，参数文件里改路径就好 |
+| Mac 还是 Linux | 都可以（Windows 没测过） |
+| 前台跑还是后台跑、要不要 `caffeinate` | 随意。只要电脑别休眠、别断网 |
+| 什么时候暂停、继续 | 随时可以，已完成的题不会重跑 |
+| 结果怎么交给负责人 | 按负责人说的方式 |
+
+---
+
 ## 开始前的清单
 
 逐项确认。每项右边的命令能正常输出，才算准备好了。
 
 | 需要 | 怎么确认 | 应该看到 |
 |---|---|---|
-| macOS 或 Linux | — | Windows 没有测试过，请换一台 Mac/Linux |
+| macOS 或 Linux | — | — |
 | git，且有本仓库的访问权限 | `git --version` | `git version 2.x` |
-| uv（Python 包管理器） | `uv --version` | `uv 0.x`。没有就按 https://docs.astral.sh/uv/ 安装 |
-| Node.js 18 或更新（装 Codex 用） | `node --version` | `v18` 或更大的数字 |
+| uv（Python 包管理器，会自动下载 Python 3.12.16） | `uv --version` | `uv 0.x`。没有就按 https://docs.astral.sh/uv/ 安装 |
+| Node.js 和 npm（装 Codex 用） | `npm --version` | 有版本号 |
 | zstd（解压 `.tar.zst` 用） | `zstd --version` | 有版本号。没有：Mac 用 `brew install zstd`，Ubuntu 用 `sudo apt install zstd` |
 | 一个能用 Codex 的 ChatGPT 账号 | 第 2 步会验证 | — |
 | 负责人发给你的 **元数据包** | 文件名 `12m_01_root_meta_and_scripts.tar.zst` | 在合作者的私有 HF 数据仓库里，向负责人要下载权限或文件 |
@@ -43,18 +72,15 @@
 
 ---
 
-## 第 1 步：拿代码、装依赖
+## 第 1 步：拿代码、装环境
+
+### 1.1 拿代码
 
 ```bash
-# 1) 拿代码（第一次）
 git clone <本仓库地址> 3DGameAgentBench      # 私有仓库，先找负责人开权限
 cd 3DGameAgentBench
+# 已经 clone 过的话，进入目录后改成：git fetch origin
 
-# 已经 clone 过的话，改成这两行：
-#   cd 3DGameAgentBench
-#   git fetch origin
-
-# 2) 切到固定的评测分支
 git checkout docs/codex-eval-tutorial
 git status
 ```
@@ -66,35 +92,45 @@ On branch docs/codex-eval-tutorial
 nothing to commit, working tree clean
 ```
 
-如果显示有 `modified:` 的文件，说明代码被改过，评测结果会和别人的不可比。请先找负责人，**不要**自己 `git checkout .` 或 `git reset`，那样可能丢掉别人的东西。
+如果显示有 `modified:` 的文件，说明代码被改过。请先找负责人，**不要**自己 `git checkout .` 或 `git reset`，那样可能丢掉别人的东西。
 
-> 为什么要用这个分支：评测代码的每一个字节都会算进一个"评测器指纹"。这个分支的指纹是 `3280854f`，和之前所有 Codex 评测结果用的是同一套代码，所以分数可以直接比较。第 4 步的 check 会自动核对指纹。
+### 1.2 装 Python 环境（装在仓库外面）
+
+> **不要用 `uv sync`**。它会按 `uv.lock` 装，装出来的包（多了 Pillow，Playwright 版本也不同）和以前所有结果用的环境不一样，判分会有差别。下面的命令会在 `~/codex-eval/venv` 建一个和以前完全相同的环境。它在仓库外面，`uv sync` 或 `uv run` 也不会改到它。
+
+在仓库根目录 `3DGameAgentBench/` 下执行：
 
 ```bash
-# 3) 装依赖（在仓库根目录 3DGameAgentBench/ 下）
-uv sync
-.venv/bin/playwright install chromium
+uv venv --python 3.12.16 "$HOME/codex-eval/venv"
+PY="$HOME/codex-eval/venv/bin/python"
+uv pip install --python "$PY" -r scripts/hardbench_release/codex_eval/requirements-locked.txt
+uv pip install --python "$PY" --no-deps -e . -e runtime_module -e authoring_module
+"$HOME/codex-eval/venv/bin/playwright" install chromium
 ```
 
-**应该看到**：`uv sync` 最后没有红色的 `error`；`playwright install` 下载完 Chromium，没有报错。
+**应该看到**：每条命令都没有红色的 `error`；最后一条下载完 Chromium。
+
+- 如果 `uv venv` 说找不到 3.12.16：先 `uv self update` 升级 uv，再试。
+- 以后如果有人运行 `uv pip check`，会提示 `threejs-arena requires pillow`。**这是故意的，不要去装 Pillow**。
+- 不要往这个环境里再装或升级任何包。第 4 步的 check 会逐个核对包的版本。
 
 ---
 
 ## 第 2 步：装 Codex CLI 并登录
 
+Codex 的版本不强求，能登录、能跑就行。
+
 ```bash
-npm install -g @openai/codex@0.177.1
+npm install -g @openai/codex
 codex --version
 ```
 
-**应该看到**：`codex-cli 0.177.1`
-
-> 之前所有结果都是用 0.177.1 跑的。用别的版本 check 会给一个 WARN，请尽量装同一个版本。
+**应该看到**：`codex-cli 0.x.x` 之类的版本号。
 
 **如果 `npm install -g` 报权限错误（EACCES）**，不要用 `sudo`，改成装到自己的目录：
 
 ```bash
-npm install --prefix "$HOME/codex-cli" @openai/codex@0.177.1
+npm install --prefix "$HOME/codex-cli" @openai/codex
 "$HOME/codex-cli/node_modules/.bin/codex" --version
 ```
 
@@ -114,16 +150,17 @@ codex login status
 
 **应该看到**：`Logged in using ChatGPT`
 
-- 如果显示的是 `Logged in using an API key`：先 `codex logout`，再重新 `codex login`。这次评测**只能用订阅额度**，用 API key 会直接花钱，而且 check 会报 FAIL。
+- 如果显示的是 `Logged in using an API key`：先 `codex logout`，再重新 `codex login`。这次评测**只用订阅额度**，用 API key 会直接花钱，而且 check 会报 FAIL。
 - 不要设置 `OPENAI_API_KEY` 环境变量。设置了也没用：脚本会主动把它去掉。
+- 你自己的 `~/.codex` 配置（模型、技能等）不会影响评测，评测时会自动忽略。
 
 ---
 
 ## 第 3 步：准备数据
 
-### 3.1 建三个文件夹
+### 3.1 建文件夹
 
-数据和输出都**放在仓库外面**，统一放到 `~/codex-eval/`：
+数据和输出都**放在仓库外面**。文档里统一放到 `~/codex-eval/`（换别的位置也行，第 4 步的参数文件里跟着改）：
 
 ```bash
 mkdir -p "$HOME/codex-eval/data" "$HOME/codex-eval/runs" "$HOME/codex-eval/out"
@@ -133,6 +170,7 @@ mkdir -p "$HOME/codex-eval/data" "$HOME/codex-eval/runs" "$HOME/codex-eval/out"
 
 ```
 ~/codex-eval/
+├── venv/                 # Python 环境（第 1 步）
 ├── data/                 # 题目评分清单 + 游戏文件登记表（见 3.2）
 │   ├── hardbench_frozen_AG_V3_H4_IRT_DW2.json
 │   └── entries_lock.json
@@ -169,7 +207,7 @@ shasum -a 256 hardbench_frozen_AG_V3_H4_IRT_DW2.json      # Linux 上用 sha256s
 ```bash
 MODEL=kimik3.1pro                                   # ← 换成负责人告诉你的模型名
 mkdir "$HOME/codex-eval/unzip_$MODEL"
-python3 -m zipfile -e "$HOME/Downloads/<游戏包>.zip" "$HOME/codex-eval/unzip_$MODEL"
+"$HOME/codex-eval/venv/bin/python" -m zipfile -e "$HOME/Downloads/<游戏包>.zip" "$HOME/codex-eval/unzip_$MODEL"
 find "$HOME/codex-eval/unzip_$MODEL" -name index.html | head -3
 ```
 
@@ -200,7 +238,7 @@ ls "$HOME/codex-eval/runs/$MODEL" | head -3           # 应该看到 T003 T008 T
 
 ```bash
 cd <你的 3DGameAgentBench 路径>
-.venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py prepare \
+"$HOME/codex-eval/venv/bin/python" scripts/hardbench_release/codex_eval/run_codex_eval.py prepare \
   --model "$MODEL" \
   --manifest "$HOME/codex-eval/data/hardbench_frozen_AG_V3_H4_IRT_DW2.json" \
   --runs-root "$HOME/codex-eval/runs" \
@@ -228,11 +266,12 @@ minimaxm31flash  opus5  opus5.5  qwen3.8-max-0902  qwen4max  step5  step5preview
 
 ## 第 4 步：写参数文件，然后检查（不花额度）
 
-把参数写进一个文件，之后每条命令都用它，避免每次手敲出错。下面命令里 `kimik3.1pro` 出现了**两次**（文件名和 `MODEL=` 那一行），**两处都换成你的模型名**，其他照抄：
+把参数写进一个文件，之后每条命令都用它，避免每次手敲出错。下面命令里 `kimik3.1pro` 出现了**两次**（文件名和 `MODEL=` 那一行），**两处都换成你的模型名**；文件夹放在别处的，也在这里改路径：
 
 ```bash
 cat > "$HOME/codex-eval/args_kimik3.1pro.sh" <<'EOF'
 MODEL=kimik3.1pro
+PY="$HOME/codex-eval/venv/bin/python"
 ARGS=(--model "$MODEL"
       --manifest "$HOME/codex-eval/data/hardbench_frozen_AG_V3_H4_IRT_DW2.json"
       --entries-lock "$HOME/codex-eval/data/entries_lock.json"
@@ -253,17 +292,19 @@ source "$HOME/codex-eval/args_kimik3.1pro.sh"
 然后运行检查：
 
 ```bash
-.venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py check "${ARGS[@]}"
+"$PY" scripts/hardbench_release/codex_eval/run_codex_eval.py check "${ARGS[@]}"
 ```
 
-**应该看到**（数字会不一样，但每行都应该是 `OK`，最后一行是 `CHECK PASSED.`）：
+**应该看到**（数字和路径会不一样，但每行都应该是 `OK`，最后一行是 `CHECK PASSED.`）：
 
 ```
 Checking model kimik3.1pro (no model calls, zero quota)
   OK    evaluator code 3280854f170a (= 3280854f, comparable with every earlier Codex result)
   OK    codex codex-cli 0.177.1 at /usr/local/bin/codex: Logged in using ChatGPT
   OK    Codex quota: weekly used 4%, resets 12-21 20:55, limit reached=None, paid credits balance=0
-  OK    headless Chromium starts
+  OK    Python 3.12.16 (/Users/you/codex-eval/venv/bin/python)
+  OK    Python packages identical to requirements-locked.txt (playwright 1.65.2, no Pillow)
+  OK    headless Chromium 159.0.8154.6 starts
   OK    manifest hardbench_frozen_AG_V3_H4_IRT_DW2.json: 580 atoms / 65 tasks, sha256 191a600aad75
   OK    all 65 game files are byte-identical to the entries lock
   OK    65/65 tasks have a game file (e.g. T021: /Users/you/codex-eval/runs/kimik3.1pro/T021/.../index.html)
@@ -272,7 +313,7 @@ CHECK PASSED.
 ```
 
 - 有 `FAIL`：按「常见问题」逐条修好，**再跑一次 check**，直到 `CHECK PASSED`。
-- 有 `WARN`：读一下内容。周额度用到 85% 以上、或者 Codex 版本不同，会出 WARN。额度不够跑完一个模型（约 10%～14%）时，先问负责人。
+- 有 `WARN`：读一下内容。周额度用到 85% 以上时会出 WARN。额度不够跑完一个模型（约 10%～14%）时，先问负责人。
 
 ---
 
@@ -281,7 +322,7 @@ CHECK PASSED.
 先用最小的一题 T051 把整条流程走通：
 
 ```bash
-.venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py run "${ARGS[@]}" --tasks T051 --workers 1
+"$PY" scripts/hardbench_release/codex_eval/run_codex_eval.py run "${ARGS[@]}" --tasks T051 --workers 1
 ```
 
 **应该看到**（会先打印一遍 check 的结果，然后）：
@@ -290,7 +331,7 @@ CHECK PASSED.
 ... kimik3.1pro: 1 tasks, 0 already done, 1 to run with 1 workers
 ... START T051
 ... credit guard on: weekly used 4%, credits 0
-... [1/1] DONE T051 in 0.8 min  PASS 1 / FAIL 0 / UNKNOWN 0
+... [1/1] DONE T051 in 0.7 min  PASS 1 / FAIL 0 / UNKNOWN 0
 ... kimik3.1pro: 1/1 done, failed [], not run []
 # kimik3.1pro -- Codex judge (gpt-6.1-terra) summary
 - tasks done: 1/65 (missing: ...)
@@ -304,27 +345,29 @@ CHECK PASSED.
 
 ## 第 6 步：正式跑全部 65 题（约 1～1.5 小时）
 
+下面两种写法任选，效果一样，都是在后台跑。
+
 **Mac**（`caffeinate -is` 防止电脑休眠。用笔记本的话**插上电源，不要合上盖子**）：
 
 ```bash
-nohup caffeinate -is .venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py run "${ARGS[@]}" \
+nohup caffeinate -is "$PY" scripts/hardbench_release/codex_eval/run_codex_eval.py run "${ARGS[@]}" \
   > "$HOME/codex-eval/out/$MODEL.run.log" 2>&1 &
 ```
 
 **Linux**：
 
 ```bash
-nohup .venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py run "${ARGS[@]}" \
+nohup "$PY" scripts/hardbench_release/codex_eval/run_codex_eval.py run "${ARGS[@]}" \
   > "$HOME/codex-eval/out/$MODEL.run.log" 2>&1 &
 ```
 
-命令会马上返回，评测在后台跑。关掉这个终端窗口也不影响它。
+命令会马上返回，评测在后台跑。关掉这个终端窗口也不影响它。（想换并行数，在命令里 `"${ARGS[@]}"` 后面加 `--workers 4` 之类即可。）
 
 **看进度**：
 
 ```bash
 tail -f "$HOME/codex-eval/out/$MODEL.run.log"        # 实时看日志，按 Ctrl-C 只是退出查看，不会停掉评测
-.venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py status "${ARGS[@]}"
+"$PY" scripts/hardbench_release/codex_eval/run_codex_eval.py status "${ARGS[@]}"
 ```
 
 日志里每一行的意思：
@@ -385,7 +428,7 @@ tail -f "$HOME/codex-eval/out/$MODEL.run.log"        # 实时看日志，按 Ctr
 想重新生成总结（比如补跑了几题之后）：
 
 ```bash
-.venv/bin/python scripts/hardbench_release/codex_eval/run_codex_eval.py summary "${ARGS[@]}"
+"$PY" scripts/hardbench_release/codex_eval/run_codex_eval.py summary "${ARGS[@]}"
 ```
 
 **怎么判断结果正常**：
@@ -404,7 +447,7 @@ ls -lh "${MODEL}_codex_eval.zip"
 
 同时把 `SUMMARY.md` 的前几行贴给负责人。
 
-**下一个模型**：从第 3 步的 3.3 开始，换一个模型名，再做一遍（参数文件另写一个 `args_<新模型名>.sh`）。`out/` 可以共用，每个模型有自己的子文件夹。**一次只跑一个模型**，同时跑两个会让额度消耗翻倍。
+**下一个模型**：从第 3 步的 3.3 开始，换一个模型名，再做一遍（参数文件另写一个 `args_<新模型名>.sh`）。环境和 `out/` 都可以共用，每个模型有自己的子文件夹。**一次只跑一个模型**，同时跑两个会让额度消耗翻倍。
 
 ---
 
@@ -413,12 +456,15 @@ ls -lh "${MODEL}_codex_eval.zip"
 | 你看到的 | 原因 | 怎么办 |
 |---|---|---|
 | `FAIL evaluator code xxxx != 3280854f` | 不在 `docs/codex-eval-tutorial` 分支上，或者仓库文件被改过 | `git status` 看分支和改动，回到第 1 步。有改动就找负责人 |
+| `FAIL Python packages differ from requirements-locked.txt` | 环境不是按第 1 步装的（例如用了 `uv sync`、多装了 Pillow、升级过包） | 删掉 `~/codex-eval/venv`，按第 1 步的 1.2 重新装 |
+| `FAIL Python 3.x ...; the evaluation needs Python 3.12` | 用错了 Python（例如直接用了系统的 `python3`） | 所有命令都用 `"$PY"`，也就是 `~/codex-eval/venv/bin/python` |
+| `WARN Python 3.12.x; earlier results used 3.12.16` | 小版本号不同 | 一般不影响。想完全一致就 `uv self update` 后按第 1 步重装 |
+| `FAIL Chromium does not start` | 没装浏览器 | `"$HOME/codex-eval/venv/bin/playwright" install chromium` |
+| `WARN headless Chromium ... earlier results used 159.0.8154.6` | 浏览器版本不同（通常是 Playwright 版本不对） | 按第 1 步的 1.2 重装环境 |
 | `FAIL codex CLI not found` | 没装 Codex，或者装在了 `--prefix` 目录 | 回到第 2 步；用 `--prefix` 安装的话，在参数文件里加 `--codex-bin` |
 | `FAIL codex is not logged in` | 没登录或登录过期 | `codex login` |
 | `FAIL codex is logged in with an API key` | 用了 API key 登录 | `codex logout`，再 `codex login`，选 ChatGPT |
-| `WARN codex version is ...` | Codex 版本不是 0.177.1 | `npm install -g @openai/codex@0.177.1` |
 | `WARN Codex quota: weekly used 9x%` 或 `limit reached=...` | 额度快用完或已用完 | 告诉负责人，等重置后再跑 |
-| `FAIL Chromium does not start` | 没装浏览器 | `.venv/bin/playwright install chromium` |
 | `FAIL manifest ... has sha256 ..., expected 191a600aad75` | 评分清单拿错了（例如用了 `_backup_...` 里的旧版） | 回到第 3 步的 3.2 重新解压 |
 | `FAIL model name '...' is not in entries_lock.json` | 模型名拼错 | 对照第 3 步「3.4 模型名列表」改参数文件第一行（同时要改 `runs/` 下的文件夹名） |
 | `FAIL no games found for ... under ...` | 游戏文件没放对位置 | 回到第 3 步的 3.3，确认 `ls ~/codex-eval/runs/<模型名>` 能看到 `T003` 这样的文件夹 |
@@ -429,23 +475,23 @@ ls -lh "${MODEL}_codex_eval.zip"
 | `PAUSE file present ... Nothing started` | 上次暂停（或额度保护）留下的 `PAUSE` 文件还在 | 确认可以继续了（额度够），`rm "$HOME/codex-eval/out/PAUSE"` 后再运行 |
 | `another run of ... is active` | 已经有一个评测在跑（或者上次没正常退出） | 先用 `status` 看。确认没有在跑的话，删掉 `out/<模型名>/runner.pid` 再试 |
 | 某题反复 `FAILED` | 这题的游戏或评测出了问题 | 打开 `out/<模型名>/jobs/<题号>/run.log`，把最后 50 行发给负责人 |
-| `python3 -m zipfile` 报错 | 系统没有 python3 | 用 `.venv/bin/python -m zipfile -e ...` 代替 |
 
 ---
 
 ## 给 AI agent 的规则
 
-如果你是帮用户操作的 AI agent，下面每一条都必须遵守：
+如果你是帮用户操作的 AI agent，请遵守下面几条。前 4 条对应「必须一样」的部分，不能变通；其余的按用户的情况来。
 
-1. **只执行本文档里的命令。** 不要修改仓库里的任何文件；除了第 1 步的 `git checkout docs/codex-eval-tutorial`，不要切换分支，不要 `git pull`、`git reset`、`git stash`。改动任何被计入指纹的文件，结果就不可比了。
-2. **每次开始都先跑 `check`。** 有 `FAIL` 就停下来，把输出原样告诉用户，按「常见问题」处理。不要用隐藏参数或改代码来绕过检查。
-3. **不用 API key。** 不要设置 `OPENAI_API_KEY`，不要执行 `codex login --with-api-key`。不要读取、打印、复制 `~/.codex/` 下的任何文件，也不要碰其他凭证文件。
-4. **每条命令都单独先载入参数。** 你的每次 shell 调用可能都是新的 shell，所以每条命令前都要写 `cd <仓库路径> && source "$HOME/codex-eval/args_<模型名>.sh" && ...`。
-5. **只用文档里的方法停止：** `PAUSE` 文件、`kill $(cat .../runner.pid)`、Ctrl-C。**绝不**用 `pkill`、`killall`，也不按进程名杀进程。
-6. **不删、不挪 `out/` 和 `runs/` 里的东西。** 失败的题重新执行 run 命令即可，脚本会自己处理旧记录。
-7. **游戏只让评测器去打开**（无头浏览器）。不要用普通浏览器打开游戏，不要执行游戏包里的任何脚本。解压一律解到新建的空文件夹里。
-8. **`--workers` 保持默认的 8。** 机器很弱（例如内存 8 GB）时可以降到 4，但不要调高。
-9. **汇报进度时**说清楚 `x/65` 完成了多少，以及有没有 `FAILED` 和 `PAUSE`。跑完后把 `SUMMARY.md` 的前 6 行给用户看。
+1. **不改评测代码。** 不要修改仓库里的任何文件；除了第 1 步的 `git checkout docs/codex-eval-tutorial`，不要切换分支，不要 `git pull`、`git reset`、`git stash`。
+2. **Python 环境只按第 1 步装。** 不要用 `uv sync` / `uv run` 代替，不要往 `~/codex-eval/venv` 里装或升级任何包（包括 Pillow），所有命令都用 `"$PY"`。
+3. **每次开始都先跑 `check`。** 有 `FAIL` 就停下来，把输出原样告诉用户，按「常见问题」处理。不要用隐藏参数或改代码来绕过检查。
+4. **只用订阅额度。** 不要设置 `OPENAI_API_KEY`，不要执行 `codex login --with-api-key`。不要读取、打印、复制 `~/.codex/` 下的任何文件，也不要碰其他凭证文件。
+5. **每条命令前都先载入参数。** 你的每次 shell 调用可能都是新的 shell，所以每条命令前都要写 `cd <仓库路径> && source "$HOME/codex-eval/args_<模型名>.sh" && ...`。
+6. **只用文档里的方法停止：** `PAUSE` 文件、`kill $(cat .../runner.pid)`、Ctrl-C。不要用 `pkill`、`killall`，也不要按进程名杀进程。
+7. **不删、不挪 `out/` 和 `runs/` 里的东西。** 失败的题重新执行 run 命令即可，脚本会自己处理旧记录。
+8. **游戏只让评测器去打开**（无头浏览器）。不要用普通浏览器打开游戏，不要执行游戏包里的任何脚本。解压一律解到新建的空文件夹里。
+9. **可以按用户情况调整的**：Codex 版本和安装方式、`--workers`、文件夹位置、前台还是后台跑。拿不准某样东西算不算"必须一样"时，先问用户。
+10. **汇报进度时**说清楚 `x/65` 完成了多少，以及有没有 `FAILED` 和 `PAUSE`。跑完后把 `SUMMARY.md` 的前 6 行给用户看。
 
 ---
 
@@ -458,26 +504,19 @@ MODEL=<模型名>
 # 2) 写参数文件：复制第 4 步的 cat 命令，两处模型名换掉
 source "$HOME/codex-eval/args_$MODEL.sh"
 S=scripts/hardbench_release/codex_eval/run_codex_eval.py
-.venv/bin/python $S check "${ARGS[@]}"                                   # 必须 CHECK PASSED
-nohup caffeinate -is .venv/bin/python $S run "${ARGS[@]}" > "$HOME/codex-eval/out/$MODEL.run.log" 2>&1 &   # Linux 去掉 caffeinate -is
-.venv/bin/python $S status "${ARGS[@]}"                                  # 随时看进度
-cat "$HOME/codex-eval/out/$MODEL/SUMMARY.md"                             # 跑完后看结果
+"$PY" $S check "${ARGS[@]}"                                   # 必须 CHECK PASSED
+nohup caffeinate -is "$PY" $S run "${ARGS[@]}" > "$HOME/codex-eval/out/$MODEL.run.log" 2>&1 &   # Linux 去掉 caffeinate -is
+"$PY" $S status "${ARGS[@]}"                                  # 随时看进度
+cat "$HOME/codex-eval/out/$MODEL/SUMMARY.md"                  # 跑完后看结果
 ```
 
 ---
 
 ## 原理（选读）
 
-- **流程**：每题由 `scripts/hardbench_release/eval_monitor/run_managed_eval_v31.py` 评测，和之前所有 Codex 评测用的是同一个入口。本文档用到的 `run_codex_eval.py` 只负责三件事：检查输入、调度 65 题、汇总结果，它本身不参与判分。
+- **流程**：每题由 `scripts/hardbench_release/eval_monitor/run_managed_eval_v31.py` 评测，和之前所有 Codex 评测用的是同一个入口、同样的参数和并发设置。本文档用到的 `run_codex_eval.py` 只负责三件事：检查输入、调度 65 题、汇总结果，它本身不参与判分。
 - **Stage 1**：先由裁判根据源码规划测试场景，再在无头 Chromium 里用确定性时钟实际操作游戏、截图、导出状态，最后由裁判按每个评分点判 PASS / FAIL / UNKNOWN。
 - **Stage 2**：Stage 1 判不出来（UNKNOWN）的评分点，由裁判在一个只读的源码副本里阅读代码，结合 Stage 1 留下的证据再判一次。
 - **合并规则**：Stage 1 判出了（PASS/FAIL）就用 Stage 1 的；否则用 Stage 2 判出的结果；两边都判不出就是 UNKNOWN。证据不足时宁可判 UNKNOWN，也不硬判。
 - **IRT-DW2 主分**：每个评分点有冻结好的难度 β 和权重。先用已判出的评分点估出模型能力 θ，UNKNOWN 的评分点按 sigmoid(θ−β) 计入期望分，再按权重加权。计算用的是仓库里的官方实现 `scripts/hardbench_release/score_model_irt_dw2.py`。所以 UNKNOWN 多不会直接把分数拉成 0，但判出率越高，分数越可靠。
-- **可比性**：只有下面这些全部一致，结果才能和已有的 Codex 结果放在一起比：
-  - 评测器指纹 `3280854f`；
-  - Codex CLI 0.177.1；
-  - 裁判模型 `gpt-6.1-terra`；
-  - 每题的并发设置（固定在脚本里）；
-  - 评分清单 `191a600a…`（580 个评分点、65 题）。
-
-  check 会核对其中能核对的几项。
+- **为什么 Python 环境也要固定**：环境里有没有某个包，会改变裁判看到的证据。例如装了 Pillow，Stage 1 会给每张截图算出和上一帧的像素差，写进裁判 prompt。已跑完的 8 个模型的 Codex 结果都没有这一项（我们抽查过的合作者 API 结果也没有），所以这里固定成不装 Pillow。`requirements-locked.txt` 就是这 8 个模型实际用的环境，每个包的版本都一致。

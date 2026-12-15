@@ -195,3 +195,19 @@ def test_every_subcommand_accepts_the_same_options(tmp_path, monkeypatch):
     assert seen["status"].out == "o" and seen["run"].workers == 4
     with pytest.raises(SystemExit):
         rce.main(["run", "--model", "m1", "--manifest", "m.json", "--out", "o"])  # --runs-root is required for run
+
+
+def test_locked_requirements_file_parses_and_has_no_pillow():
+    pins = rce.locked_requirements()
+    assert pins["playwright"] == "1.65.2" and "pillow" not in pins
+    assert not rce.LOCAL_PACKAGES & set(pins)  # the repo's own packages are installed as editables, not pinned
+
+
+def test_env_differences_reports_version_missing_and_extra_packages():
+    locked = {"playwright": "1.65.2", "httpx": "0.28.1", "pyyaml": "6.0.3"}
+    same = {"playwright": "1.65.2", "httpx": "0.28.1", "pyyaml": "6.0.3", "threejs-arena": "0.1.0"}
+    assert rce.env_differences(same, locked) == []
+    diffs = rce.env_differences({"playwright": "1.61.0", "httpx": "0.28.1", "pillow": "12.0.0"}, locked)
+    assert diffs == ["playwright 1.61.0 (locked 1.65.2)", "pyyaml missing (locked 6.0.3)",
+                     "pillow 12.0.0 is installed but not in the locked list"]
+    assert rce._norm("Typing_Extensions") == "typing-extensions"
