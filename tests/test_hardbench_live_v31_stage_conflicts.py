@@ -116,3 +116,24 @@ def test_cli_writes_json_report_and_verdicts(synthetic_model, tmp_path):
     assert verdicts["T001"]["T001.a1"] == "FAIL"
     assert verdicts["T001"]["T001.a2"] == "PASS"
     assert verdicts["T002"]["H01.A1"] == "FAIL"
+
+
+def test_uncovered_tasks_are_skipped_in_partial_model_scores(tmp_path):
+    rows = [
+        _row("T001", "T001.a1", 5.0, 0.0),
+        _row("T002", "T002.a1", 3.0, 0.5),
+    ]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(rows), encoding="utf-8")
+    model_dir = tmp_path / "model"
+    p = model_dir / "stage1_route_a_v5" / "m" / "T001" / "atoms" / "T001.a1" / "result.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"task_id": "T001", "atom_id": "T001.a1", "status": "PASS"}),
+                 encoding="utf-8")
+    report = audit.audit(manifest, model_dir, model="m")
+    assert report["covered_tasks"] == 1
+    assert report["baseline"]["counts"] == {"PASS": 1, "FAIL": 0, "UNKNOWN": 0}
+    assert report["baseline"]["skipped_missing_task_atoms"] == 1
+    expected = score_from_frozen(rows, ["PASS", "SKIP_MISSING_TASK"], reg=0.5)
+    assert report["baseline"]["irt_dw2_pct"] == pytest.approx(expected["irt_dw2_pct"], abs=1e-4)
+    assert report["baseline"]["decided_pct"] == pytest.approx(100.0)

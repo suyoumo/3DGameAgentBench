@@ -202,11 +202,16 @@ def summarize(
     reg: float,
 ) -> dict[str, Any]:
     counts = {"PASS": 0, "FAIL": 0, "UNKNOWN": 0}
+    skipped = 0
     for v in verdicts:
-        counts[v] = counts.get(v, 0) + 1
+        if v == "SKIP_MISSING_TASK":
+            skipped += 1
+        else:
+            counts[v] = counts.get(v, 0) + 1
     score = score_from_frozen(rows, verdicts, reg=reg)
     return {
         "counts": counts,
+        "skipped_missing_task_atoms": skipped,
         "decided_pct": round(score["decided_pct"], 4),
         "irt_dw2_pct": round(score["irt_dw2_pct"], 4),
         "raw_dw2_pct": round(score["raw_dw2_pct"], 4),
@@ -235,6 +240,18 @@ def audit(
         stage2_overrides_conflicts=stage2_overrides_conflicts,
         overrides=overrides,
     )
+    covered_tasks = {str(t) for (t, _a) in s1} | {str(t) for (t, _a) in s2}
+    # Tasks with no Stage 1 / Stage 2 results at all are missing tasks (score like
+    # SKIP_MISSING_TASK); tasks that are covered but miss one atom remain UNKNOWN.
+    for i, r in enumerate(rows):
+        if str(r["task_id"]) not in covered_tasks:
+            baseline[i] = "SKIP_MISSING_TASK"
+            resolved[i] = "SKIP_MISSING_TASK"
+    for c in conflicts:
+        for i, r in enumerate(rows):
+            if str(r["task_id"]) == c["task_id"] and str(r["atom_id"]) == c["atom_id"]:
+                c["resolved"] = resolved[i]
+                break
     missing = [
         _key(str(r["task_id"]), str(r["atom_id"]))
         for r in rows
@@ -248,6 +265,8 @@ def audit(
         "stage1_dir": str(s1_dir),
         "stage2_dir": str(s2_dir),
         "atoms_in_manifest": len(rows),
+        "covered_tasks": len(covered_tasks),
+        "total_tasks": len({str(r["task_id"]) for r in rows}),
         "stage1_results": len(s1),
         "stage2_results": len(s2),
         "stage1_decided": sum(1 for v in s1.values() if v["status"] in DECIDED),
@@ -275,6 +294,7 @@ def verdicts_by_task(rows: list[dict[str, Any]], verdicts: list[str]) -> dict[st
 
 def print_report(report: dict[str, Any]) -> None:
     print(f"== Stage conflict audit: {report['model']} ==")
+    print(f"covered tasks: {report['covered_tasks']}/{report['total_tasks']}")
     print(f"manifest atoms: {report['atoms_in_manifest']}; stage1 results: {report['stage1_results']} "
           f"(decided {report['stage1_decided']}); stage2 results: {report['stage2_results']} "
           f"(decided {report['stage2_decided']})")

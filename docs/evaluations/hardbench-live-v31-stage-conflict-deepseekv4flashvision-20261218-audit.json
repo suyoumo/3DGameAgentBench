@@ -5,6 +5,8 @@
  "stage1_dir": "eval_results_12models/deepseekv4flashvision/stage1_route_a_v5",
  "stage2_dir": "eval_results_12models/deepseekv4flashvision/stage2_hybrid_v2",
  "atoms_in_manifest": 580,
+ "covered_tasks": 65,
+ "total_tasks": 65,
  "stage1_results": 580,
  "stage2_results": 493,
  "stage1_decided": 124,
@@ -151,6 +153,7 @@
    "FAIL": 171,
    "UNKNOWN": 177
   },
+  "skipped_missing_task_atoms": 0,
   "decided_pct": 69.4828,
   "irt_dw2_pct": 32.5008,
   "raw_dw2_pct": 30.5843,
@@ -162,6 +165,7 @@
    "FAIL": 180,
    "UNKNOWN": 177
   },
+  "skipped_missing_task_atoms": 0,
   "decided_pct": 69.4828,
   "irt_dw2_pct": 27.5599,
   "raw_dw2_pct": 24.6896,
