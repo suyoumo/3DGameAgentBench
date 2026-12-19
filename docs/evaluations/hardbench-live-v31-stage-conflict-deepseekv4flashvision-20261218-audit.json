@@ -1,0 +1,174 @@
+{
+ "model": "deepseekv4flashvision",
+ "manifest": "hardbench_frozen_AG_V3_H4_IRT_DW2.json",
+ "model_dir": "eval_results_12models/deepseekv4flashvision",
+ "stage1_dir": "eval_results_12models/deepseekv4flashvision/stage1_route_a_v5",
+ "stage2_dir": "eval_results_12models/deepseekv4flashvision/stage2_hybrid_v2",
+ "atoms_in_manifest": 580,
+ "covered_tasks": 65,
+ "total_tasks": 65,
+ "stage1_results": 580,
+ "stage2_results": 493,
+ "stage1_decided": 124,
+ "stage2_decided": 316,
+ "missing_both_stages": [],
+ "stage2_overrides_conflicts": true,
+ "conflict_count": 10,
+ "conflict_weight": 9.67026,
+ "conflicts": [
+  {
+   "task_id": "T063",
+   "atom_id": "T063.cp10.H20.a01",
+   "key": "T063|T063.cp10.H20.a01",
+   "bucket": "visual_hybrid",
+   "weight": 3.56609,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T105",
+   "atom_id": "T105.cp10.H09.a01",
+   "key": "T105|T105.cp10.H09.a01",
+   "bucket": "state_only",
+   "weight": 2.422145,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T111",
+   "atom_id": "T111.cp10.H12.a01",
+   "key": "T111|T111.cp10.H12.a01",
+   "bucket": "state_only",
+   "weight": 2.392872,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T035",
+   "atom_id": "T035.cp6.H11.a01",
+   "key": "T035|T035.cp6.H11.a01",
+   "bucket": "visual_hybrid",
+   "weight": 0.734375,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T059",
+   "atom_id": "T059.cp10.R2#04.a01",
+   "key": "T059|T059.cp10.R2#04.a01",
+   "bucket": "visual_hybrid",
+   "weight": 0.155556,
+   "is_hidden": false,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T008",
+   "atom_id": "T008.cp9.H06.a03",
+   "key": "T008|T008.cp9.H06.a03",
+   "bucket": "state_only",
+   "weight": 0.136092,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T145",
+   "atom_id": "T145-CP05-P08.a11",
+   "key": "T145|T145-CP05-P08.a11",
+   "bucket": "state_only",
+   "weight": 0.08617,
+   "is_hidden": false,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T013",
+   "atom_id": "T013.cp7.C7#1.a03",
+   "key": "T013|T013.cp7.C7#1.a03",
+   "bucket": "visual_hybrid",
+   "weight": 0.066889,
+   "is_hidden": false,
+   "stage1": "FAIL",
+   "stage2": "PASS",
+   "baseline": "FAIL",
+   "resolved": "PASS"
+  },
+  {
+   "task_id": "T073",
+   "atom_id": "T073.cp9.C9#11.a19",
+   "key": "T073|T073.cp9.C9#11.a19",
+   "bucket": "state_only",
+   "weight": 0.056275,
+   "is_hidden": false,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  },
+  {
+   "task_id": "T089",
+   "atom_id": "T089.cp11.H06.a03",
+   "key": "T089|T089.cp11.H06.a03",
+   "bucket": "state_only",
+   "weight": 0.053796,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  }
+ ],
+ "overrides_applied": [
+  {
+   "task_id": "T100",
+   "atom_id": "T100.cp10.H09.a01",
+   "key": "T100|T100.cp10.H09.a01",
+   "before": "PASS",
+   "after": "FAIL",
+   "weight": 3.109375
+  }
+ ],
+ "baseline": {
+  "counts": {
+   "PASS": 232,
+   "FAIL": 171,
+   "UNKNOWN": 177
+  },
+  "skipped_missing_task_atoms": 0,
+  "decided_pct": 69.4828,
+  "irt_dw2_pct": 32.5008,
+  "raw_dw2_pct": 30.5843,
+  "theta": 0.310428
+ },
+ "resolved": {
+  "counts": {
+   "PASS": 223,
+   "FAIL": 180,
+   "UNKNOWN": 177
+  },
+  "skipped_missing_task_atoms": 0,
+  "decided_pct": 69.4828,
+  "irt_dw2_pct": 27.5599,
+  "raw_dw2_pct": 24.6896,
+  "theta": 0.187433
+ }
+}

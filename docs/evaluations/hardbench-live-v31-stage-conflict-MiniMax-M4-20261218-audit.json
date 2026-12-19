@@ -1,0 +1,90 @@
+{
+ "model": "MiniMax-M4",
+ "manifest": "hardbench_frozen_AG_V3_H4_IRT_DW2.json",
+ "model_dir": "eval_results_12models/MiniMax-M4",
+ "stage1_dir": "eval_results_12models/MiniMax-M4/stage1_route_a_v5",
+ "stage2_dir": "eval_results_12models/MiniMax-M4/stage2_hybrid_v2",
+ "atoms_in_manifest": 580,
+ "covered_tasks": 61,
+ "total_tasks": 65,
+ "stage1_results": 548,
+ "stage2_results": 463,
+ "stage1_decided": 111,
+ "stage2_decided": 303,
+ "missing_both_stages": [
+  "T025|T025.cp7.C7#9.a05",
+  "T059|T059.cp10.C10#9.a02",
+  "T059|T059.cp10.R2#04.a01",
+  "T025|T025.cp7.H05.a01",
+  "U017|U017.cp6.H16.mine-stable-ground-mining-through-remote-collapse",
+  "T025|T025.cp7.C7#2.a01",
+  "U017|U017.cp6.C6#2.mine-daylight-directly-drives-one-and-input",
+  "U017|U017.cp6.C6#4.mine-powered-components-obey-ground-path-limit",
+  "U017|U017.cp6.C6#5.mine-stone-cantilever-turn-still-has-four-cell-limit",
+  "U017|U017.cp6.H11.mine-plate-must-keep-block-below",
+  "U017|U017.cp6.H13.mine-wire-is-a-block-for-top-mounted-plate",
+  "U017|U017.cp6.H14.mine-unrelated-collapse-must-not-hold-daylight-circuit",
+  "U017|U017.cp6.H17.mine-wire-brightens-during-stress-view",
+  "U017|U017.cp6.H18.mine-opaque-piston-must-block-aim",
+  "U017|U017.cp6.H20.mine-power-collapse",
+  "U017|U017.cp6.H04.mine-and-requires-two-wired-inputs",
+  "U017|U017.cp6.H04.mine-unwired-pad-cannot-interfere-with-and",
+  "U017|U017.cp6.H06.mine-piston-moving-source-atomic",
+  "U017|U017.cp6.H09.mine-paused-mining-must-not-mutate-energized-circuit",
+  "U017|U017.cp6.H12.mine-falling-source-must-not-power-before-adjacency",
+  "U017|U017.cp6.H19.mine-falling-hud",
+  "T026|T026.cp7.C7#11.a01",
+  "T026|T026.cp7.C7#11.a02",
+  "T059|T059.cp10.R2#01.a01",
+  "T059|T059.cp10.C10#1.a01",
+  "T059|T059.cp10.C10#6.a01",
+  "T059|T059.cp10.C10#9.a03",
+  "T025|T025.cp7.C7#3.a01",
+  "T025|T025.cp7.C7#1.a01",
+  "T025|T025.cp7.C7#6.a12",
+  "T025|T025.cp7.C7#8.a03",
+  "T025|T025.cp7.C7#5.a01"
+ ],
+ "stage2_overrides_conflicts": true,
+ "conflict_count": 1,
+ "conflict_weight": 0.252595,
+ "conflicts": [
+  {
+   "task_id": "T102",
+   "atom_id": "T102.cp10.H07.a01",
+   "key": "T102|T102.cp10.H07.a01",
+   "bucket": "visual_hybrid",
+   "weight": 0.252595,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  }
+ ],
+ "overrides_applied": [],
+ "baseline": {
+  "counts": {
+   "PASS": 275,
+   "FAIL": 113,
+   "UNKNOWN": 160
+  },
+  "skipped_missing_task_atoms": 32,
+  "decided_pct": 70.8029,
+  "irt_dw2_pct": 44.0801,
+  "raw_dw2_pct": 40.8275,
+  "theta": 1.042035
+ },
+ "resolved": {
+  "counts": {
+   "PASS": 274,
+   "FAIL": 114,
+   "UNKNOWN": 160
+  },
+  "skipped_missing_task_atoms": 32,
+  "decided_pct": 70.8029,
+  "irt_dw2_pct": 43.9107,
+  "raw_dw2_pct": 40.7087,
+  "theta": 1.025092
+ }
+}

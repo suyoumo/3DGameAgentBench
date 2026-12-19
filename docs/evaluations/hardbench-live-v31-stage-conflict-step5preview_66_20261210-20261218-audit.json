@@ -1,0 +1,57 @@
+{
+ "model": "step5preview_66_20261210",
+ "manifest": "hardbench_frozen_AG_V3_H4_IRT_DW2.json",
+ "model_dir": "eval_results_12models/step5preview_66_20261210",
+ "stage1_dir": "eval_results_12models/step5preview_66_20261210/stage1_route_a_v5",
+ "stage2_dir": "eval_results_12models/step5preview_66_20261210/stage2_hybrid_v2",
+ "atoms_in_manifest": 580,
+ "covered_tasks": 65,
+ "total_tasks": 65,
+ "stage1_results": 580,
+ "stage2_results": 497,
+ "stage1_decided": 106,
+ "stage2_decided": 323,
+ "missing_both_stages": [],
+ "stage2_overrides_conflicts": true,
+ "conflict_count": 1,
+ "conflict_weight": 3.109375,
+ "conflicts": [
+  {
+   "task_id": "T115",
+   "atom_id": "T115.cp10.H12.a01",
+   "key": "T115|T115.cp10.H12.a01",
+   "bucket": "state_only",
+   "weight": 3.109375,
+   "is_hidden": true,
+   "stage1": "PASS",
+   "stage2": "FAIL",
+   "baseline": "PASS",
+   "resolved": "FAIL"
+  }
+ ],
+ "overrides_applied": [],
+ "baseline": {
+  "counts": {
+   "PASS": 259,
+   "FAIL": 147,
+   "UNKNOWN": 174
+  },
+  "skipped_missing_task_atoms": 0,
+  "decided_pct": 70.0,
+  "irt_dw2_pct": 37.4739,
+  "raw_dw2_pct": 34.2983,
+  "theta": 0.619558
+ },
+ "resolved": {
+  "counts": {
+   "PASS": 258,
+   "FAIL": 148,
+   "UNKNOWN": 174
+  },
+  "skipped_missing_task_atoms": 0,
+  "decided_pct": 70.0,
+  "irt_dw2_pct": 36.3232,
+  "raw_dw2_pct": 32.8568,
+  "theta": 0.604833
+ }
+}
