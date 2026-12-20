@@ -140,16 +140,23 @@ def build_lock(
     for m in model_names:
         entries = discover_model_entries(runs_dir, model_name=m)
         for tid, override_path in overrides.get(m, {}).items():
-            if tid not in entries and Path(override_path).is_file():
-                entries[tid] = str(Path(override_path))
+            if not Path(override_path).is_file():
+                raise FileNotFoundError(f"Missing overridden entry for {m}/{tid}: {override_path}")
+            entries[tid] = str(Path(override_path))
         s1_roots = get_stage1_evidence_roots(m, out_12m, base_5m)
         official_entries: dict[str, dict[str, Any]] = {}
         for tid in sorted(set(entries) & official_tids):
             hp = Path(entries[tid])
+            source_sha = _file_sha256(hp)
             ev_sha, ev_packs = collect_stage1_evidence_manifest(s1_roots, m, tid)
+            # Never bind new HTML to frozen browser evidence from a different entry.
+            summaries = {Path(p["evidence_pack_path"]).parents[2] / "summary.json" for p in ev_packs}
+            from app.services.lean_assertion.run_discovery import verify_scenario_sources
+            for summary in sorted(summaries):
+                verify_scenario_sources(summary.parent, source_sha)
             official_entries[tid] = {
                 "entry_html": str(hp),
-                "source_sha256": _file_sha256(hp) if hp.is_file() else "",
+                "source_sha256": source_sha,
                 "evidence_sha256": ev_sha,
                 "evidence_scenario_count": len(ev_packs),
                 "evidence_shot_count": sum(p["shot_count"] for p in ev_packs),

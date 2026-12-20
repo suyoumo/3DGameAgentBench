@@ -29,16 +29,50 @@ def resolve_model_dirs(root: Path, model_name: str) -> list[Path]:
     return cands
 
 
-def _score_html_candidate(hp: Path) -> tuple[int, int, int, int]:
-    s = hp.as_posix()
-    m_cp = re.search(r"cp0*(\d+)", s)
-    cp_num = int(m_cp.group(1)) if m_cp else -1
-    return (
-        cp_num,
-        1 if hp.name == "index.html" else 0,
-        1 if "/dist/" in s else 0,
-        len(s),
+def entry_rounds(hp: Path) -> tuple[int, ...]:
+    """Return outer-to-inner round numbers, including game/codex/cpN."""
+    return tuple(
+        int(match.group(1)) for part in hp.parent.parts
+        if (match := re.fullmatch(r"(?:cp|round[-_]?)(\d+)", part, re.I))
     )
+
+
+def verified_single_checkpoint(entry: Path, expected: str) -> bool:
+    """Some verified exports renumber the single retained final build to cp1."""
+    if not expected or not entry.is_file() or hashlib.sha256(entry.read_bytes()).hexdigest() != expected:
+        return False
+    game = entry.parent
+    cp = game.parent if game.name == "game" else game
+    if cp.name != "cp1" or cp.parent.name != "checkpoints":
+        return False
+    if any(p != cp and p.is_dir() for p in cp.parent.glob("cp*")):
+        return False
+    try:
+        meta = json.loads((cp.parent.parent / "build.json").read_bytes())
+    except (OSError, ValueError):
+        return False
+    return (isinstance(meta, dict) and meta.get("last_round_verified") is True
+            and meta.get("checkpoints_retained") == "final_only")
+
+
+def html_entry_rank(hp: Path) -> tuple[int, int, int, bool, bool, bool, int, str]:
+    """Prefer a final nested game to an outer launcher, never by path length alone."""
+    rounds = entry_rounds(hp) or (-1,)
+    return (
+        rounds[0], rounds[-1], len(rounds),
+        hp.name == "index.html", hp.parent.name == "game", "dist" in hp.parts,
+        -len(hp.parts), hp.as_posix(),
+    )
+
+
+def game_html_files(root: Path) -> list[Path]:
+    excluded = {"vendor", "assets", "_shared", "node_modules", "__macosx"}
+    for glob in ("index.html", "*.html"):
+        files = [p for p in root.rglob(glob) if p.is_file()
+                 and not any(s.lower() in excluded for s in p.relative_to(root).parts)]
+        if files:
+            return files
+    return []
 
 
 def discover_model_entries(runs_dir: Path, model_name: str | None = None) -> dict[str, str]:
@@ -53,12 +87,15 @@ def discover_model_entries(runs_dir: Path, model_name: str | None = None) -> dic
     if not runs_dir.is_dir():
         return {}
 
+    def _rank(path: Path):
+        return html_entry_rank(path.relative_to(runs_dir))
+
     def _collect_under(parent: Path) -> None:
         for child in sorted(parent.iterdir()):
             if not child.is_dir() or child.name.startswith("."):
                 continue
             if task_pat.match(child.name):
-                htmls = sorted(child.rglob("index.html")) or sorted(child.rglob("*.html"))
+                htmls = game_html_files(child)
                 if htmls:
                     entries.setdefault(child.name, []).extend(htmls)
 
@@ -72,7 +109,7 @@ def discover_model_entries(runs_dir: Path, model_name: str | None = None) -> dic
         for sub in sorted(model_root.iterdir()):
             if sub.is_dir() and not sub.name.startswith(".") and not task_pat.match(sub.name):
                 _collect_under(sub)
-        return {tid: str(max(cands, key=_score_html_candidate)) for tid, cands in sorted(entries.items())}
+        return {tid: str(max(cands, key=_rank)) for tid, cands in sorted(entries.items())}
 
     # 3. Grouped layout: <runs_dir>/<group>/<model>/<task_id>/... or <runs_dir>/<group>/<task_id>/...
     group_dirs = [
@@ -89,13 +126,59 @@ def discover_model_entries(runs_dir: Path, model_name: str | None = None) -> dic
             for sub in sorted(gdir.iterdir()):
                 if sub.is_dir() and not sub.name.startswith("."):
                     if task_pat.match(sub.name):
-                        htmls = sorted(sub.rglob("index.html")) or sorted(sub.rglob("*.html"))
+                        htmls = game_html_files(sub)
                         if htmls:
                             entries.setdefault(sub.name, []).extend(htmls)
                     else:
                         _collect_under(sub)
 
-    return {tid: str(max(cands, key=_score_html_candidate)) for tid, cands in sorted(entries.items())}
+    return {tid: str(max(cands, key=_rank)) for tid, cands in sorted(entries.items())}
+
+
+def verify_scenario_sources(task_dir: Path, expected: str) -> None:
+    """Reject unbound or stale scenario packs, including interrupted reruns."""
+    packs = list((task_dir / "scenarios").glob("*/evidence_pack.json"))
+    if not packs:
+        return
+    summary = task_dir / "summary.json"
+    if summary.is_file():
+        sha = (json.loads(summary.read_bytes()).get("provenance") or {}).get("source_sha256")
+        if not expected or sha != expected:
+            raise ValueError(f"Stage 1 source mismatch at {summary}")
+    for path in packs:
+        pack = json.loads(path.read_bytes())
+        if not expected or pack.get("source_sha256") != expected:
+            raise ValueError(f"Unverified or stale scenario at {path}. Rebuild from the locked source.")
+
+
+def verify_reused_source(
+    root: Path, model: str, tid: str, entry: Path, *,
+    judge_models: set[str] | None = None, judge_effort: str | None = None,
+) -> None:
+    """Reject any cached evidence produced from another round before resuming."""
+    base = root / model
+    route = base / "stage1_route_a_v5" / model / tid
+    hybrid = base / "stage2_hybrid_v2" / model / tid
+    from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256
+    safe_route = base / "stage1_route_a_v5" / safe_dir_name(model) / safe_dir_name(tid)
+    expected = hashlib.sha256(entry.read_bytes()).hexdigest()
+    files = list(hybrid.glob("*/result.json"))
+    for task_dir in {route, safe_route}:
+        verify_scenario_sources(task_dir, expected)
+        files.extend([task_dir / "summary.json", *task_dir.glob("atoms/*/result.json")])
+    for file in files:
+        if not file.is_file():
+            continue
+        record = json.loads(file.read_bytes())
+        prov = record.get("provenance") or {}
+        if (prov.get("source_sha256") != expected or prov.get("evaluator_sha256") != LOADED_EVALUATOR_SHA256
+                or (judge_models is not None and (not prov.get("judge_model")
+                    or prov.get("judge_model") not in judge_models))
+                or (judge_effort is not None and prov.get("judge_effort") != judge_effort)
+                or record.get("model") != model or record.get("task_id") != tid
+                or (file.name == "result.json" and (not record.get("atom_id")
+                    or safe_dir_name(record["atom_id"]) != file.parent.name))):
+            raise ValueError(f"Stale or unverified evidence at {file}; use a fresh output directory")
 
 
 def inject_model_entries(
@@ -121,30 +204,28 @@ def is_valid_route_a_verdict(rec: dict[str, Any]) -> str:
     if st not in {"PASS", "FAIL"}:
         return "UNKNOWN"
     slots = rec.get("slots") or []
-    if not slots:
+    if (not isinstance(slots, list) or len(slots) not in {2, 3}
+            or any(not isinstance(v, dict) or type(v.get("slot")) is not int for v in slots)
+            or {v["slot"] for v in slots} != set(range(1, len(slots) + 1))):
+        return "UNKNOWN"
+    if any(v.get("unknown_reason") in {"invalid_judge_answer", "judge_error"} for v in slots):
         return "UNKNOWN"
     if st == "FAIL":
-        valid_fail = [
-            s
-            for s in slots
-            if s.get("status") == "FAIL"
-            and s.get("precondition_verified") is True
-            and str(s.get("confidence") or "").strip().lower() == "high"
-            and bool(str(s.get("reasoning") or "").strip())
-        ]
-        if len(slots) == 2:
-            return "FAIL" if len(valid_fail) == 2 else "UNKNOWN"
-        if len(slots) == 3:
-            all_fail = all(
-                s.get("status") == "FAIL"
-                and s.get("precondition_verified") is True
-                and bool(str(s.get("reasoning") or "").strip())
-                for s in slots
-            )
-            has_high = any(str(s.get("confidence") or "").strip().lower() == "high" for s in slots)
-            all_hm = all(str(s.get("confidence") or "").strip().lower() in {"high", "medium"} for s in slots)
-            return "FAIL" if (all_fail and has_high and all_hm) else "UNKNOWN"
-        return "UNKNOWN"
+        # Allow two high votes with an inconclusive third slot, but not two
+        # medium votes promoted by a single high or a positive counterexample.
+        if len(slots) not in {2, 3} or any(
+            v.get("status") == "PASS"
+            or (v.get("precondition_verified") is False and v.get("evidence_complete") is not False)
+            for v in slots
+        ):
+            return "UNKNOWN"
+        high = sum(
+            v.get("status") == "FAIL" and v.get("precondition_verified") is True
+            and v.get("evidence_complete") is True
+            and str(v.get("confidence") or "").lower().strip() == "high"
+            and bool(str(v.get("reasoning") or "").strip()) for v in slots
+        )
+        return "FAIL" if high >= 2 else "UNKNOWN"
     # PASS (aligned with _is_hard_pv_blocker in cartographer.py / build_5model_final_report.py)
     has_blocker = any(
         s.get("status") == "FAIL"
@@ -157,6 +238,7 @@ def is_valid_route_a_verdict(rec: dict[str, Any]) -> str:
         s
         for s in slots
         if s.get("status") == "PASS"
+        and s.get("evidence_complete") is True
         and s.get("precondition_verified") is True
         and str(s.get("confidence") or "").strip().lower() in {"high", "medium"}
         and bool(str(s.get("reasoning") or "").strip())

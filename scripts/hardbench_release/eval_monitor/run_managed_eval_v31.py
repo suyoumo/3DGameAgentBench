@@ -35,6 +35,7 @@ sys.path.insert(0, str(RELEASE_DIR))
 import run_multi_models_4ch_v31 as R  # noqa: E402
 from codex_llm_caller import bind_output_root, channel_configured, judge_identity  # noqa: E402
 import score_model_irt_dw2 as S  # noqa: E402
+from app.services.lean_assertion.run_discovery import html_entry_rank  # noqa: E402
 
 
 def task_id_from_slug(slug: str) -> str | None:
@@ -58,16 +59,22 @@ def discover_package_entries(package_dir: Path) -> dict[str, str]:
                     continue
                 slug = row[0].strip()
                 tid = task_id_from_slug(slug)
-                hp = package_dir / slug / "index.html"
-                if tid and hp.is_file():
-                    entries[tid] = str(hp)
+                task_root = package_dir / slug
+                if tid and task_root.is_dir() and task_root.resolve().is_relative_to(package_dir.resolve()):
+                    from app.services.lean_assertion.run_discovery import game_html_files
+                    choices = game_html_files(task_root)
+                    if choices:
+                        if tid in entries:
+                            raise ValueError(f"Duplicate manifest task {tid}")
+                        entries[tid] = str(max(choices, key=lambda p: html_entry_rank(p.relative_to(task_root))))
         if entries:
             return entries
 
     # Fallback: scan subdirectories for index.html (preferring /game/index.html or highest cpN)
     by_tid: dict[str, list[Path]] = defaultdict(list)
     for hp in package_dir.rglob("index.html"):
-        if any(part in {"vendor", "assets", "_shared", "node_modules"} for part in hp.parts):
+        if any(part.lower() in {"vendor", "assets", "_shared", "node_modules", "__macosx"}
+               for part in hp.relative_to(package_dir).parts):
             continue
         rel_parts = hp.relative_to(package_dir).parts
         tid = None
@@ -80,10 +87,7 @@ def discover_package_entries(package_dir: Path) -> dict[str, str]:
             by_tid[tid].append(hp)
 
     for tid, cands in by_tid.items():
-        def _rank(p: Path) -> tuple[int, int, int]:
-            mc = re.search(r"cp(\d+)", str(p))
-            return (int(mc.group(1)) if mc else 0, 1 if p.parent.name == "game" else 0, -len(p.parts))
-        entries[tid] = str(max(cands, key=_rank))
+        entries[tid] = str(max(cands, key=lambda p: html_entry_rank(p.relative_to(package_dir))))
     return entries
 
 
@@ -185,7 +189,7 @@ def audit_model_health(model: str, manifest: list[dict[str, Any]], *, min_unk_he
     s2_dir = OUT_12M / model / "stage2_hybrid_v2" / model
     s1_tasks = {d.name for d in s1_dir.iterdir() if d.is_dir()} if s1_dir.exists() else set()
 
-    s1_map: dict[str, dict[str, Any]] = {}
+    s1_map: dict[tuple[str, str], dict[str, Any]] = {}
     tot_scens = zero_shots = err_scens = 0
     bad_scens_by_tid: dict[str, int] = defaultdict(int)
     if s1_dir.exists():
@@ -211,11 +215,12 @@ def audit_model_health(model: str, manifest: list[dict[str, Any]], *, min_unk_he
         for rp in s1_dir.glob("*/atoms/*/result.json"):
             try:
                 d = json.loads(rp.read_text(encoding="utf-8"))
-                s1_map[d.get("atom_id") or rp.parent.name] = d
+                if d.get("task_id") == rp.parents[2].name and d.get("model") == model:
+                    s1_map[d["task_id"], d["atom_id"]] = d
             except Exception:
                 pass
 
-    s2_map: dict[str, dict[str, Any]] = {}
+    s2_map: dict[tuple[str, str], dict[str, Any]] = {}
     s2_exact = s2_shots = judge_errs = 0
     unk_by_tid: Counter[str] = Counter()
     if s2_dir.exists():
@@ -223,7 +228,9 @@ def audit_model_health(model: str, manifest: list[dict[str, Any]], *, min_unk_he
             try:
                 d = json.loads(rp.read_text(encoding="utf-8"))
                 aid = d.get("atom_id") or rp.parent.name
-                s2_map[aid] = d
+                if d.get("task_id") != rp.parents[1].name or d.get("model") != model:
+                    continue
+                s2_map[d["task_id"], aid] = d
                 prov = d.get("provenance") or {}
                 if prov.get("scenario_match_tier") == "exact_or_parent":
                     s2_exact += 1
@@ -242,8 +249,9 @@ def audit_model_health(model: str, manifest: list[dict[str, Any]], *, min_unk_he
         if tid not in s1_tasks:
             verdicts.append("SKIP_MISSING_TASK")
             continue
-        v1 = (s1_map.get(aid) or {}).get("status")
-        v2 = (s2_map.get(aid) or {}).get("status")
+        from app.services.lean_assertion.run_discovery import is_valid_route_a_verdict
+        v1 = is_valid_route_a_verdict(s1_map.get((tid, aid)) or {})
+        v2 = is_valid_route_a_verdict(s2_map.get((tid, aid)) or {})
         st = v1 if v1 in {"PASS", "FAIL"} else (v2 if v2 in {"PASS", "FAIL"} else "UNKNOWN")
         verdicts.append(st)
         cnt[st] += 1

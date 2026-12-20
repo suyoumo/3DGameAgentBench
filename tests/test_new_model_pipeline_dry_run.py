@@ -14,9 +14,9 @@ from app.services.lean_assertion.run_discovery import (
 from scripts.score_new_model_hardbench import score_new_model
 
 
-def _make_slot(status: str, *, pv: bool = True, conf: str = "high", reasoning: str = "verified"):
+def _make_slot(status: str, *, slot: int = 1, pv: bool = True, conf: str = "high", reasoning: str = "verified"):
     return {
-        "status": status,
+        "status": status, "slot": slot, "evidence_complete": True,
         "precondition_verified": pv,
         "confidence": conf,
         "reasoning": reasoning,
@@ -42,20 +42,20 @@ def test_discover_and_inject_highest_checkpoint(tmp_path: Path):
 
 def test_fail_closed_validators_and_skip_decided(tmp_path: Path):
     # Route A PASS/FAIL validators
-    assert is_valid_route_a_verdict({"status": "PASS", "slots": [_make_slot("PASS"), _make_slot("PASS")]}) == "PASS"
-    assert is_valid_route_a_verdict({"status": "FAIL", "slots": [_make_slot("FAIL", conf="medium"), _make_slot("FAIL", conf="high")]}) == "UNKNOWN"
-    assert is_valid_route_a_verdict({"status": "FAIL", "slots": [_make_slot("FAIL"), _make_slot("FAIL")]}) == "FAIL"
+    assert is_valid_route_a_verdict({"status": "PASS", "slots": [_make_slot("PASS"), _make_slot("PASS", slot=2)]}) == "PASS"
+    assert is_valid_route_a_verdict({"status": "FAIL", "slots": [_make_slot("FAIL", conf="medium"), _make_slot("FAIL", slot=2, conf="high")]}) == "UNKNOWN"
+    assert is_valid_route_a_verdict({"status": "FAIL", "slots": [_make_slot("FAIL"), _make_slot("FAIL", slot=2)]}) == "FAIL"
 
     # Legacy validator rejects hook FAIL and non-unanimous 3-slot FAIL
     assert is_valid_legacy_verdict({"status": "FAIL", "used_precondition_hook": True, "slots": [_make_slot("FAIL")] * 3}) == "UNKNOWN"
-    assert is_valid_legacy_verdict({"status": "FAIL", "slots": [_make_slot("FAIL"), _make_slot("FAIL"), _make_slot("UNKNOWN")]}) == "UNKNOWN"
+    assert is_valid_legacy_verdict({"status": "FAIL", "slots": [_make_slot("FAIL"), _make_slot("FAIL", slot=2), _make_slot("UNKNOWN")]}) == "UNKNOWN"
     assert is_valid_legacy_verdict({"status": "FAIL", "slots": [_make_slot("FAIL")] * 3}) == "FAIL"
 
     # load_decided_atoms_from_dirs skips archived/UNKNOWN and picks decided PASS/FAIL
     s1 = tmp_path / "stage1"
     rf_ok = s1 / "new_m" / "T008" / "atoms" / "A1" / "result.json"
     rf_ok.parent.mkdir(parents=True)
-    rf_ok.write_text(json.dumps({"task_id": "T008", "atom_id": "A1", "status": "PASS", "slots": [_make_slot("PASS"), _make_slot("PASS")]}), encoding="utf-8")
+    rf_ok.write_text(json.dumps({"task_id": "T008", "atom_id": "A1", "status": "PASS", "slots": [_make_slot("PASS"), _make_slot("PASS", slot=2)]}), encoding="utf-8")
 
     rf_unk = s1 / "new_m" / "T008" / "atoms" / "A2" / "result.json"
     rf_unk.parent.mkdir(parents=True)
@@ -102,12 +102,12 @@ def test_score_new_model_preserves_frozen_tiers(tmp_path: Path):
     # A1 decided in Stage 1 (PASS)
     p1 = s1 / "m6" / "T008" / "atoms" / "A1" / "result.json"
     p1.parent.mkdir(parents=True)
-    p1.write_text(json.dumps({"task_id": "T008", "atom_id": "A1", "status": "PASS", "slots": [_make_slot("PASS"), _make_slot("PASS")]}), encoding="utf-8")
+    p1.write_text(json.dumps({"task_id": "T008", "atom_id": "A1", "status": "PASS", "slots": [_make_slot("PASS"), _make_slot("PASS", slot=2)]}), encoding="utf-8")
 
     # A2 decided in Stage 2 (FAIL)
     p2 = s2 / "m6" / "T008" / "A2" / "result.json"
     p2.parent.mkdir(parents=True)
-    p2.write_text(json.dumps({"task_id": "T008", "atom_id": "A2", "status": "FAIL", "slots": [_make_slot("FAIL"), _make_slot("FAIL")]}), encoding="utf-8")
+    p2.write_text(json.dumps({"task_id": "T008", "atom_id": "A2", "status": "FAIL", "slots": [_make_slot("FAIL"), _make_slot("FAIL", slot=2)]}), encoding="utf-8")
 
     # B1 decided in Stage 3 visual (PASS)
     p3 = s3_vis / "m6" / "T019" / "B1" / "result.json"

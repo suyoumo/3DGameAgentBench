@@ -113,7 +113,8 @@ def test_build_lock_binds_manifest_entries_evidence_and_evaluator(tmp_path: Path
     shots_dir.mkdir(parents=True, exist_ok=True)
     (shots_dir / "001.png").write_bytes(b"\x89PNG\r\n\x1a\nshot1")
     (sc_dir / "evidence_pack.json").write_text(
-        json.dumps({"scenario_id": "S01", "atom_ids": ["T051.cp1.H01.a1"], "events": [], "shots": []}),
+        json.dumps({"scenario_id": "S01", "source_sha256": build_entries_lock._file_sha256(html),
+                    "atom_ids": ["T051.cp1.H01.a1"], "events": [], "shots": []}),
         encoding="utf-8",
     )
     base_5m = tmp_path / "eval_5m"
@@ -156,7 +157,8 @@ def test_s1_health_and_s2_single_slot_judge_error_retry(tmp_path: Path) -> None:
 
     # Fixing the slot makes Stage 1 healthy, unless evidence_sha256 mismatches
     (tdir / "atoms" / "a1" / "result.json").write_text(
-        json.dumps({"status": "PASS", "slots": [{"status": "PASS"}, {"status": "PASS"}]}),
+        json.dumps({"status": "PASS", "provenance": {"evidence_sha256": "ev1"},
+                    "slots": [{"status": "PASS"}, {"status": "PASS"}]}),
         encoding="utf-8",
     )
     assert rj.is_healthy_s1_task(tdir, expected_evidence_sha256="ev1")
@@ -315,3 +317,108 @@ def test_run_compare_metrics_and_disagreements_export(tmp_path: Path, capsys: py
     assert len(dis) == 1
     assert dis[0]["atom_id"] == "a2"
     assert dis[0]["verdict_a"] == "PASS" and dis[0]["verdict_b"] == "FAIL"
+
+
+def test_repeated_atom_names_stay_in_their_own_task(tmp_path):
+    for tid, status in (("T086", "FAIL"), ("T122", "PASS")):
+        folder = tmp_path / tid / "H03.A1"
+        folder.mkdir(parents=True)
+        (folder / "result.json").write_text(json.dumps(
+            {"task_id": tid, "atom_id": "H03.A1", "status": status}))
+    recs = rj._load_stage_records(tmp_path)[0]
+    assert recs["T086", "H03.A1"]["status"] == "FAIL"
+    assert recs["T122", "H03.A1"]["status"] == "PASS"
+
+
+def test_left_and_right_shift_keep_independent_key_codes():
+    from app.services.lean_assertion import agent_loop, state_pass
+    for fn in (agent_loop.normalise_key, state_pass.normalise_key):
+        assert fn("ShiftLeft") == "ShiftLeft"
+        assert fn("ShiftRight") == "ShiftRight"
+        assert fn("Shift") == "Shift"
+
+
+def test_strict_child_requires_decoded_pixel_identity():
+    from app.services.lean_assertion.cartographer import exact_frame_conflict
+    replay = [{"op": "replay_compare", "shots_compared": True, "shots_render_equivalent": True,
+               "shot_pixel_diff": [{"diff_px": 1}]}]
+    assert exact_frame_conflict({"atom_id": "T091.cp11.C11#5.a6"}, replay)
+    assert not exact_frame_conflict({"atom_id": "relaxed"}, replay)
+    replay[0]["shot_pixel_diff"] = [{"diff_px": 0}]
+    assert not exact_frame_conflict({"atom_id": "T091.cp11.C11#5.a6"}, replay)
+
+
+def test_only_distinct_verified_complete_votes_count():
+    from app.services.lean_assertion.run_discovery import is_valid_route_a_verdict
+    vote = dict(slot=1, status="PASS", precondition_verified=True, reasoning="observed",
+                confidence="high", evidence_complete=True)
+    result = dict(status="PASS", slots=[vote, dict(vote)])
+    assert is_valid_route_a_verdict(result) == "UNKNOWN"
+    result["slots"][1]["slot"] = 2
+    assert is_valid_route_a_verdict(result) == "PASS"
+    for flag in ("false", False, None, 1):
+        result["slots"][1]["evidence_complete"] = flag
+        assert is_valid_route_a_verdict(result) == "UNKNOWN"
+
+
+def test_unbound_or_changed_scenario_is_not_reusable(tmp_path):
+    from app.services.lean_assertion.run_discovery import verify_scenario_sources
+    p = tmp_path / "scenarios" / "S1" / "evidence_pack.json"
+    p.parent.mkdir(parents=True)
+    p.write_text("{}")
+    with pytest.raises(ValueError):
+        verify_scenario_sources(tmp_path, "new")
+    p.write_text(json.dumps({"source_sha256": "new"}))
+    verify_scenario_sources(tmp_path, "new")
+    with pytest.raises(ValueError):
+        verify_scenario_sources(tmp_path, "another")
+
+
+def test_single_renumbered_final_requires_matching_lock_and_export_metadata(tmp_path):
+    from app.services.lean_assertion.run_discovery import verified_single_checkpoint
+    p = tmp_path / "checkpoints" / "cp1" / "game" / "index.html"
+    p.parent.mkdir(parents=True)
+    p.write_text("final")
+    digest = build_entries_lock._file_sha256(p)
+    assert not verified_single_checkpoint(p, digest)
+    (tmp_path / "build.json").write_text(json.dumps(
+        dict(checkpoints_retained="final_only", last_round_verified=True)))
+    assert verified_single_checkpoint(p, digest)
+    assert not verified_single_checkpoint(p, "wrong")
+    (tmp_path / "checkpoints" / "cp2").mkdir()
+    assert not verified_single_checkpoint(p, digest)
+
+
+def test_resume_checks_judge_and_effort_even_for_same_html(tmp_path):
+    import hashlib
+    import pytest
+    from app.services.lean_assertion.run_discovery import verify_reused_source
+    from app.services.trajectory_evaluator import LOADED_EVALUATOR_SHA256
+    entry = tmp_path / "index.html"
+    entry.write_bytes(b"game")
+    folder = tmp_path / "m" / "stage1_route_a_v5" / "m" / "T001"
+    folder.mkdir(parents=True)
+    record = {"model": "m", "task_id": "T001", "provenance": {
+        "source_sha256": hashlib.sha256(b"game").hexdigest(),
+        "evaluator_sha256": LOADED_EVALUATOR_SHA256,
+        "judge_model": "judge-test", "judge_effort": "max"}}
+    (folder / "summary.json").write_text(json.dumps(record))
+    args = tmp_path, "m", "T001", entry
+    verify_reused_source(*args, judge_models={"judge-test"}, judge_effort="max")
+    with pytest.raises(ValueError):
+        verify_reused_source(*args, judge_models={"old-judge"}, judge_effort="max")
+    with pytest.raises(ValueError):
+        verify_reused_source(*args, judge_models={"judge-test"}, judge_effort="xhigh")
+
+
+def test_context_is_bound_to_child_and_excludes_notes():
+    from app.services.lean_assertion.cartographer import format_atom_requirement
+    item = {"atom_id": "T121.cp10.H07.a01", "bucket": "visual_hybrid",
+            "atom": {"text": "geometry", "notes": "never forward a historical label",
+                     "when": "x" * 300 + "last", "tolerance": "inspect full opening"}}
+    prompt = format_atom_requirement(item)
+    assert "F2 opening" in prompt and "F3 opening" not in prompt
+    assert "last" in prompt and "inspect full opening" in prompt
+    assert "historical label" not in prompt
+    item["atom_id"] = "T121.cp10.H07.a02"
+    assert "F3 opening" in format_atom_requirement(item)

@@ -35,9 +35,9 @@ sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(OUT_12M))
 
 import run_multi_models_4ch_v31 as R  # noqa: E402
-import run_pair_20261210_opt_v31 as OPT  # noqa: E402
 import run_smart_source_unlock_v31 as s2v31  # noqa: E402
 from app.services.lean_assertion import cartographer as CART  # noqa: E402
+from app.services.lean_assertion.run_discovery import game_html_files, html_entry_rank  # noqa: E402
 
 PKG_DEEPSEEK = RUNS_17M / "deepseekv4flashvision_准出67题"
 PKG_MINIMAX = RUNS_17M / "MiniMax-M4_准出65题_已跑齐60题_末轮_20261211"
@@ -68,16 +68,9 @@ def discover_deepseek_entries(root: Path, official_set: set[str]) -> dict[str, s
         tid = _task_id_from_slug(d.name, official_set)
         if not tid:
             continue
-        cands = [p for p in d.rglob("index.html") if "vendor" not in p.parts and "assets" not in p.parts]
-        if not cands:
-            continue
-
-        def _rkey(p: Path) -> tuple[int, int, int]:
-            mr = re.search(r"round[-_]?(\d+)", p.as_posix(), re.I)
-            mc = re.search(r"cp(\d+)", p.as_posix(), re.I)
-            return (int(mr.group(1)) if mr else 0, int(mc.group(1)) if mc else 0, len(p.as_posix()))
-
-        entries[tid] = str(max(cands, key=_rkey))
+        cands = game_html_files(d)
+        if cands:
+            entries[tid] = str(max(cands, key=lambda p: html_entry_rank(p.relative_to(d))))
     return entries
 
 
@@ -103,9 +96,20 @@ def discover_qwen_entries(root: Path, official_set: set[str]) -> dict[str, str]:
     if csv_p.is_file():
         with csv_p.open(encoding="utf-8-sig", newline="") as fh:
             for row in csv.DictReader(fh):
-                tname = row["task"].strip()
-                rel_entry = row["entry"].strip()
+                tname = (row.get("task") or row["task_id"]).strip()
+                rel_entry = (row.get("final_entry") or row["entry"]).strip()
                 hp = root / rel_entry
+                if not hp.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"Entry outside package: {rel_entry}")
+                # The 20261211 CSV points at artifact/rounds/cp1 even inside round-10.
+                if row.get("rounds") and re.fullmatch(r"cp[0-9]+", hp.parent.name, re.I):
+                    target = int(row["rounds"])
+                    choices = [p for p in hp.parent.parent.glob("cp*/index.html")
+                               if re.fullmatch(r"cp0*" + str(target), p.parent.name, re.I)
+                               and p.is_file() and p.resolve().is_relative_to(root.resolve())]
+                    if len(choices) != 1:
+                        raise ValueError(f"Expected one cp{target} for {tname}, got {choices}")
+                    hp = choices[0]
                 tail = tname.split("__", 1)[1] if "__" in tname else tname
                 tid = _task_id_from_slug(tail, official_set)
                 if tid and hp.is_file():
@@ -207,6 +211,8 @@ async def run_pipelined(
     s1_pending: list[tuple[str, str]] = []
     s2_initial: list[tuple[str, str, list[dict[str, Any]]]] = []
     for (m, tid) in sorted(by_mt):
+        R.verify_reused_source(OUT_12M, m, tid, Path(entries_by_model[m][tid]),
+                               judge_models={env[f"{c[0]}_MODEL"].strip() for c in ch_cfgs}, judge_effort="xhigh")
         if _is_s1_done(m, tid):
             for b in _pending_s2_batches_for_task(m, tid, by_mt[(m, tid)], batch_size=batch_size):
                 s2_initial.append((m, tid, b))
@@ -277,6 +283,7 @@ async def run_pipelined(
                     return await fn(*args, **kwargs)
                 finally:
                     inflight_api -= 1
+            _tracked._judge_model = fn._judge_model
             return _tracked
 
         callers[ch] = _wrap_caller(base_caller)
@@ -476,6 +483,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
     print("\n=== FINAL 3-MODEL SUMMARY ===", flush=True)
     for m in models:
+        import run_pair_20261210_opt_v31 as OPT
         sc = OPT.score_model(m, manifest)
         print(
             f"[FINAL {m:24s}] tasks={sc['tasks']:2d}/65 counts={sc['counts']} "
