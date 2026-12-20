@@ -897,6 +897,114 @@ HARNESS_DEFINITIONS: tuple[HarnessDefinition, ...] = (
         ),
         capabilities={"filesystem": True, "network": True},
     ),
+    _definition(
+        "minimaxcli+minimax-m4-session",
+        "MiniMax CLI + MiniMax-M4 (exec json, same session)",
+        str(Path(__file__).resolve().parents[1] / "scripts" / "mcode_session_wrapper.py"),
+        ("exec", "--permission", "full", "--output-format", "json",
+         "--model", "custom_provider:minimax-m4/MiniMax-M4"),
+        "argv_append",
+        authoring=replace(
+            _profile(
+                ("exec", "--permission", "full", "--output-format", "json",
+                 "--model", "custom_provider:minimax-m4/MiniMax-M4"),
+                "argv_append",
+                policy="local-trusted-mcode",
+            ),
+            environment_allowlist=(*LOCAL_TRUSTED_ENV, "MINIMAX_DATA_DIR", "MINIMAX_M4_API_KEY"),
+        ),
+    ),
+    _definition(
+        "minimaxcli+minimax-m4-key1",
+        "MiniMax CLI + MiniMax-M4 (CN coding-plan account 1, max thinking)",
+        str(Path(__file__).resolve().parents[1] / "scripts" / "mcode_session_wrapper.py"),
+        ("exec", "--permission", "full", "--output-format", "json",
+         "--model", "custom_provider:minimax-m4/MiniMax-M4"),
+        "argv_append",
+        authoring=replace(
+            _profile(
+                ("exec", "--permission", "full", "--output-format", "json",
+                 "--model", "custom_provider:minimax-m4/MiniMax-M4"),
+                "argv_append",
+                policy="local-trusted-mcode",
+            ),
+            environment_allowlist=(*LOCAL_TRUSTED_ENV, "MINIMAX_DATA_DIR", "MINIMAX_M4_API_KEY",
+                                   "MCODE_DATA_TEMPLATE"),
+        ),
+    ),
+    _definition(
+        "minimaxcli+minimax-m4-key2",
+        "MiniMax CLI + MiniMax-M4 (CN coding-plan account 2, max thinking)",
+        str(Path(__file__).resolve().parents[1] / "scripts" / "mcode_session_wrapper.py"),
+        ("exec", "--permission", "full", "--output-format", "json",
+         "--model", "custom_provider:minimax-m4/MiniMax-M4"),
+        "argv_append",
+        authoring=replace(
+            _profile(
+                ("exec", "--permission", "full", "--output-format", "json",
+                 "--model", "custom_provider:minimax-m4/MiniMax-M4"),
+                "argv_append",
+                policy="local-trusted-mcode",
+            ),
+            environment_allowlist=(*LOCAL_TRUSTED_ENV, "MINIMAX_DATA_DIR", "MINIMAX_M4_API_KEY",
+                                   "MCODE_DATA_TEMPLATE"),
+        ),
+    ),
+    _definition(
+        "minimaxcli+minimax-m4-cn",
+        "MiniMax CLI (CN build) + MiniMax-M4 over ACP, max thinking effort",
+        "mcode",
+        ("exec", "--permission", "full", "-m", "minimax/MiniMax-M4"),
+        "argv_append",
+        # The CN build's ACP catalog names the model "minimax/MiniMax-M4" and exposes
+        # thinkingEffort as a session option with a "max" value; the older catalog key
+        # "m:minimax:MiniMax-M4:v:thinking" is rejected with acp_model_unavailable.
+        authoring=_acp_profile(
+            ("acp",),
+            "minimax/MiniMax-M4",
+            policy="local-trusted-acp-mcode",
+            thought_level="max",
+            environment_allowlist=(*ACP_TRUSTED_ENV, "MINIMAX_DATA_DIR"),
+        ),
+    ),
+    _definition(
+        "minimaxcli+minimax-m4-acp-pool",
+        "MiniMax CLI + MiniMax-M4 over ACP from whichever account MINIMAX_DATA_DIR names",
+        "mcode",
+        ("exec", "--permission", "full", "-m", "custom_provider:minimax-m4/MiniMax-M4"),
+        "argv_append",
+        # One adapter identity for every MiniMax account.  Both the IO and the CN data
+        # directories publish the model as custom_provider:minimax-m4/MiniMax-M4, so a
+        # quota handover only swaps MINIMAX_DATA_DIR and restarts the same run root:
+        # the adapter identity is unchanged, the lane cursor still matches, and the
+        # finished checkpoints carry over instead of restarting from round 1.
+        # No thought level is requested because the IO catalog exposes no thinkingEffort
+        # option; each account's config forces thinking on instead.
+        authoring=_acp_profile(
+            ("acp",),
+            "custom_provider:minimax-m4/MiniMax-M4",
+            policy="local-trusted-acp-mcode",
+            environment_allowlist=(*ACP_TRUSTED_ENV, "MINIMAX_DATA_DIR"),
+        ),
+    ),
+    _definition(
+        "minimaxcli+minimax-m4-oldkey-acp",
+        "MiniMax CLI (io build) + MiniMax-M4 through custom_provider over ACP",
+        "mcode",
+        ("exec", "--permission", "full", "-m", "custom_provider:minimax-m4/MiniMax-M4"),
+        "argv_append",
+        # The international API key only authenticates as a custom provider on
+        # api.minimax.io/anthropic; the built-in minimax_api source answers 401 for it.
+        # That data dir therefore publishes the model as custom_provider:.../MiniMax-M4,
+        # and its ACP session exposes no thinkingEffort option, so no thought level is set
+        # (reasoning stays on through the provider's thinking_config).
+        authoring=_acp_profile(
+            ("acp",),
+            "custom_provider:minimax-m4/MiniMax-M4",
+            policy="local-trusted-acp-mcode",
+            environment_allowlist=(*ACP_TRUSTED_ENV, "MINIMAX_DATA_DIR"),
+        ),
+    ),
 )
 
 
