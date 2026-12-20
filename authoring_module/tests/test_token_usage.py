@@ -134,6 +134,35 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(timing["observation"], "acp_session_updates")
         self.assertEqual(result["timing"]["generation_ms"], 2_000)
 
+    def test_mcode_exec_result_reports_tokens_and_duration(self):
+        # mcode prints one exec.result line with real counts and the turn's duration; the
+        # harness redaction used to rewrite its type to "[redacted].result", which dropped
+        # every MiniMax round back to the labelled CJK estimate.
+        result = self.export([
+            {"type": "arena_user_message", "content": "build it"},
+            {"type": "exec.result", "status": "succeeded", "sessionId": "mvs_1", "durationMs": 120_000,
+             "usage": {"inputTokens": 18196, "outputTokens": 197627, "totalTokens": 11112014,
+                       "cacheReadTokens": 2904}},
+        ])
+        self.assertEqual(result["status"], "reported")
+        self.assertEqual(result["totals"]["output_tokens"], 197627)
+        self.assertEqual(result["totals"]["total_tokens"], 11112014)
+        self.assertEqual(result["totals"]["cached_input_tokens"], 2904)
+        self.assertEqual(result["timing"]["generation_ms"], 120_000)
+        self.assertAlmostEqual(result["timing"]["output_tokens_per_second"], round(197627 / 120, 3))
+
+    def test_mcode_failed_result_still_reports_the_usage_it_carried(self):
+        result = self.export([
+            {"type": "exec.result", "status": "failed", "durationMs": 90_000,
+             "usage": {"inputTokens": 5000, "outputTokens": 0, "totalTokens": 5000}},
+            {"type": "arena_retry"},
+            {"type": "exec.result", "status": "succeeded", "durationMs": 60_000,
+             "usage": {"inputTokens": 6000, "outputTokens": 700, "totalTokens": 6700}},
+        ])
+        self.assertEqual(result["status"], "reported")
+        self.assertEqual(result["totals"]["input_tokens"], 11000)
+        self.assertEqual(result["totals"]["output_tokens"], 700)
+
     def test_untimed_logs_report_no_timing(self):
         result = self.export([
             {"type": "acp_turn_complete", "usage": {"input_tokens": 10, "output_tokens": 2}},

@@ -2233,6 +2233,35 @@ class AuthoringExecutionLogSecurityTests(_AuthoringExecutionFixture):
         self.assertEqual(second["type"], "acp_session_update")
         self.assertEqual(second["update"]["content"]["text"], "[redacted]")
 
+    def test_local_process_argv_seed_keeps_mcode_result_event_type(self):
+        from arena_authoring.services import authoring_execution
+
+        secret = "fixture-allowlisted-secret-9f2e"
+        stub = self.root / "stub-mcode"
+        stub.write_text(
+            "import json, os\n"
+            "print(json.dumps({'type': 'exec.result', 'status': 'succeeded', "
+            "'usage': {'inputTokens': 10, 'outputTokens': 20, 'totalTokens': 30}}))\n"
+            "print(os.environ['MCODE_TEST_SECRET'])\n",
+            encoding="utf-8",
+        )
+
+        async def run():
+            return await authoring_execution._run_owned_process(
+                sys.executable,
+                # The subcommand "exec" is exactly what used to be scrubbed out of the log.
+                [str(stub), "exec", "--output-format", "json"],
+                self.root,
+                {"MCODE_TEST_SECRET": secret},
+                b"",
+            )
+
+        result = asyncio.run(run())
+        lines = result[1]
+        self.assertIn('"type": "exec.result"', "\n".join(lines))
+        self.assertNotIn(secret, "\n".join(lines))
+        self.assertIn("[redacted]", "\n".join(lines))
+
     def test_allowlisted_secret_and_server_launch_metadata_never_persist_or_project(self):
         from arena_authoring.services import authoring_execution
 

@@ -193,6 +193,7 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
     last_acp_ms: int | None = None
     first_delta_ms: int | None = None
     last_delta_ms: int | None = None
+    step_started_ms: int | None = None
     delta_stamps: list[int] = []
     saw_acp_turn_start = False
     saw_thought_delta = False
@@ -326,7 +327,7 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                 "user_message_chunk", "agent_thought_chunk", "agent_message_chunk",
             }:
                 text_events.append(event)
-        stamp = event.get("ts_ms")
+        stamp = event.get("ts_ms") if type(event.get("ts_ms")) is int else event.get("timestamp")
         if type(stamp) is int:
             if kind == "arena_user_message":
                 if turn_started_ms is None:
@@ -364,6 +365,65 @@ def export_token_usage(log_path: Path, **metadata) -> Path:
                                 saw_completed_tool = True
                         else:
                             open_tools.setdefault(call_id, stamp)
+        if kind == "exec.result" and isinstance(event.get("usage"), dict):
+            usage = event["usage"]
+            counts = normalize_usage({
+                "prompt_tokens": usage.get("inputTokens"),
+                "completion_tokens": usage.get("outputTokens"),
+                "total_tokens": usage.get("totalTokens"),
+                "prompt_tokens_details": {"cached_tokens": usage.get("cacheReadTokens")},
+            })
+            if any(value is not None for value in counts.values()):
+                record = {"source": "mcode_exec_result", **counts}
+                duration = event.get("durationMs")
+                if type(duration) is int and duration > 0:
+                    record["timing"] = {
+                        "clock": "mcode_result_duration_ms",
+                        "observation": "mcode_exec_result",
+                        "generation_ms": duration,
+                        "active_generation_ms": duration,
+                        "idle_ms": 0,
+                    }
+                    output_tokens = counts.get("output_tokens")
+                    if type(output_tokens) is int:
+                        record["timing"]["output_tokens_per_second"] = round(output_tokens / (duration / 1000), 3)
+                        record["timing"]["blended_output_tokens_per_second"] = record["timing"]["output_tokens_per_second"]
+                records.append(record)
+            continue
+        if kind == "step_start":
+            step_started_ms = stamp if type(stamp) is int else None
+            continue
+        if kind == "step_finish":
+            part = event.get("part") if isinstance(event.get("part"), dict) else {}
+            tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+            cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+            raw = {
+                "prompt_tokens": tokens.get("input"),
+                "completion_tokens": tokens.get("output"),
+                "total_tokens": tokens.get("total"),
+                "prompt_tokens_details": {"cached_tokens": cache.get("read")},
+                "completion_tokens_details": {"reasoning_tokens": tokens.get("reasoning")},
+            }
+            counts = normalize_usage(raw)
+            if any(value is not None for value in counts.values()):
+                record = {"source": "opencode_step_finish", **counts}
+                start = step_started_ms
+                if type(start) is int and type(stamp) is int and stamp > start:
+                    window = stamp - start
+                    record["timing"] = {
+                        "clock": "opencode_event_timestamp_ms",
+                        "observation": "opencode_step_bounds",
+                        "generation_ms": window,
+                        "active_generation_ms": window,
+                        "idle_ms": 0,
+                    }
+                    output_tokens = counts.get("output_tokens")
+                    if type(output_tokens) is int and window > 0:
+                        record["timing"]["output_tokens_per_second"] = round(output_tokens / (window / 1000), 3)
+                        record["timing"]["blended_output_tokens_per_second"] = record["timing"]["output_tokens_per_second"]
+                records.append(record)
+            step_started_ms = None
+            continue
         if kind == "arena_retry":
             flush()
             continue

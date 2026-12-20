@@ -717,13 +717,18 @@ async def _run_owned_process(
         await process.stdin.drain()
     process.stdin.close()
     prompt_secret = stdin.decode("utf-8", errors="replace") if stdin is not None else None
+    # Captured content (the workspace path, the stdin prompt) is scrubbed at any length.  The
+    # argv/env seed is different: it mixes credentials with command vocabulary, and redacting
+    # "exec" rewrote mcode's ``exec.result`` event type and silently broke token accounting --
+    # the same failure that "acp" caused on the ACP path above.  Only credential-shaped
+    # values are scrubbed there.
     collector = _BoundedRedactingLogCollector(
         spec.log_max_bytes,
         spec.log_max_lines,
-        [*env.values(), str(workspace.resolve()), binary, *argv]
-        + ([prompt_secret] if prompt_secret else []),
+        [str(workspace.resolve())] + ([prompt_secret] if prompt_secret else []),
         line_sink=line_sink,
     )
+    collector.add_redactions([*env.values(), binary, *argv], min_chars=_MIN_SECRET_CHARS)
     heartbeat = _InactivityHeartbeat()
 
     async def drain(stream) -> None:
