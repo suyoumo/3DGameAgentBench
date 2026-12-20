@@ -32,7 +32,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 RUNNER = REPO / "scripts/hardbench_release/eval_monitor/run_managed_eval_v31.py"
 PYTHONPATH = ".:runtime_module:authoring_module:scripts/hardbench_release"
-EXPECTED_EVALUATOR = "3280854f"  # evaluator_sha256 prefix every Codex result so far was produced with
+HISTORICAL_EVALUATOR = "3280854f"
+EXPECTED_EVALUATOR = "12d9c44e9dc0c895866bfce634bdafd1333c4f279c0680c9a03f6be282dab9d1"
 DEFAULT_JUDGE = "gpt-6.1-terra"
 # hardbench_frozen_AG_V3_H4_IRT_DW2.json: the frozen 580-atom / 65-task set every score so far was computed on.
 EXPECTED_MANIFEST_SHA256 = "191a600aad7538b8cda25d0e6eaa4694f4ab4541dde5dc1cd8256224f470e0c7"
@@ -266,7 +267,7 @@ def cmd_check(args) -> int:
     print(f"Checking model {args.model} (no model calls, zero quota)")
     sha = evaluator_sha()
     if sha.startswith(EXPECTED_EVALUATOR):
-        ok(f"evaluator code {sha[:12]} (= {EXPECTED_EVALUATOR}, comparable with every earlier Codex result)")
+        ok(f"audited evaluator {sha[:12]}, a separate protocol from historical {HISTORICAL_EVALUATOR}")
     elif args.allow_other_evaluator and not sha.startswith("error"):
         warn(f"evaluator code {sha[:12]} != {EXPECTED_EVALUATOR}: results are NOT comparable with earlier ones")
     else:
@@ -346,6 +347,8 @@ def cmd_check(args) -> int:
         fail(f"no games found for {args.model} under {runs_root} "
              f"(expected {runs_root}/{args.model}/T003/.../index.html; guide step 3)")
         return _verdict(fails, warns)
+    from app.services.lean_assertion.run_discovery import entry_rounds, verified_single_checkpoint
+
     rounds = final_rounds(rows)
     missing = [t for t in tasks if t not in entries]
     if missing:
@@ -357,15 +360,19 @@ def cmd_check(args) -> int:
         path = entries[t]
         if lock.get(t) and sha256(Path(path)) != lock[t]["source_sha256"]:
             mismatch.append(t)
-        cps = [int(n) for n in re.findall(r"/(?:checkpoints|rounds)/cp(\d+)", path)]
-        if rounds.get(t) and cps and max(cps) < rounds[t]:
-            early.append(f"{t}(cp{max(cps)}<final {rounds[t]})")
-    if lock and not mismatch and not missing:
+        cps = entry_rounds(Path(path).relative_to(runs_root))
+        if lock and not lock.get(t):
+            fail(f"{t} has no entry in the specified lock")
+        if (rounds.get(t) and cps and cps[-1] < rounds[t]
+                and not (cps == (1,) and verified_single_checkpoint(
+                    Path(path), (lock.get(t) or {}).get("source_sha256", "")))):
+            early.append(f"{t}(cp{cps[-1]}<final {rounds[t]})")
+    if lock and not mismatch and not missing and all(lock.get(t) for t in tasks):
         ok(f"all {len(tasks)} game files are byte-identical to the entries lock")
     if mismatch:
         fail(f"{len(mismatch)} game files differ from the entries lock (wrong round or wrong package): {mismatch}")
     if early:
-        warn(f"{len(early)} games look like an earlier round, not the final one: {early}")
+        fail(f"{len(early)} games look like an earlier round, not the final one: {early}")
     if not missing:
         ok(f"{len(tasks)}/{len(tasks)} tasks have a game file (e.g. {tasks[0]}: {entries[tasks[0]]})")
 
@@ -508,7 +515,8 @@ def rows_for(args, task: str) -> list[dict]:
     return [r for r in _rows_cache[key] if r["task_id"] == task]
 
 
-def results(root: Path, task: str) -> dict[str, str]:
+def results(root: Path, task: str, model: str) -> dict[str, str]:
+    from app.services.lean_assertion.run_discovery import is_valid_route_a_verdict
     found = {}
     if root.is_dir():
         for f in root.rglob("result.json"):
@@ -516,15 +524,17 @@ def results(root: Path, task: str) -> dict[str, str]:
                 d = json.loads(f.read_text(encoding="utf-8"))
             except ValueError:
                 continue
-            if d.get("atom_id") and d.get("status") and d.get("task_id", task) == task:
-                found[d["atom_id"]] = d["status"]
+            if d.get("atom_id") and d.get("task_id") == task and d.get("model") == model:
+                if d["atom_id"] in found:
+                    raise ValueError(f"Duplicate judgment at {f}")
+                found[d["atom_id"]] = is_valid_route_a_verdict(d)
     return found
 
 
 def job_verdicts(job: Path, model: str, task: str, rows: list[dict]) -> dict[str, str]:
     """Stage 1 verdict if decided, else Stage 2 verdict if decided, else UNKNOWN (the pipeline's own rule)."""
-    s1 = results(job / model / "stage1_route_a_v5" / model / task / "atoms", task)
-    s2 = results(job / model / "stage2_hybrid_v2", task)
+    s1 = results(job / model / "stage1_route_a_v5" / model / task / "atoms", task, model)
+    s2 = results(job / model / "stage2_hybrid_v2" / model / task, task, model)
     out = {}
     for r in rows:
         a, b = s1.get(r["atom_id"]), s2.get(r["atom_id"])
@@ -563,6 +573,13 @@ def cmd_run(args) -> int:
               f"Nothing started. Delete that file (rm {pause}) when you want to continue, then run again.")
         return 1
     mdir = model_dir(args)
+    from app.services.lean_assertion.run_discovery import verify_reused_source
+    entries = discover(Path(args.runs_root).resolve(), args.model)
+    for tid in selected_tasks(args, load_manifest(Path(args.manifest))):
+        job = mdir / "jobs" / tid
+        if job_state(job) == "done":
+            verify_reused_source(job, args.model, tid, Path(entries[tid]),
+                                 judge_models={args.judge}, judge_effort="xhigh")
     mdir.mkdir(parents=True, exist_ok=True)
     pidfile = mdir / "runner.pid"
     if pidfile.exists():

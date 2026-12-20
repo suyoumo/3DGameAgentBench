@@ -2480,6 +2480,7 @@ async def execute_scenario(
         "source_snippets": src_snippets,
         "errors": errors,
         "evaluator_sha256": LOADED_EVALUATOR_SHA256,
+        "source_sha256": _file_sha256(entry_path),
     }
     _atomic_write_json(s_dir / "evidence_pack.json", pack)
     return pack
@@ -2491,6 +2492,71 @@ def _has_fatal_scenario_error(pack: dict[str, Any]) -> str | None:
         if "scenario_exception:" in s or "probe_mutation_detected:" in s:
             return s[:200]
     return None
+
+
+# Frozen references omitted by short regression labels. Never inject old scores,
+# author comments, candidate names, or the text of unrelated child requirements.
+_PROMPT_REFERENCES = {
+    "T108.cp10.H08.a03": (
+        "Check event exclusivity and independent synthesis separately. Compare execution, "
+        "non-final break, damage and pickup paths including differences in parameters."),
+    "T102.cp10.C10#7.review.out-boundary": (
+        "Inspect both decks, both sides and the end. Distinguish a stop exactly on the line "
+        "from crossing in the integrator and the contact handler."),
+    "T121.cp10.H04.a01": (
+        "Check that the frame duration and speed can hit the step limit. Distinguish "
+        "cap-induced loss of time from visibility or state changes."),
+    "T121.cp10.H07.a01": (
+        "Check the F2 opening against all visible floor geometry including batched meshes. "
+        "Keep physical collision and geometric coverage distinct."),
+    "T121.cp10.H07.a02": (
+        "Check the F3 opening against all visible floor geometry including batched meshes. "
+        "Keep physical collision and geometric coverage distinct."),
+    "T089.cp11.H03.a01": (
+        "Compare actual target identity and body-centre distance before and after grabbing. "
+        "Distinguish a miss from a choice among multiple eligible holds."),
+    "T051.cp7.C7#SP01.a01": (
+        "T051 C7 L37. Ready lists the gate, Heart, Oathmarks and Tab overlay. "
+        "Check readability, including normal scrolling. C7 denotes round 7, not line 7."),
+    "T124.cp10.C10#7.s.flow-table": (
+        "T124 C3 L19-22. North x[-100,-60] z[-50,150] (0,+2.5), East x[120,180] "
+        "z[-100,100] (-2,0), Southern all x z[180,260] (0,+1.5). Maw center (60,120), "
+        "counterclockwise 2*(1-r/15) within 15. Apply the child's positive-radius test."),
+    "T070.cp11.H01.a02": (
+        "Trace individual exhausted steps. Distinguish disabled recovery from recovery "
+        "followed by immediate consumption. Equal spaced samples alone do not decide this."),
+    "T091.cp11.C11#5.a6": (
+        "Use decoded pixels for the exact-frame test. A near match alone does not satisfy it."),
+}
+
+
+def exact_frame_conflict(item: dict[str, Any], events: list[dict[str, Any]]) -> bool:
+    if item.get("atom_id") != "T091.cp11.C11#5.a6":
+        return False
+    return any(
+        isinstance(ev, dict) and ev.get("op") == "replay_compare" and ev.get("shots_compared")
+        and any(isinstance(pair, dict) and isinstance(pair.get("diff_px"), int) and pair["diff_px"] > 0
+                for pair in ev.get("shot_pixel_diff") or [])
+        for ev in events
+    )
+
+
+def format_atom_requirement(item: dict[str, Any]) -> str:
+    """Keep the scope, timing and tolerance of the exact child being judged."""
+    a = item["atom"]
+    fields = {k: a[k] for k in ("text", "when", "do", "check", "expect", "tolerance") if a.get(k)}
+    if item.get("atom_id") in _PROMPT_REFERENCES:
+        fields["prompt_context"] = _PROMPT_REFERENCES[item["atom_id"]]
+    return (f'- "{item["atom_id"]}" | bucket={item["bucket"]} | parent={item.get("parent_id")} '
+            f'| evidence_kinds={item.get("evidence_kinds")} | '
+            + " | ".join(f"{k}={v}" for k, v in fields.items()))
+
+
+def blocked_rubric(item: dict[str, Any]) -> bool:
+    # The decomposition flags unresolved grading conflicts. Do not judge from an
+    # explicitly contradictory expectation or silently rewrite the user task.
+    notes = str(item["atom"].get("notes") or "").strip()
+    return notes.startswith(("阻塞：", "判据冲突："))
 
 
 async def judge_scenario_atoms(
@@ -2584,10 +2650,7 @@ async def judge_scenario_atoms(
 
         def _build_prompt(aids_subset: list[str]) -> str:
             sub_block = "\n".join(
-                f'- "{aid}" | bucket={atoms_map[aid]["bucket"]} | when={str(atoms_map[aid]["atom"].get("when") or "")[:200]} | '
-                f'do={str(atoms_map[aid]["atom"].get("do") or "")[:200]} | '
-                f'check={str(atoms_map[aid]["atom"].get("check") or atoms_map[aid]["atom"].get("text") or "")[:450]} | '
-                f'expect={str(atoms_map[aid]["atom"].get("expect") or "")[:500]}'
+                format_atom_requirement(atoms_map[aid])
                 for aid in aids_subset
             )
             return (
@@ -2631,7 +2694,11 @@ async def judge_scenario_atoms(
                     ec = bool(row.get("evidence_complete")) if isinstance(row.get("evidence_complete"), bool) else None
                     ev = str(row.get("evidence") or "")[:360]
                     miss = str(row.get("missing") or "")[:300]
-                    if ans == "yes":
+                    if blocked_rubric(atoms_map[aid]):
+                        st, ur, rsn = "UNKNOWN", "rubric_conflict", "Unresolved rubric conflict"
+                    elif ec is False and ans in {"yes", "no"}:
+                        st, ur, rsn = "UNKNOWN", "insufficient_evidence", miss or ev
+                    elif ans == "yes":
                         st, ur, rsn = "PASS", None, ev
                     elif ans == "no":
                         st, ur, rsn = "FAIL", None, ev
@@ -2761,7 +2828,8 @@ async def judge_scenario_atoms(
                         t = tie_map[aid]
                         slots3 = slots + [t]
                         if (
-                            t.get("status") == "FAIL"
+                            sum(s.get("confidence") == "high" for s in slots3) >= 2
+                            and t.get("status") == "FAIL"
                             and t.get("precondition_verified") is True
                             and _norm_conf(t.get("confidence")) == "high"
                             and bool(str(t.get("reasoning") or "").strip())
@@ -2854,6 +2922,11 @@ async def judge_scenario_atoms(
                     "slots": res.get("slots") or slots,
                     "agreed": False,
                 }
+            from app.services.lean_assertion.run_discovery import is_valid_route_a_verdict
+            if res["status"] == "PASS" and exact_frame_conflict(atoms_map[aid], _pk_events):
+                res.update(status="UNKNOWN", reason="conflicting_pixel_evidence", agreed=False)
+            if res["status"] in {"PASS", "FAIL"} and is_valid_route_a_verdict(res) == "UNKNOWN":
+                res.update(status="UNKNOWN", reason="insufficient_verified_votes", agreed=False)
             sub_results[aid] = {"scenario_id": pack["scenario_id"], **res}
         return sub_results
 
@@ -2940,12 +3013,14 @@ async def run_task_cartographer(
     }
     task_dir = out_root / _safe(model_name) / _safe(tid)
     task_dir.mkdir(parents=True, exist_ok=True)
+    from app.services.lean_assertion.run_discovery import verify_scenario_sources
+    verify_scenario_sources(task_dir, source_sha256)
     summary_file = task_dir / "summary.json"
     if summary_file.is_file() and not force:
         existing = json.loads(summary_file.read_text(encoding="utf-8"))
         ex_prov = existing.get("provenance") or {}
         if (
-            ex_prov.get("source_sha256") == source_sha256
+            all(ex_prov.get(k) == v for k, v in provenance.items())
             and ex_prov.get("evaluator_sha256") == LOADED_EVALUATOR_SHA256
             and ex_prov.get("atoms_sha256") == atoms_sha256
         ):
@@ -2960,7 +3035,7 @@ async def run_task_cartographer(
     if plan_file.is_file() and not force:
         cand_plan = json.loads(plan_file.read_text(encoding="utf-8"))
         p_prov = cand_plan.get("provenance") or {}
-        if p_prov.get("source_sha256") == source_sha256 and p_prov.get("atoms_sha256") == atoms_sha256:
+        if all(p_prov.get(k) == v for k, v in provenance.items()):
             plan = cand_plan
             print(f"[CARTOGRAPHER {model_name} {tid}] Loaded cached plan ({len(plan.get('scenarios') or [])} scenarios)", flush=True)
     if plan is None:
@@ -3059,10 +3134,7 @@ async def run_task_cartographer(
 
         async def _plan_batch(b_tag: str, b_atoms: list[dict[str, Any]], total_b: int) -> list[dict[str, Any]]:
             b_txt = "\n".join(
-                f'- "{it["atom_id"]}" | bucket={it["bucket"]} | parent={it["parent_id"]} | '
-                f'when={str(it["atom"].get("when") or "")[:150]} | do={str(it["atom"].get("do") or "")[:150]} | '
-                f'check={str(it["atom"].get("check") or it["atom"].get("text") or "")[:240]} | '
-                f'expect={str(it["atom"].get("expect") or "")[:260]}'
+                format_atom_requirement(it)
                 for it in b_atoms
             )
             prompt = (
@@ -3161,6 +3233,7 @@ async def run_task_cartographer(
                     "source_snippets": [],
                     "errors": ["scenario_exception: TimeoutError: scenario hard timeout (240s)"],
                     "evaluator_sha256": LOADED_EVALUATOR_SHA256,
+                    "source_sha256": source_sha256,
                 }
                 _atomic_write_json(s_dir / "evidence_pack.json", pack)
                 return pack

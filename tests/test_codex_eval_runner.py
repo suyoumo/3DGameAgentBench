@@ -26,7 +26,10 @@ def manifest(tmp_path: Path) -> Path:
 
 def write_result(path: Path, task: str, atom: str, status: str) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    (path / "result.json").write_text(json.dumps({"task_id": task, "atom_id": atom, "status": status}))
+    (path / "result.json").write_text(json.dumps({
+        "task_id": task, "atom_id": atom, "status": status, "model": "m1",
+        "slots": [dict(slot=i, status=status, confidence="high", evidence_complete=True,
+                       precondition_verified=True, reasoning="observed") for i in (1, 2)]}))
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -76,7 +79,7 @@ def test_run_one_marks_done_and_sets_aside_an_interrupted_attempt(tmp_path, monk
         "assert (out / 'eval_monitor' / 'concurrency_config.json').is_file()\n"
         "assert 'OPENAI_API_KEY' not in os.environ\n"
         "d = out / 'm1' / 'stage1_route_a_v5' / 'm1' / task / 'atoms' / 'a'; d.mkdir(parents=True)\n"
-        "(d / 'result.json').write_text(json.dumps({'task_id': task, 'atom_id': task + '.cp9.H01.a00', 'status': 'PASS'}))\n"
+        "(d / 'result.json').write_text(json.dumps({'task_id': task, 'atom_id': task + '.cp9.H01.a00', 'status': 'PASS', 'model': 'm1', 'slots': [dict(slot=i, status='PASS', confidence='high', evidence_complete=True, precondition_verified=True, reasoning='ok') for i in (1,2)]}))\n"
         "for i, (st, prompt) in enumerate((('completed', 'a'), ('failed', 'b'), ('completed', 'b'), ('timeout', 'c'))):\n"
         "    c = out / '_codex_calls' / 'CH1' / f'{i:06d}'; c.mkdir(parents=True)\n"
         "    (c / 'result.json').write_text(json.dumps({'status': st}))\n"

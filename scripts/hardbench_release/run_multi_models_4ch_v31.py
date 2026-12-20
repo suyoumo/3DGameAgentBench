@@ -45,6 +45,9 @@ from app.services.lean_assertion.cartographer import (  # noqa: E402
 )
 from app.services.lean_assertion.run_discovery import (  # noqa: E402
     discover_model_entries,
+    game_html_files,
+    html_entry_rank,
+    verify_reused_source,
     inject_model_entries,
     is_valid_route_a_verdict,
 )
@@ -305,6 +308,8 @@ async def run_stage1_multi(
     skipped = 0
     unhealthy_requeued = 0
     for (m, tid) in sorted(by_mt):
+        verify_reused_source(OUT_12M, m, tid, Path(by_mt[m, tid][0]["models"][m]),
+                             judge_models={env[f"{c[0]}_MODEL"].strip() for c in ch_cfgs}, judge_effort="xhigh")
         s1_dir = OUT_12M / m / "stage1_route_a_v5"
         tdir = s1_dir / m / tid
         if _is_healthy_s1_task(tdir):
@@ -459,6 +464,8 @@ async def run_stage2_multi(
         for (mm, tid), atoms in sorted(by_mt.items()):
             if mm != m or tid not in entries:
                 continue
+            verify_reused_source(OUT_12M, m, tid, Path(entries[tid]),
+                                 judge_models={env[f"{c[0]}_MODEL"].strip() for c in ch_cfgs}, judge_effort="xhigh")
             for it in atoms:
                 aid = it["atom_id"]
                 if (tid, aid) in s1_decided:
@@ -650,12 +657,18 @@ async def run_overlapped_pipeline(
     init_states = kpr.preflight_probe_channels(env, ch_ids)
     router = kpr.KeyPoolRouter(env, ch_ids, init_states, telemetry_file=telemetry_file)
     call_llm = router.make_callable()
+    pool_models = sorted({env[f"{ch}_MODEL"].strip() for ch in ch_ids})
+    if not pool_models or not all(pool_models):
+        raise ValueError("No named judge for the routing pool")
+    call_llm._judge_model = pool_models[0] if len(pool_models) == 1 else "pool:" + json.dumps(pool_models)
     supports_bsem = "browser_sem" in inspect.signature(run_task_cartographer).parameters
 
     t0 = time.monotonic()
     pending_s1: list[tuple[str, str]] = []
     done_s1_existing: list[tuple[str, str]] = []
     for (m, tid) in sorted(by_mt):
+        verify_reused_source(OUT_12M, m, tid, Path(by_mt[m, tid][0]["models"][m]),
+                             judge_models={call_llm._judge_model}, judge_effort="xhigh")
         tdir = OUT_12M / m / "stage1_route_a_v5" / m / tid
         if (tdir / "summary.json").is_file() and len(_find_poisoned_scenarios(tdir)) == 0:
             done_s1_existing.append((m, tid))
@@ -813,10 +826,12 @@ async def main_async(args: argparse.Namespace) -> int:
         if m == "gemini3.8":
             u30_dir = RUNS_17M / "gemini3.8/u_30_drop_circuit_fps_3d_yuchenli"
             if u30_dir.is_dir() and "U030" not in entries:
-                u30_cands = sorted(u30_dir.rglob("index.html"))
+                u30_cands = game_html_files(u30_dir)
                 if u30_cands:
                     # Choose highest checkpoint / final index.html
-                    chosen = max(u30_cands, key=lambda p: (1 if "/final/" in p.as_posix() else 0, len(p.as_posix())))
+                    chosen = max(u30_cands, key=lambda p: (
+                        "final" in p.relative_to(u30_dir).parts, html_entry_rank(p.relative_to(u30_dir))
+                    ))
                     entries["U030"] = str(chosen)
                     print(f"[{m}] Injected manual task U030 -> {entries['U030']}", flush=True)
             t165_entry = RUNS_17M / "gemini3.8/T165_830_165_paperfold_courier_3d_gemini-3.8-flash/builds/001-geminicli-gemini-3-8-flash/checkpoints/cp6/game/index.html"

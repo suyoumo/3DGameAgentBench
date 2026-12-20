@@ -162,7 +162,7 @@ def _serve(entry: Path):
 _KEY_ALIASES = {
     "enter": "Enter", "return": "Enter", "numpadenter": "Enter",
     "space": " ", "spacebar": " ", " ": " ",
-    "shift": "Shift", "shiftleft": "Shift", "shiftright": "Shift",
+    "shift": "Shift", "shiftleft": "ShiftLeft", "shiftright": "ShiftRight",
     "control": "Control", "ctrl": "Control", "alt": "Alt", "tab": "Tab", "escape": "Escape",
     "esc": "Escape", "backspace": "Backspace",
     "arrowup": "ArrowUp", "arrowdown": "ArrowDown", "arrowleft": "ArrowLeft",

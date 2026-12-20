@@ -383,7 +383,7 @@ def is_healthy_s1_task(task_dir: Path, expected_evidence_sha256: str = "") -> bo
         return False
     if expected_evidence_sha256:
         prov_ev = str((summ.get("provenance") or {}).get("evidence_sha256") or "")
-        if prov_ev and prov_ev != expected_evidence_sha256:
+        if prov_ev != expected_evidence_sha256:
             return False
     atoms_dir = task_dir / "atoms"
     rfs = list(atoms_dir.rglob("result.json")) if atoms_dir.is_dir() else []
@@ -394,7 +394,9 @@ def is_healthy_s1_task(task_dir: Path, expected_evidence_sha256: str = "") -> bo
             d = json.loads(rf.read_text(encoding="utf-8"))
         except Exception:
             return False
-        if d.get("status") not in {"PASS", "FAIL"} and _has_slot_judge_error(d):
+        if expected_evidence_sha256 and (d.get("provenance") or {}).get("evidence_sha256") != expected_evidence_sha256:
+            return False
+        if d.get("status") not in {"PASS", "FAIL", "UNKNOWN"} or _has_slot_judge_error(d):
             return False
     return True
 
@@ -411,7 +413,7 @@ def is_valid_s2_result(rf: Path, expected_evidence_sha256: str = "") -> bool:
         return False
     if expected_evidence_sha256:
         prov_ev = str((d.get("provenance") or {}).get("evidence_sha256") or "")
-        if prov_ev and prov_ev != expected_evidence_sha256:
+        if prov_ev != expected_evidence_sha256:
             return False
     slots = d.get("slots") or []
     if not slots:
@@ -662,6 +664,23 @@ def _merge_stats(target: dict[str, Any], delta: dict[str, Any]) -> None:
     target["wall_seconds"] = round(float(target.get("wall_seconds", 0.0)) + float(delta.get("wall_seconds", 0.0)), 2)
 
 
+def verify_cached_rejudge(judge_root: Path, model: str, tid: str, source: str,
+                          evidence: str, atoms: str, effort: str) -> None:
+    s1 = judge_root / model / "stage1_rejudge" / _safe(model) / _safe(tid)
+    s2 = judge_root / model / "stage2_rejudge" / model / tid
+    expected = dict(source_sha256=source, evidence_sha256=evidence, atoms_sha256=atoms,
+                    evaluator_sha256=LOADED_EVALUATOR_SHA256, judge_effort=effort)
+    for path in [s1 / "summary.json", *s1.glob("atoms/*/result.json"), *s2.glob("*/result.json")]:
+        if not path.is_file():
+            continue
+        record = json.loads(path.read_bytes())
+        prov = record.get("provenance") or {}
+        if (record.get("task_id") != tid or record.get("model") != model
+                or any(prov.get(k) != v for k, v in expected.items())
+                or (path.name == "result.json" and _safe(record.get("atom_id")) != path.parent.name)):
+            raise ValueError(f"Stale cached rejudge at {path}. Use a fresh destination.")
+
+
 async def run_rejudge(args: argparse.Namespace) -> int:
     lock = json.loads(Path(args.lock_file).read_text(encoding="utf-8"))
     if lock["evaluator_sha256"] != LOADED_EVALUATOR_SHA256:
@@ -755,6 +774,9 @@ async def run_rejudge(args: argparse.Namespace) -> int:
                 info, minfo["stage1_evidence_roots"], m, tid,
                 allow_evidence_drift=args.allow_evidence_drift,
             )
+            if not args.force or args.stage2_only:
+                verify_cached_rejudge(judge_root, m, tid, cur_sha, ev_sha,
+                                      atoms_sha_by_tid[tid], args.judge_effort)
             evidence_by_mt[(m, tid)] = (ev_sha, ev_packs)
             work_units.append((m, tid))
 
@@ -900,6 +922,15 @@ async def run_rejudge(args: argparse.Namespace) -> int:
                             ev_sha, _ = evidence_by_mt[(m, tid)]
                             hp = Path(minfo["entries"][tid]["entry_html"])
                             ra_roots = [Path(r) for r in minfo["stage1_evidence_roots"]]
+                            expected_dirs = {shots.parent.resolve() for shots, _ in evidence_by_mt[(m, tid)][1]}
+                            actual_dirs = {pack.parent.resolve() for root in ra_roots
+                                           for base in (root / m / tid, root / _safe(m) / _safe(tid))
+                                           for pack in (base / "scenarios").glob("*/evidence_pack.json")}
+                            if actual_dirs != expected_dirs:
+                                raise ValueError(f"Stage 2 evidence set differs from lock for {m}/{tid}")
+                            live_ev, _ = load_locked_evidence_packs(minfo["entries"][tid], minfo["stage1_evidence_roots"], m, tid)
+                            if live_ev != ev_sha or _file_sha256(hp) != minfo["entries"][tid]["source_sha256"]:
+                                raise ValueError(f"Stage 2 evidence/source drift for {m}/{tid}")
                             s2_dir = judge_root / m / "stage2_rejudge"
                             res = await s2v31.judge_smart_batch(
                                 m, tid, batch, hp, ra_roots, s2_dir, call_llm,
@@ -968,8 +999,8 @@ async def run_rejudge(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_stage_records(root_dir: Path) -> tuple[dict[str, dict[str, Any]], set[str], set[str], dict[str, set[str]], int]:
-    recs: dict[str, dict[str, Any]] = {}
+def _load_stage_records(root_dir: Path) -> tuple[dict[tuple[str, str], dict[str, Any]], set[str], set[str], dict[str, set[str]], int]:
+    recs: dict[tuple[str, str], dict[str, Any]] = {}
     shas: set[str] = set()
     judges: set[str] = set()
     ev_by_tid: dict[str, set[str]] = defaultdict(set)
@@ -992,15 +1023,18 @@ def _load_stage_records(root_dir: Path) -> tuple[dict[str, dict[str, Any]], set[
             ev_by_tid[tid].add(str(pr["evidence_sha256"])[:12])
         if _has_slot_judge_error(d):
             judge_errs += 1
-        if aid and st:
-            recs[aid] = d
+        if aid and st and tid:
+            k = (tid, aid)
+            if k in recs:
+                raise ValueError(f"Duplicate judgment at {rf}")
+            recs[k] = d
     return recs, shas, judges, ev_by_tid, judge_errs
 
 
 def _load_rejudge_bundle(judge_dir: Path, model: str) -> dict[str, Any]:
     s1_recs, s1_shas, s1_jm, s1_ev, s1_err = _load_stage_records(judge_dir / model / "stage1_rejudge")
     s2_recs, s2_shas, s2_jm, s2_ev, s2_err = _load_stage_records(judge_dir / model / "stage2_rejudge")
-    merged: dict[str, dict[str, Any]] = dict(s2_recs)
+    merged: dict[tuple[str, str], dict[str, Any]] = dict(s2_recs)
     for aid, rec in s1_recs.items():
         if rec.get("status") in {"PASS", "FAIL"} or aid not in merged:
             merged[aid] = rec
@@ -1068,7 +1102,7 @@ def compute_kendall_tau(xs: list[float], ys: list[float]) -> float | None:
     return ((concordant - discordant) / den) if den > 1e-12 else None
 
 
-def _stage_agreement_str(recs_a: dict[str, dict[str, Any]], recs_b: dict[str, dict[str, Any]], valid_aids: set[str]) -> str:
+def _stage_agreement_str(recs_a: dict[tuple[str, str], dict[str, Any]], recs_b: dict[tuple[str, str], dict[str, Any]], valid_aids: set[tuple[str, str]]) -> str:
     common = sorted(set(recs_a) & set(recs_b) & valid_aids)
     if not common:
         return "N=0"
@@ -1088,7 +1122,9 @@ def run_compare(args: argparse.Namespace) -> int:
     lock = json.loads(Path(args.lock_file).read_text(encoding="utf-8"))
     rows = json.loads(Path(lock["manifest_path"]).read_text(encoding="utf-8"))
     reg = float(rows[0].get("irt_calibration_reg", 0.50)) if rows else 0.50
-    row_by_aid = {r["atom_id"]: r for r in rows}
+    row_by_aid = {(r["task_id"], r["atom_id"]): r for r in rows}
+    if len(row_by_aid) != len(rows):
+        raise ValueError("Duplicate task/atom in manifest")
     valid_aids = set(row_by_aid)
     sha12 = (args.evaluator_sha12 or LOADED_EVALUATOR_SHA256[:12]).strip()
     cmp_root = Path(args.cmp_root)
@@ -1142,7 +1178,7 @@ def run_compare(args: argparse.Namespace) -> int:
                     {
                         "model": m,
                         "task_id": row_by_aid[a]["task_id"],
-                        "atom_id": a,
+                        "atom_id": row_by_aid[a]["atom_id"],
                         "bucket": bkt,
                         "verdict_a": sa_st,
                         "verdict_b": sb_st,

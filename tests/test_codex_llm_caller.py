@@ -636,7 +636,7 @@ def _recording_llm(browses):
     async def call_llm(system, user, images, effort, timeout, max_tokens, fallback, **extra):
         seen.append({"user": user, **extra})
         return {"results": {"T051.cp1.H02.a1": {"answer": "yes", "confidence": "high", "precondition_verified": True,
-                                                 "evidence": "js/main.js:1"}}}, {}
+                                                 "evidence_complete": True, "evidence": "js/main.js:1"}}}, {}
 
     if browses:
         call_llm._browses_source = True

@@ -40,6 +40,9 @@ FROZEN_IRT = OUT_12M / "hardbench_frozen_AG_V2_H4_IRT_DW2.json"
 
 from app.services.lean_assertion.cartographer import (
     LOADED_EVALUATOR_SHA256,
+    format_atom_requirement,
+    blocked_rubric,
+    exact_frame_conflict,
     _file_sha256,
     _norm_conf,
     _safe,
@@ -47,6 +50,7 @@ from app.services.lean_assertion.cartographer import (
     make_openai_llm_caller,
     select_strided_shots,
 )
+from app.services.lean_assertion.run_discovery import game_html_files, html_entry_rank
 from scripts.run_hybrid_code_unlock import HYBRID_CODE_SYSTEM
 
 BASELINES = {"opus5.5", "gpt6astra", "gpt5.6", "opus5", "kimik3"}
@@ -544,19 +548,10 @@ def build_html_map(models: list[str], tasks: set[str]) -> dict[tuple[str, str], 
             continue
         for tid in tasks:
             tdir = mdir / tid
-            if tdir.is_dir():
-                cands = list(tdir.glob("**/game/index.html"))
-                if not cands:
-                    cands = [p for p in tdir.glob("**/index.html") if "assets" not in p.parts and "_shared" not in p.parts]
-            else:
-                cands = list(mdir.glob(f"**/{tid}/**/game/index.html"))
-                if not cands:
-                    cands = [p for p in mdir.glob(f"**/{tid}/**/index.html") if "assets" not in p.parts and "_shared" not in p.parts]
+            roots = [tdir] if tdir.is_dir() else sorted(mdir.rglob(tid))
+            cands = [hp for root in roots if root.is_dir() for hp in game_html_files(root)]
             if cands:
-                def _cp(p: Path) -> tuple[int, int]:
-                    mc = re.search(r"cp(\d+)", str(p))
-                    return (int(mc.group(1)) if mc else 0, 1 if p.parent.name == "game" else 0)
-                html_map[(m, tid)] = max(cands, key=_cp)
+                html_map[(m, tid)] = max(cands, key=lambda p: html_entry_rank(p.relative_to(mdir)))
     return html_map
 
 
@@ -616,10 +611,21 @@ async def judge_smart_batch(
     max_source_chars: int = 520000,
     tag_label: str = "v31_multifile_520k",
 ) -> dict[str, str]:
-    todo = [
-        it for it in batch_atoms
-        if not (out_root / model_name / tid / _safe(it["atom_id"]) / "result.json").is_file()
-    ]
+    from app.services.lean_assertion.run_discovery import verify_scenario_sources, is_valid_route_a_verdict
+    src_sha256 = _file_sha256(entry_path)
+    todo = []
+    for it in batch_atoms:
+        result = out_root / model_name / tid / _safe(it["atom_id"]) / "result.json"
+        if not result.is_file():
+            todo.append(it)
+            continue
+        d = json.loads(result.read_bytes())
+        prov = d.get("provenance") or {}
+        if (prov.get("source_sha256") != src_sha256 or prov.get("evaluator_sha256") != LOADED_EVALUATOR_SHA256
+                or d.get("model") != model_name or d.get("task_id") != tid or d.get("atom_id") != it["atom_id"]
+                or prov.get("judge_effort") != judge_effort
+                or prov.get("judge_model") != str(getattr(call_llm, "_judge_model", "") or os.environ.get("JUDGE_MODEL", "")).strip()):
+            raise ValueError(f"Stale Stage 2 record: {result}")
     if not todo:
         return {}
 
@@ -637,6 +643,8 @@ async def judge_smart_batch(
             if cand not in task_dirs:
                 task_dirs.append(cand)
 
+    for td in task_dirs:
+        verify_scenario_sources(td, src_sha256)
     rt_txt, shot_paths, shot_manifest, match_tier = load_runtime_context_clean(task_dirs, todo)
     need_imgs = any(it.get("has_visual") for it in todo)
     use_imgs = shot_paths if need_imgs else []
@@ -662,14 +670,11 @@ async def judge_smart_batch(
 
     def _build_prompt(sub: list[dict[str, Any]]) -> str:
         ablock = "\n".join(
-            f'- "{it["atom_id"]}" | bucket={it["bucket"]} | evidence_kinds={it.get("evidence_kinds")} | '
-            f'when={str(it["atom"].get("when") or "")[:220]} | do={str(it["atom"].get("do") or "")[:220]} | '
-            f'check={str(it["atom"].get("check") or it["atom"].get("text") or "")[:300]} | '
-            f'expect={str(it["atom"].get("expect") or "")[:360]}'
+            format_atom_requirement(it)
             for it in sub
         )
         return (
-            f"Task: {tid} ({todo[0].get('title', '')}) | Model: {model_name}\n"
+            f"Task: {tid} ({todo[0].get('title', '')}) | Model: withheld\n"
             f"Runtime scenario match: {match_tier} | Attached screenshots ({len(use_imgs)} verified): {manifest_line}\n\n"
             + source_section
             + (f"=== CAPTURED RUNTIME EVIDENCE EXCERPTS ===\n{rt_txt}\n\n" if rt_txt else "")
@@ -710,7 +715,11 @@ async def judge_smart_batch(
                 ec = bool(row.get("evidence_complete")) if isinstance(row.get("evidence_complete"), bool) else None
                 ev = str(row.get("evidence") or "")[:360]
                 miss = str(row.get("missing") or "")[:300]
-                if ans == "yes":
+                if blocked_rubric(it):
+                    st, ur, rsn = "UNKNOWN", "rubric_conflict", "Unresolved rubric conflict"
+                elif ec is False and ans in {"yes", "no"}:
+                    st, ur, rsn = "UNKNOWN", "insufficient_evidence", miss or ev
+                elif ans == "yes":
                     st, ur, rsn = "PASS", None, ev
                 elif ans == "no":
                     st, ur, rsn = "FAIL", None, ev
@@ -837,6 +846,14 @@ async def judge_smart_batch(
             ur = "repeat_disagreement" if (set(psts) == {"PASS", "FAIL"} or (len({s for s in psts if s in {"PASS", "FAIL"}}) == 1 and "UNKNOWN" in psts)) else (slots[0].get("unknown_reason") or "insufficient_evidence")
             res = {"status": "UNKNOWN", "reason": ur, "reasoning": slots[0].get("reasoning") or "", "slots": slots, "agreed": False}
 
+        if aid == "T091.cp11.C11#5.a6" and res["status"] == "PASS":
+            for task_dir in task_dirs:
+                for pack_file in (task_dir / "scenarios").glob("*/evidence_pack.json"):
+                    pack = json.loads(pack_file.read_bytes())
+                    if aid in (pack.get("atom_ids") or []) and exact_frame_conflict(it, pack.get("events") or []):
+                        res.update(status="UNKNOWN", reason="conflicting_pixel_evidence", agreed=False)
+        if res["status"] in {"PASS", "FAIL"} and is_valid_route_a_verdict(res) == "UNKNOWN":
+            res.update(status="UNKNOWN", reason="insufficient_verified_votes", agreed=False)
         if all(s.get("unknown_reason") == "judge_error" for s in slots):
             done_status[aid] = "ERROR_RETRY"
             continue

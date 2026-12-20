@@ -204,12 +204,12 @@ def test_judge_scenario_atoms_strict_precondition_gating_for_pass_and_fail():
             return (
                 {
                     "results": {
-                        "A_PASS": {"precondition_verified": True, "answer": "yes", "evidence": "ok", "missing": "", "confidence": "high"},
+                        "A_PASS": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok", "missing": "", "confidence": "high"},
                         "A_PASS_UNVERIFIED": {"precondition_verified": False, "answer": "yes", "evidence": "guessed", "missing": "", "confidence": "high"},
-                        "A_FAIL_OK": {"precondition_verified": True, "answer": "no", "evidence": "readout shown", "missing": "", "confidence": "high"},
+                        "A_FAIL_OK": {"precondition_verified": True, "evidence_complete": True, "answer": "no", "evidence": "readout shown", "missing": "", "confidence": "high"},
                         "A_FAIL_UNVERIFIED": {"precondition_verified": False, "answer": "no", "evidence": "not reached", "missing": "", "confidence": "high"},
-                        "A_TIE_OK": {"precondition_verified": True, "answer": "yes", "evidence": "frozen", "missing": "", "confidence": "high"},
-                        "A_TIE_BLOCKED_PV": {"precondition_verified": True, "answer": "yes", "evidence": "ok", "missing": "", "confidence": "high"},
+                        "A_TIE_OK": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "frozen", "missing": "", "confidence": "high"},
+                        "A_TIE_BLOCKED_PV": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok", "missing": "", "confidence": "high"},
                     }
                 },
                 {},
@@ -218,11 +218,11 @@ def test_judge_scenario_atoms_strict_precondition_gating_for_pass_and_fail():
             return (
                 {
                     "results": {
-                        "A_PASS": {"precondition_verified": True, "answer": "yes", "evidence": "ok", "missing": "", "confidence": "medium"},
+                        "A_PASS": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok", "missing": "", "confidence": "medium"},
                         "A_PASS_UNVERIFIED": {"precondition_verified": False, "answer": "yes", "evidence": "guessed", "missing": "", "confidence": "high"},
-                        "A_FAIL_OK": {"precondition_verified": True, "answer": "no", "evidence": "readout shown", "missing": "", "confidence": "high"},
+                        "A_FAIL_OK": {"precondition_verified": True, "evidence_complete": True, "answer": "no", "evidence": "readout shown", "missing": "", "confidence": "high"},
                         "A_FAIL_UNVERIFIED": {"precondition_verified": False, "answer": "no", "evidence": "not reached", "missing": "", "confidence": "high"},
-                        "A_TIE_OK": {"precondition_verified": True, "answer": "unknown", "evidence": "", "missing": "cautious", "confidence": "medium"},
+                        "A_TIE_OK": {"precondition_verified": True, "evidence_complete": True, "answer": "unknown", "evidence": "", "missing": "cautious", "confidence": "medium"},
                         "A_TIE_BLOCKED_PV": {"precondition_verified": False, "answer": "unknown", "evidence": "", "missing": "talent missing", "confidence": "high"},
                     }
                 },
@@ -234,7 +234,7 @@ def test_judge_scenario_atoms_strict_precondition_gating_for_pass_and_fail():
         return (
             {
                 "results": {
-                    "A_TIE_OK": {"precondition_verified": True, "answer": "yes", "evidence": "confirmed frozen", "missing": "", "confidence": "medium"},
+                    "A_TIE_OK": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "confirmed frozen", "missing": "", "confidence": "medium"},
                 }
             },
             {},
@@ -485,9 +485,9 @@ def test_v51_judge_mech_retry_evidence_complete_tiebreak_and_3of3_fail():
             return (
                 {
                     "results": {
-                        "A_MECH_RETRY": {"precondition_verified": True, "answer": "yes", "evidence": "ok", "confidence": "high"},
+                        "A_MECH_RETRY": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok", "confidence": "high"},
                         "A_EC_TIE": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok", "confidence": "high"},
-                        "A_FAIL_3OF3": {"precondition_verified": True, "answer": "no", "evidence": "wrong formula", "confidence": "high"},
+                        "A_FAIL_3OF3": {"precondition_verified": True, "evidence_complete": True, "answer": "no", "evidence": "wrong formula", "confidence": "high"},
                     }
                 },
                 {},
@@ -498,7 +498,7 @@ def test_v51_judge_mech_retry_evidence_complete_tiebreak_and_3of3_fail():
                     "results": {
                         # A_MECH_RETRY omitted -> triggers single-slot retry!
                         "A_EC_TIE": {"precondition_verified": False, "evidence_complete": False, "answer": "unknown", "missing": "truncated", "confidence": "medium"},
-                        "A_FAIL_3OF3": {"precondition_verified": True, "answer": "no", "evidence": "wrong formula", "confidence": "medium"},
+                        "A_FAIL_3OF3": {"precondition_verified": True, "evidence_complete": True, "answer": "no", "evidence": "wrong formula", "confidence": "medium"},
                     }
                 },
                 {},
@@ -509,7 +509,7 @@ def test_v51_judge_mech_retry_evidence_complete_tiebreak_and_3of3_fail():
             return (
                 {
                     "results": {
-                        "A_MECH_RETRY": {"precondition_verified": True, "answer": "yes", "evidence": "ok retry", "confidence": "high"},
+                        "A_MECH_RETRY": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "ok retry", "confidence": "high"},
                     }
                 },
                 {},
@@ -520,7 +520,7 @@ def test_v51_judge_mech_retry_evidence_complete_tiebreak_and_3of3_fail():
             {
                 "results": {
                     "A_EC_TIE": {"precondition_verified": True, "evidence_complete": True, "answer": "yes", "evidence": "confirmed", "confidence": "medium"},
-                    "A_FAIL_3OF3": {"precondition_verified": True, "answer": "no", "evidence": "confirmed bug", "confidence": "high"},
+                    "A_FAIL_3OF3": {"precondition_verified": True, "evidence_complete": True, "answer": "no", "evidence": "confirmed bug", "confidence": "high"},
                 }
             },
             {},
