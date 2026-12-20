@@ -32,7 +32,7 @@ class AuthoringExecutionQuotaSettingsTests(unittest.TestCase):
 
     def test_exact_defaults_and_arena_environment_names(self):
         settings = self._settings()
-        self.assertEqual(settings.authoring_attempt_wall_timeout_seconds, 3600)
+        self.assertEqual(settings.authoring_attempt_wall_timeout_seconds, 14400)
         self.assertEqual(settings.authoring_attempt_retry_count, -1)
         self.assertEqual(settings.authoring_log_max_bytes, 24576)
         self.assertEqual(settings.authoring_checkpoint_max_bytes, 536870912)
