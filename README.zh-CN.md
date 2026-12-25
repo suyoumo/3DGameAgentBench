@@ -7,7 +7,7 @@
   <a href="https://3dgameagentbench.github.io/#leaderboard"><img src="docs/assets/leaderboard.svg" alt="Leaderboard"></a>
   <a href="https://suyoumo.github.io/3DGameAgentBench_Guess_Arena_latest_publish/#/"><img src="docs/assets/arena.svg" alt="Play in Arena"></a>
 </p>
-<p align="center"><a href="README.md">English</a> · <a href="#基准规模">基准规模</a> · <a href="#实验结果">实验结果</a> · <a href="#从零跑通">快速开始</a> · <a href="https://arxiv.org/bibtex/2612.41291">BibTeX</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="#基准规模">基准规模</a> · <a href="#实验结果">实验结果</a> · <a href="#从零跑通">快速开始</a> · <a href="#许可证">许可证</a> · <a href="#引用">引用</a></p>
 
 **当用户在多轮对话中不断新增、修改或撤销需求，编程智能体能否在持续开发同一款游戏时满足所有仍然有效的需求？**
 
@@ -142,4 +142,47 @@ uv run python scripts/launch_eval_from_pack.py \
 - 场景评分中，只有全部必要用例通过，父项才通过。任一必要用例失败，父项就失败。证据不足时保留 `UNKNOWN`。论文的 Module Score 需要跨配置拟合每项的通过概率，再对模块内的概率乘积求平均。单次通过率和可选的 IRT-DW2 报告各有不同的统计口径。
 - 使用 `uv run python -m pytest -q` 运行本地测试。测试使用合成数据、模拟模型响应和 Chromium。
 
-项目代码遵循 [Apache 2.0](LICENSE)。随附的 Three.js 文件保留 [MIT 许可证](authoring_module/arena_authoring/vendor/three/LICENSE)。
+## 许可证
+
+项目代码采用 [Apache 许可证 2.0](LICENSE)。仓库附带的 [Three.js](authoring_module/arena_authoring/vendor/three/) 文件保留原有的 [MIT 许可证](authoring_module/arena_authoring/vendor/three/LICENSE)。
+
+## 引用
+
+如果你的研究使用了 3DGameAgentBench，请引用[我们的论文](https://arxiv.org/abs/2612.41291)。[在 arXiv 查看 BibTeX](https://arxiv.org/bibtex/2612.41291)。
+
+```bibtex
+@misc{xiao20263dgameagentbenchevaluatingcodingagents,
+  title         = {{3DGameAgentBench}: Evaluating Coding Agents
+                   under Changing Game Requirements},
+  author        = {Xiao, Yuanhang and Zhang, Weijia and Wang, Qiyi and
+                   Zhang, Dongming and Lian, Zetao and Chen, Ruiqi and Tian, Yuhang and
+                   Wang, Haozhe and Ren, Haotian and Lin, Honglin and Liao, Huanxuan and
+                   Xu, Zichen and Sun, Xiatao and Lu, Shuo and Yang, Yunyi and
+                   Tian, Juanxi and Chen, Runkun and Li, Liyang and Xia, Jianyong and
+                   Peng, Guangyue and Yang, Cheng and Wei, Fanjunduo and Guo, Shijie and
+                   Xu, Ellis and Hong, Qiuhe and Liang, Yanjie and Li, Chenxin and
+                   Xu, Ming and Li, Shubo and Xie, Zequn and Zhang, Haoyang and
+                   Jiang, Guanyu and Liang, Qiliang and Xu, Shuwen and Li, Haodong and
+                   Tang, Zhenheng and Zhao, Yanjun and Wang, Hao and Zhou, Xianpan and
+                   Chen, Dubing and Wang, Zihan and Wang, Weijie and
+                   Huang, Pyuyi Chufeng and Zhou, Yifan and Wang, Hongbo and
+                   Wang, Tianfu and Lin, Hongshan and He, Junwei and Pang, Jianye and
+                   Zhu, Junyi and Zhuang, Yunhao and Guan, Zenghao and Feng, Wei and
+                   Lv, Chunji and Zuo, Songhan and Huang, Xinyi and Li, Yuchen and
+                   Zhu, Xiuyuan and Ji, Zihao and Cai, Muzhen and Liang, Siyuan and
+                   Liu, Yuan and Wang, Hao and Xu, Haoning and Liu, Xuanyi and
+                   Li, Junlong and Yang, Wenkui and Zhang, Yuzhe and Gao, Liyang and
+                   He, Quan and Qiu, Siyuan and Li, Juntao and Wang, Yupu and
+                   Liu, Meng and Guo, Ziyi and Li, Dehan and Feng, Jun and Cui, Xiao and
+                   Wang, Chenyue and Shi, Junhao and Bai, Bizhe and Chen, Dongyang and
+                   Zhang, Jialin and Xu, Yuzheng and Jiang, Yifan and Zhong, Jiehang and
+                   Zhang, Diandian and Zhou, Donghao and Liang, Yanzhe and
+                   Huang, Chen and Sun, Yucong and Hu, Haojie and Jiang, Youxin},
+  year          = {2026},
+  eprint        = {2612.41291},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.SE},
+  doi           = {10.48550/arXiv.2612.41291},
+  url           = {https://arxiv.org/abs/2612.41291}
+}
+```

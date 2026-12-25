@@ -7,7 +7,7 @@
   <a href="https://3dgameagentbench.github.io/#leaderboard"><img src="docs/assets/leaderboard.svg" alt="Leaderboard"></a>
   <a href="https://suyoumo.github.io/3DGameAgentBench_Guess_Arena_latest_publish/#/"><img src="docs/assets/arena.svg" alt="Play in Arena"></a>
 </p>
-<p align="center"><a href="README.zh-CN.md">中文说明</a> · <a href="#benchmark-at-a-glance">Benchmark</a> · <a href="#results">Results</a> · <a href="#quick-start">Quick start</a> · <a href="https://arxiv.org/bibtex/2612.41291">BibTeX</a></p>
+<p align="center"><a href="README.zh-CN.md">中文说明</a> · <a href="#benchmark-at-a-glance">Benchmark</a> · <a href="#results">Results</a> · <a href="#quick-start">Quick start</a> · <a href="#license">License</a> · <a href="#citation">Citation</a></p>
 
 **How well can coding agents develop a game over many turns as users add, revise, or withdraw requirements?**
 
@@ -159,7 +159,7 @@ The launcher starts an isolated scoring service and writes `summary.json` and `s
 
 **Reading results.** A scene criterion passes when all required cases pass. A failed case fails the criterion. Incomplete evidence can leave a case unresolved (`UNKNOWN`). The paper's Module Score averages products of fitted item probabilities across modules, using a joint fit over configurations. A single run's pass rate and the optional frozen IRT-DW2 report measure different quantities.
 
-## Tests and license
+## Tests
 
 ```sh
 uv run python -m pytest -q
@@ -167,4 +167,47 @@ uv run python -m pytest -q
 
 The tests use local fixtures, simulated provider responses and Chromium. The runner and the standalone scoring API both default to ports 8400 and 8401. Run them separately or configure distinct ports and data directories.
 
-Project code is licensed under [Apache 2.0](LICENSE). The bundled [Three.js](authoring_module/arena_authoring/vendor/three/) files retain their [MIT license](authoring_module/arena_authoring/vendor/three/LICENSE).
+## License
+
+The code in this project is licensed under the [Apache License, Version 2.0](LICENSE). The bundled [Three.js](authoring_module/arena_authoring/vendor/three/) files retain their [MIT license](authoring_module/arena_authoring/vendor/three/LICENSE).
+
+## Citation
+
+If you use 3DGameAgentBench in your research, please cite [our paper](https://arxiv.org/abs/2612.41291). [View BibTeX on arXiv](https://arxiv.org/bibtex/2612.41291).
+
+```bibtex
+@misc{xiao20263dgameagentbenchevaluatingcodingagents,
+  title         = {{3DGameAgentBench}: Evaluating Coding Agents
+                   under Changing Game Requirements},
+  author        = {Xiao, Yuanhang and Zhang, Weijia and Wang, Qiyi and
+                   Zhang, Dongming and Lian, Zetao and Chen, Ruiqi and Tian, Yuhang and
+                   Wang, Haozhe and Ren, Haotian and Lin, Honglin and Liao, Huanxuan and
+                   Xu, Zichen and Sun, Xiatao and Lu, Shuo and Yang, Yunyi and
+                   Tian, Juanxi and Chen, Runkun and Li, Liyang and Xia, Jianyong and
+                   Peng, Guangyue and Yang, Cheng and Wei, Fanjunduo and Guo, Shijie and
+                   Xu, Ellis and Hong, Qiuhe and Liang, Yanjie and Li, Chenxin and
+                   Xu, Ming and Li, Shubo and Xie, Zequn and Zhang, Haoyang and
+                   Jiang, Guanyu and Liang, Qiliang and Xu, Shuwen and Li, Haodong and
+                   Tang, Zhenheng and Zhao, Yanjun and Wang, Hao and Zhou, Xianpan and
+                   Chen, Dubing and Wang, Zihan and Wang, Weijie and
+                   Huang, Pyuyi Chufeng and Zhou, Yifan and Wang, Hongbo and
+                   Wang, Tianfu and Lin, Hongshan and He, Junwei and Pang, Jianye and
+                   Zhu, Junyi and Zhuang, Yunhao and Guan, Zenghao and Feng, Wei and
+                   Lv, Chunji and Zuo, Songhan and Huang, Xinyi and Li, Yuchen and
+                   Zhu, Xiuyuan and Ji, Zihao and Cai, Muzhen and Liang, Siyuan and
+                   Liu, Yuan and Wang, Hao and Xu, Haoning and Liu, Xuanyi and
+                   Li, Junlong and Yang, Wenkui and Zhang, Yuzhe and Gao, Liyang and
+                   He, Quan and Qiu, Siyuan and Li, Juntao and Wang, Yupu and
+                   Liu, Meng and Guo, Ziyi and Li, Dehan and Feng, Jun and Cui, Xiao and
+                   Wang, Chenyue and Shi, Junhao and Bai, Bizhe and Chen, Dongyang and
+                   Zhang, Jialin and Xu, Yuzheng and Jiang, Yifan and Zhong, Jiehang and
+                   Zhang, Diandian and Zhou, Donghao and Liang, Yanzhe and
+                   Huang, Chen and Sun, Yucong and Hu, Haojie and Jiang, Youxin},
+  year          = {2026},
+  eprint        = {2612.41291},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.SE},
+  doi           = {10.48550/arXiv.2612.41291},
+  url           = {https://arxiv.org/abs/2612.41291}
+}
+```

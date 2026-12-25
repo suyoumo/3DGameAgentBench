@@ -1,0 +1,296 @@
+cff-version: 1.2.0
+message: "If you use 3DGameAgentBench in your research, please cite the paper below."
+title: 3DGameAgentBench
+type: software
+authors:
+  - name: 3DGameAgentBench Team
+repository-code: https://github.com/suyoumo/3DGameAgentBench
+url: https://3dgameagentbench.github.io/
+license: Apache-2.0
+preferred-citation:
+  type: article
+  title: "3DGameAgentBench: Evaluating Coding Agents under Changing Game Requirements"
+  journal: arXiv
+  year: 2026
+  doi: 10.48550/arXiv.2612.41291
+  url: https://arxiv.org/abs/2612.41291
+  authors:
+    - family-names: Xiao
+      given-names: Yuanhang
+      affiliation: "The Chinese University of Hong Kong"
+    - family-names: Zhang
+      given-names: Weijia
+      affiliation: "Yale University"
+    - family-names: Wang
+      given-names: Qiyi
+      affiliation: "Nanjing University"
+    - family-names: Zhang
+      given-names: Dongming
+      affiliation: "Independent Researcher"
+    - family-names: Lian
+      given-names: Zetao
+      affiliation: "Independent Researcher"
+    - family-names: Chen
+      given-names: Ruiqi
+      affiliation: "University of Michigan, Ann Arbor"
+    - family-names: Tian
+      given-names: Yuhang
+      affiliation: "Beijing Institute of Technology"
+    - family-names: Wang
+      given-names: Haozhe
+      affiliation: "Hong Kong University of Science and Technology"
+    - family-names: Ren
+      given-names: Haotian
+      affiliation: "Beijing University of Posts and Telecommunications"
+    - family-names: Lin
+      given-names: Honglin
+      affiliation: "Shanghai Jiao Tong University"
+    - family-names: Liao
+      given-names: Huanxuan
+      affiliation: "Institute of Automation, Chinese Academy of Sciences"
+    - family-names: Xu
+      given-names: Zichen
+      affiliation: "The Chinese University of Hong Kong, Shenzhen"
+    - family-names: Sun
+      given-names: Xiatao
+      affiliation: "Yale University"
+    - family-names: Lu
+      given-names: Shuo
+      affiliation: "Institute of Automation, Chinese Academy of Sciences"
+    - family-names: Yang
+      given-names: Yunyi
+      affiliation: "Sun Yat-sen University"
+    - family-names: Tian
+      given-names: Juanxi
+      affiliation: "Nanyang Technological University"
+    - family-names: Chen
+      given-names: Runkun
+      affiliation: "Carnegie Mellon University"
+    - family-names: Li
+      given-names: Liyang
+      affiliation: "Zhejiang University"
+    - family-names: Xia
+      given-names: Jianyong
+      affiliation: "Southeast University"
+    - family-names: Peng
+      given-names: Guangyue
+      affiliation: "Peking University"
+    - family-names: Yang
+      given-names: Cheng
+      affiliation: "The Hong Kong University of Science and Technology, Guangzhou"
+    - family-names: Wei
+      given-names: Fanjunduo
+      affiliation: "Zhejiang University"
+    - family-names: Guo
+      given-names: Shijie
+      affiliation: "Independent Researcher"
+    - family-names: Xu
+      given-names: Ellis
+      affiliation: "Tencent"
+    - family-names: Hong
+      given-names: Qiuhe
+      affiliation: "Peking University"
+    - family-names: Liang
+      given-names: Yanjie
+      affiliation: "Shandong University"
+    - family-names: Li
+      given-names: Chenxin
+      affiliation: "The Chinese University of Hong Kong"
+    - family-names: Xu
+      given-names: Ming
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Li
+      given-names: Shubo
+      affiliation: "Independent Researcher"
+    - family-names: Xie
+      given-names: Zequn
+      affiliation: "Zhejiang University"
+    - family-names: Zhang
+      given-names: Haoyang
+      affiliation: "Peking University"
+    - family-names: Jiang
+      given-names: Guanyu
+      affiliation: "Hong Kong University of Science and Technology"
+    - family-names: Liang
+      given-names: Qiliang
+      affiliation: "Peking University"
+    - family-names: Xu
+      given-names: Shuwen
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Li
+      given-names: Haodong
+      affiliation: "The Chinese University of Hong Kong"
+    - family-names: Tang
+      given-names: Zhenheng
+      affiliation: "Hong Kong University of Science and Technology"
+    - family-names: Zhao
+      given-names: Yanjun
+      affiliation: "Xi'an Jiaotong University"
+    - family-names: Wang
+      given-names: Hao
+      affiliation: "City University of Hong Kong"
+    - family-names: Zhou
+      given-names: Xianpan
+      affiliation: "Zhejiang University"
+    - family-names: Chen
+      given-names: Dubing
+      affiliation: "University of Macau"
+    - family-names: Wang
+      given-names: Zihan
+      affiliation: "Northeastern University, China"
+    - family-names: Wang
+      given-names: Weijie
+      affiliation: "Zhejiang University"
+    - family-names: Huang
+      given-names: Pyuyi Chufeng
+      affiliation: "Sichuan University"
+    - family-names: Zhou
+      given-names: Yifan
+      affiliation: "Shanghai Jiao Tong University"
+    - family-names: Wang
+      given-names: Hongbo
+      affiliation: "Institute of Automation, Chinese Academy of Sciences"
+    - family-names: Wang
+      given-names: Tianfu
+      affiliation: "The Hong Kong University of Science and Technology, Guangzhou"
+    - family-names: Lin
+      given-names: Hongshan
+      affiliation: "Columbia University"
+    - family-names: He
+      given-names: Junwei
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Pang
+      given-names: Jianye
+      affiliation: "Xi'an Jiaotong University"
+    - family-names: Zhu
+      given-names: Junyi
+      affiliation: "Independent Researcher"
+    - family-names: Zhuang
+      given-names: Yunhao
+      affiliation: "Zhejiang University"
+    - family-names: Guan
+      given-names: Zenghao
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Feng
+      given-names: Wei
+      affiliation: "Tsinghua University"
+    - family-names: Lv
+      given-names: Chunji
+      affiliation: "Beijing Institute of Technology"
+    - family-names: Zuo
+      given-names: Songhan
+      affiliation: "Fudan University"
+    - family-names: Huang
+      given-names: Xinyi
+      affiliation: "Independent Researcher"
+    - family-names: Li
+      given-names: Yuchen
+      affiliation: "Independent Researcher"
+    - family-names: Zhu
+      given-names: Xiuyuan
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Ji
+      given-names: Zihao
+      affiliation: "Rezona Lab"
+    - family-names: Cai
+      given-names: Muzhen
+      affiliation: "Harbin Institute of Technology"
+    - family-names: Liang
+      given-names: Siyuan
+      affiliation: "Nanyang Technological University"
+    - family-names: Liu
+      given-names: Yuan
+      affiliation: "The University of Hong Kong"
+    - family-names: Wang
+      given-names: Hao
+      affiliation: "Beihang University"
+    - family-names: Xu
+      given-names: Haoning
+      affiliation: "The Chinese University of Hong Kong"
+    - family-names: Liu
+      given-names: Xuanyi
+      affiliation: "Peking University"
+    - family-names: Li
+      given-names: Junlong
+      affiliation: "The Hong Kong Polytechnic University"
+    - family-names: Yang
+      given-names: Wenkui
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Zhang
+      given-names: Yuzhe
+      affiliation: "Peking University"
+    - family-names: Gao
+      given-names: Liyang
+      affiliation: "Beihang University"
+    - family-names: He
+      given-names: Quan
+      affiliation: "Independent Researcher"
+    - family-names: Qiu
+      given-names: Siyuan
+      affiliation: "Shanghai Jiao Tong University"
+    - family-names: Li
+      given-names: Juntao
+      affiliation: "The University of Hong Kong"
+    - family-names: Wang
+      given-names: Yupu
+      affiliation: "Duke University"
+    - family-names: Liu
+      given-names: Meng
+      affiliation: "Independent Researcher"
+    - family-names: Guo
+      given-names: Ziyi
+      affiliation: "Huazhong University of Science and Technology"
+    - family-names: Li
+      given-names: Dehan
+      affiliation: "South China University of Technology"
+    - family-names: Feng
+      given-names: Jun
+      affiliation: "University of Chinese Academy of Sciences"
+    - family-names: Cui
+      given-names: Xiao
+      affiliation: "University of Science and Technology of China"
+    - family-names: Wang
+      given-names: Chenyue
+      affiliation: "Independent Researcher"
+    - family-names: Shi
+      given-names: Junhao
+      affiliation: "Fudan University"
+    - family-names: Bai
+      given-names: Bizhe
+      affiliation: "Fudan University & Shanghai Innovation Institute"
+    - family-names: Chen
+      given-names: Dongyang
+      affiliation: "Tsinghua University"
+    - family-names: Zhang
+      given-names: Jialin
+      affiliation: "The Chinese University of Hong Kong, Shenzhen"
+    - family-names: Xu
+      given-names: Yuzheng
+      affiliation: "Independent Researcher"
+    - family-names: Jiang
+      given-names: Yifan
+      affiliation: "Zhejiang University"
+    - family-names: Zhong
+      given-names: Jiehang
+      affiliation: "Southeast University"
+    - family-names: Zhang
+      given-names: Diandian
+      affiliation: "Zhejiang University"
+    - family-names: Zhou
+      given-names: Donghao
+      affiliation: "The Chinese University of Hong Kong"
+    - family-names: Liang
+      given-names: Yanzhe
+      affiliation: "The Hong Kong Polytechnic University"
+    - family-names: Huang
+      given-names: Chen
+      affiliation: "Tsinghua University"
+    - family-names: Sun
+      given-names: Yucong
+      affiliation: "City University of Hong Kong"
+    - family-names: Hu
+      given-names: Haojie
+      affiliation: "Shanghai Jiao Tong University"
+    - family-names: Jiang
+      given-names: Youxin
+      affiliation: "The Chinese University of Hong Kong"

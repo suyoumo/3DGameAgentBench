@@ -2,6 +2,7 @@
 name = "threejs-arena"
 version = "0.1.0"
 description = "3DGameAgentBench runner and evaluator"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "arena-runtime",
