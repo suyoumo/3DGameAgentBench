@@ -1,0 +1,41 @@
+{
+  "schema_version": "rubric-mined/v1",
+  "task_key": "T001",
+  "group": "1组",
+  "rounds": [
+    {
+      "round": 2,
+      "hidden_parents": [
+        {
+          "parent_id": "H01",
+          "parent_name": "Reset preserves the updated cube color",
+          "parent_text": "After the player resets the score, the cube must still be orange.",
+          "origin": "hidden",
+          "weight": 1,
+          "track": "public_sharpened",
+          "category": "regression_break",
+          "source_round": 2,
+          "origin_checkpoint": 2,
+          "verify_checkpoints": [2],
+          "would_fail": {
+            "evidence_refs": [
+              {"file": "counterexample.js", "quote": "state.cubeColor = \"blue\";"}
+            ]
+          },
+          "atoms": [
+            {
+              "atom_id": "T001.cp2.H01.a01",
+              "parent_id": "H01",
+              "text": "Reset keeps the cube orange.",
+              "when": "The orange cube is visible and the score is one.",
+              "do": "Click Reset once.",
+              "check": "Compare the cube's color before and after the reset.",
+              "expect": "The cube remains orange.",
+              "evidence": ["image", "state"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

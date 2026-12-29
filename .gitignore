@@ -40,3 +40,8 @@ dist/
 *.pid
 app/services/.browser_port
 ws.git/
+
+# Local mining settings, candidate identities and discovery inputs
+/mining_module/gate.yaml
+private-provenance.json
+blind_map.json
